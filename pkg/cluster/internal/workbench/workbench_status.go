@@ -3,6 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -247,6 +248,9 @@ func getStatus(sa, u *kube.Client, project string, onlyProject bool) (*types.Wor
 		if err != nil {
 			if p == project {
 				st.PlanProblem, st.PlanProblemCode = fmt.Sprintf("Cannot read the workbench in %s: %v.", p, err), kube.ErrorCodeFromK8sErr(err)
+				if onlyProject {
+					st.PlanProblem = readProblem("the workbench in "+p, p, err)
+				}
 			}
 			st.ItemsProblem = fmt.Sprintf("Cannot read the workbench in %s: %v.", p, err)
 			st.ItemsUnreadable = append(st.ItemsUnreadable, p)
@@ -270,7 +274,7 @@ func getStatus(sa, u *kube.Client, project string, onlyProject bool) (*types.Wor
 		st.PlanProblem, st.PlanProblemCode = fmt.Sprintf("Cannot read the DataScienceCluster: %s.", why), kube.ErrorCodeFromK8sErr(dscErr)
 		return st, nil
 	}
-	plan, msg, code := BuildPlan(u, project, dsc)
+	plan, msg, code := BuildPlan(u, project, dsc, onlyProject)
 	if msg != "" {
 		st.PlanProblem, st.PlanProblemCode = msg, code
 		return st, nil
@@ -323,10 +327,25 @@ func QueuesNeeded(u *kube.Client, project, apps string) (bool, error) {
 	return ModeFor(true, envkit.KueueAvailable(dsc, cfg.Spec.DashboardConfig.DisableKueue)) == OnlyKueue, nil
 }
 
+// readProblem says, for a project user's status, that a read of what in
+// project failed: by its HTTP status or category only (logged the same
+// way), never the API server's text, which names the user and the
+// request. A refusal of the user's own token (403) is a note on what an
+// admin or editor of the project can do instead.
+func readProblem(what, project string, err error) string {
+	kube.LogFactReadFailure("a read of a user's workbench status failed", what, err)
+	if kube.IsK8sError(err, http.StatusForbidden) {
+		return fmt.Sprintf("Your account cannot read %s; an admin or editor of project %s can set up a workbench.", what, project)
+	}
+	return fmt.Sprintf("Cannot read %s (%s).", what, kube.FactReadProblem(err))
+}
+
 // BuildPlan, acting as c, resolves the payload Set up would create in project—
 // aligned with the dashboard Create workbench form—or a failure message
 // (e.g. "no_image", "no_profile", "validation", or the underlying API code).
-func BuildPlan(c *kube.Client, project string, dsc rhoai.DSCRead) (Plan, string, string) {
+// neutral (a project user's status) says a read that failed by its HTTP
+// status or category only (readProblem), never the API server's text.
+func BuildPlan(c *kube.Client, project string, dsc rhoai.DSCRead, neutral bool) (Plan, string, string) {
 	labels, msg, code := projectLabels(c, project)
 	if msg != "" {
 		return Plan{}, msg, code
@@ -336,7 +355,11 @@ func BuildPlan(c *kube.Client, project string, dsc rhoai.DSCRead) (Plan, string,
 		return Plan{}, fmt.Sprintf("Cannot find RHOAI's applications namespace, where the workbench images are: %v.", err), "prerequisites"
 	}
 	fail := func(what string, err error) (Plan, string, string) {
-		return Plan{}, fmt.Sprintf("Cannot read %s: %v.", what, err), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
+		code := kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
+		if neutral {
+			return Plan{}, readProblem(what, project, err), code
+		}
+		return Plan{}, fmt.Sprintf("Cannot read %s: %v.", what, err), code
 	}
 	cfg, err := readDashboardConfig(c, apps)
 	if err != nil {
@@ -356,7 +379,7 @@ func BuildPlan(c *kube.Client, project string, dsc rhoai.DSCRead) (Plan, string,
 	}
 	local, err := listProfiles(c, project)
 	if err != nil {
-		return fail("the project's hardware profiles", err)
+		return fail("the hardware profiles in "+project, err)
 	}
 	mode := ModeFor(labels[KueueProjectLabel] == "true", envkit.KueueAvailable(dsc, cfg.Spec.DashboardConfig.DisableKueue))
 	var queues []string
@@ -365,7 +388,7 @@ func BuildPlan(c *kube.Client, project string, dsc rhoai.DSCRead) (Plan, string,
 		// cannot be read (fail-open); this tool refuses instead (fail
 		// closed), so a workbench never waits on a queue that is not there.
 		if queues, err = listLocalQueues(c, project); err != nil {
-			return fail("the project's LocalQueues", err)
+			return fail("the LocalQueues in "+project, err)
 		}
 	}
 	profile, why := ChooseProfile(global, local, mode, queues)
@@ -384,11 +407,11 @@ func BuildPlan(c *kube.Client, project string, dsc rhoai.DSCRead) (Plan, string,
 	}
 	connectionName, err := toolConnection(c, project)
 	if err != nil {
-		return fail("the tool's dashboard connection", err)
+		return fail("the tool's dashboard connection in "+project, err)
 	}
 	pipelines, err := pipelineConfigExists(c, project)
 	if err != nil {
-		return fail("Secret "+PipelineSecret, err)
+		return fail("Secret "+PipelineSecret+" in "+project, err)
 	}
 	return Plan{
 		Project: project, Username: kube.GetUser(c), Image: image, Profile: profile,

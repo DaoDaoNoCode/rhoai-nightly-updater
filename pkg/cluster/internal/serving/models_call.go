@@ -19,6 +19,7 @@ import (
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/mlflow"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
@@ -342,6 +343,11 @@ func checkModelCall(c *kube.Client, project, name string, rec ModelsRecord, prog
 	default:
 		check = callModelDirectly(c, model, project, name, served, entry.Type, exposure, gw, rec, progress)
 	}
+	if check.Result == callCancelled {
+		// Only a cancellable project action stops a check; here it is
+		// one that was not made, and it is not remembered.
+		return types.ModelCallCheck{Result: "not-checked", Message: "Not checked: the check was stopped.", At: now()}
+	}
 	check.At = now()
 	rememberCallCheck(c, project, name, model.Metadata.UID, check)
 	return check
@@ -359,7 +365,7 @@ func callInternalModel(c *kube.Client, model LLMISvcObject, project, name, serve
 	if target := WithServicePort(c, kube.FirstNonEmpty(ModelInClusterURL(model), internalAddress(project, name))); target != "" {
 		return runModelCall(c, target, served, typ, "", true, progress)
 	}
-	return types.ModelCallCheck{Result: "not-checked", Message: "Not checked: the model's Service " + name + "-kserve-workload-svc in " + project + " could not be read for its port."}
+	return types.ModelCallCheck{Result: "not-checked", Message: "Not checked: the model's Service " + workloadServiceName(name) + " in " + project + " could not be read for its port."}
 }
 
 // callModelVia is callModelDirectly with cause, which says what may be
@@ -427,13 +433,25 @@ func callFailureWords(what string, check types.ModelCallCheck) string {
 	return what + " but cannot be called: " + check.Message
 }
 
+// callCancelled is the Result of a check that stopped because a cancel
+// was requested (a cancellable project action's safe point): it is
+// neither remembered nor shown as a check.
+const callCancelled = "cancelled"
+
 // runModelCall calls the model, retrying transient answers for up to
-// modelCallRetryWindow.
+// modelCallRetryWindow. Each attempt is a safe point of a cancellable
+// project action: a cancel requested by then (record.CancelRequested; nil
+// for other operations) stops the retries before the next request, with
+// Result callCancelled. A request in flight is not cut short.
 func runModelCall(c *kube.Client, base, served, typ, token string, internal bool, progress func(string)) types.ModelCallCheck {
 	target, body := modelCallRequest(base, served, typ)
 	var last types.ModelCallCheck
 	attempt := 0
 	_, err := kube.WaitForGone(c, modelCallRetryWindow, modelCallPoll, func(cc *kube.Client) (bool, error) {
+		if record.CancelRequested(cc) != nil {
+			last = types.ModelCallCheck{Result: callCancelled, URL: target}
+			return true, nil
+		}
 		attempt++
 		status, data, err := callModelOnce(cc.Context(), target, body, token)
 		if err != nil && cc.Context().Err() != nil && c.Context().Err() == nil {

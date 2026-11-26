@@ -232,7 +232,7 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 			return r.fail("check", msg+" Nothing was changed.", code, "kept storage in use")
 		}
 	}
-	plan, msg, code := BuildPlan(c, project, dsc)
+	plan, msg, code := BuildPlan(c, project, dsc, false)
 	if msg != "" {
 		return r.fail("check", msg+" Nothing was changed.", code, "plan failed")
 	}
@@ -288,7 +288,7 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 				_, err := kube.DeleteWithUID(dc, storagePath(project), meta.UID)
 				return err
 			}); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("storage", fmt.Sprintf("PersistentVolumeClaim %s was created, but this tool could not record it (%s) nor delete it again (%v). Delete it yourself (oc delete pvc %s -n %s), then set up again.", StorageName, record.ErrorText(c, err), delErr, StorageName, project), record.ErrorCode(err), "record failed")
+				return r.fail("storage", record.NotRecordedNorUndone("PersistentVolumeClaim "+StorageName+" in "+project, err, delErr), record.ErrorCode(err), "record failed")
 			}
 			return r.fail("storage", fmt.Sprintf("PersistentVolumeClaim %s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", StorageName, record.ErrorText(c, err)), record.ErrorCode(err), "record failed")
 		}
@@ -327,7 +327,7 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 			_, err := kube.DeleteWithUID(dc, notebookPath(project), meta.UID)
 			return err
 		}); delErr != nil && !kube.IsK8sNotFound(delErr) {
-			return r.fail("workbench", fmt.Sprintf("Workbench %s was created, but this tool could not record it (%s) nor delete it again (%v). Delete it in the dashboard, then set up again.", Name, record.ErrorText(c, err), delErr), record.ErrorCode(err), "record failed")
+			return r.fail("workbench", record.NotRecordedNorUndone("Workbench (Notebook) "+Name+" in "+project, err, delErr), record.ErrorCode(err), "record failed")
 		}
 		return r.fail("workbench", fmt.Sprintf("Workbench %s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", Name, record.ErrorText(c, err)), record.ErrorCode(err), "record failed")
 	}

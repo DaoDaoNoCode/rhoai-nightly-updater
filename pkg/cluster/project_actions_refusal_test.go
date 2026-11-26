@@ -398,6 +398,35 @@ func TestWorkbenchProfileAnnotationStaysInTheProject(t *testing.T) {
 	}
 }
 
+// A view-only user's workbench status (their token cannot read the
+// tool's dashboard connection Secret) is a note in neutral words: what
+// they cannot read and who can set up a workbench, never the API server's
+// text or their username.
+func TestUserWorkbenchStatusRefusedReadIsNeutral(t *testing.T) {
+	const apiText = `secrets "rhoai-nightly-updater-s3" is forbidden: User "rhoai-user2" cannot get resource "secrets"`
+	f, c := newResourceFake(t)
+	putWorkbenchCluster(t, f, true)
+	path := "/api/v1/namespaces/proj/secrets/rhoai-nightly-updater-s3"
+	f.failAs[fakeUserToken+" GET "+path] = http.StatusForbidden
+	f.failMessage["GET "+path] = apiText
+	u := userClientOf(c, fakeUserToken)
+	u.SetUsername("rhoai-user2")
+	st, err := GetWorkbenchProjectStatus(c, u, "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Your account cannot read the tool's dashboard connection in proj; an admin or editor of project proj can set up a workbench."
+	if st.PlanProblem != want || st.Plan != nil {
+		t.Fatalf("plan problem %q, plan %+v", st.PlanProblem, st.Plan)
+	}
+	raw, _ := json.Marshal(st)
+	for _, leak := range []string{"rhoai-user2", "is forbidden", "k8s API error", "cannot get resource"} {
+		if strings.Contains(string(raw), leak) {
+			t.Errorf("the status says %q: %s", leak, raw)
+		}
+	}
+}
+
 // For a project user, a failed ServiceAccount read in their workbench
 // status and in a playground delete is answered with its HTTP status only,
 // never the API server's text; a cluster-admin's answer keeps the text.

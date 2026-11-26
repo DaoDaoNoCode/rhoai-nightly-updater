@@ -76,7 +76,7 @@ func GetResourcesStatus(c *Client) (*types.ResourcesStatus, error) {
 	} else {
 		for _, p := range rec.Projects() {
 			e, _ := rec.Get(p)
-			status.ProjectStorages = append(status.ProjectStorages, types.RecordedProjectStorage{Project: p, By: e.By, DataVolume: storage.ProjectS3PVC})
+			status.ProjectStorages = append(status.ProjectStorages, types.RecordedProjectStorage{Project: p, By: e.By, DataVolume: storage.ProjectS3PVC, DataVolumeUID: e.PVCUID})
 		}
 		sort.Slice(status.ProjectStorages, func(i, j int) bool { return status.ProjectStorages[i].Project < status.ProjectStorages[j].Project })
 	}

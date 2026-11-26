@@ -2,10 +2,13 @@ package cluster
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
@@ -55,6 +58,65 @@ func TestModelInClusterURL(t *testing.T) {
 		if got := serving.ModelInClusterURL(m); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// A model name too long for "<name>-kserve-workload-svc" (63 characters
+// at most) gets KServe's shortened Service name, kmeta.ChildName: its
+// first 11 characters, the MD5 of the name in hex and the suffix
+// (red-hat-data-services/kserve rhoai-3.6 llmisvc/workload.go:346-347,
+// knative.dev/pkg kmeta/names.go). It is still the model's own Service.
+func TestModelInClusterURLLongName(t *testing.T) {
+	name := "a-model-name-of-sixty-characters-from-another-tool-abcdefghi"
+	if len(name) != 60 {
+		t.Fatalf("len %d", len(name))
+	}
+	h := md5.Sum([]byte(name))
+	svc := name[:11] + hex.EncodeToString(h[:]) + "-kserve-workload-svc"
+	if len(svc) != 63 {
+		t.Fatalf("Service name %q has %d characters", svc, len(svc))
+	}
+	other := md5.Sum([]byte(name + "x"))
+	for _, c := range []struct {
+		name, url, want string
+	}{
+		{"its shortened Service", "https://" + svc + ".e2e-400.svc.cluster.local", "https://" + svc + ".e2e-400.svc.cluster.local"},
+		{"the long name's Service of another model", "https://" + name[:11] + hex.EncodeToString(other[:]) + "-kserve-workload-svc.e2e-400.svc.cluster.local", ""},
+		{"its Service in another project", "https://" + svc + ".other.svc.cluster.local", ""},
+	} {
+		m := llmisvcWithAddresses(t, "e2e-400", name, c.url)
+		if got := serving.ModelInClusterURL(m); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// childName is knative's kmeta.ChildName for the suffixes KServe uses
+// (shorter than 31 characters): knative.dev/pkg kmeta/names_test.go's own
+// vectors, which childOf recognises as children of their parent; and the
+// address a check falls back on for a long model name is its shortened
+// Service's.
+func TestKServeChildName(t *testing.T) {
+	for _, v := range []struct{ parent, suffix, want string }{
+		{"asdf", "-deployment", "asdf-deployment"},
+		{strings.Repeat("f", 63), "-deployment", "ffffffffffffffffffff105d7597f637e83cc711605ac3ea4957-deployment"},
+		{strings.Repeat("f", 63), "-deploy", "ffffffffffffffffffffffff105d7597f637e83cc711605ac3ea4957-deploy"},
+	} {
+		if got := serving.ChildNameForTest(v.parent, v.suffix); got != v.want {
+			t.Errorf("childName(%q, %q) = %q, want %q", v.parent, v.suffix, got, v.want)
+		}
+		if !serving.ChildOfForTest(v.want, v.parent) || serving.ChildOfForTest(v.want, v.parent+"x") {
+			t.Errorf("childOf(%q, %q)", v.want, v.parent)
+		}
+	}
+	name := "a-model-name-of-sixty-characters-from-another-tool-abcdefghi"
+	h := md5.Sum([]byte(name))
+	want := "https://" + name[:11] + hex.EncodeToString(h[:]) + "-kserve-workload-svc.e2e-400.svc.cluster.local"
+	if got := serving.InternalAddressForTest("e2e-400", name); got != want {
+		t.Errorf("internalAddress = %q, want %q", got, want)
+	}
+	if got := serving.InternalAddressForTest("e2e-400", "smollm2-135m-instruct"); got != "https://smollm2-135m-instruct-kserve-workload-svc.e2e-400.svc.cluster.local" {
+		t.Errorf("internalAddress of a short name = %q", got)
 	}
 }
 

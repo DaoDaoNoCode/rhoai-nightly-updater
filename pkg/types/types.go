@@ -2121,9 +2121,12 @@ type CleanupRequest struct {
 	WorkbenchStorage []string `json:"workbenchStorage,omitempty"`
 	// ProjectStorages are the projects whose project S3 storage goes
 	// (after their pipeline servers); ProjectStorageData those whose
-	// volume (nightly-s3-data) and its data go too, each confirmed.
-	ProjectStorages    []string `json:"projectStorages,omitempty"`
-	ProjectStorageData []string `json:"projectStorageData,omitempty"`
+	// volume (nightly-s3-data) and its data go too, each confirmed, with
+	// the UID of the volume reviewed in ProjectStorageDataUIDs (project to
+	// UID): only that volume is deleted.
+	ProjectStorages        []string          `json:"projectStorages,omitempty"`
+	ProjectStorageData     []string          `json:"projectStorageData,omitempty"`
+	ProjectStorageDataUIDs map[string]string `json:"projectStorageDataUids,omitempty"`
 	// MaaSPublished are the projects whose models this tool unpublishes from
 	// Models as a Service first, before anything else goes; MaaSPlatform
 	// removes the MaaS platform this tool set up, last.

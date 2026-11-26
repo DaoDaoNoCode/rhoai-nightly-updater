@@ -126,7 +126,7 @@ var projectActionRequests = map[string][2]string{
 	"mlflow-samples.regenerate":        {"/api/resources/samples/mlflow/stream", `{"action":"regenerate","project":"team-a","samples":["genai-demo"]}`},
 	"project-s3.setup":                 {"/api/resources/project-s3/stream", `{"action":"setup","project":"team-a"}`},
 	"project-s3.repair":                {"/api/resources/project-s3/stream", `{"action":"repair","project":"team-a"}`},
-	"project-s3.delete":                {"/api/resources/project-s3/stream", `{"action":"delete","project":"team-a","deleteData":"nightly-s3-data"}`},
+	"project-s3.delete":                {"/api/resources/project-s3/stream", `{"action":"delete","project":"team-a","deleteData":"nightly-s3-data","deleteDataUid":"uid-pvc"}`},
 	"project-pipeline-server.setup":    {"/api/resources/project-pipeline-server/stream", `{"action":"setup","project":"team-a"}`},
 	"project-pipeline-server.teardown": {"/api/resources/project-pipeline-server/stream", `{"action":"teardown","project":"team-a","confirmWorkbenches":{"wb":"uid-1"}}`},
 	"models.setup":                     {"/api/resources/models/project/stream", `{"action":"setup","project":"team-a","model":"qwen25-05b-instruct"}`},

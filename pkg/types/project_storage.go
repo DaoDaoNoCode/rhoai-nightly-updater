@@ -1,5 +1,9 @@
 package types
 
+// MaxUIDLength bounds a UID a request names (Kubernetes UIDs are
+// 36-character UUIDs).
+const MaxUIDLength = 128
+
 // ProjectStorageRequest is the body of POST /api/resources/project-s3/stream:
 // set up, repair or delete the S3 storage of one data science project.
 type ProjectStorageRequest struct {
@@ -8,7 +12,10 @@ type ProjectStorageRequest struct {
 	Action string `json:"action"`
 	// DeleteData, with delete, is the name of the storage's volume
 	// (nightly-s3-data), typed by the user: the volume and its data go too.
-	DeleteData string `json:"deleteData,omitempty"`
+	// DeleteDataUID, required with it, is the UID of the volume the user
+	// reviewed (its object's uid in the status): only that one is deleted.
+	DeleteData    string `json:"deleteData,omitempty"`
+	DeleteDataUID string `json:"deleteDataUid,omitempty"`
 }
 
 // ProjectStorageObject is one object of a project's S3 storage.
@@ -18,6 +25,8 @@ type ProjectStorageObject struct {
 	Present bool   `json:"present"`
 	// Owned: its UID is the one this tool recorded.
 	Owned bool `json:"owned"`
+	// UID is the object's UID, when it is present.
+	UID string `json:"uid,omitempty"`
 	// Problem says why it could not be read ("" when it was).
 	Problem string `json:"problem,omitempty"`
 }
@@ -79,4 +88,7 @@ type RecordedProjectStorage struct {
 	Project    string `json:"project"`
 	By         string `json:"by,omitempty"`
 	DataVolume string `json:"dataVolume"`
+	// DataVolumeUID is the UID this tool recorded for the volume: a Clean
+	// up that deletes the volume names it (projectStorageDataUids).
+	DataVolumeUID string `json:"dataVolumeUid,omitempty"`
 }

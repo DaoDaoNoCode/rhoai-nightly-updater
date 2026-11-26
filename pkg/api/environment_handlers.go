@@ -155,9 +155,32 @@ const cleanupBodyLimit = 512 << 10
 // maxConfirmedContents caps total confirmed content entries across recipe projects.
 const maxConfirmedContents = 500
 
-// maxUIDLength limits UID length in clean-up requests (Kubernetes UIDs are
-// 36-character UUIDs).
-const maxUIDLength = 128
+// maxUIDLength limits UID length in clean-up requests.
+const maxUIDLength = types.MaxUIDLength
+
+// reviewedVolumeProblem says why project's S3 storage volume in st is not
+// the one reviewed (uid): another volume of that name is there, the
+// tool's or not, or it could not be read (fail closed); "" when it is the
+// one or there is none.
+func reviewedVolumeProblem(st *types.ProjectStorageStatus, project, uid string) string {
+	for _, o := range st.Objects {
+		if o.Kind != "PersistentVolumeClaim" {
+			continue
+		}
+		switch {
+		case o.Problem != "":
+			return fmt.Sprintf("Cannot check volume %s in %s: %s.", o.Name, project, strings.TrimSuffix(o.Problem, "."))
+		case o.Present && o.UID != uid:
+			return fmt.Sprintf("Volume %s in %s is not the one you reviewed: it was deleted and made again since. Look at the storage again before you delete its data.", o.Name, project)
+		}
+		return ""
+	}
+	why := st.Problem
+	if why == "" {
+		why = "it was not read"
+	}
+	return fmt.Sprintf("Cannot check the volume of the S3 storage in %s: %s.", project, strings.TrimSuffix(why, "."))
+}
 
 // HandleCleanupStream removes resources this tool provisioned in one locked,
 // rate-limited operation: pipeline servers in named projects, then S3 storage,
@@ -243,6 +266,28 @@ var HandleCleanupStream = withMutationAuth(func(c *cluster.Client, w http.Respon
 	for _, p := range req.ProjectStorageData {
 		if !slices.Contains(req.ProjectStorages, p) {
 			writeError(w, "projectStorageData goes with its project in projectStorages", http.StatusBadRequest, "validation")
+			return
+		}
+		// The volume deleted is the one the user reviewed, by its UID.
+		if req.ProjectStorageDataUIDs[p] == "" {
+			writeError(w, fmt.Sprintf("the volume of %s has no UID in projectStorageDataUids: reload the page and try again", p), http.StatusBadRequest, "validation")
+			return
+		}
+	}
+	for project, uid := range req.ProjectStorageDataUIDs {
+		if !slices.Contains(req.ProjectStorageData, project) || len(uid) > maxUIDLength {
+			writeError(w, "projectStorageDataUids names only projects of projectStorageData, each with its volume's UID", http.StatusBadRequest, "validation")
+			return
+		}
+	}
+	// Each project storage volume to delete is the one the user reviewed
+	// (its UID): checked here, under the lock and before any part deletes
+	// anything, with the storage's own status read (the user's token);
+	// the storage's part checks again, and its delete has the UID as its
+	// precondition.
+	for _, p := range req.ProjectStorageData {
+		if problem := reviewedVolumeProblem(getProjectStorageStatus(c, p), p, req.ProjectStorageDataUIDs[p]); problem != "" {
+			writeError(w, problem+" Nothing was deleted.", http.StatusConflict, "conflict")
 			return
 		}
 	}

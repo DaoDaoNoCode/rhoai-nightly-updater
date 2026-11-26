@@ -545,9 +545,23 @@ actions:
 	return out, nil
 }
 
+// saidRequest is r as the missing texts say it: a create without the
+// name of the object. RBAC cannot restrict create by resource name
+// (Kubernetes docs, Using RBAC Authorization, "Referring to resources":
+// the new object's name may not be known at authorization time), so a
+// name would suggest a grant that does not exist, and the action's
+// create of the collection already says the same permission.
+func saidRequest(r AccessRequest) AccessRequest {
+	if r.Verb == "create" {
+		r.Name = ""
+	}
+	return r
+}
+
 // missingText says a missing request and who can grant it.
 // source is the request's source in the action's table: its wording.
 func missingText(r AccessRequest, source, project string) string {
+	r = saidRequest(r)
 	switch {
 	case source == SourceProjectAdmin && r.Namespace == project:
 		return fmt.Sprintf("Only an admin of project %s sets up, repairs and deletes its S3 storage (the OpenShift admin role there); ask an admin of project %s.", project, project)
@@ -562,6 +576,21 @@ func missingText(r AccessRequest, source, project string) string {
 // action in project, with who can grant it.
 func MissingTextFor(r AccessRequest, source, project string) string {
 	return missingText(r, source, project)
+}
+
+// ProjectActionTargets are the objects action id's requests may name as
+// their target (ProjectRequest.Target: the catalog models), each once, in
+// the action's order; none for an action without targets. The action's
+// access reviews already cover each of them.
+func ProjectActionTargets(id string) []string {
+	a, _ := ProjectActionByID(id)
+	var out []string
+	for _, r := range a.Requests {
+		if r.Target && r.Name != "" && !slices.Contains(out, r.Name) {
+			out = append(out, r.Name)
+		}
+	}
+	return out
 }
 
 // MissingFor is what of missing a request needs. With target (the object
@@ -624,14 +653,15 @@ func MissingSummaryFor(label, project string, missing []MissingPermission) strin
 }
 
 // requestsText says requests for people, each object once with its verbs
-// ("create, delete and patch llminferenceservices.serving.kserve.io
-// smollm2-135m-instruct"), in the order first seen; withNamespace adds
-// where.
+// ("delete and patch llminferenceservices.serving.kserve.io
+// smollm2-135m-instruct"), in the order first seen, a create without a
+// name (saidRequest); withNamespace adds where.
 func requestsText(reqs []AccessRequest, withNamespace bool) string {
 	type object struct{ group, resource, subresource, name, namespace string }
 	var order []object
 	verbs := map[object][]string{}
 	for _, r := range reqs {
+		r = saidRequest(r)
 		o := object{r.Group, r.Resource, r.Subresource, r.Name, r.Namespace}
 		if !withNamespace {
 			o.namespace = ""

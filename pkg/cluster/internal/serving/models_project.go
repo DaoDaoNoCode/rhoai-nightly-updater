@@ -145,7 +145,13 @@ const CancelledCode = "cancelled"
 // (record.CancelRequested): step id failed with the reason and what stays,
 // and the activity entry failed with the reason.
 func (r *projectModelRun) cancelled(id string, cancel *record.ActionCancelledError, kept string) (*types.OperationResponse, error) {
-	msg := cancel.Reason() + " before this step. " + kept
+	return r.cancelledAt(id, cancel, " before this step", kept)
+}
+
+// cancelledAt is cancelled with when it stopped (" before this step",
+// ": stopped during the call check").
+func (r *projectModelRun) cancelledAt(id string, cancel *record.ActionCancelledError, when, kept string) (*types.OperationResponse, error) {
+	msg := cancel.Reason() + when + ". " + kept
 	if r.emit != nil {
 		r.emit(types.UpdateStepEvent{Step: id, Status: "failed", Message: msg, ErrorCode: CancelledCode})
 	}
@@ -355,9 +361,9 @@ func (r *projectModelRun) callInternal(model LLMISvcObject, progress func(string
 }
 
 // ready waits for the model, then calls it once at its in-cluster
-// address. Its safe points are the polls of the wait: a cancel there
-// leaves the model, recorded as the tool's. The call check after the wait
-// runs to its end (bounded by modelCallRetryWindow).
+// address. Its safe points are the polls of the wait and each attempt of
+// the call check (runModelCall): a cancel there leaves the model,
+// recorded as the tool's, and no check is remembered.
 func (r *projectModelRun) ready(p *modelPlan) (*types.OperationResponse, error) {
 	c := r.c
 	r.step("model-ready", "running", "Waiting for the model to start (typically 3 to 5 minutes the first time)")
@@ -399,6 +405,11 @@ func (r *projectModelRun) ready(p *modelPlan) (*types.OperationResponse, error) 
 		check = types.ModelCallCheck{Result: "not-checked", Message: "Not checked: the model does not exist any more."}
 	default:
 		check = r.callInternal(model, func(line string) { r.step("callable", "running", line) })
+		if check.Result == callCancelled {
+			if cancel := record.CancelRequested(c); cancel != nil {
+				return r.cancelledAt("callable", cancel, ": stopped during the call check", "The model stays set up, recorded as this tool's, and was not checked: Delete removes it.")
+			}
+		}
 		check.At = kube.NowRFC3339()
 		rememberCallCheck(c, p.project, p.entry.Name, model.Metadata.UID, check)
 	}

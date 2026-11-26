@@ -28,13 +28,49 @@
       "allowed": true,
       "blockedBy": [],
       "label": "Deploy a model",
-      "missing": []
+      "missing": [],
+      "targets": {
+        "granite-embedding-125m-english": {
+          "allowed": true,
+          "missing": []
+        },
+        "qwen25-05b-instruct": {
+          "allowed": true,
+          "missing": []
+        },
+        "qwen3-1-7b": {
+          "allowed": true,
+          "missing": []
+        },
+        "smollm2-135m-instruct": {
+          "allowed": true,
+          "missing": []
+        }
+      }
     },
     "models.teardown": {
       "allowed": true,
       "blockedBy": [],
       "label": "Delete a model",
-      "missing": []
+      "missing": [],
+      "targets": {
+        "granite-embedding-125m-english": {
+          "allowed": true,
+          "missing": []
+        },
+        "qwen25-05b-instruct": {
+          "allowed": true,
+          "missing": []
+        },
+        "qwen3-1-7b": {
+          "allowed": true,
+          "missing": []
+        },
+        "smollm2-135m-instruct": {
+          "allowed": true,
+          "missing": []
+        }
+      }
     },
     "playground.setup": {
       "allowed": true,

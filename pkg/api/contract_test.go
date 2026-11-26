@@ -236,7 +236,7 @@ func stubContractData(t *testing.T) {
 		st := &types.ProjectStorageStatus{Project: project, Name: "nightly-s3", Endpoint: "http://nightly-s3." + project + ".svc:8333", Bucket: "pipelines", DataVolume: "nightly-s3-data",
 			Deployed: true, ManagedByTool: true, Recorded: true, Ready: true, Message: "Running", UsedBy: []string{"dspa"}}
 		for _, o := range [][2]string{{"PersistentVolumeClaim", "nightly-s3-data"}, {"Secret", "nightly-s3-credentials"}, {"NetworkPolicy", "nightly-s3-ingress"}, {"Deployment", "nightly-s3"}, {"Service", "nightly-s3"}} {
-			st.Objects = append(st.Objects, types.ProjectStorageObject{Kind: o[0], Name: o[1], Present: true, Owned: true})
+			st.Objects = append(st.Objects, types.ProjectStorageObject{Kind: o[0], Name: o[1], Present: true, Owned: true, UID: "uid-" + o[1]})
 		}
 		return st
 	}

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -60,5 +62,78 @@ func TestModelPreflightIsScopedToTheRequestedModel(t *testing.T) {
 	w = serveProjectAction(t, path, `{"action":"setup","project":"team-a","model":"smollm2-135m-instruct"}`)
 	if w.Code != http.StatusOK || env.runs != 1 {
 		t.Fatalf("denied on other models only: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The capabilities' answer per model is the gate's answer for a request
+// naming that model, from the same reviews: with one model allowed and the
+// others denied, each target's answer (allowed, or refused with what it
+// misses) is what the gate answers its deploy and its delete. The answer
+// for the action as a whole stays as it was (refused while any model is).
+func TestCapabilityTargetsMatchTheGate(t *testing.T) {
+	env := newProjectGateEnv(t, roleEditor)
+	const allowed = "smollm2-135m-instruct"
+	targets := cluster.ProjectActionTargets("models.setup")
+	if !slices.Contains(targets, allowed) || len(targets) < 2 || !slices.Equal(targets, cluster.ProjectActionTargets("models.teardown")) {
+		t.Fatalf("targets %v", targets)
+	}
+	var denied []string
+	for _, m := range targets {
+		if m != allowed {
+			denied = append(denied, m)
+		}
+	}
+	// The user may patch and delete the allowed model only.
+	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string) (map[string]cluster.ActionReview, error) {
+		env.reviews++
+		out := map[string]cluster.ActionReview{}
+		for _, id := range ids {
+			a, _ := cluster.ProjectActionByID(id)
+			rv := cluster.ActionReview{}
+			for _, r := range a.Requests {
+				if (r.Verb == "patch" || r.Verb == "delete") && slices.Contains(denied, r.Name) {
+					req := cluster.AccessRequest{Verb: r.Verb, Group: r.Group, Resource: r.Resource, Name: r.Name, Namespace: project}
+					rv.Missing = append(rv.Missing, cluster.MissingPermission{Request: req, Text: cluster.MissingTextFor(req, r.Source, project), Source: r.Source, Target: r.Target})
+				}
+			}
+			out[id] = rv
+		}
+		return out, nil
+	}
+	w, caps := getCapabilities(t, "team-a")
+	if w.Code != http.StatusOK {
+		t.Fatalf("capabilities: %d %s", w.Code, w.Body.String())
+	}
+	n := 0
+	for _, tc := range []struct{ id, action string }{{"models.setup", "setup"}, {"models.teardown", "teardown"}} {
+		cp := caps.Actions[tc.id]
+		if cp.Allowed || cp.Code != missingPermissionsCode || len(cp.Targets) != len(targets) {
+			t.Fatalf("%s as a whole: %+v", tc.id, cp)
+		}
+		for _, m := range targets {
+			got, ok := cp.Targets[m]
+			if !ok {
+				t.Fatalf("%s: no answer for %s", tc.id, m)
+			}
+			// A user of their own per request: the per-user limit of changes.
+			n++
+			gate := httptest.NewRecorder()
+			mux := http.NewServeMux()
+			Register(mux)
+			mux.ServeHTTP(gate, postJSON(t, "/api/resources/models/project/stream", fmt.Sprintf("user:u%d", n), `{"action":"`+tc.action+`","project":"team-a","model":"`+m+`"}`))
+			switch {
+			case got.Allowed != (gate.Code == http.StatusOK) || got.Allowed != (m == allowed):
+				t.Errorf("%s %s: capability %+v, gate %d %s", tc.id, m, got, gate.Code, gate.Body.String())
+			case !got.Allowed:
+				body := decodeError(t, gate)
+				var gateMissing []string
+				for _, x := range body["missing"].([]any) {
+					gateMissing = append(gateMissing, x.(string))
+				}
+				if body["errorCode"] != got.Code || !slices.Equal(gateMissing, got.Missing) || body["error"] != got.Reason+" Nothing was changed." || strings.Count(got.Reason, m) != 1 {
+					t.Errorf("%s %s: capability %+v, gate %v", tc.id, m, got, body)
+				}
+			}
+		}
 	}
 }

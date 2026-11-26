@@ -3,6 +3,7 @@ package cluster
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -116,6 +117,42 @@ func TestEditorModelWithoutTokenAllowed(t *testing.T) {
 	}
 	if e := rec[serving.ModelRecordKey("proj", "qwen25-05b-instruct")]; e.ActorRole != record.ActorRoleUser || e.ProjectUID != "uid-proj" || e.By != "alice" || e.UID == "" {
 		t.Errorf("record entry: %+v", e)
+	}
+}
+
+// A cancel that comes while the model is being called (its first answer
+// is not ready yet) stops the check before its next attempt: the model
+// stays set up and recorded, no check is remembered, and the run ends
+// cancelled instead of retrying for up to a minute and a half.
+func TestProjectModelCancelDuringTheCallCheck(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	var sw cancelSwitch
+	calls := 0
+	t.Cleanup(serving.SetModelCallHTTPClientForTest(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		// The cancel arrives while this request is in flight; the model
+		// answers that it is not ready yet (transient: it would retry).
+		calls++
+		sw.on.Store(true)
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}, Request: r}, nil
+	})}))
+	// The model's Service, for its port (the check's address).
+	mc.f.putJSON("/api/v1/namespaces/proj/services/qwen25-05b-instruct-kserve-workload-svc", `{"metadata":{"name":"qwen25-05b-instruct-kserve-workload-svc"},"spec":{"ports":[{"name":"https","port":8000}]}}`)
+	u := withCancel(projectModelUser(mc), &sw)
+	res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	if res.Success || res.ErrorCode != serving.CancelledCode || calls != 1 ||
+		res.Message != "Cancelled by the user who started it: stopped during the call check. The model stays set up, recorded as this tool's, and was not checked: Delete removes it." {
+		t.Fatalf("got %+v after %d calls", res, calls)
+	}
+	if got := finalSteps(events); got != "check=success model=success model-ready=success callable=failed" {
+		t.Fatalf("steps: %s", got)
+	}
+	rec, err := serving.ReadModelsRecord(mc.c)
+	if err != nil || rec[serving.ModelRecordKey("proj", "qwen25-05b-instruct")].UID == "" || mc.f.get(testModelPath) == nil {
+		t.Fatalf("the model or its record went: %+v %v", rec, err)
+	}
+	if st := serving.LastCallCheckForTest(mc.c, "proj", "qwen25-05b-instruct"); st != nil {
+		t.Fatalf("a check was remembered: %+v", st)
 	}
 }
 

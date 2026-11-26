@@ -38,7 +38,7 @@ func TestCleanUp_RecipeCreatedPartsAreCheckedAgainBeforeTheirTeardown(t *testing
 	run := func(req types.CleanupRequest) map[string]*types.OperationResponse {
 		torn, checked = nil, nil
 		out := map[string]*types.OperationResponse{}
-		for _, p := range cleanupParts(nil, req, nil) {
+		for _, p := range cleanupParts(nil, req, nil, nil) {
 			res, err := p.run()
 			if err != nil {
 				t.Fatal(err)
@@ -81,7 +81,7 @@ func TestCleanUp_RecipeKueueIsCheckedAgainBeforeItsTeardown(t *testing.T) {
 	origKueue, origProblem := cleanupKueue, recipeCreatedPartProblem
 	t.Cleanup(func() { cleanupKueue, recipeCreatedPartProblem = origKueue, origProblem })
 	torn := 0
-	cleanupKueue = func(*Client) (*types.OperationResponse, error) {
+	cleanupKueue = func(*Client, func(UpdateStepEvent)) (*types.OperationResponse, error) {
 		torn++
 		return &types.OperationResponse{Success: true}, nil
 	}
@@ -96,7 +96,7 @@ func TestCleanUp_RecipeKueueIsCheckedAgainBeforeItsTeardown(t *testing.T) {
 		torn int
 	}{{"cq-1", 1}, {"cq-0", 0}} {
 		torn = 0
-		for _, p := range cleanupParts(nil, types.CleanupRequest{Kueue: true, RecipeRunID: "run-1", KueueUID: tc.uid}, nil) {
+		for _, p := range cleanupParts(nil, types.CleanupRequest{Kueue: true, RecipeRunID: "run-1", KueueUID: tc.uid}, nil, nil) {
 			res, err := p.run()
 			if err != nil || (tc.torn == 0) == res.Success {
 				t.Errorf("%s: %+v %v", tc.uid, res, err)

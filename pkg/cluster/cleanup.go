@@ -108,7 +108,9 @@ type cleanupPart struct {
 // near the end except for recipe-provisioned projects, which run once
 // in-project resources are gone, and DataScienceCluster components this
 // tool enabled, which revert once nothing in the clean-up still needs them.
-func cleanupParts(c *Client, req types.CleanupRequest, toolOwners map[string][]string) []cleanupPart {
+// emit gets the clean-up's steps (nil: none): a part whose teardown reports
+// steps of its own shows each of their running texts as its own.
+func cleanupParts(c *Client, req types.CleanupRequest, toolOwners map[string][]string, emit func(UpdateStepEvent)) []cleanupPart {
 	var parts []cleanupPart
 	for _, project := range req.MaaSPublished {
 		parts = append(parts, cleanupPart{
@@ -154,10 +156,10 @@ func cleanupParts(c *Client, req types.CleanupRequest, toolOwners map[string][]s
 	// Project S3 storages after the pipeline servers that use them; a
 	// volume only when its deletion was confirmed (its data goes).
 	for _, project := range req.ProjectStorages {
-		deleteData := ""
+		deleteData, dataUID := "", ""
 		title := fmt.Sprintf("the S3 storage of '%s' (its volume is kept)", project)
 		if slices.Contains(req.ProjectStorageData, project) {
-			deleteData = storage.ProjectS3PVC
+			deleteData, dataUID = storage.ProjectS3PVC, req.ProjectStorageDataUIDs[project]
 			title = fmt.Sprintf("the S3 storage of '%s' and its volume %s", project, storage.ProjectS3PVC)
 		}
 		parts = append(parts, cleanupPart{
@@ -165,7 +167,7 @@ func cleanupParts(c *Client, req types.CleanupRequest, toolOwners map[string][]s
 			project: project,
 			title:   title,
 			run: func() (*types.OperationResponse, error) {
-				return cleanupProjectStorage(c, types.ProjectStorageRequest{Project: project, Action: "delete", DeleteData: deleteData})
+				return cleanupProjectStorage(c, types.ProjectStorageRequest{Project: project, Action: "delete", DeleteData: deleteData, DeleteDataUID: dataUID})
 			},
 		})
 	}
@@ -214,11 +216,12 @@ func cleanupParts(c *Client, req types.CleanupRequest, toolOwners map[string][]s
 		// After the workbenches and models that may use its queue, before
 		// recipe projects (its project may be one) and the components
 		// (DataScienceCluster kueue goes back only once no queue is left).
-		parts = append(parts, cleanupPart{id: CleanupStepID("kueue", ""), title: "the distributed workloads setup", run: func() (*types.OperationResponse, error) {
+		id := CleanupStepID("kueue", "")
+		parts = append(parts, cleanupPart{id: id, title: "the distributed workloads setup", run: func() (*types.OperationResponse, error) {
 			if res := recipeCreatedCheck(c, req, types.RecipePartKueue, req.KueueUID); res != nil {
 				return res, nil
 			}
-			return cleanupKueue(c)
+			return cleanupKueue(c, runningAs(id, emit))
 		}, says: true})
 	}
 	if req.MaaSPlatform {
@@ -249,6 +252,21 @@ func cleanupParts(c *Client, req types.CleanupRequest, toolOwners map[string][]s
 		}, says: true})
 	}
 	return parts
+}
+
+// runningAs passes the running texts of a part's own steps on to emit as
+// the clean-up's step id: what the part does now (a wait, with what it
+// waits on). Its own successes and failures stay out: the clean-up reports
+// the part's outcome itself.
+func runningAs(id string, emit func(UpdateStepEvent)) func(UpdateStepEvent) {
+	if emit == nil {
+		return nil
+	}
+	return func(e UpdateStepEvent) {
+		if e.Status == "running" {
+			emit(UpdateStepEvent{Step: id, Status: "running", Message: e.Message})
+		}
+	}
 }
 
 // recipeCreatedCheck refuses a recipe's Clean up of a cluster-wide part
@@ -319,7 +337,7 @@ func CleanUp(c *Client, req types.CleanupRequest, onStep func(UpdateStepEvent)) 
 	// collector removed what they own. Filled by this operation's checks
 	// only, never from the request.
 	toolOwners := map[string][]string{}
-	parts := cleanupParts(c, req, toolOwners)
+	parts := cleanupParts(c, req, toolOwners, emit)
 	var done, said []string
 	// When a recipe project would be rejected (not the reviewed instance,
 	// no longer owned by the recipe, or still holding unconfirmed content),

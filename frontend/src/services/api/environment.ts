@@ -153,6 +153,8 @@ export interface CleanupRequest {
   /** Projects whose project S3 storage goes (after their pipeline servers); projectStorageData: those whose volume and data go too. */
   projectStorages?: string[];
   projectStorageData?: string[];
+  /** For each project of projectStorageData, the UID of the volume reviewed: only that one is deleted. */
+  projectStorageDataUids?: Record<string, string>;
   /** Projects whose models this tool unpublishes from MaaS; runs first. */
   maasPublished?: string[];
   /** MaaS platform this tool installed; runs last. */

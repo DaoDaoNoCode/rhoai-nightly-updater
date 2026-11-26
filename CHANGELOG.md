@@ -496,10 +496,74 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   Workload pod-...", while the model's pod was still shutting down; a
   second Clean up went through). Kueue makes a pod the owner of its
   Workload, so a Workload whose pods are being deleted or gone is on its
-  way out: the teardown now waits for it ("Waiting for the workload of pods
-  being deleted to finish"), within the operation, and then deletes the
+  way out: the teardown now waits for it ("Waiting for the Kueue workload
+  of pod ..., which is being deleted, to finish"), within the operation,
+  and then deletes the
   queues. Any other Workload on the queue still stops it at once, as
   before.
+- **The wait for those Workloads was not shown** in Clean up everything or
+  in the Distributed workloads tab's Clean up: the step said only
+  "Deleting the distributed workloads setup" while it waited. The step now
+  shows what it waits for, with the names of up to three pods (or
+  Workloads) being deleted, and says that a pod stuck terminating, for
+  example behind a finalizer, keeps it waiting up to the operation's
+  15-minute limit, after which the queue stays and Clean up can run again.
+- **Deleting a project S3 storage's volume is bound to the volume you
+  reviewed.** When you type the volume's name (the project's S3 storage)
+  or tick "Also delete its volume" in Clean up everything, the delete now
+  names that volume by its UID. If any volume of that name with another
+  UID is there (made again by Repair, or outside this tool), nothing is
+  deleted and you are asked to look at the storage again; Clean up checks
+  this before any of its parts deletes anything. The outcome says the
+  volume and its data were deleted only when its delete ran, and that it
+  was already gone when it was. The volume option is offered only while
+  the volume this tool recorded is there. API: a volume delete now
+  requires its UID, refused with `validation` without it:
+  `deleteDataUid` with `deleteData` on `POST
+  /api/resources/project-s3/stream` (from the volume's `uid` in `objects`
+  of `GET /api/resources/project-s3`), and `projectStorageDataUids`
+  (project to UID) with `projectStorageData` on `POST
+  /api/resources/cleanup/stream` (from `dataVolumeUid` in
+  `projectStorages` of `GET /api/resources/status`).
+- **A setup whose object could be neither recorded nor deleted again**
+  said so with the raw API errors and a guessed command. The message now
+  names both failures in plain words (the HTTP status), says that the
+  object stays with the tool's label but is not treated as the tool's,
+  and points to the new RUNBOOK row "Created but not recorded", which
+  shows how to find it by its label and delete it before you set up
+  again.
+- **Cancel during a model's "can it be called?" check** (a project's
+  model deploy) now stops the check before its next attempt; it kept
+  retrying for up to a minute and a half. The model stays set up and
+  recorded as the tool's (Delete removes it), and no check result is
+  kept for it.
+- **Models with names longer than 43 characters** (deployed by other
+  tools) had no in-cluster address on the Models tab and could not be
+  checked: KServe shortens such a model's Service name with a hash, and
+  the tool looked only for the full name. It now recognises KServe's
+  shortened names.
+- **"Needs permissions" messages named a create twice**, once for the
+  kind of object and once with the object's name ("create
+  llminferenceservices...; create, delete and patch llminferenceservices
+  ... smollm2-135m-instruct"). OpenShift cannot grant create for one name
+  only, so the message and the list of missing permissions now say each
+  create once, without a name.
+- **A project's model buttons follow each model's permissions.** With a
+  Role that allows only some catalog models, **Deploy a model** and every
+  model's **Delete** were disabled when any model was not allowed, though
+  the action itself went through for an allowed one. **Deploy a model** is
+  now offered while any model may be deployed, the dialog's **Deploy**
+  follows the model chosen (and says which permission that model misses;
+  it opens on the first model you may deploy when the catalog's default is
+  not one),
+  and each model's **Delete** follows its own permissions. The answers come
+  from the permission checks the page already makes; the action still
+  checks again when it runs.
+- **The Workbench card of a user who may only view a project** showed the
+  API server's refusal, with the user's name, when the user could not read
+  the tool's dashboard connection. It now says in plain words what the
+  account cannot read and that an admin or editor of the project can set
+  up a workbench; other failed reads there give only their HTTP status.
 - **"This page could not be loaded" after a rollback**, with a Reload
   button that did not help: the app's page was revalidated by its file
   date, so after installing an older build the browser's newer copy was

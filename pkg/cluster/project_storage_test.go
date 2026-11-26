@@ -253,7 +253,7 @@ func TestNoToolCallToProjectS3(t *testing.T) {
 	if res := runPP(t, u, types.ProjectPipelineServerRequest{Project: "proj", Action: "teardown"}); !res.Success {
 		t.Fatalf("%+v", res)
 	}
-	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC}); !res.Success {
+	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC, DeleteDataUID: psRecord(t, u).PVCUID}); !res.Success {
 		t.Fatalf("%+v", res)
 	}
 	if len(f.sw.calls) != 0 {
@@ -375,6 +375,21 @@ func TestProjectStorageRollbackPerWrite(t *testing.T) {
 			}
 		})
 	}
+	// The record write and its undo both fail: the message names both in
+	// neutral words (no API text), what stays and the RUNBOOK's recovery.
+	t.Run("record and undo", func(t *testing.T) {
+		f, u := newProjectStorageEnv(t)
+		f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps/"+record.SnapshotConfigMapName] = 500
+		f.fail["POST /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps"] = 500
+		f.fail["DELETE "+psPVCs+"/"+storage.ProjectS3PVC] = 500
+		res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "setup"})
+		want := "PersistentVolumeClaim nightly-s3-data in proj was created, but this tool could not record it as its own (the record write failed: HTTP 500) nor delete it again (the delete failed: HTTP 500). " +
+			"It stays, with the label app.kubernetes.io/managed-by=rhoai-nightly-updater but without this tool's record, so this tool shows it as not its own and does not delete it. " +
+			"Delete it yourself, then set up again: RUNBOOK section 10, \"Created but not recorded\"."
+		if res.Success || !strings.HasPrefix(res.Message, want) || !f.has(psPVCs+"/"+storage.ProjectS3PVC) || slices.Contains(writesOf(f), "POST "+psSecrets) {
+			t.Fatalf("%+v %v", res, writesOf(f))
+		}
+	})
 	t.Run("record", func(t *testing.T) {
 		f, u := newProjectStorageEnv(t)
 		f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps/"+record.SnapshotConfigMapName] = 500
@@ -414,7 +429,7 @@ func TestProjectStorageDelete(t *testing.T) {
 	}
 	f.putJSON(psDSPAs+"/someone", `{"metadata":{"name":"someone"},"spec":{"objectStorage":{"externalStorage":{"host":"nightly-s3.proj.svc.cluster.local:8333"}}}}`)
 	before := len(writesOf(f))
-	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC}); res.Success || res.ErrorCode != storage.ErrorCodeProjectStorageInUse || len(writesOf(f)) != before {
+	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC, DeleteDataUID: psRecord(t, u).PVCUID}); res.Success || res.ErrorCode != storage.ErrorCodeProjectStorageInUse || len(writesOf(f)) != before {
 		t.Fatalf("in use: %+v", res)
 	}
 	f.deleteObject(psDSPAs + "/someone")
@@ -429,7 +444,7 @@ func TestProjectStorageDelete(t *testing.T) {
 	if !f.has(psObjectPaths[0].path) || psRecord(t, u).PVCUID == "" {
 		t.Fatal("the volume or its record went without its name typed")
 	}
-	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC}); !res.Success || f.has(psObjectPaths[0].path) {
+	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC, DeleteDataUID: psRecord(t, u).PVCUID}); !res.Success || f.has(psObjectPaths[0].path) {
 		t.Fatalf("%+v", res)
 	}
 	if rec, _ := storage.ReadProjectStorageRecord(u); len(rec) != 0 {
@@ -647,6 +662,103 @@ func TestProjectStorageRecordPrunedWithItsProject(t *testing.T) {
 	}
 }
 
+// A delete of the volume is bound to the volume the user reviewed (its
+// UID in the status): one made again since (a Repair after it was
+// deleted) refuses the delete before anything goes; the one reviewed goes
+// with its UID as the delete's precondition. Its name alone is refused.
+func TestProjectStorageDeleteBindsTheReviewedVolume(t *testing.T) {
+	pvc := psPVCs + "/" + storage.ProjectS3PVC
+	reviewedUID := func(t *testing.T, u *Client) string {
+		t.Helper()
+		for _, o := range GetProjectStorageStatus(u, "proj").Objects {
+			if o.Kind == "PersistentVolumeClaim" && o.Present {
+				return o.UID
+			}
+		}
+		t.Fatal("no volume in the status")
+		return ""
+	}
+	f, u := newProjectStorageEnv(t)
+	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "setup"}); !res.Success {
+		t.Fatalf("%+v", res)
+	}
+	reviewed := reviewedUID(t, u)
+	if reviewed == "" || reviewed != psRecord(t, u).PVCUID {
+		t.Fatalf("status UID %q, recorded %q", reviewed, psRecord(t, u).PVCUID)
+	}
+	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC}); res.Success || res.ErrorCode != "validation" {
+		t.Fatalf("the name alone: %+v", res)
+	}
+
+	// Replaced after the review: deleted elsewhere, made again by Repair.
+	f.deleteObject(pvc)
+	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "repair"}); !res.Success {
+		t.Fatalf("repair: %+v", res)
+	}
+	now := reviewedUID(t, u)
+	if now == reviewed || psRecord(t, u).PVCUID != now {
+		t.Fatalf("the volume was not made again: %q, recorded %q", now, psRecord(t, u).PVCUID)
+	}
+	before := len(writesOf(f))
+	res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC, DeleteDataUID: reviewed})
+	if res.Success || res.ErrorCode != "conflict" || len(writesOf(f)) != before ||
+		res.Message != "Volume nightly-s3-data in proj is not the one you reviewed: it was deleted and made again since. Nothing was deleted; look at the storage again before you delete its data." {
+		t.Fatalf("replaced: %+v, writes %v", res, writesOf(f)[before:])
+	}
+	for _, o := range psObjectPaths {
+		if !f.has(o.path) {
+			t.Fatalf("%s went", o.kind)
+		}
+	}
+
+	// The volume reviewed now: deleted, its UID the precondition.
+	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC, DeleteDataUID: now}); !res.Success || f.has(pvc) {
+		t.Fatalf("same: %+v", res)
+	}
+	if deletes := f.callsTo("DELETE", pvc); len(deletes) != 1 || !strings.Contains(deletes[0].Body, `"preconditions":{"uid":"`+now+`"}`) {
+		t.Fatalf("volume deletes %+v", deletes)
+	}
+}
+
+// A volume of that name made again outside the tool (not the tool's)
+// refuses a delete of the reviewed one before anything goes; the outcome
+// says the volume's data was deleted only when its delete ran, and that
+// it was already gone when it was.
+func TestProjectStorageDeleteVolumeMadeAgainOutside(t *testing.T) {
+	pvc := psPVCs + "/" + storage.ProjectS3PVC
+	setup := func(t *testing.T) (*resourceFake, *Client, string) {
+		t.Helper()
+		f, u := newProjectStorageEnv(t)
+		if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "setup"}); !res.Success {
+			t.Fatalf("%+v", res)
+		}
+		return f, u, psRecord(t, u).PVCUID
+	}
+	t.Run("made again outside the tool", func(t *testing.T) {
+		f, u, reviewed := setup(t)
+		f.deleteObject(pvc)
+		f.putJSON(pvc, `{"metadata":{"name":"nightly-s3-data","uid":"someone-elses"}}`)
+		before := len(writesOf(f))
+		res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC, DeleteDataUID: reviewed})
+		if res.Success || res.ErrorCode != "conflict" || len(writesOf(f)) != before || !strings.HasPrefix(res.Message, "Volume nightly-s3-data in proj is not the one you reviewed") {
+			t.Fatalf("%+v, writes %v", res, writesOf(f)[before:])
+		}
+		for _, o := range psObjectPaths {
+			if !f.has(o.path) {
+				t.Fatalf("%s went", o.kind)
+			}
+		}
+	})
+	t.Run("already gone", func(t *testing.T) {
+		f, u, reviewed := setup(t)
+		f.deleteObject(pvc)
+		res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC, DeleteDataUID: reviewed})
+		if !res.Success || strings.Contains(res.Message, "the data on it were deleted") || !strings.HasSuffix(res.Message, "Its volume nightly-s3-data was already gone.") || len(f.callsTo("DELETE", pvc)) != 0 {
+			t.Fatalf("%+v", res)
+		}
+	})
+}
+
 // Clean up everything lists the recorded project storages (from the
 // record: the ServiceAccount reads none of their objects) and deletes
 // each with a cluster-admin's token, its volume only when confirmed.
@@ -657,7 +769,8 @@ func TestCleanUpListsProjectStorage(t *testing.T) {
 	}
 	sa := u.Bookkeeping()
 	st, err := GetResourcesStatus(sa)
-	if err != nil || len(st.ProjectStorages) != 1 || st.ProjectStorages[0].Project != "proj" || st.ProjectStorages[0].DataVolume != storage.ProjectS3PVC || st.ProjectStorages[0].By != "alice" {
+	if err != nil || len(st.ProjectStorages) != 1 || st.ProjectStorages[0].Project != "proj" || st.ProjectStorages[0].DataVolume != storage.ProjectS3PVC || st.ProjectStorages[0].By != "alice" ||
+		st.ProjectStorages[0].DataVolumeUID == "" || st.ProjectStorages[0].DataVolumeUID != psRecord(t, u).PVCUID {
 		t.Fatalf("%+v %v", st.ProjectStorages, err)
 	}
 	admin := userClientOf(sa, fakeUserToken)
@@ -665,9 +778,19 @@ func TestCleanUpListsProjectStorage(t *testing.T) {
 	if err != nil || !res.Success || f.has(psDeployments+"/"+storage.ProjectS3Deployment) || !f.has(psPVCs+"/"+storage.ProjectS3PVC) {
 		t.Fatalf("%+v %v", res, err)
 	}
-	res, err = CleanUp(admin, types.CleanupRequest{ProjectStorages: []string{"proj"}, ProjectStorageData: []string{"proj"}}, nil)
+	// The volume the clean-up reviewed was made again since: refused,
+	// and it stays.
+	reviewed := st.ProjectStorages[0].DataVolumeUID
+	res, err = CleanUp(admin, types.CleanupRequest{ProjectStorages: []string{"proj"}, ProjectStorageData: []string{"proj"}, ProjectStorageDataUIDs: map[string]string{"proj": "uid-of-another"}}, nil)
+	if err != nil || res.Success || res.ErrorCode != "conflict" || !f.has(psPVCs+"/"+storage.ProjectS3PVC) || len(f.callsTo("DELETE", psPVCs+"/"+storage.ProjectS3PVC)) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	res, err = CleanUp(admin, types.CleanupRequest{ProjectStorages: []string{"proj"}, ProjectStorageData: []string{"proj"}, ProjectStorageDataUIDs: map[string]string{"proj": reviewed}}, nil)
 	if err != nil || !res.Success || f.has(psPVCs+"/"+storage.ProjectS3PVC) {
 		t.Fatalf("%+v %v", res, err)
+	}
+	if deletes := f.callsTo("DELETE", psPVCs+"/"+storage.ProjectS3PVC); len(deletes) != 1 || !strings.Contains(deletes[0].Body, `"preconditions":{"uid":"`+reviewed+`"}`) {
+		t.Fatalf("volume deletes %+v", deletes)
 	}
 	if st, _ := GetResourcesStatus(sa); len(st.ProjectStorages) != 0 {
 		t.Fatalf("still listed: %+v", st.ProjectStorages)
