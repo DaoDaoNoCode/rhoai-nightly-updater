@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -527,15 +528,16 @@ func (r *run) deleteSampleOnly(kind string) (*types.OperationResponse, error) {
 // being deleted while it waits for them to go.
 const leavingPoll = 2 * time.Second
 
-// queueUsers lists workloads or queues still bound to queue o, and counts
-// the Workloads on it that are leaving (workloadLeaving) apart: they are not
-// in users. Listing errors propagate (fail closed).
-func queueUsers(c *kube.Client, o toolObject, rec Record) (users []string, leaving int, err error) {
+// queueUsers lists workloads or queues still bound to queue o, and the
+// Workloads on it that are leaving (workloadLeaving) apart, by what is
+// waited on (leavingNames): they are not in users. Listing errors
+// propagate (fail closed).
+func queueUsers(c *kube.Client, o toolObject, rec Record) (users []string, leaving [][]string, err error) {
 	switch o.kind {
 	case "LocalQueue":
 		ws, err := listWorkloads(c, rec.Project)
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		var pods map[string]kube.ObjectMeta
 		for _, w := range ws {
@@ -545,11 +547,11 @@ func queueUsers(c *kube.Client, o toolObject, rec Record) (users []string, leavi
 			}
 			if pods == nil && podOwned(w) {
 				if pods, err = listPodMetas(c, rec.Project); err != nil {
-					return nil, 0, err
+					return nil, nil, err
 				}
 			}
 			if workloadLeaving(w, pods) {
-				leaving++
+				leaving = append(leaving, leavingNames(w))
 			} else {
 				users = append(users, "Workload "+w.Metadata.Name)
 			}
@@ -557,7 +559,7 @@ func queueUsers(c *kube.Client, o toolObject, rec Record) (users []string, leavi
 	case "ClusterQueue":
 		qs, err := listLocalQueues(c, "")
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		for _, q := range qs {
 			ours := q.Metadata.Namespace == rec.Project && q.Metadata.Name == LocalQueueName && rec.LocalQueueUID != "" && q.Metadata.UID == rec.LocalQueueUID
@@ -568,7 +570,7 @@ func queueUsers(c *kube.Client, o toolObject, rec Record) (users []string, leavi
 	case "ResourceFlavor":
 		qs, err := listClusterQueues(c)
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		for _, q := range qs {
 			if q.Metadata.Name != ClusterQueueName && q.usesFlavor(FlavorName) {
@@ -577,6 +579,45 @@ func queueUsers(c *kube.Client, o toolObject, rec Record) (users []string, leavi
 		}
 	}
 	return users, leaving, nil
+}
+
+// leavingNames is what the teardown waits on for leaving Workload w: the
+// Workload itself while it is being deleted, else the Pods that own it.
+func leavingNames(w Workload) []string {
+	if w.Metadata.Terminating() {
+		return []string{"workload " + w.Metadata.Name}
+	}
+	var names []string
+	for _, o := range w.Metadata.OwnerReferences {
+		names = append(names, "pod "+o.Name)
+	}
+	return names
+}
+
+// leavingShown is how many of the names waited on the wait's step names.
+const leavingShown = 3
+
+// leavingText is the step text of the wait for the leaving Workloads (by
+// what is waited on) before queue o is deleted: what it waits on, up to
+// leavingShown names, that a Pod stuck terminating (behind a finalizer)
+// holds it until the operation's deadline, and, when this operation can
+// be cancelled, that a cancel stops it.
+func leavingText(c *kube.Client, o toolObject, leaving [][]string) string {
+	var names []string
+	for _, n := range leaving {
+		names = append(names, n...)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if len(names) > leavingShown {
+		names = append(names[:leavingShown:leavingShown], fmt.Sprintf("%d more", len(names)-leavingShown))
+	}
+	text := fmt.Sprintf("Waiting for %s of pods being deleted to finish: %s. A pod stuck terminating (for example behind a finalizer) keeps this wait going up to the operation's %d-minute limit",
+		kube.Verb(len(leaving), "the workload", fmt.Sprintf("%d workloads", len(leaving))), kube.JoinTitles(names), int(record.OperationDeadline/time.Minute))
+	if record.Cancellable(c) {
+		return text + fmt.Sprintf(". Cancel stops it sooner; either way %s %s stays", o.kind, o.name)
+	}
+	return text + fmt.Sprintf("; %s %s then stays", o.kind, o.name)
 }
 
 // podOwned reports whether only Pods own Workload w and it is not being
@@ -600,7 +641,7 @@ func podOwned(w Workload) bool {
 // the wait at once (the queue stays). problem is set when the users cannot
 // be read or the wait stopped; waited when it waited at least once.
 func (r *run) settledUsers(o toolObject, rec Record) (users []string, waited bool, problem, code, why string) {
-	last := 0
+	last := ""
 	stopped := func(err error) ([]string, bool, string, string, string) {
 		return nil, true, fmt.Sprintf("Stopped waiting for workloads of pods being deleted: %v. %s %s stays; clean up again once they are gone.", err, o.kind, o.name), "cancelled", "wait stopped"
 	}
@@ -609,15 +650,15 @@ func (r *run) settledUsers(o toolObject, rec Record) (users []string, waited boo
 	}
 	for {
 		users, leaving, err := queueUsers(r.c, o, rec)
-		if err != nil && last > 0 && r.c.Context().Err() != nil {
+		if err != nil && last != "" && r.c.Context().Err() != nil {
 			// The operation ended during a re-read of the wait.
 			return stopped(r.c.Context().Err())
 		}
 		if err != nil {
-			return nil, last > 0, fmt.Sprintf("Cannot tell what uses %s %s, so it stays: %v.", o.kind, o.name, err), codeOf(err), "users read failed"
+			return nil, last != "", fmt.Sprintf("Cannot tell what uses %s %s, so it stays: %v.", o.kind, o.name, err), codeOf(err), "users read failed"
 		}
-		if len(users) > 0 || leaving == 0 {
-			if last > 0 {
+		if len(users) > 0 || len(leaving) == 0 {
+			if last != "" {
 				// A cancel or the operation's end that came during the
 				// last sleep or read still stops it, before any delete.
 				if cancel := record.CancelRequested(r.c); cancel != nil {
@@ -627,11 +668,11 @@ func (r *run) settledUsers(o toolObject, rec Record) (users []string, waited boo
 					return stopped(err)
 				}
 			}
-			return users, last > 0, "", "", ""
+			return users, last != "", "", "", ""
 		}
-		if leaving != last {
-			last = leaving
-			r.step("queues", "running", fmt.Sprintf("Waiting for %s of pods being deleted to finish", kube.Verb(leaving, "the workload", fmt.Sprintf("%d workloads", leaving))))
+		if text := leavingText(r.c, o, leaving); text != last {
+			last = text
+			r.step("queues", "running", text)
 		}
 		if cancel := record.CancelRequested(r.c); cancel != nil {
 			return cancelled(cancel)
@@ -1131,9 +1172,10 @@ func (r *run) restoreOptIn() (string, string) {
 	return msg, ""
 }
 
-// Teardown is the Kueue slice of Clean up — same path as Run with action teardown.
-func Teardown(c *kube.Client) (*types.OperationResponse, error) {
-	return Run(c, types.KueueRequest{Action: "teardown"}, nil)
+// Teardown is the Kueue slice of Clean up — same path as Run with action
+// teardown, its steps to onStep (nil: none).
+func Teardown(c *kube.Client, onStep func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+	return Run(c, types.KueueRequest{Action: "teardown"}, onStep)
 }
 
 // Users returns human-readable names of remaining ClusterQueues and LocalQueues

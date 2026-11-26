@@ -500,6 +500,13 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   being deleted to finish"), within the operation, and then deletes the
   queues. Any other Workload on the queue still stops it at once, as
   before.
+- **The wait for those Workloads was not shown** in Clean up everything or
+  in the Distributed workloads tab's Clean up: the step said only
+  "Deleting the distributed workloads setup" while it waited. The step now
+  shows what it waits for, with the names of up to three pods (or
+  Workloads) being deleted, and says that a pod stuck terminating, for
+  example behind a finalizer, keeps it waiting up to the operation's
+  15-minute limit, after which the queue stays and Clean up can run again.
 - **"This page could not be loaded" after a rollback**, with a Reload
   button that did not help: the app's page was revalidated by its file
   date, so after installing an older build the browser's newer copy was

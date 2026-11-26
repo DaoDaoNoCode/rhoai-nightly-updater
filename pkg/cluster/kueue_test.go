@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -909,7 +910,7 @@ func writeTestPrereqRecord(c *Client, raw string) error {
 // may use its queue, and before the components (kueue goes back last).
 func TestKueueCleanupOrder(t *testing.T) {
 	_, c := newResourceFake(t)
-	parts := cleanupParts(c, types.CleanupRequest{Kueue: true, Workbenches: []string{"proj"}, Models: []string{"proj"}, RecipeProjects: []string{"proj"}, Components: []string{"kueue"}}, nil)
+	parts := cleanupParts(c, types.CleanupRequest{Kueue: true, Workbenches: []string{"proj"}, Models: []string{"proj"}, RecipeProjects: []string{"proj"}, Components: []string{"kueue"}}, nil, nil)
 	var ids []string
 	for _, p := range parts {
 		ids = append(ids, p.id)
@@ -1437,9 +1438,10 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 		}
 		return &lists
 	}
+	// waited reports a running step text of the wait that starts with want.
 	waited := func(events []UpdateStepEvent, want string) bool {
 		for _, e := range events {
-			if e.Step == "queues" && e.Status == "running" && e.Message == want {
+			if e.Step == "queues" && e.Status == "running" && strings.HasPrefix(e.Message, want) {
 				return true
 			}
 		}
@@ -1449,21 +1451,23 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(f *resourceFake)
+		// what the wait's step names
+		on string
 	}{
 		{"its pod is terminating", func(f *resourceFake) {
 			f.putJSON(kqPods+"/p", `{"metadata":{"name":"p","uid":"pod-uid","deletionTimestamp":"2026-11-25T15:34:16Z"}}`)
 			f.putJSON(kqWorkloads+"/w1", podWorkload("w1", "pod-uid"))
-		}},
+		}, "pod p"},
 		{"its pod is gone", func(f *resourceFake) {
 			f.putJSON(kqWorkloads+"/w1", podWorkload("w1", "pod-uid"))
-		}},
+		}, "pod p"},
 		{"its pod was made again", func(f *resourceFake) {
 			f.putJSON(kqPods+"/p", `{"metadata":{"name":"p","uid":"new-pod-uid"}}`)
 			f.putJSON(kqWorkloads+"/w1", podWorkload("w1", "pod-uid"))
-		}},
+		}, "pod p"},
 		{"it is terminating", func(f *resourceFake) {
 			f.putJSON(kqWorkloads+"/w1", `{"metadata":{"name":"w1","namespace":"proj","deletionTimestamp":"2026-11-25T15:34:16Z","finalizers":["kueue.x-k8s.io/resource-in-use"]},"spec":{"queueName":"nightly-kueue"}}`)
-		}},
+		}, "workload w1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, u := putKueueCluster(t)
@@ -1476,11 +1480,88 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 			if !res.Success || f.has(kqLQ) || f.has(kqCQ) || f.has(kqFlavor) {
 				t.Fatalf("got %+v", res)
 			}
-			if !waited(events, "Waiting for the workload of pods being deleted to finish") || *lists < 3 {
+			if !waited(events, "Waiting for the workload of pods being deleted to finish: "+tc.on+". ") || *lists < 3 {
 				t.Fatalf("no wait reported (%d lists): %+v", *lists, events)
 			}
 		})
 	}
+
+	// The wait's step says what it waits on (a few names), that a pod
+	// stuck terminating keeps it going until the operation's limit, and
+	// that a cancel stops it when the operation can be cancelled.
+	t.Run("the wait names what it waits on", func(t *testing.T) {
+		const limit = " A pod stuck terminating (for example behind a finalizer) keeps this wait going up to the operation's 15-minute limit"
+		for _, tc := range []struct {
+			name      string
+			workloads []string
+			cancel    bool
+			want      string
+		}{
+			{"one workload", []string{"pa"}, false,
+				"Waiting for the workload of pods being deleted to finish: pod pa." + limit + "; LocalQueue nightly-kueue then stays"},
+			{"more than a few", []string{"pd", "pa", "pc", "pb"}, false,
+				"Waiting for 4 workloads of pods being deleted to finish: pod pa, pod pb, pod pc and 1 more." + limit + "; LocalQueue nightly-kueue then stays"},
+			{"a cancellable operation", []string{"pa"}, true,
+				"Waiting for the workload of pods being deleted to finish: pod pa." + limit + ". Cancel stops it sooner; either way LocalQueue nightly-kueue stays"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f, u := putKueueCluster(t)
+				if res, _ := runKueueOp(t, u, types.KueueRequest{Action: "setup", Project: "proj"}); !res.Success {
+					t.Fatalf("setup: %+v", res)
+				}
+				var paths []string
+				for i, pod := range tc.workloads {
+					w := fmt.Sprintf("w%d", i)
+					f.putJSON(kqWorkloads+"/"+w, `{"metadata":{"name":"`+w+`","namespace":"proj","ownerReferences":[{"kind":"Pod","name":"`+pod+`","uid":"uid-`+pod+`"}]},"spec":{"queueName":"nightly-kueue"}}`)
+					paths = append(paths, kqWorkloads+"/"+w)
+				}
+				goneAfter(f, 2, paths...)
+				if tc.cancel {
+					u = withCancel(u, &cancelSwitch{})
+				}
+				res, events := runKueueOp(t, u, types.KueueRequest{Action: "teardown"})
+				var texts []string
+				for _, e := range events {
+					if e.Step == "queues" && e.Status == "running" && strings.HasPrefix(e.Message, "Waiting") {
+						texts = append(texts, e.Message)
+					}
+				}
+				if !res.Success || len(texts) != 1 || texts[0] != tc.want {
+					t.Fatalf("got %+v, wait texts %q", res, texts)
+				}
+			})
+		}
+	})
+
+	// Clean up (all of it, or the Distributed workloads tab's) runs the
+	// same teardown: its kueue step shows the wait's text while it waits.
+	t.Run("Clean up shows the wait", func(t *testing.T) {
+		f, u := putKueueCluster(t)
+		if res, _ := runKueueOp(t, u, types.KueueRequest{Action: "setup", Project: "proj"}); !res.Success {
+			t.Fatalf("setup: %+v", res)
+		}
+		f.putJSON(kqWorkloads+"/w1", podWorkload("w1", "pod-uid"))
+		goneAfter(f, 3, kqWorkloads+"/w1")
+		var events []UpdateStepEvent
+		res, err := CleanUp(u, types.CleanupRequest{Kueue: true}, func(e UpdateStepEvent) { events = append(events, e) })
+		if err != nil || !res.Success || f.has(kqLQ) {
+			t.Fatalf("got %+v, %v", res, err)
+		}
+		var kueueEvents []string
+		for _, e := range events {
+			if e.Step == "kueue" {
+				kueueEvents = append(kueueEvents, e.Status+": "+e.Message)
+			}
+		}
+		wait := slices.IndexFunc(kueueEvents, func(e string) bool {
+			return strings.HasPrefix(e, "running: Waiting for the workload of pods being deleted to finish: pod p. ")
+		})
+		// Running texts only: the part's own outcome is the clean-up's last event for it.
+		if wait < 0 || !strings.HasPrefix(kueueEvents[len(kueueEvents)-1], "success: ") ||
+			slices.ContainsFunc(kueueEvents[:len(kueueEvents)-1], func(e string) bool { return !strings.HasPrefix(e, "running: ") }) {
+			t.Fatalf("kueue step events %q", kueueEvents)
+		}
+	})
 
 	t.Run("one user is not leaving", func(t *testing.T) {
 		f, u := putKueueCluster(t)

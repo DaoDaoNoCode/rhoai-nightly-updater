@@ -76,3 +76,13 @@ func CancelRequested(c *kube.Client) *ActionCancelledError {
 	}
 	return nil
 }
+
+// Cancellable reports whether c's operation can be cancelled: its context
+// has a cancel check (WithCancelCheck), so CancelRequested can report one.
+func Cancellable(c *kube.Client) bool {
+	if c == nil || c.Context() == nil {
+		return false
+	}
+	check, _ := c.Context().Value(cancelCheckKey{}).(func() *ActionCancelledError)
+	return check != nil
+}

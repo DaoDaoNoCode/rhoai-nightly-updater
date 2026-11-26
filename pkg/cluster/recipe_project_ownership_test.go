@@ -472,7 +472,7 @@ func TestCleanUp_RecipeProjectAfterTheRaySamples(t *testing.T) {
 	kq := cleanupKueue
 	t.Cleanup(func() { cleanupKueue = kq })
 	ran := 0
-	cleanupKueue = func(c *Client) (*types.OperationResponse, error) {
+	cleanupKueue = func(c *Client, _ func(UpdateStepEvent)) (*types.OperationResponse, error) {
 		ran++
 		f.deleteObject(tRayJob)
 		if err := record.WriteSnapshotKey(c, kueue.RecordKey, "test", `{}`); err != nil {
