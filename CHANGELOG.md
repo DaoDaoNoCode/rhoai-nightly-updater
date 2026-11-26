@@ -287,12 +287,16 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   dashboard out and it is Ready. Revert removes the opt-out, asks the recorded
   Platform to reconcile once (`rhoai-nightly-updater/reconcile-requested`)
   and waits until the release is back; a session left by the pause of
-  5.0.0-alpha.2 or older is scaled back up first. The MaaS portal and
+  earlier versions (up to 5.0.0-alpha.3) is scaled back up first. The MaaS portal and
   observability keep reconciling during a session. Removed: the scale-to-0
   path, the replica bookkeeping, the stale-runlevel and deletion-deadlock
   warnings and the MaaS portal's pause note. A removed dashboard reads as no
   session. Diagnostics no longer flags the tool's own opt-out during a live
   session, and flags a dashboard operator Dashboard Dev left detached.
+  Every Revert, a migration from the pause included, reports success only
+  once the release is observed. A redeploy within a session reads the
+  release from the DataScienceCluster and refuses when it cannot. The
+  DataScienceCluster hard reset ends a Dashboard Dev session first.
 
 - **Fewer docs screenshots, kept current at release.** The docs keep 15
   light-only page-level images (from 87 files: light and dark pairs, GIFs,

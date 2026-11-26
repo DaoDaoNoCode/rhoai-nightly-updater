@@ -349,15 +349,17 @@ What **Deploy** changes, all on the dashboard module's operator Deployment (`das
 2. It changes the values of the operator's existing `RELATED_IMAGE_*` variables of the dashboard and each module UI to the build (pinned by digest; a component without a build keeps its release value). It never adds a variable. With **Operator build: Operator of the same build**, the operator's own image becomes `quay.io/opendatahub/odh-dashboard-operator` of the same tag, resolved to its own digest.
 3. The operator restarts and rolls the dashboard out itself. Deploy waits until the operator is Ready with the values and every dashboard Deployment runs its image and is Ready (5 minutes each at most), and reports a Dashboard CR that is not Ready, with Revert.
 
-Deploy refuses (nothing changed) while an RHOAI operation holds the cluster, while the Platform or the Dashboard CR is being deleted, when the operator is controlled by something other than a Platform, when it is opted out or at 0 replicas outside a session, and after an RHOAI update during the session (revert first).
+Deploy refuses (nothing changed) while an RHOAI operation holds the cluster, while the Platform or the Dashboard CR is being deleted, when the operator is controlled by something other than a Platform, when it is opted out or at 0 replicas outside a session, and after an RHOAI update during the session, or when the DataScienceCluster's `status.release.version` cannot be read (revert first). It removes `opendatahub.io/managed` left on Dashboard workloads by older versions first (the operator would skip them). Update, Re-deploy, Install a different build and the DataScienceCluster hard reset end the session first.
 
-What **Revert** changes: it removes the opt-out, then sets `rhoai-nightly-updater/reconcile-requested: <time>` on the recorded Platform (a metadata-only merge patch with your token), which makes the Platform reconcile once. The Platform puts the release image and variables back and owns the operator again; the operator then puts the release images back on the dashboard. Revert keeps the session until it sees all of that (operator owned, none of the build's values left, every dashboard Deployment Ready on the release images), then removes the annotation from the Platform (one more harmless reconcile) and the session. Without a session it asks the only Platform there is, and refuses when there are several. An operator left at 0 replicas by Dashboard Dev before 5.0.0-alpha.3 is scaled back up first.
+What **Revert** changes: it removes the opt-out, then sets `rhoai-nightly-updater/reconcile-requested: <time>` on the recorded Platform (a metadata-only merge patch with your token), which makes the Platform reconcile once. The Platform puts the release image and variables back and owns the operator again; the operator then puts the release images back on the dashboard. Revert keeps the session until it sees all of that (operator owned, none of the build's values left, every dashboard Deployment Ready on the release images), then removes the annotation from the Platform (one more harmless reconcile) and the session. Without a session it asks the only Platform there is, and refuses when there are several. An operator left at 0 replicas by earlier versions of this tool (up to 5.0.0-alpha.3) is scaled back up first.
 
 **A dev operator** runs with the installed release's CRDs and RBAC: the tool never changes either, so a build that needs new fields or permissions fails (Forbidden in its log, pruned fields). Objects it creates, for example the unowned ConfigMap `dashboard-namespaced-rbac-state`, stay after Revert; the tool never deletes them.
 
 - **Banner "Dashboard Dev session active":** the dashboard module's operator is opted out of Platform management, so RHOAI updates don't reach the dashboard. Use **Revert** on Dashboard Dev when done. Operator operations offer "Revert Dashboard Dev and continue".
 - **"RHOAI was updated during the session":** the opted-out operator kept its images and variables from before the update; revert to apply the new release.
 - **Revert says it could not ask the Platform to reconcile:** the opt-out is already removed; run the command it shows (below), then Revert again.
+- **Revert says the restore did not happen in time:** it removed its request from the Platform again and kept the session; Revert to default again asks once more.
+- **A dev operator from a pull request** runs with the installed operator's cluster permissions (its ServiceAccount and ClusterRole): the pull request's author decides what runs with them. Deploy one only from a pull request you trust.
 - **The dashboard was set to Removed in the DataScienceCluster:** the Platform deletes the operator Deployment with the Dashboard CR, opted out or not, and the session goes with it; the page then shows no session.
 - **Stuck rollout:** the panel reports the Deployment's `ProgressDeadlineExceeded`. Revert, or deploy again.
 - **"Distance from main unknown" on a container:** the page could not ask GitHub how far the build's commit is from upstream `main` (or from the PR's latest commit). Usually the rate limit: GitHub allows 60 anonymous requests per hour per egress IP, shared by every user of the pod; the tooltip names the retry time. Set `GITHUB_TOKEN` on the updater Deployment ([README: Configuration](README.md#configuration)) to raise it to 5000/hour. Other reasons in the tooltip: GitHub does not know the commit (a force-pushed PR), the PR was not found, or GitHub answered an error (retried on the next refresh). The commit itself comes from the image labels and is shown either way.
@@ -847,16 +849,26 @@ These follow the deadlock map in the RHOAI 3.6 operator notes (D1–D8). The too
 
 ### 11.1 Dashboard Dev: manual revert
 
-Use **Revert** on Dashboard Dev. When the UI is unavailable, or Revert could not ask the Platform to reconcile, revert by hand (MANUAL ADMIN STEP). The tool does not assume names: the namespace is the DSCInitialization's `spec.applicationsNamespace`, and the operator is the Deployment there that carries Dashboard Dev's annotation (on RHOAI 3.6 and later `dashboard-operator`). The Platform is the one the session recorded (`owner` in the annotation); without one, the only Platform there is.
+Use **Revert** on Dashboard Dev. When the UI is unavailable, or Revert could not ask the Platform to reconcile, revert by hand (MANUAL ADMIN STEP). The tool does not assume names: the namespace is the DSCInitialization's `spec.applicationsNamespace`, and the operator is the Deployment there that carries Dashboard Dev's annotation (on RHOAI 3.6 and later `dashboard-operator`). The Platform is the one that owned the operator (`owner` in the session annotation, matched by UID); without a session, only when exactly one Platform exists.
 
 ```bash
 NS=$(oc get dscinitializations -o jsonpath='{.items[0].spec.applicationsNamespace}')
 OP=$(oc get deploy -n "$NS" -o json | jq -r '.items[] | select(.metadata.annotations["rhoai-nightly-updater.opendatahub.io/dashboard-dev-last-action"]) | .metadata.name')
-PLATFORM=$(oc get deploy "$OP" -n "$NS" -o json | jq -r '.metadata.annotations["rhoai-nightly-updater.opendatahub.io/dashboard-dev"] // "{}" | fromjson | .owner.name // empty')
-PLATFORM=${PLATFORM:-$(oc get platforms.config.opendatahub.io -o jsonpath='{.items[0].metadata.name}')}
+SESSION=$(oc get deploy "$OP" -n "$NS" -o json | jq -r '.metadata.annotations["rhoai-nightly-updater.opendatahub.io/dashboard-dev"] // "{}"')
+PLATFORM_UID=$(echo "$SESSION" | jq -r '.owner.uid // empty' 2>/dev/null)
+if [ -n "$PLATFORM_UID" ]; then
+  PLATFORM=$(oc get platforms.config.opendatahub.io -o json | jq -r --arg uid "$PLATFORM_UID" '.items[] | select(.metadata.uid == $uid) | .metadata.name')
+else
+  COUNT=$(oc get platforms.config.opendatahub.io -o json | jq '.items | length')
+  [ "$COUNT" = 1 ] || { echo "$COUNT Platforms and no session names one: stop and ask the cluster's owner which one owns $OP"; exit 1; }
+  PLATFORM=$(oc get platforms.config.opendatahub.io -o jsonpath='{.items[0].metadata.name}')
+fi
+[ -n "$PLATFORM" ] || { echo "the recorded Platform no longer exists: stop"; exit 1; }
 echo "$NS/$OP owned by Platform $PLATFORM"
-# An operator at 0 replicas (Dashboard Dev before 5.0.0-alpha.3): scale it back up first.
-oc scale deploy/"$OP" -n "$NS" --replicas=1
+# Only an operator at 0 replicas (the pause of earlier versions of this tool, up to 5.0.0-alpha.3): scale it back up, to the saved count when the session has one.
+if [ "$(oc get deploy "$OP" -n "$NS" -o jsonpath='{.spec.replicas}')" = 0 ]; then
+  oc scale deploy/"$OP" -n "$NS" --replicas="$(echo "$SESSION" | jq -r '.replicas // 1' 2>/dev/null || echo 1)"
+fi
 oc annotate deploy/"$OP" -n "$NS" opendatahub.io/managed-
 oc annotate platforms.config.opendatahub.io "$PLATFORM" rhoai-nightly-updater/reconcile-requested="$(date -u +%Y-%m-%dT%H:%M:%SZ)" --overwrite
 # Wait until the Platform owns the operator again and the dashboard is Ready on the release images:
