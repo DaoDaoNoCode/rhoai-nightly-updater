@@ -496,8 +496,9 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   Workload pod-...", while the model's pod was still shutting down; a
   second Clean up went through). Kueue makes a pod the owner of its
   Workload, so a Workload whose pods are being deleted or gone is on its
-  way out: the teardown now waits for it ("Waiting for the workload of pods
-  being deleted to finish"), within the operation, and then deletes the
+  way out: the teardown now waits for it ("Waiting for the Kueue workload
+  of pod ..., which is being deleted, to finish"), within the operation,
+  and then deletes the
   queues. Any other Workload on the queue still stops it at once, as
   before.
 - **The wait for those Workloads was not shown** in Clean up everything or
@@ -552,10 +553,17 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   model's **Delete** were disabled when any model was not allowed, though
   the action itself went through for an allowed one. **Deploy a model** is
   now offered while any model may be deployed, the dialog's **Deploy**
-  follows the model chosen (and says which permission that model misses),
+  follows the model chosen (and says which permission that model misses;
+  it opens on the first model you may deploy when the catalog's default is
+  not one),
   and each model's **Delete** follows its own permissions. The answers come
   from the permission checks the page already makes; the action still
   checks again when it runs.
+- **The Workbench card of a user who may only view a project** showed the
+  API server's refusal, with the user's name, when the user could not read
+  the tool's dashboard connection. It now says in plain words what the
+  account cannot read and that an admin or editor of the project can set
+  up a workbench; other failed reads there give only their HTTP status.
 - **"This page could not be loaded" after a rollback**, with a Reload
   button that did not help: the app's page was revalidated by its file
   date, so after installing an older build the browser's newer copy was

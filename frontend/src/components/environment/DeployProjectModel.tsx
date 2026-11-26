@@ -20,7 +20,7 @@ import {
 } from "@patternfly/react-core";
 import type { CatalogModel, ModelExposures, ProjectModelRequest } from "../../types";
 import { getModelExposures, toApiError, type ApiError } from "../../services/api";
-import { useProjectCapability } from "./projectActions";
+import { useCapabilityTargets, useProjectCapability } from "./projectActions";
 import { LinesSkeleton } from "./Loading";
 import { runtimeImageWords } from "./modelsConfirm";
 
@@ -48,7 +48,13 @@ export const DeployProjectModel: React.FC<{
   onDeploy: (choice: DeployProjectModelChoice) => void;
   onClose: () => void;
 }> = ({ project, catalog, deployed = [], onDeploy, onClose }) => {
-  const [model, setModel] = useState(() => (catalog.find((m) => m.default) ?? catalog[0])?.name ?? "");
+  const targets = useCapabilityTargets(project, "models.setup");
+  // The catalog's default, unless the user may not deploy it and may deploy another: then the first they may.
+  const [model, setModel] = useState(() => {
+    const preferred = (catalog.find((m) => m.default) ?? catalog[0])?.name ?? "";
+    if (targets?.[preferred]?.allowed !== false) return preferred;
+    return catalog.find((m) => targets?.[m.name]?.allowed)?.name ?? preferred;
+  });
   const [answer, setAnswer] = useState<{ model: string; exposures: ModelExposures | null; error: ApiError | null }>({ model: "", exposures: null, error: null });
   const [releasedImage, setReleasedImage] = useState(false);
   const setupCap = useProjectCapability(project, "models.setup", model);

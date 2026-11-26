@@ -130,7 +130,7 @@ func TestCapabilityTargetsMatchTheGate(t *testing.T) {
 				for _, x := range body["missing"].([]any) {
 					gateMissing = append(gateMissing, x.(string))
 				}
-				if body["errorCode"] != got.Code || !slices.Equal(gateMissing, got.Missing) || !strings.Contains(got.Reason, "("+m+")") || !strings.Contains(got.Reason, m) {
+				if body["errorCode"] != got.Code || !slices.Equal(gateMissing, got.Missing) || body["error"] != got.Reason+" Nothing was changed." || strings.Count(got.Reason, m) != 1 {
 					t.Errorf("%s %s: capability %+v, gate %v", tc.id, m, got, body)
 				}
 			}

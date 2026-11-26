@@ -1457,17 +1457,17 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 		{"its pod is terminating", func(f *resourceFake) {
 			f.putJSON(kqPods+"/p", `{"metadata":{"name":"p","uid":"pod-uid","deletionTimestamp":"2026-11-25T15:34:16Z"}}`)
 			f.putJSON(kqWorkloads+"/w1", podWorkload("w1", "pod-uid"))
-		}, "pod p"},
+		}, "the Kueue workload of pod p"},
 		{"its pod is gone", func(f *resourceFake) {
 			f.putJSON(kqWorkloads+"/w1", podWorkload("w1", "pod-uid"))
-		}, "pod p"},
+		}, "the Kueue workload of pod p"},
 		{"its pod was made again", func(f *resourceFake) {
 			f.putJSON(kqPods+"/p", `{"metadata":{"name":"p","uid":"new-pod-uid"}}`)
 			f.putJSON(kqWorkloads+"/w1", podWorkload("w1", "pod-uid"))
-		}, "pod p"},
+		}, "the Kueue workload of pod p"},
 		{"it is terminating", func(f *resourceFake) {
 			f.putJSON(kqWorkloads+"/w1", `{"metadata":{"name":"w1","namespace":"proj","deletionTimestamp":"2026-11-25T15:34:16Z","finalizers":["kueue.x-k8s.io/resource-in-use"]},"spec":{"queueName":"nightly-kueue"}}`)
-		}, "workload w1"},
+		}, "Kueue workload w1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, u := putKueueCluster(t)
@@ -1480,7 +1480,7 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 			if !res.Success || f.has(kqLQ) || f.has(kqCQ) || f.has(kqFlavor) {
 				t.Fatalf("got %+v", res)
 			}
-			if !waited(events, "Waiting for the workload of pods being deleted to finish: "+tc.on+". ") || *lists < 3 {
+			if !waited(events, "Waiting for "+tc.on+", which is being deleted, to finish. ") || *lists < 3 {
 				t.Fatalf("no wait reported (%d lists): %+v", *lists, events)
 			}
 		})
@@ -1489,16 +1489,16 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 	// The wait's step says what it waits on (a few names), and that a pod
 	// stuck terminating keeps it going until the operation's limit.
 	t.Run("the wait names what it waits on", func(t *testing.T) {
-		const limit = " A pod stuck terminating (for example behind a finalizer) keeps this wait going up to the operation's 15-minute limit"
+		const limit = " to finish. A pod stuck terminating (for example behind a finalizer) keeps this wait going until the operation's 15-minute limit; LocalQueue nightly-kueue then stays."
 		for _, tc := range []struct {
 			name      string
 			workloads []string
 			want      string
 		}{
 			{"one workload", []string{"pa"},
-				"Waiting for the workload of pods being deleted to finish: pod pa." + limit + "; LocalQueue nightly-kueue then stays"},
+				"Waiting for the Kueue workload of pod pa, which is being deleted," + limit},
 			{"more than a few", []string{"pd", "pa", "pc", "pb"},
-				"Waiting for 4 workloads of pods being deleted to finish: pod pa, pod pb, pod pc and 1 more." + limit + "; LocalQueue nightly-kueue then stays"},
+				"Waiting for the Kueue workloads of pods pa, pb, pc and 1 more, which are being deleted," + limit},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				f, u := putKueueCluster(t)
@@ -1526,6 +1526,23 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 		}
 	})
 
+	// A pod group's Workload (two Pods) and a Workload being deleted
+	// itself: each said as it is.
+	t.Run("the wait names a pod group and a deleting workload", func(t *testing.T) {
+		f, u := putKueueCluster(t)
+		if res, _ := runKueueOp(t, u, types.KueueRequest{Action: "setup", Project: "proj"}); !res.Success {
+			t.Fatalf("setup: %+v", res)
+		}
+		f.putJSON(kqWorkloads+"/wg", `{"metadata":{"name":"wg","namespace":"proj","ownerReferences":[{"kind":"Pod","name":"pb","uid":"uid-pb"},{"kind":"Pod","name":"pa","uid":"uid-pa"}]},"spec":{"queueName":"nightly-kueue"}}`)
+		f.putJSON(kqWorkloads+"/wd", `{"metadata":{"name":"wd","namespace":"proj","deletionTimestamp":"2026-11-25T15:34:16Z","finalizers":["kueue.x-k8s.io/resource-in-use"]},"spec":{"queueName":"nightly-kueue"}}`)
+		goneAfter(f, 2, kqWorkloads+"/wg", kqWorkloads+"/wd")
+		res, events := runKueueOp(t, u, types.KueueRequest{Action: "teardown"})
+		want := "Waiting for the Kueue workload of pods pa and pb, which are being deleted, and for Kueue workload wd, which is being deleted, to finish. A pod stuck terminating (for example behind a finalizer) keeps this wait going until the operation's 15-minute limit; LocalQueue nightly-kueue then stays."
+		if !res.Success || !slices.ContainsFunc(events, func(e UpdateStepEvent) bool { return e.Step == "queues" && e.Message == want }) {
+			t.Fatalf("got %+v, events %+v", res, events)
+		}
+	})
+
 	// Clean up (all of it, or the Distributed workloads tab's) runs the
 	// same teardown: its kueue step shows the wait's text while it waits.
 	t.Run("Clean up shows the wait", func(t *testing.T) {
@@ -1547,7 +1564,7 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 			}
 		}
 		wait := slices.IndexFunc(kueueEvents, func(e string) bool {
-			return strings.HasPrefix(e, "running: Waiting for the workload of pods being deleted to finish: pod p. ")
+			return strings.HasPrefix(e, "running: Waiting for the Kueue workload of pod p, which is being deleted, to finish. ")
 		})
 		// Running texts only: the part's own outcome is the clean-up's last event for it.
 		if wait < 0 || !strings.HasPrefix(kueueEvents[len(kueueEvents)-1], "success: ") ||
@@ -1573,7 +1590,7 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 			strings.Contains(res.Message, "Workload w1") || !strings.HasSuffix(res.Message, ", so it stays; remove them first.") {
 			t.Fatalf("got %+v", res)
 		}
-		if *lists != 1 || waited(events, "Waiting for the workload of pods being deleted to finish") {
+		if *lists != 1 || waited(events, "Waiting for") {
 			t.Fatalf("waited (%d lists): %+v", *lists, events)
 		}
 	})

@@ -304,7 +304,8 @@ func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project,
 					if v.targets == nil {
 						v.targets = map[string]actionVerdict{}
 					}
-					v.targets[t] = reviewedVerdict(fmt.Sprintf("%s (%s)", a.Label, t), rv.Missing, t, project)
+					// Worded as the gate's refusal of a request naming t.
+					v.targets[t] = reviewedVerdict(a.Label, rv.Missing, t, project)
 				}
 			}
 			out[id] = v

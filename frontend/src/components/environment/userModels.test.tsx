@@ -105,8 +105,8 @@ describe("a user's models", () => {
   });
 
   // The capabilities answer per model (B6 follow-up): a Role that grants one model only.
-  const QWEN_DENIED = "Deploy a model (qwen25-05b-instruct) in team-a needs permissions your OpenShift account does not have there: patch llminferenceservices.serving.kserve.io qwen25-05b-instruct. Ask an admin of project team-a to give you the edit role there.";
-  const QWEN_DELETE_DENIED = "Delete a model (qwen25-05b-instruct) in team-a needs permissions your OpenShift account does not have there: delete llminferenceservices.serving.kserve.io qwen25-05b-instruct. Ask an admin of project team-a to give you the edit role there.";
+  const QWEN_DENIED = "Deploy a model in team-a needs permissions your OpenShift account does not have there: patch llminferenceservices.serving.kserve.io qwen25-05b-instruct. Ask an admin of project team-a to give you the edit role there.";
+  const QWEN_DELETE_DENIED = "Delete a model in team-a needs permissions your OpenShift account does not have there: delete llminferenceservices.serving.kserve.io qwen25-05b-instruct. Ask an admin of project team-a to give you the edit role there.";
   function perModelCaps(): ProjectCapabilities {
     const caps = contract.capabilitiesUser("team-a");
     const refused = (reason: string) => ({ allowed: false, missing: [reason], reason, code: "missing_permissions" });
@@ -125,15 +125,41 @@ describe("a user's models", () => {
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const dialog = await openDeploy();
-    // The default model (qwen) is refused, with the reason naming it.
-    const deploy = within(dialog).getByRole("button", { name: "Deploy" });
-    await waitFor(() => expect(deploy).toBeDisabled());
+    // The default (qwen) is refused and smollm2 allowed: it opens on smollm2, ready to deploy.
+    expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("smollm2-135m-instruct");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled());
+    // Choosing the refused model disables Deploy, with the gate's reason.
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "qwen25-05b-instruct" } });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled());
     expect(await within(dialog).findByText(QWEN_DENIED)).toBeInTheDocument();
     fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "smollm2-135m-instruct" } });
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled());
     expect(within(dialog).queryByText(QWEN_DENIED)).not.toBeInTheDocument();
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "qwen25-05b-instruct" } });
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled());
+  });
+
+  it("opens on the catalog's default when it is allowed, or when no model is", async () => {
+    for (const allowed of [["qwen25-05b-instruct", "smollm2-135m-instruct"], []]) {
+      const caps = perModelCaps();
+      caps.actions["models.setup"] = { ...caps.actions["models.setup"], allowed: allowed.length > 0,
+        targets: Object.fromEntries(CATALOG.map((m) => [m.name, allowed.includes(m.name) ? { allowed: true, missing: [] } : { allowed: false, missing: ["x"], reason: QWEN_DENIED, code: "missing_permissions" }])) };
+      stubUserApi({
+        "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: CATALOG }),
+        "/api/resources/models/exposures": () => jsonResponse(exposures()),
+        "/api/resources/projects/capabilities": () => jsonResponse(caps),
+      });
+      const { unmount } = render(<UserProjectView project="team-a" refreshKey={0} />);
+      const models = await screen.findByRole("region", { name: "Models" });
+      const deploy = await within(models).findByRole("button", { name: "Deploy a model" });
+      if (allowed.length === 0) {
+        // Nothing allowed: Deploy a model stays off, as the action's answer says.
+        await waitFor(() => expect(deploy).toHaveAttribute("aria-disabled", "true"));
+        unmount();
+        continue;
+      }
+      const dialog = await openDeploy();
+      expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("qwen25-05b-instruct");
+      unmount();
+    }
   });
 
   it("enables each model's Delete by its own answer", async () => {

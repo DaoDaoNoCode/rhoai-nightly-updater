@@ -530,9 +530,9 @@ const leavingPoll = 2 * time.Second
 
 // queueUsers lists workloads or queues still bound to queue o, and the
 // Workloads on it that are leaving (workloadLeaving) apart, by what is
-// waited on (leavingNames): they are not in users. Listing errors
-// propagate (fail closed).
-func queueUsers(c *kube.Client, o toolObject, rec Record) (users []string, leaving [][]string, err error) {
+// waited on (leavingOf): they are not in users. Listing errors propagate
+// (fail closed).
+func queueUsers(c *kube.Client, o toolObject, rec Record) (users []string, leaving []leavingWorkload, err error) {
 	switch o.kind {
 	case "LocalQueue":
 		ws, err := listWorkloads(c, rec.Project)
@@ -551,7 +551,7 @@ func queueUsers(c *kube.Client, o toolObject, rec Record) (users []string, leavi
 				}
 			}
 			if workloadLeaving(w, pods) {
-				leaving = append(leaving, leavingNames(w))
+				leaving = append(leaving, leavingOf(w))
 			} else {
 				users = append(users, "Workload "+w.Metadata.Name)
 			}
@@ -581,38 +581,66 @@ func queueUsers(c *kube.Client, o toolObject, rec Record) (users []string, leavi
 	return users, leaving, nil
 }
 
-// leavingNames is what the teardown waits on for leaving Workload w: the
-// Workload itself while it is being deleted, else the Pods that own it.
-func leavingNames(w Workload) []string {
-	if w.Metadata.Terminating() {
-		return []string{"workload " + w.Metadata.Name}
-	}
-	var names []string
-	for _, o := range w.Metadata.OwnerReferences {
-		names = append(names, "pod "+o.Name)
-	}
-	return names
+// leavingWorkload is what the teardown waits on for a leaving Workload:
+// the Workload itself while it is being deleted (deleting), else the Pods
+// that own it.
+type leavingWorkload struct {
+	name     string
+	deleting bool
+	pods     []string
 }
 
-// leavingShown is how many of the names waited on the wait's step names.
+func leavingOf(w Workload) leavingWorkload {
+	l := leavingWorkload{name: w.Metadata.Name, deleting: w.Metadata.Terminating()}
+	if !l.deleting {
+		for _, o := range w.Metadata.OwnerReferences {
+			l.pods = append(l.pods, o.Name)
+		}
+	}
+	return l
+}
+
+// leavingShown is how many names of each kind the wait's step names.
 const leavingShown = 3
 
-// leavingText is the step text of the wait for the leaving Workloads (by
-// what is waited on) before queue o is deleted: what it waits on, up to
-// leavingShown names, and that a Pod stuck terminating (behind a
-// finalizer) holds it until the operation's deadline.
-func leavingText(o toolObject, leaving [][]string) string {
-	var names []string
-	for _, n := range leaving {
-		names = append(names, n...)
-	}
+// shownNames are names sorted, each once, the first leavingShown of them
+// and "N more", joined for a sentence.
+func shownNames(names []string) string {
 	slices.Sort(names)
 	names = slices.Compact(names)
 	if len(names) > leavingShown {
 		names = append(names[:leavingShown:leavingShown], fmt.Sprintf("%d more", len(names)-leavingShown))
 	}
-	return fmt.Sprintf("Waiting for %s of pods being deleted to finish: %s. A pod stuck terminating (for example behind a finalizer) keeps this wait going up to the operation's %d-minute limit; %s %s then stays",
-		kube.Verb(len(leaving), "the workload", fmt.Sprintf("%d workloads", len(leaving))), kube.JoinTitles(names), int(record.OperationDeadline/time.Minute), o.kind, o.name)
+	return kube.JoinTitles(names)
+}
+
+// leavingText is the step text of the wait for the leaving Workloads
+// before queue o is deleted: what it waits on (the Workloads of Pods being
+// deleted, by their Pods, and Workloads being deleted, by name, up to
+// leavingShown of each), and that a Pod stuck terminating (behind a
+// finalizer) holds it until the operation's deadline.
+func leavingText(o toolObject, leaving []leavingWorkload) string {
+	var pods, deleting []string
+	ofPods := 0
+	for _, l := range leaving {
+		if l.deleting {
+			deleting = append(deleting, l.name)
+			continue
+		}
+		ofPods++
+		pods = append(pods, l.pods...)
+	}
+	var parts []string
+	if ofPods > 0 {
+		n := len(slices.Compact(slices.Sorted(slices.Values(pods))))
+		parts = append(parts, fmt.Sprintf("%s of %s %s, which %s being deleted",
+			kube.Verb(ofPods, "the Kueue workload", "the Kueue workloads"), kube.Verb(n, "pod", "pods"), shownNames(pods), kube.Verb(n, "is", "are")))
+	}
+	if len(deleting) > 0 {
+		parts = append(parts, fmt.Sprintf("%s %s, which %s being deleted", kube.Verb(len(deleting), "Kueue workload", "Kueue workloads"), shownNames(deleting), kube.Verb(len(deleting), "is", "are")))
+	}
+	return fmt.Sprintf("Waiting for %s, to finish. A pod stuck terminating (for example behind a finalizer) keeps this wait going until the operation's %d-minute limit; %s %s then stays.",
+		strings.Join(parts, ", and for "), int(record.OperationDeadline/time.Minute), o.kind, o.name)
 }
 
 // podOwned reports whether only Pods own Workload w and it is not being

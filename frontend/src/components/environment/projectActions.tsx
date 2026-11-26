@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Alert, Content, Stack, StackItem } from "@patternfly/react-core";
 import type { MLflowSamplesRequest } from "../../services/api";
-import type { PlaygroundRequest, ProjectCapabilities, ProjectModelRequest, ProjectPipelineServerRequest, ProjectStorageRequest, UpdateStep, WorkbenchRequest } from "../../types";
+import type { PlaygroundRequest, ProjectCapabilities, ProjectTargetCapability, ProjectModelRequest, ProjectPipelineServerRequest, ProjectStorageRequest, UpdateStep, WorkbenchRequest } from "../../types";
 import { getProjectCapabilities, streamMLflowSamples, streamPlayground, streamProjectModel, streamProjectPipelineServer, streamProjectStorage, streamWorkbench, toApiError, type ApiError } from "../../services/api";
 import { isNotForUser } from "../../errors";
 import { StepProgress, type StepState } from "./StepProgress";
@@ -87,6 +87,13 @@ export function useProjectCapability(project: string, action: string, target?: C
   }
   if (!cap.allowed) return { allowed: false, reason: cap.reason || CAPABILITY_UNKNOWN, code: cap.code };
   return { allowed: true, reason: null };
+}
+
+/** The per-target answers of action in project (a model's), or null when there are none (yet). */
+export function useCapabilityTargets(project: string, action: string): Record<string, ProjectTargetCapability> | null {
+  const value = useContext(CapabilitiesContext);
+  if (!value || value.project !== project) return null;
+  return value.caps?.actions[action]?.targets ?? null;
 }
 
 /** Triggers a fresh capabilities fetch (e.g. once a run has altered the project). */

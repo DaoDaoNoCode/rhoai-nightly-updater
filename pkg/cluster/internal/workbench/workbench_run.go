@@ -232,7 +232,7 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 			return r.fail("check", msg+" Nothing was changed.", code, "kept storage in use")
 		}
 	}
-	plan, msg, code := BuildPlan(c, project, dsc)
+	plan, msg, code := BuildPlan(c, project, dsc, false)
 	if msg != "" {
 		return r.fail("check", msg+" Nothing was changed.", code, "plan failed")
 	}
