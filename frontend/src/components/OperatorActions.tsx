@@ -40,7 +40,12 @@ const ACTION_NAMES: Record<OperatorRequest["kind"], string> = {
 /** "PR #222 (RHOAI build) by alice, 2h ago" */
 export function describeDashboardSession(o: DashboardOverride | null): string {
   if (!o) return "a Dashboard Dev session";
-  if (!o.sessionRecorded) return `${dashboardOperatorLabel(o.operatorName)}, scaled down outside this tool`;
+  if (!o.sessionRecorded) {
+    const op = dashboardOperatorLabel(o.operatorName);
+    if (o.operatorPaused) return `${op}, at 0 replicas`;
+    if (o.optedOut || o.detached) return `${op}, opted out of Platform management outside this tool`;
+    return `${op}, with a session that cannot be read`;
+  }
   const what = o.mode === "pr" && o.prNumber ? `PR #${o.prNumber}` : o.mode === "main" ? "the main branch" : "a dashboard build";
   const by = o.startedBy ? ` by ${o.startedBy}` : "";
   const when = o.startedAt ? `, ${formatRelativeTime(o.startedAt)}` : "";

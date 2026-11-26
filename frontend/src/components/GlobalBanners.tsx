@@ -363,7 +363,12 @@ function useInterruptedNotice(pathname: string): Notice | null {
 }
 
 function overrideWhat(o: DashboardOverride): string {
-  if (!o.sessionRecorded) return `${dashboardOperatorLabel(o.operatorName)} was scaled down outside this tool`;
+  if (!o.sessionRecorded) {
+    const op = dashboardOperatorLabel(o.operatorName);
+    if (o.operatorPaused) return `${op} is at 0 replicas`;
+    if (o.optedOut || o.detached) return `${op} is opted out of Platform management outside this tool`;
+    return `${op} has a Dashboard Dev session that cannot be read`;
+  }
   const what = o.mode === "pr" && o.prNumber ? `PR #${o.prNumber}` : o.mode === "main" ? "the main branch" : "a dashboard build";
   const flavor = o.flavor === "odh" ? " (ODH build)" : o.flavor === "rhoai" ? " (RHOAI build)" : "";
   const who = o.startedBy ? `${o.startedBy} deployed` : "Deployed";

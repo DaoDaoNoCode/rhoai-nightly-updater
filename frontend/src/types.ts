@@ -1112,7 +1112,7 @@ export interface DashboardOverrideComponent {
 /** The Dashboard Dev session recorded on the dashboard module's operator (pkg/types DashboardOverride). */
 export interface DashboardOverride {
   active: boolean;
-  /** At 0 replicas, as the pause of Dashboard Dev before 5.0.0-alpha.3 left it. */
+  /** At 0 replicas, as the pause of earlier versions of this tool (up to 5.0.0-alpha.3) left it. */
   operatorPaused: boolean;
   /** opendatahub.io/managed: "false" on the operator, and no controller owner. */
   optedOut?: boolean;

@@ -179,6 +179,8 @@ describe("Dashboard Dev deploy confirmations and flavor", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/runs the/)).toBeInTheDocument();
     expect(within(dialog).getByText("the operator of the same build")).toBeInTheDocument();
+    expect(within(dialog).getByText("That image runs with the installed operator's cluster permissions")).toBeInTheDocument();
+    expect(within(dialog).getByText(/the pull request's author decides what code runs with them/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Deploy PR #444" }));
     await screen.findByText("ok");
     expect(api.bodies["POST /api/dashboard/deploy-pr"]).toEqual([{ pr: 444, flavor: "rhoai", operatorBuild: "build" }]);

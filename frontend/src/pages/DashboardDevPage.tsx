@@ -300,6 +300,9 @@ export const DashboardDevPage: React.FC = () => {
     operatorBuild === "build"
       ? <>{OperatorLabel} itself runs the <code>odh-dashboard-operator</code> build of <code>{tagsFor(kind)}</code> (pinned by digest), with the installed release&apos;s CRDs and RBAC.</>
       : <>{OperatorLabel} keeps the installed operator image.</>,
+    ...(operatorBuild === "build" ? [
+      <><strong>That image runs with the installed operator&apos;s cluster permissions</strong> (its ServiceAccount and ClusterRole){kind === "pr" ? <>: the pull request&apos;s author decides what code runs with them on this cluster. Deploy it only from a pull request you trust.</> : "."}</>,
+    ] : []),
     ...(sessionActive ? [<>This replaces {sessionOwner}.</>] : []),
   ];
 
