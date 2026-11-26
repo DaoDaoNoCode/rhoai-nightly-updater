@@ -24,6 +24,14 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Added
 
+- **Dashboard Dev runs a dev dashboard-operator.** An "Operator build" choice
+  next to the dashboard build: keep the installed operator (default), or run
+  `quay.io/opendatahub/odh-dashboard-operator` of the same PR or main build,
+  each tag resolved to its own digest. It runs with the installed release's
+  CRDs and RBAC, which the tool never changes. New user-token request:
+  `patch` on the recorded `platforms.config.opendatahub.io` (Revert's
+  reconcile request; owner sign-off at golden review).
+
 - **Models for users who are not cluster-admins.** In one of their own
   data science projects, a project's admins and editors can deploy and
   delete the models of the tool's catalog on the Environment page
@@ -271,6 +279,20 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   registry's Service); the ServiceAccount's RBAC is unchanged.
 
 ### Changed
+
+- **Dashboard Dev no longer pauses the dashboard operator.** Deploy opts
+  `dashboard-operator` out of Platform management (`opendatahub.io/managed:
+  "false"`), waits for the Platform to drop its owner, sets only the existing
+  `RELATED_IMAGE_*` values and waits until the operator has rolled the
+  dashboard out and it is Ready. Revert removes the opt-out, asks the recorded
+  Platform to reconcile once (`rhoai-nightly-updater/reconcile-requested`)
+  and waits until the release is back; a session left by the pause of
+  5.0.0-alpha.2 or older is scaled back up first. The MaaS portal and
+  observability keep reconciling during a session. Removed: the scale-to-0
+  path, the replica bookkeeping, the stale-runlevel and deletion-deadlock
+  warnings and the MaaS portal's pause note. A removed dashboard reads as no
+  session. Diagnostics no longer flags the tool's own opt-out during a live
+  session, and flags a dashboard operator Dashboard Dev left detached.
 
 - **Fewer docs screenshots, kept current at release.** The docs keep 15
   light-only page-level images (from 87 files: light and dark pairs, GIFs,
