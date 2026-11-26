@@ -47,6 +47,9 @@ func ValidateProjectStorageRequest(req types.ProjectStorageRequest) string {
 	if req.DeleteData != "" && (req.Action != "delete" || req.DeleteData != ProjectS3PVC) {
 		return fmt.Sprintf("deleteData goes with delete and names the storage's volume %s", ProjectS3PVC)
 	}
+	if (req.DeleteData == "") != (req.DeleteDataUID == "") || len(req.DeleteDataUID) > 128 {
+		return "deleteData goes with deleteDataUid, the UID of the volume reviewed"
+	}
 	return ""
 }
 
@@ -116,7 +119,7 @@ func RunProjectStorage(c *kube.Client, req types.ProjectStorageRequest, onStep f
 		return r.fail(ProjectS3StepCheck, msg, "validation", "invalid request")
 	}
 	if req.Action == "delete" {
-		return r.delete(req.DeleteData == ProjectS3PVC)
+		return r.delete(req.DeleteDataUID)
 	}
 	return r.apply(req.Action == "repair")
 }
@@ -409,9 +412,13 @@ func projectStorageUsers(c *kube.Client, project string) ([]string, error) {
 // delete deletes the project's storage objects the tool recorded, by UID:
 // the Deployment first and, once it (and so its pod) is gone, the
 // Service, the Secret and last the NetworkPolicy, so the pod never runs
-// unfenced; the volume only with deleteData (the user typed its name). It
-// refuses while a pipeline server uses the storage (fail closed).
-func (r *projectS3Run) delete(deleteData bool) (*types.OperationResponse, error) {
+// unfenced; the volume only with dataUID, the UID of the volume the user
+// reviewed (typed its name, or ticked it in Clean up): a volume with
+// another UID refuses the delete before anything goes, and the volume's
+// delete has that UID as its precondition. It refuses while a pipeline
+// server uses the storage (fail closed).
+func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) {
+	deleteData := dataUID != ""
 	c, project := r.c, r.project
 	r.step(ProjectS3StepCheck, "running", fmt.Sprintf("Checking the S3 storage of %s", project))
 	rec, err := ReadProjectStorageRecord(c)
@@ -450,6 +457,9 @@ func (r *projectS3Run) delete(deleteData bool) (*types.OperationResponse, error)
 	}
 	if !deleteData && live[kindPVC].found {
 		kept = append(kept, fmt.Sprintf("PersistentVolumeClaim %s (its data; delete it by typing its name)", ProjectS3PVC))
+	}
+	if pvc := live[kindPVC]; deleteData && pvc.found && pvc.meta.UID != dataUID {
+		return r.fail(ProjectS3StepCheck, fmt.Sprintf("Volume %s in %s is not the one you reviewed: it was deleted and made again since. Nothing was deleted; look at the storage again before you delete its data.", ProjectS3PVC, project), "conflict", "volume replaced")
 	}
 	r.step(ProjectS3StepCheck, "success", "OK: The storage is this tool's and no pipeline server uses it")
 
@@ -563,6 +573,9 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 			}
 			deploy, deployFound = d, found
 			o.Present, o.Owned = found, found && rec.Owns(kind, d.Metadata)
+			if found {
+				o.UID = d.Metadata.UID
+			}
 			st.Terminating = st.Terminating || d.Metadata.Terminating()
 		} else {
 			meta, found, err := readProjectS3Object(c, kind, project)
@@ -570,6 +583,9 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 				o.Problem = projectReadProblem(kind, err)
 			}
 			o.Present, o.Owned = found, found && rec.Owns(kind, meta)
+			if found {
+				o.UID = meta.UID
+			}
 			st.Terminating = st.Terminating || meta.Terminating()
 		}
 		if o.Present {

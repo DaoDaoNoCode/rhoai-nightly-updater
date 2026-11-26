@@ -15,7 +15,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("Clean up everything with project S3 storage", () => {
   const status: ResourcesStatus = {
     minio: none, mlflow: none, pipelineServers: [],
-    projectStorages: [{ project: "team-a", by: "alice", dataVolume: "nightly-s3-data" }],
+    projectStorages: [{ project: "team-a", by: "alice", dataVolume: "nightly-s3-data", dataVolumeUid: "uid-pvc" }],
   };
 
   it("offers the storage ticked and its volume unticked, and sends the volume only when ticked", async () => {
@@ -36,6 +36,18 @@ describe("Clean up everything with project S3 storage", () => {
     fireEvent.click(volume);
     expect(within(dialog).getByText("Data is deleted and cannot be recovered").closest(".pf-v6-c-alert")).toHaveTextContent("Every file in the S3 storage of team-a");
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(api.bodies["POST /api/resources/cleanup/stream"]).toEqual([{ projectStorages: ["team-a"], projectStorageData: ["team-a"] }]));
+    await waitFor(() => expect(api.bodies["POST /api/resources/cleanup/stream"]).toEqual([{ projectStorages: ["team-a"], projectStorageData: ["team-a"], projectStorageDataUids: { "team-a": "uid-pvc" } }]));
+  });
+
+  it("offers no volume delete without the volume's recorded UID", async () => {
+    stubApi({
+      "/api/resources/status": { ...status, projectStorages: [{ project: "team-a", by: "alice", dataVolume: "nightly-s3-data" }] },
+      "/api/resources/projects": { projects: ["team-a"] },
+    });
+    render(<MemoryRouter initialEntries={["/test-resources"]}><QuickResourceCreator mutateBlocker={null} /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "Clean up everything" }));
+    const dialog = await screen.findByRole("dialog", { name: /Clean up everything\?/ });
+    expect(within(dialog).getByRole("checkbox", { name: "S3 storage of team-a" })).toBeChecked();
+    expect(within(dialog).queryByRole("checkbox", { name: /Also delete its volume/ })).not.toBeInTheDocument();
   });
 });

@@ -11,31 +11,36 @@
       "kind": "PersistentVolumeClaim",
       "name": "nightly-s3-data",
       "owned": true,
-      "present": true
+      "present": true,
+      "uid": "uid-nightly-s3-data"
     },
     {
       "kind": "Secret",
       "name": "nightly-s3-credentials",
       "owned": true,
-      "present": true
+      "present": true,
+      "uid": "uid-nightly-s3-credentials"
     },
     {
       "kind": "NetworkPolicy",
       "name": "nightly-s3-ingress",
       "owned": true,
-      "present": true
+      "present": true,
+      "uid": "uid-nightly-s3-ingress"
     },
     {
       "kind": "Deployment",
       "name": "nightly-s3",
       "owned": true,
-      "present": true
+      "present": true,
+      "uid": "uid-nightly-s3"
     },
     {
       "kind": "Service",
       "name": "nightly-s3",
       "owned": true,
-      "present": true
+      "present": true,
+      "uid": "uid-nightly-s3"
     }
   ],
   "project": "team-a",

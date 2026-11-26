@@ -1726,6 +1726,8 @@ export interface RecordedProjectStorage {
   project: string;
   by?: string;
   dataVolume: string;
+  /** The volume's UID this tool recorded: a Clean up that deletes the volume names it. */
+  dataVolumeUid?: string;
 }
 
 /** One object of a project's S3 storage (pkg/types ProjectStorageObject). */
@@ -1735,6 +1737,8 @@ export interface ProjectStorageObject {
   present: boolean;
   /** Its UID is the one this tool recorded. */
   owned: boolean;
+  /** Its UID, when it is present. */
+  uid?: string;
   problem?: string;
 }
 
@@ -1766,6 +1770,8 @@ export interface ProjectStorageRequest {
   project: string;
   /** With delete: the volume's name, typed; the volume and its data go too. */
   deleteData?: string;
+  /** With deleteData: the UID of the volume the user reviewed; only that one is deleted. */
+  deleteDataUid?: string;
 }
 
 /** POST /api/resources/project-pipeline-server/stream (admins and editors of the project). */

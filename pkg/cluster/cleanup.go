@@ -156,10 +156,10 @@ func cleanupParts(c *Client, req types.CleanupRequest, toolOwners map[string][]s
 	// Project S3 storages after the pipeline servers that use them; a
 	// volume only when its deletion was confirmed (its data goes).
 	for _, project := range req.ProjectStorages {
-		deleteData := ""
+		deleteData, dataUID := "", ""
 		title := fmt.Sprintf("the S3 storage of '%s' (its volume is kept)", project)
 		if slices.Contains(req.ProjectStorageData, project) {
-			deleteData = storage.ProjectS3PVC
+			deleteData, dataUID = storage.ProjectS3PVC, req.ProjectStorageDataUIDs[project]
 			title = fmt.Sprintf("the S3 storage of '%s' and its volume %s", project, storage.ProjectS3PVC)
 		}
 		parts = append(parts, cleanupPart{
@@ -167,7 +167,7 @@ func cleanupParts(c *Client, req types.CleanupRequest, toolOwners map[string][]s
 			project: project,
 			title:   title,
 			run: func() (*types.OperationResponse, error) {
-				return cleanupProjectStorage(c, types.ProjectStorageRequest{Project: project, Action: "delete", DeleteData: deleteData})
+				return cleanupProjectStorage(c, types.ProjectStorageRequest{Project: project, Action: "delete", DeleteData: deleteData, DeleteDataUID: dataUID})
 			},
 		})
 	}

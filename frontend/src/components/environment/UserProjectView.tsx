@@ -258,8 +258,9 @@ function storageLabel(st: ProjectStorageStatus): { status: "ready" | "deleting" 
 
 const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageStatus>; busy: boolean; start: StartAction }> = ({ project, read, busy, start }) => {
   const st = read.data;
-  const s3Run = (action: "setup" | "repair" | "delete", deleteData?: string): ProjectRunRequest =>
-    ({ kind: "project-s3", req: { action, project, ...(deleteData ? { deleteData } : {}) } });
+  // With a volume: its name and the UID the user reviewed (only that volume is deleted).
+  const s3Run = (action: "setup" | "repair" | "delete", volume?: { name: string; uid: string }): ProjectRunRequest =>
+    ({ kind: "project-s3", req: { action, project, ...(volume ? { deleteData: volume.name, deleteDataUid: volume.uid } : {}) } });
   let body: React.ReactNode;
   if (read.error && !st) body = <ReadProblem what="the S3 storage" error={read.error} onRetry={read.reload} />;
   else if (!st) body = <LinesSkeleton what="the S3 storage" lines={1} />;
@@ -279,6 +280,8 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
   } else {
     const label = storageLabel(st);
     const inUse = (st.usedBy ?? []).length > 0;
+    // The volume as this status shows it: a delete of its data is bound to it (its UID).
+    const volumeUid = st.objects.find((o) => o.kind === "PersistentVolumeClaim" && o.present && o.owned)?.uid;
     body = (
       <Stack hasGutter>
         <StackItem>
@@ -309,7 +312,7 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
                     onClick={() => start(`Delete the S3 storage in ${project}`, s3Run("delete"), {
                       changes: [`SeaweedFS ${st.name} in ${project}: its Deployment, Service, key Secret and network policy`],
                       label: "Delete",
-                      typed: { label: `The volume ${st.dataVolume} and its data are kept. To delete them too, type its name`, expect: st.dataVolume, run: (typed) => s3Run("delete", typed ? st.dataVolume : undefined), changes: [`The volume ${st.dataVolume} and all data on it`] },
+                      ...(volumeUid ? { typed: { label: `The volume ${st.dataVolume} and its data are kept. To delete them too, type its name`, expect: st.dataVolume, run: (typed: boolean) => s3Run("delete", typed ? { name: st.dataVolume, uid: volumeUid } : undefined), changes: [`The volume ${st.dataVolume} and all data on it`] } } : {}),
                     })}>
                     Delete
                   </ProjectActionButton>

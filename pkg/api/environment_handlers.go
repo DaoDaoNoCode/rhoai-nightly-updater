@@ -245,6 +245,17 @@ var HandleCleanupStream = withMutationAuth(func(c *cluster.Client, w http.Respon
 			writeError(w, "projectStorageData goes with its project in projectStorages", http.StatusBadRequest, "validation")
 			return
 		}
+		// The volume deleted is the one the user reviewed, by its UID.
+		if req.ProjectStorageDataUIDs[p] == "" {
+			writeError(w, fmt.Sprintf("the volume of %s has no UID in projectStorageDataUids: reload the page and try again", p), http.StatusBadRequest, "validation")
+			return
+		}
+	}
+	for project, uid := range req.ProjectStorageDataUIDs {
+		if !slices.Contains(req.ProjectStorageData, project) || len(uid) > maxUIDLength {
+			writeError(w, "projectStorageDataUids names only projects of projectStorageData, each with its volume's UID", http.StatusBadRequest, "validation")
+			return
+		}
 	}
 	if len(req.Workbenches) == 0 && len(req.WorkbenchStorage) == 0 && len(req.PipelineServers) == 0 && len(req.ProjectStorages) == 0 && !req.Storage && !req.MLflow && !req.ModelRegistry && !req.Kueue && !req.Observability && len(req.Models) == 0 && !req.InferenceGateway && len(req.Playgrounds) == 0 && len(req.MaaSPublished) == 0 && !req.MaaSPlatform && len(req.Components) == 0 && len(req.RecipeProjects) == 0 {
 		writeError(w, "nothing to clean up was selected", http.StatusBadRequest, "validation")

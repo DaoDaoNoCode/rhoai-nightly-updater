@@ -507,6 +507,13 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   Workloads) being deleted, and says that a pod stuck terminating, for
   example behind a finalizer, keeps it waiting up to the operation's
   15-minute limit, after which the queue stays and Clean up can run again.
+- **Deleting a project S3 storage's volume is bound to the volume you
+  reviewed.** When you type the volume's name (the project's S3 storage)
+  or tick "Also delete its volume" in Clean up everything, the delete now
+  names that volume by its UID: if it was deleted and made again in the
+  meantime (for example by Repair), nothing is deleted and you are asked
+  to look at the storage again. The volume option is offered only while
+  the volume this tool recorded is there.
 - **"This page could not be loaded" after a rollback**, with a Reload
   button that did not help: the app's page was revalidated by its file
   date, so after installing an older build the browser's newer copy was

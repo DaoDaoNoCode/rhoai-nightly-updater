@@ -33,6 +33,10 @@ func TestCleanupStream_RecipeProjectsValidation(t *testing.T) {
 		"an empty UID":                `{"recipeProjects":["a"],"recipeProjectUIDs":{"a":""}}`,
 		"a UID of an unnamed project": `{"recipeProjects":["a"],"recipeProjectUIDs":{"a":"ua","b":"ub"}}`,
 		"a UID too long":              `{"recipeProjects":["a"],"recipeProjectUIDs":{"a":"` + strings.Repeat("u", maxUIDLength+1) + `"}}`,
+		// The volume of a project storage is deleted only by the UID reviewed.
+		"a volume without its UID": `{"projectStorages":["a"],"projectStorageData":["a"]}`,
+		"a volume UID of another":  `{"projectStorages":["a","b"],"projectStorageData":["a"],"projectStorageDataUids":{"a":"ua","b":"ub"}}`,
+		"a volume UID too long":    `{"projectStorages":["a"],"projectStorageData":["a"],"projectStorageDataUids":{"a":"` + strings.Repeat("u", maxUIDLength+1) + `"}}`,
 	} {
 		w := httptest.NewRecorder()
 		HandleCleanupStream(w, postJSON(t, "/api/resources/cleanup/stream", "user:"+strings.ReplaceAll(name, " ", "-"), body))

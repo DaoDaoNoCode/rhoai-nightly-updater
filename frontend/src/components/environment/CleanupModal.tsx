@@ -259,7 +259,16 @@ export const CleanupModal: React.FC<{
   const [projectStorages, setProjectStorages] = useState<string[]>(was ? was.projectStorages ?? [] : offered.projectStorages);
   const [projectStorageData, setProjectStorageData] = useState<string[]>(was?.projectStorageData ?? []);
   const chosenProjectStorages = projectStorages.filter((p) => offered.projectStorages.includes(p));
-  const chosenProjectStorageData = projectStorageData.filter((p) => chosenProjectStorages.includes(p));
+  // A volume is deleted as the user reviewed it (its recorded UID when ticked, or kept from the refused clean-up): a
+  // refresh that shows another one since unticks it, as for a recipe project.
+  const dataVolumeUID = new Map((status.projectStorages ?? []).map((ps) => [ps.project, ps.dataVolumeUid ?? ""]));
+  const [reviewedVolumes, setReviewedVolumes] = useState<Record<string, string>>(was?.projectStorageDataUids ?? {});
+  const volumeTicked = (p: string) => projectStorageData.includes(p) && !!reviewedVolumes[p] && reviewedVolumes[p] === dataVolumeUID.get(p);
+  const chosenProjectStorageData = projectStorageData.filter((p) => chosenProjectStorages.includes(p) && volumeTicked(p));
+  const toggleVolume = (p: string, v: boolean) => {
+    setProjectStorageData((s) => (v ? [...s.filter((x) => x !== p), p] : s.filter((x) => x !== p)));
+    setReviewedVolumes(({ [p]: _dropped, ...rest }) => (v ? { ...rest, [p]: dataVolumeUID.get(p) ?? "" } : rest));
+  };
   const toggleIn = (set: React.Dispatch<React.SetStateAction<string[]>>) => (p: string, v: boolean) => set((s) => (v ? [...s.filter((x) => x !== p), p] : s.filter((x) => x !== p)));
   // Each recipe project is deleted as the user reviewed it (its UID): pinned when the dialog opens (or kept from the
   // refused clean-up), and when the user ticks it. A refresh that shows one made again since (another UID) unticks it,
@@ -299,7 +308,7 @@ export const CleanupModal: React.FC<{
     ...(chosenWorkbenchStorage.length ? { workbenchStorage: chosenWorkbenchStorage } : {}),
     ...(chosenServers.length ? { pipelineServers: chosenServers } : {}),
     ...(chosenProjectStorages.length ? { projectStorages: chosenProjectStorages } : {}),
-    ...(chosenProjectStorageData.length ? { projectStorageData: chosenProjectStorageData } : {}),
+    ...(chosenProjectStorageData.length ? { projectStorageData: chosenProjectStorageData, projectStorageDataUids: Object.fromEntries(chosenProjectStorageData.map((p) => [p, reviewedVolumes[p]])) } : {}),
     ...(Object.keys(confirmedServers).length ? { confirmUnrecorded: confirmedServers } : {}),
     ...(Object.keys(confirmWorkbenches).length ? { confirmWorkbenches } : {}),
     ...(storage && offered.storage ? { storage: true, ...(namespace && offered.namespace ? { deleteNamespace: true } : {}) } : {}),
@@ -459,8 +468,8 @@ export const CleanupModal: React.FC<{
                     {(status.projectStorages ?? []).map((ps) => (
                       <Checkbox key={ps.project} id={`cleanup-project-s3-${ps.project}`} label={<>S3 storage of {ps.project}</>} isChecked={projectStorages.includes(ps.project)} onChange={(_e, v) => toggleIn(setProjectStorages)(ps.project, v)}
                         description={<>Set up by {ps.by || "a project admin"}. Deleted after the pipeline servers; refused while a pipeline server still uses it.</>}
-                        body={projectStorages.includes(ps.project) ? (
-                          <Checkbox id={`cleanup-project-s3-data-${ps.project}`} label={<>Also delete its volume <code>{ps.dataVolume}</code> (its files are lost)</>} isChecked={projectStorageData.includes(ps.project)} onChange={(_e, v) => toggleIn(setProjectStorageData)(ps.project, v)} />
+                        body={projectStorages.includes(ps.project) && ps.dataVolumeUid ? (
+                          <Checkbox id={`cleanup-project-s3-data-${ps.project}`} label={<>Also delete its volume <code>{ps.dataVolume}</code> (its files are lost)</>} isChecked={volumeTicked(ps.project)} onChange={(_e, v) => toggleVolume(ps.project, v)} />
                         ) : undefined} />
                     ))}
                   </FormGroup>

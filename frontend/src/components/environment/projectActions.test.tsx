@@ -84,7 +84,7 @@ describe("a user's project view", () => {
     expect(within(storage).getByText("http://nightly-s3.team-a.svc:8333")).toBeInTheDocument();
   });
 
-  it("deletes the S3 storage's volume only when its name is typed", async () => {
+  it("deletes the S3 storage's volume only when its name is typed, bound to the volume reviewed", async () => {
     const st = contract.projectStorageUser("team-a");
     const api = stubUserApi({ "/api/resources/project-s3": { ...st, usedBy: [] } });
     render(<UserProjectView project="team-a" refreshKey={0} />);
@@ -101,7 +101,19 @@ describe("a user's project view", () => {
     dialog = await screen.findByRole("dialog", { name: /Delete the S3 storage in team-a/ });
     fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "nightly-s3-data" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(api.bodies["POST /api/resources/project-s3/stream"]?.[1]).toEqual({ action: "delete", project: "team-a", deleteData: "nightly-s3-data" }));
+    await waitFor(() => expect(api.bodies["POST /api/resources/project-s3/stream"]?.[1]).toEqual({ action: "delete", project: "team-a", deleteData: "nightly-s3-data", deleteDataUid: "uid-nightly-s3-data" }));
+  });
+
+  it("offers no volume delete when the status shows no volume of this tool", async () => {
+    const st = contract.projectStorageUser("team-a");
+    stubUserApi({ "/api/resources/project-s3": { ...st, usedBy: [], objects: st.objects.filter((o) => o.kind !== "PersistentVolumeClaim") } });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const storage = await screen.findByRole("region", { name: "S3 storage" });
+    const del = await within(storage).findByRole("button", { name: "Delete" });
+    await waitFor(() => expect(del).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(del);
+    const dialog = await screen.findByRole("dialog", { name: /Delete the S3 storage in team-a/ });
+    expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
   });
 
   it("asks before a delete, and sends nothing when it is cancelled", async () => {
