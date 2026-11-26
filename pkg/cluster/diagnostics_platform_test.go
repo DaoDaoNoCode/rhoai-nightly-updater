@@ -1,6 +1,8 @@
 package cluster
 
 import (
+	"encoding/json"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"net/http"
 	"strings"
 	"testing"
@@ -140,6 +142,50 @@ func TestManagedConfig_ReportsUnmanagedAndLeftovers(t *testing.T) {
 	if resp.Check.Status != "fail" {
 		t.Fatalf("check = %+v", resp.Check)
 	}
+}
+
+// Dashboard Dev's own opt-out (a live session) is not flagged; the same
+// opt-out without a session is, and so is a Deployment Dashboard Dev left
+// detached (no owner, its annotations, no session).
+func TestManagedConfig_DashboardDevSessionIsNotFlagged(t *testing.T) {
+	session := `{"operatorUID":"op-uid","owner":{"apiVersion":"config.opendatahub.io/v1alpha2","kind":"Platform","name":"default","uid":"p1"},"mode":"pr","pr":1}`
+	for _, tc := range []struct {
+		name, annotations, wantID string
+	}{
+		{"live-session", `{"opendatahub.io/managed":"false",` + jsonQuote(dashdev.SessionAnnotation) + `:` + jsonQuote(session) + `}`, ""},
+		{"opt-out-without-session", `{"opendatahub.io/managed":"false"}`, "deployment-unmanaged-dashboard-operator"},
+		{"detached-without-session", `{` + jsonQuote(dashdev.SessionAnnotation+"-last-action") + `:"{}"}`, "deployment-detached-dashboard-operator"},
+		{"old-pause-session", `{"opendatahub.io/managed":"false",` + jsonQuote(dashdev.SessionAnnotation) + `:` + jsonQuote(`{"operatorUID":"op-uid","replicas":1}`) + `}`, "deployment-unmanaged-dashboard-operator"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFakeAPI(t)
+			serveDSCI(f, "redhat-ods-applications")
+			f.json("GET", dscV2List, http.StatusOK, `{"items":[{"metadata":{"name":"default-dsc"}}]}`)
+			f.json("GET", dscV2List+"/default-dsc", http.StatusOK, `{"status":{"release":{"name":"OpenShift AI Self-Managed","version":"3.6.0"}}}`)
+			f.json("GET", "/apis/apps/v1/namespaces/redhat-ods-applications/deployments", http.StatusOK, `{"items":[
+				{"metadata":{"name":"dashboard-operator","uid":"op-uid","annotations":`+tc.annotations+`},"spec":{"replicas":1},"status":{"replicas":1,"updatedReplicas":1,"readyReplicas":1}}]}`)
+			f.json("GET", "/apis/apps/v1/namespaces/redhat-ods-operator/deployments", http.StatusOK, `{"items":[]}`)
+			resp := diagnostics.CheckManagedConfig(c)
+			var ids []string
+			for _, p := range resp.Problems {
+				ids = append(ids, p.ID)
+			}
+			if tc.wantID == "" {
+				if len(ids) != 0 || resp.Check.Status != "pass" || !strings.Contains(resp.Check.Detail, "Dashboard Dev session") {
+					t.Fatalf("problems=%v check=%+v", ids, resp.Check)
+				}
+				return
+			}
+			if len(ids) != 1 || ids[0] != tc.wantID {
+				t.Fatalf("problems=%v, want %s", ids, tc.wantID)
+			}
+		})
+	}
+}
+
+func jsonQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 // Without a release name the stamped platform type cannot be checked, so
