@@ -37,7 +37,13 @@ import (
 //     applies the module operators with that owner (rhods-operator
 //     internal/controller/modules README, "Module CR ownership and
 //     cleanup"); operands are owned by their module CR, and the RHOAI
-//     operator's own Deployment by its CSV.
+//     operator's own Deployment by its CSV. Or it is detached from the
+//     Platform: it has no owner at all and carries the documented opt-out
+//     opendatahub.io/managed: "false" (the platform's deploy action then
+//     removes its Platform owner reference and skips it; odh-platform-utilities
+//     framework controller/actions/deploy) or a Dashboard Dev annotation of
+//     this tool (DashboardDevAnnotation), which Dashboard Dev keeps until
+//     the Platform owns the Deployment again.
 //
 // Module CRs are cluster-scoped, so only ClusterRoleBindings can grant these
 // permissions (a RoleBinding grants within its namespace only). The rule
@@ -67,9 +73,22 @@ type ModuleOperator struct {
 	// Via says how it was identified.
 	Via string
 	// Owner is the Deployment's owner, "Platform <name>" or
-	// "DataScienceCluster <name>" ("" for the RHOAI operator).
+	// "DataScienceCluster <name>" ("" for the RHOAI operator and a detached
+	// Deployment).
 	Owner string
+	// Detached: the Deployment has no owner and carries the opt-out or a
+	// Dashboard Dev annotation (see above). The Platform neither updates it
+	// nor garbage-collects it while it is detached.
+	Detached bool
 }
+
+// ManagedAnnotation is the platform's opt-out: "false" makes the deploy
+// action skip an object and drop its Platform owner reference.
+const ManagedAnnotation = "opendatahub.io/managed"
+
+// DashboardDevAnnotation prefixes the annotations Dashboard Dev keeps on
+// the dashboard module's operator (its session and last action).
+const DashboardDevAnnotation = "rhoai-nightly-updater.opendatahub.io/dashboard-dev"
 
 func (o ModuleOperator) Ref() string { return o.Namespace + "/" + o.Name }
 
@@ -96,7 +115,8 @@ type rbacBinding struct {
 // moduleOperatorDeployment is the part of a Deployment the finder reads.
 type moduleOperatorDeployment struct {
 	Metadata struct {
-		Name            string `json:"name"`
+		Name            string            `json:"name"`
+		Annotations     map[string]string `json:"annotations"`
 		OwnerReferences []struct {
 			APIVersion string `json:"apiVersion"`
 			Kind       string `json:"kind"`
@@ -127,6 +147,23 @@ func (d moduleOperatorDeployment) platformOwner() string {
 		}
 	}
 	return ""
+}
+
+// detached reports whether the Deployment has no owner and carries the
+// platform's opt-out or a Dashboard Dev annotation (see the top of the file).
+func (d moduleOperatorDeployment) detached() bool {
+	if len(d.Metadata.OwnerReferences) > 0 {
+		return false
+	}
+	if d.Metadata.Annotations[ManagedAnnotation] == "false" {
+		return true
+	}
+	for k := range d.Metadata.Annotations {
+		if strings.HasPrefix(k, DashboardDevAnnotation) {
+			return true
+		}
+	}
+	return false
 }
 
 // ModuleOperatorFinder finds module operators. It reads the
@@ -300,7 +337,7 @@ func (f *ModuleOperatorFinder) Find(module, crName string) (op *ModuleOperator, 
 		var best []moduleOperatorDeployment
 		bestScore := -1
 		for _, d := range f.deployments {
-			if d.platformOwner() == "" {
+			if d.platformOwner() == "" && !d.detached() {
 				continue
 			}
 			score, ok := scores[d.serviceAccount()]
@@ -319,6 +356,10 @@ func (f *ModuleOperatorFinder) Find(module, crName string) (op *ModuleOperator, 
 				f.appNS, strings.Join(holders, ", "), plural, plural, sub, kube.Verb(len(holders), "it", "them")), nil
 		case 1:
 			d := best[0]
+			if d.detached() {
+				return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Detached: true,
+					Via: fmt.Sprintf("detached from the Platform (no owner; opt-out or Dashboard Dev annotation); its ServiceAccount %s may update %s and %s/%s", d.serviceAccount(), plural, plural, sub)}, "", nil
+			}
 			return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Owner: d.platformOwner(),
 				Via: fmt.Sprintf("owned by %s; its ServiceAccount %s may update %s and %s/%s", d.platformOwner(), d.serviceAccount(), plural, plural, sub)}, "", nil
 		default:

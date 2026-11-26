@@ -148,6 +148,9 @@ func HardResetOperators(c *kube.Client, dscUID string) ([]HardResetOperator, str
 			continue
 		case op.RHOAI:
 			continue
+		case op.Detached:
+			refusals = append(refusals, fmt.Sprintf("%s %s: its operator %s is detached from the Platform (opendatahub.io/managed: \"false\" or a Dashboard Dev session), so the platform would not remove it; revert it first (Dashboard Dev: Revert to default)", cr.Kind.Kind, cr.Name, op.Ref()))
+			continue
 		case strings.HasPrefix(op.Owner, "DataScienceCluster "):
 			refusals = append(refusals, fmt.Sprintf("%s %s: its operator %s is owned by the DataScienceCluster, so deleting the DSC would garbage-collect it while %s still needs it to remove its finalizer", cr.Kind.Kind, cr.Name, op.Ref(), cr.Name))
 			continue
