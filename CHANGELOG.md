@@ -537,6 +537,15 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   ... smollm2-135m-instruct"). OpenShift cannot grant create for one name
   only, so the message and the list of missing permissions now say each
   create once, without a name.
+- **A project's model buttons follow each model's permissions.** With a
+  Role that allows only some catalog models, **Deploy a model** and every
+  model's **Delete** were disabled when any model was not allowed, though
+  the action itself went through for an allowed one. **Deploy a model** is
+  now offered while any model may be deployed, the dialog's **Deploy**
+  follows the model chosen (and says which permission that model misses),
+  and each model's **Delete** follows its own permissions. The answers come
+  from the permission checks the page already makes; the action still
+  checks again when it runs.
 - **"This page could not be loaded" after a rollback**, with a Reload
   button that did not help: the app's page was revalidated by its file
   date, so after installing an older build the browser's newer copy was

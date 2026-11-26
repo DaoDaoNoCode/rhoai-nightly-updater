@@ -165,6 +165,9 @@ const Note: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <Content component="p" className="pf-v6-u-text-color-subtle">{children}</Content>
 );
 
+/** "Deploy a model" opens the choice of a model: it is offered while any model may be deployed. */
+const ANY_MODEL = { any: true } as const;
+
 const loadStatus = (project: string, signal?: AbortSignal) => getProjectStatus(project, signal);
 const loadStorage = (project: string, signal?: AbortSignal) => getProjectStorage(project, signal);
 const loadPlayground = (project: string, signal?: AbortSignal) => getPlayground(project, signal);
@@ -359,7 +362,7 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
                 </Td>
                 <Td dataLabel="Actions" modifier="nowrap">
                   {m.managedByTool && !m.terminating && m.name && (
-                    <ProjectActionButton project={project} action="models.teardown" busy={busy} variant="link"
+                    <ProjectActionButton project={project} action="models.teardown" target={m.name} busy={busy} variant="link"
                       onClick={() => start(`Delete ${m.displayName || m.name} in ${project}`, { kind: "models", req: { action: "teardown", project, model: m.name } },
                         { changes: [`Model ${m.name} in ${project}, with its token objects if it has them`], label: "Delete" })}>
                       Delete
@@ -397,7 +400,7 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
         </Table>
       ) : null;
     const deploy = (data.modelCatalog ?? []).length > 0 && !data.modelsProblem && (
-      <ProjectActionButton project={project} action="models.setup" busy={busy} variant="secondary" onClick={onDeploy}>
+      <ProjectActionButton project={project} action="models.setup" target={ANY_MODEL} busy={busy} variant="secondary" onClick={onDeploy}>
         Deploy a model
       </ProjectActionButton>
     );

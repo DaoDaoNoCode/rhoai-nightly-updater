@@ -206,6 +206,10 @@ type actionVerdict struct {
 	code    string
 	reason  string
 	missing []cluster.MissingPermission
+	// targets, for the capabilities (no target) of an action with
+	// targets (cluster.ProjectActionTargets), is the verdict for each,
+	// from the same reviews: what the gate answers a request naming it.
+	targets map[string]actionVerdict
 }
 
 // projectActionVerdicts runs the gate's checks after the project check,
@@ -293,17 +297,33 @@ func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project,
 			out[id] = actionVerdict{status: http.StatusServiceUnavailable, code: "authorization_unavailable", reason: fmt.Sprintf("Cannot check your permissions for %s in %s; try again.", a.Label, project)}
 		case rv.Err != nil:
 			out[id] = actionVerdict{status: http.StatusConflict, code: "prerequisites_unknown", reason: fmt.Sprintf("Cannot check %s in %s: %v.", a.Label, project, rv.Err)}
-		case len(cluster.MissingFor(rv.Missing, target, project)) > 0:
-			missing := cluster.MissingFor(rv.Missing, target, project)
-			out[id] = actionVerdict{status: http.StatusForbidden, code: missingPermissionsCode, reason: cluster.MissingSummaryFor(a.Label, project, missing), missing: missing}
 		default:
-			out[id] = actionVerdict{}
+			v := reviewedVerdict(a.Label, rv.Missing, target, project)
+			if target == "" {
+				for _, t := range cluster.ProjectActionTargets(id) {
+					if v.targets == nil {
+						v.targets = map[string]actionVerdict{}
+					}
+					v.targets[t] = reviewedVerdict(fmt.Sprintf("%s (%s)", a.Label, t), rv.Missing, t, project)
+				}
+			}
+			out[id] = v
 		}
 	}
 	if err != nil {
 		slog.Warn("project action preflight failed", "project", project, "error", err)
 	}
 	return out
+}
+
+// reviewedVerdict is an action's verdict from its answered access reviews
+// for target ("" for any): refused with what it misses, or allowed.
+func reviewedVerdict(label string, all []cluster.MissingPermission, target, project string) actionVerdict {
+	missing := cluster.MissingFor(all, target, project)
+	if len(missing) == 0 {
+		return actionVerdict{}
+	}
+	return actionVerdict{status: http.StatusForbidden, code: missingPermissionsCode, reason: cluster.MissingSummaryFor(label, project, missing), missing: missing}
 }
 
 // verdictOf is the verdict of id, fail closed: an action the checks gave

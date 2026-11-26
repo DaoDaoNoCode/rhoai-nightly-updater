@@ -2537,6 +2537,19 @@ export interface ProjectCapability {
   reason?: string;
   /** The reason's code: "admin_only", "missing_permissions", or a blockedBy code. */
   code?: string;
+  /**
+   * For an action whose request names its object (a catalog model): the answer for each, what the action's gate
+   * answers a request naming it. Absent when the action is blocked as a whole: its own answer holds.
+   */
+  targets?: Record<string, ProjectTargetCapability>;
+}
+
+/** A project action's answer for one target (pkg/types ProjectTargetCapability). */
+export interface ProjectTargetCapability {
+  allowed: boolean;
+  missing: string[];
+  reason?: string;
+  code?: string;
 }
 
 /** GET /api/resources/projects/capabilities?project= (pkg/types ProjectCapabilities). */

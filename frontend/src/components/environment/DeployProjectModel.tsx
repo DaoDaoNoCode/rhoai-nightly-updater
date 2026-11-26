@@ -51,7 +51,7 @@ export const DeployProjectModel: React.FC<{
   const [model, setModel] = useState(() => (catalog.find((m) => m.default) ?? catalog[0])?.name ?? "");
   const [answer, setAnswer] = useState<{ model: string; exposures: ModelExposures | null; error: ApiError | null }>({ model: "", exposures: null, error: null });
   const [releasedImage, setReleasedImage] = useState(false);
-  const setupCap = useProjectCapability(project, "models.setup");
+  const setupCap = useProjectCapability(project, "models.setup", model);
 
   useEffect(() => {
     if (!model) return;

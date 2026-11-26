@@ -578,6 +578,21 @@ func MissingTextFor(r AccessRequest, source, project string) string {
 	return missingText(r, source, project)
 }
 
+// ProjectActionTargets are the objects action id's requests may name as
+// their target (ProjectRequest.Target: the catalog models), each once, in
+// the action's order; none for an action without targets. The action's
+// access reviews already cover each of them.
+func ProjectActionTargets(id string) []string {
+	a, _ := ProjectActionByID(id)
+	var out []string
+	for _, r := range a.Requests {
+		if r.Target && r.Name != "" && !slices.Contains(out, r.Name) {
+			out = append(out, r.Name)
+		}
+	}
+	return out
+}
+
 // MissingFor is what of missing a request needs. With target (the object
 // its body chooses, a catalog model), a request that names another target
 // is not needed: the run acts on its target only. Without one (the

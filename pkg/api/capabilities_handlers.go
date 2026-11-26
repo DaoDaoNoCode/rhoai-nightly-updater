@@ -148,6 +148,12 @@ var HandleProjectCapabilities = withAuth(func(sa *cluster.Client, w http.Respons
 		}
 		cp.Reason, cp.Code = v.reason, v.code
 		cp.Allowed = v.reason == ""
+		for t, tv := range v.targets {
+			if cp.Targets == nil {
+				cp.Targets = map[string]types.ProjectTargetCapability{}
+			}
+			cp.Targets[t] = types.ProjectTargetCapability{Allowed: tv.reason == "", Missing: append([]string{}, cluster.MissingTexts(tv.missing)...), Reason: tv.reason, Code: tv.code}
+		}
 		out.Actions[a.ID] = cp
 	}
 	writeJSON(w, out, "project-capabilities")

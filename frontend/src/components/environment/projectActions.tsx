@@ -57,13 +57,18 @@ export interface ProjectCapabilityAnswer {
   code?: string;
 }
 
+/** Which object of an action a control acts on: one target (a model's name), or any of them (an entry to choose one). */
+export type CapabilityTarget = string | { any: true };
+
 /**
  * Decides if action ("workbench.setup", ...) may run in project and supplies
  * the message for a disabled control. Denies by default: no permission while
  * the query is pending, after an error, or for an action absent from the
- * capability list.
+ * capability list. With target, an action that answers per target (a
+ * model) uses that target's answer, or for { any: true } allows when any
+ * target is allowed; without a per-target answer, the action's holds.
  */
-export function useProjectCapability(project: string, action: string): ProjectCapabilityAnswer {
+export function useProjectCapability(project: string, action: string, target?: CapabilityTarget): ProjectCapabilityAnswer {
   const value = useContext(CapabilitiesContext);
   if (!value || value.project !== project) return { allowed: false, reason: CAPABILITY_UNKNOWN };
   if (value.error) {
@@ -72,6 +77,14 @@ export function useProjectCapability(project: string, action: string): ProjectCa
   if (!value.caps) return { allowed: false, reason: CAPABILITY_CHECKING };
   const cap = value.caps.actions[action];
   if (!cap) return { allowed: false, reason: CAPABILITY_UNKNOWN };
+  if (cap.targets && target !== undefined) {
+    if (typeof target !== "string") {
+      if (Object.values(cap.targets).some((t) => t.allowed)) return { allowed: true, reason: null };
+    } else {
+      const t = cap.targets[target];
+      if (t) return t.allowed ? { allowed: true, reason: null } : { allowed: false, reason: t.reason || CAPABILITY_UNKNOWN, code: t.code };
+    }
+  }
   if (!cap.allowed) return { allowed: false, reason: cap.reason || CAPABILITY_UNKNOWN, code: cap.code };
   return { allowed: true, reason: null };
 }
@@ -163,10 +176,12 @@ export const ProjectActionButton: React.FC<{
   variant?: "primary" | "secondary" | "danger" | "link";
   /** Why the action cannot work in the project's current state, after what RBAC says. */
   blockedReason?: string | null;
+  /** The object it acts on, for an action that answers per target (useProjectCapability). */
+  target?: CapabilityTarget;
   onClick: () => void;
   children: React.ReactNode;
-}> = ({ project, action, busy, variant = "secondary", blockedReason, onClick, children }) => {
-  const { reason } = useProjectCapability(project, action);
+}> = ({ project, action, busy, variant = "secondary", blockedReason, target, onClick, children }) => {
+  const { reason } = useProjectCapability(project, action, target);
   const disabledReason = reason ?? blockedReason ?? (busy ? "Another action of this page is running in this project." : null);
   // Link variant blends with text links (e.g. Open in MLflow): inline, without extra padding or muted disabled chrome.
   return <TooltipButton variant={variant} isInline={variant === "link"} size="sm" disabledReason={disabledReason} onClick={onClick}>{children}</TooltipButton>;
