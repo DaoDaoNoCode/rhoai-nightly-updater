@@ -375,6 +375,21 @@ func TestProjectStorageRollbackPerWrite(t *testing.T) {
 			}
 		})
 	}
+	// The record write and its undo both fail: the message names both in
+	// neutral words (no API text), what stays and the RUNBOOK's recovery.
+	t.Run("record and undo", func(t *testing.T) {
+		f, u := newProjectStorageEnv(t)
+		f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps/"+record.SnapshotConfigMapName] = 500
+		f.fail["POST /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps"] = 500
+		f.fail["DELETE "+psPVCs+"/"+storage.ProjectS3PVC] = 500
+		res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "setup"})
+		want := "PersistentVolumeClaim nightly-s3-data in proj was created, but this tool could not record it as its own (the record write failed: HTTP 500) nor delete it again (the delete failed: HTTP 500). " +
+			"It stays, with the label app.kubernetes.io/managed-by=rhoai-nightly-updater but without this tool's record, so this tool shows it as not its own and does not delete it. " +
+			"Delete it yourself, then set up again: RUNBOOK section 10, \"Created but not recorded\"."
+		if res.Success || !strings.HasPrefix(res.Message, want) || !f.has(psPVCs+"/"+storage.ProjectS3PVC) || slices.Contains(writesOf(f), "POST "+psSecrets) {
+			t.Fatalf("%+v %v", res, writesOf(f))
+		}
+	})
 	t.Run("record", func(t *testing.T) {
 		f, u := newProjectStorageEnv(t)
 		f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps/"+record.SnapshotConfigMapName] = 500

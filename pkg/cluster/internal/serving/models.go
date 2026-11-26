@@ -1520,7 +1520,7 @@ func (m *modelsRun) applyModel(p *modelPlan, dryRun bool) (string, string) {
 		// that cannot be recorded would be nobody's: it is deleted again.
 		if recErr := recordModel(c, meta); recErr != nil {
 			if _, delErr := kube.DeleteWithUID(c, path, meta.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return fmt.Sprintf("%s was created, but this tool could not record it (%s) nor delete it again (%v). Delete it yourself (oc delete llminferenceservice %s -n %s), then set up again.", desc, record.ErrorText(c, recErr), delErr, p.entry.Name, p.project), record.ErrorCode(recErr)
+				return record.NotRecordedNorUndone(c, desc, recErr, delErr), record.ErrorCode(recErr)
 			}
 			return fmt.Sprintf("%s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", desc, record.ErrorText(c, recErr)), record.ErrorCode(recErr)
 		}

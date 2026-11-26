@@ -331,7 +331,7 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 		}
 		if _, err := updateRecord(c, func(e *Record) { *o.uid(e) = meta.UID }); err != nil {
 			if _, delErr := kube.DeleteWithUID(c, queuePath(o.kind, o.project), meta.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("queues", fmt.Sprintf("%s %s was created, but this tool could not record it (%v) nor delete it again (%v). Delete it yourself, then set up again.", o.kind, o.name, err, delErr), codeOf(err), "record failed")
+				return r.fail("queues", record.NotRecordedNorUndone(c, o.kind+" "+o.name, err, delErr), codeOf(err), "record failed")
 			}
 			return r.fail("queues", fmt.Sprintf("%s %s was created, but this tool could not record it as its own (%v), so it was deleted again. Set up again to retry.", o.kind, o.name, err), codeOf(err), "record failed")
 		}
@@ -375,7 +375,7 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 		}
 		if _, err := updateRecord(c, func(e *Record) { e.setSampleUID(kind, meta.UID) }); err != nil {
 			if _, delErr := kube.DeleteWithUID(c, samplePath(kind, project), meta.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("samples", fmt.Sprintf("%s was created, but this tool could not record it (%v) nor delete it again (%v). Delete it yourself.", sampleText(kind), err, delErr), codeOf(err), "record failed")
+				return r.fail("samples", record.NotRecordedNorUndone(c, sampleText(kind)+" in "+project, err, delErr), codeOf(err), "record failed")
 			}
 			return r.fail("samples", fmt.Sprintf("%s was created, but this tool could not record it (%v), so it was deleted again. Set up again to retry.", sampleText(kind), err), codeOf(err), "record failed")
 		}
@@ -1018,7 +1018,7 @@ func (r *run) optIn() (*types.OperationResponse, error) {
 			e.OptIn.ProfileUID, e.OptIn.ProfileNamespace, e.OptIn.ProfileResourceVersion = pm.UID, apps, pm.ResourceVersion
 		}); err != nil {
 			if _, delErr := kube.DeleteWithUID(c, profilePath(apps), pm.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("profile", fmt.Sprintf("Hardware profile %s was created, but this tool could not record it (%v) nor delete it again (%v). Delete it in the dashboard.", ProfileName, err, delErr), codeOf(err), "record failed")
+				return r.fail("profile", record.NotRecordedNorUndone(c, "Hardware profile "+ProfileName+" in "+apps, err, delErr), codeOf(err), "record failed")
 			}
 			return r.fail("profile", fmt.Sprintf("Hardware profile %s was created, but this tool could not record it (%v), so it was deleted again.", ProfileName, err), codeOf(err), "record failed")
 		}

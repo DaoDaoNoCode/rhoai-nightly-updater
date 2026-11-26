@@ -514,6 +514,13 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   meantime (for example by Repair), nothing is deleted and you are asked
   to look at the storage again. The volume option is offered only while
   the volume this tool recorded is there.
+- **A setup whose object could be neither recorded nor deleted again**
+  said so with the raw API errors and a guessed command. The message now
+  names both failures in plain words (the HTTP status), says that the
+  object stays with the tool's label but is not treated as the tool's,
+  and points to the new RUNBOOK row "Created but not recorded", which
+  shows how to find it by its label and delete it before you set up
+  again.
 - **"This page could not be loaded" after a rollback**, with a Reload
   button that did not help: the app's page was revalidated by its file
   date, so after installing an older build the browser's newer copy was

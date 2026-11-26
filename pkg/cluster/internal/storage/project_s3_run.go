@@ -334,7 +334,7 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 					return err
 				})
 				if undoErr != nil && !kube.IsK8sNotFound(undoErr) {
-					return r.fail(id, fmt.Sprintf("%s %s was created, but this tool could not record it (%s) nor delete it again (%v). Delete it yourself (oc delete %s %s -n %s).%s", kind, name, record.ErrorText(c, err), undoErr, strings.ToLower(kind), name, project, rollback()), record.ErrorCode(err), "record failed")
+					return r.fail(id, record.NotRecordedNorUndone(c, kind+" "+name+" in "+project, err, undoErr)+rollback(), record.ErrorCode(err), "record failed")
 				}
 				return r.fail(id, fmt.Sprintf("%s %s was created, but this tool could not record it as its own (%s), so it was deleted again.%s", kind, name, record.ErrorText(c, err), rollback()), record.ErrorCode(err), "record failed")
 			}
