@@ -120,8 +120,8 @@ func deploymentsReadyOnce(c *kube.Client, images *[]types.DashboardDevImage, las
 			return false, fmt.Errorf("%w: %s does not carry the session's %s (the deploy did not finish; deploy again)", ErrDeploymentsFailed, operator.Metadata.Name, b.EnvVar)
 		}
 	}
-	if session.OperatorTarget != "" && operatorContainerImage(operator) != session.OperatorTarget {
-		return false, fmt.Errorf("%w: %s does not run the session's operator build (the deploy did not finish; deploy again)", ErrDeploymentsFailed, operator.Metadata.Name)
+	if want := session.desiredOperatorImage(); want != "" && operatorContainerImage(operator) != want {
+		return false, fmt.Errorf("%w: %s does not run the session's operator image %s (the deploy did not finish; deploy again)", ErrDeploymentsFailed, operator.Metadata.Name, kube.TruncateText(want, 80))
 	}
 	if !DeploymentReady(*operator) {
 		if why := rolloutFailure(*operator); why != "" {
@@ -130,7 +130,7 @@ func deploymentsReadyOnce(c *kube.Client, images *[]types.DashboardDevImage, las
 		*last = fmt.Sprintf("not ready: %s (%d of %d replicas ready and updated)", operator.Metadata.Name, min(operator.Status.ReadyReplicas, operator.Status.UpdatedReplicas), dashboardOperatorReplicas(operator))
 		return false, nil
 	}
-	found, workloads, err := discoverDashboardWorkloads(c, operator)
+	found, workloads, err := discoverDashboardWorkloads(c, operator, session)
 	if err != nil {
 		return false, err
 	}
@@ -140,6 +140,17 @@ func deploymentsReadyOnce(c *kube.Client, images *[]types.DashboardDevImage, las
 		targets[b.Deployment+"/"+b.Container] = b.TargetImage
 	}
 	var waiting []string
+	// Every container the session set must be there: one that disappeared
+	// (its module removed, its Deployment deleted) is reported, not skipped.
+	observed := map[string]bool{}
+	for _, image := range found {
+		observed[image.Deployment+"/"+image.Container] = true
+	}
+	for _, b := range session.Bindings {
+		if !observed[b.Deployment+"/"+b.Container] {
+			waiting = append(waiting, b.Deployment+"/"+b.Container+" (not found)")
+		}
+	}
 	for _, image := range found {
 		if want := targets[image.Deployment+"/"+image.Container]; want != "" && image.CurrentImage != want {
 			waiting = append(waiting, image.Deployment+"/"+image.Container+" (still on "+kube.TruncateText(image.CurrentImage, 80)+")")

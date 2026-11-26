@@ -1,6 +1,7 @@
 package dashdev
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,11 +16,15 @@ import (
 // RevertOperatorTo returns the dashboard module's operator to the Platform
 // from any state (see dashboard_optout.go): with or without a session, with
 // a corrupt one, after RHOAI was updated, after a partial deploy, and from
-// the pause of Dashboard Dev before 5.0.0-alpha.3 (an operator at 0 replicas
-// is first scaled back up, then returned to the Platform if it is opted out
-// or detached too). Repeating it is safe. target names the operator
-// (DiscoverTarget). It waits until the release is observed, bounded by
-// observeTimeout and the client's context.
+// the pause of earlier versions of this tool (up to 5.0.0-alpha.3): an
+// operator at 0 replicas is first scaled back up, then returned to the
+// Platform if it is opted out or detached too. Whatever it changed, it
+// reports success only once it has observed the result (restoredCheck: the
+// operator owned by its Platform, Ready, none of the session's values left,
+// and every Dashboard-owned workload Ready on the image the operator's env
+// names), bounded by observeTimeout and the client's context, so an RHOAI
+// operation after RevertForOperation starts on the release. Repeating it is
+// safe. target names the operator (DiscoverTarget).
 func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 	dashboardDevMu.Lock()
 	defer dashboardDevMu.Unlock()
@@ -60,7 +65,7 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		}
 	}
 
-	// 1. The pause of an older Dashboard Dev: scale the operator back up.
+	// 1. The pause of an older version: scale the operator back up.
 	if dashboardOperatorReplicas(operator) == 0 {
 		replicas := OperatorDefaultReplicas
 		if session != nil && session.legacyPause() {
@@ -101,6 +106,17 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		if session != nil && session.legacyPause() {
 			session = nil
 		}
+		// Only Platform-owned here (otherwise step 2 runs): the resumed
+		// operator puts the release images back by itself, and that is
+		// observed before reporting it, as below.
+		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() && !optedOut(operator) && session == nil {
+			if err := observe(c, name+" restoring the release images", func(c *kube.Client) (bool, string, error) {
+				return restoredCheck(c, ns, name, owner.UID, nil)
+			}); err != nil {
+				return fail("Scaled "+name+" back up, but "+err.Error()+". Revert to default again waits once more.", "not_ready")
+			}
+			logs = append(logs, name+" and the dashboard run the release images and are ready.")
+		}
 	}
 
 	// 2. Return it to the Platform when it is opted out, detached, or a
@@ -131,7 +147,13 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 			if err := observe(c, owner.String()+" restoring "+name, func(c *kube.Client) (bool, string, error) {
 				return restoredCheck(c, ns, name, owner.UID, session)
 			}); err != nil {
-				return fail(kube.SentenceStart(err.Error())+". The session stays; Revert to default again asks the Platform once more.", "not_ready")
+				// The request is not left on the Platform (best effort);
+				// the next Revert sets it again.
+				removed := "removed the request annotation from " + owner.String()
+				if rerr := requestPlatformReconcile(c.WithContext(context.WithoutCancel(c.Context())), owner, nil); rerr != nil {
+					removed = fmt.Sprintf("could not remove the request annotation from %s (%v); remove it with %s", owner, rerr, kube.ShellCommand("oc", "annotate", "platforms."+rhoai.PlatformGroup, owner.Name, ReconcileRequestedAnnotation+"-"))
+				}
+				return fail(kube.SentenceStart(err.Error())+"; "+removed+". The session stays; Revert to default again asks the Platform once more.", "not_ready")
 			}
 			logs = append(logs, owner.String()+" owns "+name+" again; it and the dashboard run the release images and are ready.")
 			if err := requestPlatformReconcile(c, owner, nil); err != nil {
@@ -184,15 +206,19 @@ func revertOwner(c *kube.Client, operator *Deployment, session *dashboardDevSess
 	if o := controllerOwner(operator); o != nil && o.isPlatform() {
 		candidates = append(candidates, o)
 	}
+	live := func(p platformObject) *dashboardDevOwner {
+		// The live object's name, UID and the served version: a recorded
+		// apiVersion may no longer be served after an RHOAI update.
+		return &dashboardDevOwner{APIVersion: apiVersion, Kind: "Platform", Name: p.Metadata.Name, UID: p.Metadata.UID}
+	}
 	for _, o := range candidates {
 		if p := findPlatform(platforms, o); p != nil {
-			return o, "", nil
+			return live(*p), "", nil
 		}
 	}
 	switch len(platforms) {
 	case 1:
-		p := platforms[0].Metadata
-		return &dashboardDevOwner{APIVersion: apiVersion, Kind: "Platform", Name: p.Name, UID: p.UID}, "", nil
+		return live(platforms[0]), "", nil
 	case 0:
 		return nil, "no Platform exists", nil
 	}
@@ -279,7 +305,8 @@ func legacyDashboardDevActive(c *kube.Client, ns string) (bool, error) {
 }
 
 // RevertForOperation returns the dashboard to the Platform before an
-// operation that changes RHOAI (update, reinstall, refresh): an opted-out
+// operation that changes RHOAI (update, reinstall, refresh, the
+// DataScienceCluster's hard reset): an opted-out
 // operator keeps its images and env through an RHOAI update, so the
 // dashboard would not move to the new release. It does nothing when no
 // override is active, otherwise reverts, which waits until the release is

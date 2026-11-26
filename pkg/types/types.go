@@ -1097,7 +1097,7 @@ type DashboardOverride struct {
 	// session is recorded; the dashboard then does not follow RHOAI updates.
 	Active bool `json:"active"`
 	// OperatorPaused: the operator is at 0 replicas, as the pause of
-	// Dashboard Dev before 5.0.0-alpha.3 left it (Revert scales it back up).
+	// earlier versions of this tool (up to 5.0.0-alpha.3) left it (Revert scales it back up).
 	OperatorPaused bool `json:"operatorPaused"`
 	// OptedOut: opendatahub.io/managed is "false" on the operator. Detached:
 	// it has no controller owner (the Platform drops it under the opt-out).

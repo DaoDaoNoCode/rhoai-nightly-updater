@@ -2,7 +2,6 @@ package cluster
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -229,20 +228,14 @@ func TestDashboardRemovedReadsAsNoOverride(t *testing.T) {
 func TestDashboardOverrideWarnings(t *testing.T) {
 	t.Run("stale-after-an-rhoai-update", func(t *testing.T) {
 		f, c := newDashboardDevFixture(t)
-		f.operator.Metadata.Annotations[dashdev.PlatformVersionAnnotation] = "3.6.0"
-		// Another Deployment the Platform applies carries the release it is at.
-		other := dashboardFixtureDeployment("other-module-operator", "manager", "x", "")
-		raw, _ := json.Marshal(f.owner())
-		json.Unmarshal(raw, &other.Metadata.OwnerReferences)
-		other.Metadata.Annotations = map[string]string{dashdev.PlatformVersionAnnotation: "3.6.0"}
-		f.workloads["other-module-operator"] = other
 		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 		mustDeploy(t, c, "pr", 1, "")
 		if override, _ := DashboardOverrideSummary(c); override.Stale {
 			t.Fatalf("stale before an update: %+v", override)
 		}
-		other.Metadata.Annotations[dashdev.PlatformVersionAnnotation] = "3.6.1"
-		f.workloads["other-module-operator"] = other
+		// The DataScienceCluster reports the release; the opted-out operator
+		// keeps its own version annotation.
+		f.release = "3.6.1"
 		override, _ := DashboardOverrideSummary(c)
 		if !override.Stale || len(override.Warnings) != 1 || !strings.Contains(override.Warnings[0], "3.6.0 to 3.6.1") || strings.Contains(override.Warnings[0], "runlevel") || override.ReleaseVersion != "3.6.1" {
 			t.Fatalf("override=%+v", override)

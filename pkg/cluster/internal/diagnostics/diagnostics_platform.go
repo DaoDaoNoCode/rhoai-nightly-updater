@@ -267,7 +267,7 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 				if v := ann["platform.opendatahub.io/version"]; v != "" {
 					evidence = append(evidence, fmt.Sprintf("It was last applied for version %s; the platform is at %s", v, kube.NonEmpty(release, "unknown")))
 				}
-				out.Problems = append(out.Problems, report.Problem{
+				p := report.Problem{
 					ID:       "deployment-unmanaged-" + d.Metadata.Name,
 					Severity: "warning",
 					Title:    fmt.Sprintf("%s is excluded from operator management", d.Metadata.Name),
@@ -277,7 +277,15 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 					AffectedObjects: []string{"Deployment " + target},
 					Fix:             "If nobody needs the manual change any more, remove the annotation; the operator then re-applies the current version on its next reconcile. The tool does not do this automatically.",
 					TechnicalCmd:    fmt.Sprintf("oc annotate deployment %s -n %s opendatahub.io/managed-", d.Metadata.Name, ns),
-				})
+				}
+				if len(d.Metadata.OwnerReferences) == 0 && ann["platform.opendatahub.io/version"] != "" {
+					// The Platform applied it and dropped its owner: it no
+					// longer watches it, so removing the annotation alone
+					// waits for its next resync (10 hours).
+					p.Fix = "If nobody needs the manual change any more, remove the annotation, then annotate the Platform once so it reconciles now (it no longer watches this Deployment, and its resync interval is 10 hours), and remove that annotation once the Deployment is owned again. The tool does not do this automatically."
+					p.TechnicalCmd = fmt.Sprintf("oc annotate deployment %s -n %s opendatahub.io/managed- && oc annotate platforms.config.opendatahub.io <name> rhoai-nightly-updater/reconcile-requested=$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ) --overwrite", d.Metadata.Name, ns)
+				}
+				out.Problems = append(out.Problems, p)
 			} else if len(d.Metadata.OwnerReferences) == 0 && dashDevTouched(ann) && !liveSession {
 				// Dashboard Dev's opt-out made the Platform drop its owner;
 				// without one the Platform no longer watches the Deployment,

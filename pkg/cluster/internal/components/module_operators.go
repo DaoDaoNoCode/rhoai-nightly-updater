@@ -77,8 +77,10 @@ type ModuleOperator struct {
 	// Deployment).
 	Owner string
 	// Detached: the Deployment has no owner and carries the opt-out or a
-	// Dashboard Dev annotation (see above). The Platform neither updates it
-	// nor garbage-collects it while it is detached.
+	// Dashboard Dev annotation (see above). The Platform does not update it
+	// while it is detached, and deleting the Platform does not cascade to
+	// it; disabling its module still deletes it (live on 3.7.0-ea.1: the
+	// dashboard set to Removed deleted the opted-out dashboard-operator).
 	Detached bool
 }
 

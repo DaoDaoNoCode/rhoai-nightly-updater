@@ -73,10 +73,31 @@ type dashboardDevFixture struct {
 	dashboardNotReady bool
 	// removed: the DataScienceCluster removed the dashboard; the operator,
 	// its workloads and the Dashboard CR are gone.
-	removed    bool
-	discovery  map[string]string
-	reads      []string
-	patchPaths []string
+	removed bool
+	// release is the DataScienceCluster's status.release.version ("" none).
+	release string
+	// lag: the cluster answers late, as a real one does: the Platform drops
+	// its owner reference, and the restore applies, only on later reads of
+	// the operator (the owner back before the image and env); the operator's
+	// status trails its generation; and it renders one workload per read.
+	lag           bool
+	pendingDetach int
+	// restoreOrder is the order a lagging Platform restores in, one step
+	// per read once nothing else is pending: "owner", "env", "image", or
+	// "release" (all three); default owner, then release.
+	restoreOrder []string
+	restoreSteps []string
+	// statusAfterRender: the operator renders its workloads before its own
+	// status catches up (its new pod works while the old one terminates).
+	statusAfterRender    bool
+	pendingStatus        int
+	pendingRender        []string
+	pendingWorkloadReady []string
+	operatorGets         int
+	onEnvPatch           func(*dashboardDevFixture)
+	discovery            map[string]string
+	reads                []string
+	patchPaths           []string
 }
 
 func dashboardFixtureDeployment(name, container, image, owner string) dashdev.Deployment {
@@ -104,6 +125,8 @@ func newDashboardDevFixture(t *testing.T) (*dashboardDevFixture, *Client) {
 	f.platform = map[string]any{"apiVersion": fixturePlatformAPIVersion, "kind": "Platform", "metadata": map[string]any{"name": fixturePlatformName, "uid": fixturePlatformUID, "annotations": map[string]any{}}}
 	isolateClusterCaches(t)
 	f.discovery = dashboardModuleDiscoveryRoutes(fixtureAppsNS)
+	f.release = "3.6.0"
+	f.discovery["/apis/datasciencecluster.opendatahub.io"] = `{"kind":"APIGroup","name":"datasciencecluster.opendatahub.io","versions":[{"groupVersion":"datasciencecluster.opendatahub.io/v2","version":"v2"}],"preferredVersion":{"groupVersion":"datasciencecluster.opendatahub.io/v2","version":"v2"}}`
 	f.discovery["/apis/config.opendatahub.io"] = `{"kind":"APIGroup","name":"config.opendatahub.io","versions":[{"groupVersion":"config.opendatahub.io/v1alpha2","version":"v1alpha2"}],"preferredVersion":{"groupVersion":"config.opendatahub.io/v1alpha2","version":"v1alpha2"}}`
 	t.Cleanup(dashdev.SetOperatorTimingForTest(time.Minute, time.Second))
 	t.Cleanup(dashdev.SetDeploymentsReadyTimingForTest(time.Minute, time.Second))
@@ -132,7 +155,7 @@ func (f *dashboardDevFixture) env(name string) string {
 }
 
 func (f *dashboardDevFixture) owned() bool {
-	return len(f.operator.Metadata.OwnerReferences) == 1 && f.operator.Metadata.OwnerReferences[0].UID == fixturePlatformUID
+	return len(f.operator.Metadata.OwnerReferences) == 1 && f.operator.Metadata.OwnerReferences[0].UID == f.platform["metadata"].(map[string]any)["uid"]
 }
 
 // rollout is the operator restarting on its new template: it becomes ready
@@ -142,27 +165,108 @@ func (f *dashboardDevFixture) rollout() {
 	if f.noRollout {
 		return
 	}
-	f.operator.Status.ObservedGeneration = f.operator.Metadata.Generation
-	r := *f.operator.Spec.Replicas
-	f.operator.Status.Replicas, f.operator.Status.UpdatedReplicas, f.operator.Status.ReadyReplicas = r, r, r
+	if f.lag {
+		f.pendingStatus, f.pendingRender = 2, nil
+		if f.statusAfterRender {
+			f.pendingRender = f.renderNames()
+		}
+		return
+	}
+	f.statusCaughtUp()
 	f.render()
 }
 
-func (f *dashboardDevFixture) render() {
-	for name, env := range f.renders {
-		d, ok := f.workloads[name]
-		if !ok || f.env(env) == "" || d.Spec.Template.Spec.Containers[0].Image == f.env(env) {
-			continue
+func (f *dashboardDevFixture) renderNames() []string {
+	var names []string
+	for name := range f.renders {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (f *dashboardDevFixture) statusCaughtUp() {
+	f.operator.Status.ObservedGeneration = f.operator.Metadata.Generation
+	r := *f.operator.Spec.Replicas
+	f.operator.Status.Replicas, f.operator.Status.UpdatedReplicas, f.operator.Status.ReadyReplicas = r, r, r
+}
+
+// readOperator is one read of the operator: with lag, the next pending step
+// of the cluster becomes visible.
+func (f *dashboardDevFixture) readOperator() {
+	f.operatorGets++
+	if !f.lag {
+		return
+	}
+	switch {
+	case f.pendingDetach > 0:
+		if f.pendingDetach--; f.pendingDetach == 0 && f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] == "false" {
+			f.operator.Metadata.OwnerReferences = nil
 		}
-		d.Spec.Template.Spec.Containers[0].Image = f.env(env)
-		d.Metadata.Generation++
-		d.Status.ObservedGeneration = d.Metadata.Generation
-		f.workloads[name] = d
+	case f.pendingStatus > 0 && (!f.statusAfterRender || len(f.pendingRender) == 0):
+		if f.pendingStatus--; f.pendingStatus == 0 {
+			f.statusCaughtUp()
+			if !f.statusAfterRender {
+				f.pendingRender = f.renderNames()
+			}
+		}
+	case len(f.pendingRender) > 0:
+		name := f.pendingRender[0]
+		f.pendingRender = f.pendingRender[1:]
+		f.renderOne(name)
+	case len(f.pendingWorkloadReady) > 0:
+		name := f.pendingWorkloadReady[0]
+		f.pendingWorkloadReady = f.pendingWorkloadReady[1:]
+		if d, ok := f.workloads[name]; ok {
+			d.Status.ObservedGeneration = d.Metadata.Generation
+			f.workloads[name] = d
+		}
+	case len(f.restoreSteps) > 0:
+		step := f.restoreSteps[0]
+		f.restoreSteps = f.restoreSteps[1:]
+		switch step {
+		case "owner":
+			raw, _ := json.Marshal(f.owner())
+			json.Unmarshal(raw, &f.operator.Metadata.OwnerReferences)
+		case "env":
+			f.applyEnv()
+		case "image":
+			f.applyImage()
+		case "release":
+			f.applyRelease()
+		}
 	}
 }
 
+func (f *dashboardDevFixture) render() {
+	for name := range f.renders {
+		f.renderOne(name)
+	}
+}
+
+// renderOne is the operator applying one workload from its env; it skips a
+// workload with opendatahub.io/managed: "false" (pkg/deploy's opt-out).
+func (f *dashboardDevFixture) renderOne(name string) {
+	env := f.renders[name]
+	d, ok := f.workloads[name]
+	if !ok || f.env(env) == "" || d.Spec.Template.Spec.Containers[0].Image == f.env(env) || d.Metadata.Annotations[dashdev.ManagedAnnotation] == "false" {
+		return
+	}
+	d.Spec.Template.Spec.Containers[0].Image = f.env(env)
+	d.Metadata.Generation++
+	if f.lag {
+		// Its new pods are not ready yet.
+		f.pendingWorkloadReady = append(f.pendingWorkloadReady, name)
+	} else {
+		d.Status.ObservedGeneration = d.Metadata.Generation
+	}
+	f.workloads[name] = d
+}
+
+// owner is the live Platform as the operator's controller owner reference.
 func (f *dashboardDevFixture) owner() any {
-	return []any{map[string]any{"apiVersion": fixturePlatformAPIVersion, "kind": "Platform", "name": fixturePlatformName, "uid": fixturePlatformUID, "controller": true}}
+	pm := f.platform["metadata"].(map[string]any)
+	return []any{map[string]any{"apiVersion": f.platform["apiVersion"], "kind": "Platform", "name": pm["name"], "uid": pm["uid"], "controller": true}}
 }
 
 // restore is the Platform's reconcile of a Deployment it may manage.
@@ -170,19 +274,57 @@ func (f *dashboardDevFixture) restore() {
 	if f.noRestore || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] == "false" {
 		return
 	}
+	if f.lag {
+		f.restoreSteps = append([]string{}, f.restoreOrder...)
+		if len(f.restoreSteps) == 0 {
+			f.restoreSteps = []string{"owner", "release"}
+		}
+		return
+	}
+	f.applyRelease()
+}
+
+// applyRelease is the Platform's apply of the release image and env, with
+// its owner reference.
+func (f *dashboardDevFixture) applyRelease() {
 	raw, _ := json.Marshal(f.owner())
 	json.Unmarshal(raw, &f.operator.Metadata.OwnerReferences)
+	changed := f.setImage()
+	if f.setEnv() {
+		changed = true
+	}
+	if changed {
+		f.rollout()
+	}
+}
+
+func (f *dashboardDevFixture) applyEnv() {
+	if f.setEnv() {
+		f.rollout()
+	}
+}
+
+func (f *dashboardDevFixture) applyImage() {
+	if f.setImage() {
+		f.rollout()
+	}
+}
+
+func (f *dashboardDevFixture) setImage() bool {
 	changed := f.operator.Spec.Template.Spec.Containers[0].Image != f.releaseImage
 	f.operator.Spec.Template.Spec.Containers[0].Image = f.releaseImage
+	return changed
+}
+
+func (f *dashboardDevFixture) setEnv() bool {
+	changed := false
 	for i, e := range f.operator.Spec.Template.Spec.Containers[0].Env {
 		if v, ok := f.releaseEnv[e.Name]; ok && v != e.Value {
 			f.operator.Spec.Template.Spec.Containers[0].Env[i].Value = v
 			changed = true
 		}
 	}
-	if changed {
-		f.rollout()
-	}
+	return changed
 }
 
 func writeStatus(w http.ResponseWriter, code int, reason string) {
@@ -213,7 +355,18 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch name {
 		case fixtureOperatorName:
+			f.readOperator()
 			json.NewEncoder(w).Encode(f.operator)
+		case "datascienceclusters", "default-dsc":
+			dsc := map[string]any{"apiVersion": "datasciencecluster.opendatahub.io/v2", "kind": "DataScienceCluster", "metadata": map[string]any{"name": "default-dsc", "uid": "dsc-uid"}}
+			if f.release != "" {
+				dsc["status"] = map[string]any{"release": map[string]any{"name": "OpenShift AI Self-Managed", "version": f.release}}
+			}
+			if name == "default-dsc" {
+				json.NewEncoder(w).Encode(dsc)
+			} else {
+				json.NewEncoder(w).Encode(map[string]any{"items": []any{dsc}})
+			}
 		case "platforms":
 			items := []any{f.platform}
 			for _, p := range f.platforms {
@@ -269,8 +422,13 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		pm := f.platform["metadata"].(map[string]any)
-		if name != pm["name"] || (metadata["uid"] != nil && metadata["uid"] != pm["uid"]) {
-			writeStatus(w, http.StatusConflict, "Conflict")
+		if name != pm["name"] || !strings.Contains(r.URL.Path, "/"+strings.Split(f.platform["apiVersion"].(string), "/")[1]+"/") {
+			writeStatus(w, http.StatusNotFound, "NotFound")
+			return
+		}
+		if metadata["uid"] != nil && metadata["uid"] != pm["uid"] {
+			// As the API server answers a merge patch whose uid differs.
+			writeStatus(w, http.StatusUnprocessableEntity, "Invalid")
 			return
 		}
 		ann := pm["annotations"].(map[string]any)
@@ -317,6 +475,12 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 		d.Metadata.Annotations = merged
 	}
 	f.workloads[name] = d
+	// The dashboard operator owns its workloads and reconciles one at once
+	// when its opt-out goes (odh-dashboard controller_setup.go Owns).
+	if _, still := d.Metadata.Annotations[dashdev.ManagedAnnotation]; !still {
+		f.renderOne(name)
+		d = f.workloads[name]
+	}
 	json.NewEncoder(w).Encode(d)
 }
 
@@ -402,11 +566,20 @@ func (f *dashboardDevFixture) patchOperator(w http.ResponseWriter, r *http.Reque
 	}
 	f.operator.Metadata.ResourceVersion += "+"
 	// The Platform's deploy action on an opted-out object: drop its owner reference.
-	if f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] == "false" && !f.noDetach {
-		f.operator.Metadata.OwnerReferences = nil
+	if f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] == "false" && !f.noDetach && len(f.operator.Metadata.OwnerReferences) > 0 {
+		if f.lag {
+			if f.pendingDetach == 0 {
+				f.pendingDetach = 2
+			}
+		} else {
+			f.operator.Metadata.OwnerReferences = nil
+		}
 	}
 	if changed {
 		f.rollout()
+	}
+	if strategic && f.onEnvPatch != nil {
+		f.onEnvPatch(f)
 	}
 	json.NewEncoder(w).Encode(f.operator)
 }
@@ -572,10 +745,9 @@ func TestDashboardDevOperatorBuild(t *testing.T) {
 	if override.OperatorBuild != dashdev.OperatorBuildMatch || !strings.Contains(override.OperatorImage, "odh-dashboard-operator:odh-pr-5@") || override.Platform != fixturePlatformName {
 		t.Fatalf("override = %+v", override)
 	}
-	if !slices.ContainsFunc(override.Components, func(c types.DashboardOverrideComponent) bool {
-		return c.Deployment == fixtureOperatorName && c.Container == "manager"
-	}) {
-		t.Fatalf("components do not list the operator: %+v", override.Components)
+	// Components count dashboard containers, as the deploy message does.
+	if len(override.Components) != 3 || slices.ContainsFunc(override.Components, func(c types.DashboardOverrideComponent) bool { return c.Deployment == fixtureOperatorName }) {
+		t.Fatalf("components = %+v", override.Components)
 	}
 	// Latest main pins the operator under its commit tag, like the dashboard.
 	mustDeployOperator(t, c, "main", 0, dashdev.OperatorBuildMatch)

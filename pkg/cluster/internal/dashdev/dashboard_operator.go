@@ -41,7 +41,7 @@ const PlatformVersionAnnotation = "platform.opendatahub.io/version"
 // OperatorDefaultReplicas is the dashboard-operator chart default
 // (rhods-operator rhoai-3.6 prefetched-charts/dashboard-operator/values.yaml,
 // manager.replicas: 1). Only Revert uses it, to scale up an operator left at
-// 0 replicas by the pause of Dashboard Dev before 5.0.0-alpha.3 (or outside the
+// 0 replicas by the pause of earlier versions of this tool (up to 5.0.0-alpha.3) (or outside the
 // tool) when the session does not record the original count.
 const OperatorDefaultReplicas = 1
 
@@ -123,9 +123,9 @@ type Deployment struct {
 // Platform (opendatahub.io/managed: "false"), so the session survives updater
 // restarts. Owner is the Deployment's controller owner as it was before the
 // opt-out, which the Platform then removes; Revert asks that Platform to
-// reconcile. A session without Owner was written by the pause of Dashboard
-// Dev before 5.0.0-alpha.3: Replicas is the count it scaled the operator down
-// from, read only by Revert to scale it back up.
+// reconcile. A session without Owner was written by the pause of earlier
+// versions of this tool (up to 5.0.0-alpha.3): Replicas is the count it
+// scaled the operator down from, read only by Revert to scale it back up.
 type dashboardDevSession struct {
 	OperatorUID     string                `json:"operatorUID"`
 	Owner           *dashboardDevOwner    `json:"owner,omitempty"`
@@ -150,7 +150,7 @@ type dashboardDevSession struct {
 }
 
 // legacyPause reports whether the session was written by the pause of
-// Dashboard Dev before 5.0.0-alpha.3 (no recorded owner).
+// earlier versions of this tool (up to 5.0.0-alpha.3) (no recorded owner).
 func (s *dashboardDevSession) legacyPause() bool { return s.Owner == nil }
 
 type dashboardDevBinding struct {
@@ -264,14 +264,19 @@ func listDashboardNamespaceDeployments(c *kube.Client, ns string) ([]Deployment,
 	return items, nil
 }
 
+// DiscoverImages is discoverDashboardWorkloads with the operator's session
+// (none when its annotation cannot be read).
 func DiscoverImages(c *kube.Client, operator *Deployment) ([]types.DashboardDevImage, error) {
-	images, _, err := discoverDashboardWorkloads(c, operator)
+	session, _ := SessionOf(operator)
+	images, _, err := discoverDashboardWorkloads(c, operator, session)
 	return images, err
 }
 
 // discoverDashboardWorkloads returns the dashboard build containers and the
 // Deployments that run them, keyed by name.
-func discoverDashboardWorkloads(c *kube.Client, operator *Deployment) ([]types.DashboardDevImage, map[string]Deployment, error) {
+// session is the operator's resolved session, nil without one or when it
+// is corrupt: discovery never parses it, so Revert can always finish.
+func discoverDashboardWorkloads(c *kube.Client, operator *Deployment, session *dashboardDevSession) ([]types.DashboardDevImage, map[string]Deployment, error) {
 	// The workloads run in the applications namespace, where the finder
 	// found the operator.
 	items, err := listDashboardNamespaceDeployments(c, operator.Metadata.Namespace)
@@ -294,10 +299,6 @@ func discoverDashboardWorkloads(c *kube.Client, operator *Deployment) ([]types.D
 	}
 	var images []types.DashboardDevImage
 	workloads := map[string]Deployment{}
-	session, err := SessionOf(operator)
-	if err != nil {
-		return nil, nil, err
-	}
 	for _, d := range items {
 		if d.Metadata.UID == operator.Metadata.UID || dashboardOwner(d) != owner {
 			continue
@@ -405,10 +406,9 @@ func dashboardOperatorEnv(operator *Deployment) map[string]string {
 }
 
 // dashboardStaleReasons explains how the installed release differs from the
-// one the session started on. While the operator is opted out, the Platform
-// re-applies neither it nor its version annotation, so the current release
-// is read from the Deployments the Platform still applies in the
-// applications namespace (platformReleaseVersion); "" when none says.
+// one the session started on, both as the DataScienceCluster reports them
+// (installedRelease): the opted-out operator keeps its own version
+// annotation through an update.
 func dashboardStaleReasons(session *dashboardDevSession, releaseNow string) []string {
 	if session.ReleaseVersion != "" && releaseNow != "" && releaseNow != session.ReleaseVersion {
 		return []string{fmt.Sprintf("RHOAI version changed from %s to %s", session.ReleaseVersion, releaseNow)}
@@ -416,33 +416,21 @@ func dashboardStaleReasons(session *dashboardDevSession, releaseNow string) []st
 	return nil
 }
 
-// platformReleaseVersion is the release version the Platform stamps on the
-// Deployments it applies (PlatformVersionAnnotation), read from those of the
-// applications namespace it controls (by UID) other than the operator; ""
-// when none carries one or they disagree (an update in progress).
-func platformReleaseVersion(c *kube.Client, operator *Deployment, platformUID string) string {
-	if c == nil || platformUID == "" {
-		return ""
-	}
-	items, err := listDashboardNamespaceDeployments(c, operator.Metadata.Namespace)
+// installedRelease is the RHOAI release the DataScienceCluster reports
+// (status.release.version), the release the page shows: read from the
+// product itself, not from what the opted-out operator was stamped with.
+func installedRelease(c *kube.Client) (string, error) {
+	read, err := rhoai.ReadFirstDSC(c)
 	if err != nil {
-		slog.Warn("cannot read the installed release for the Dashboard Dev session", "error", err)
-		return ""
+		return "", err
 	}
-	version := ""
-	for i := range items {
-		d := &items[i]
-		owner := controllerOwner(d)
-		v := d.Metadata.Annotations[PlatformVersionAnnotation]
-		if d.Metadata.UID == operator.Metadata.UID || owner == nil || owner.UID != platformUID || v == "" {
-			continue
-		}
-		if version != "" && v != version {
-			return ""
-		}
-		version = v
+	status, _ := read.Object["status"].(map[string]any)
+	release, _ := status["release"].(map[string]any)
+	version, _ := release["version"].(string)
+	if version == "" {
+		return "", errors.New("the DataScienceCluster reports no status.release.version")
 	}
-	return version
+	return version, nil
 }
 
 func dashboardLastAction(operator *Deployment) *types.DashboardDevAction {
@@ -462,8 +450,8 @@ func dashboardLastAction(operator *Deployment) *types.DashboardDevAction {
 // detached from it, or left at 0 replicas by an older Dashboard Dev; by whom
 // and since when, what each container was set to run, and whether RHOAI was
 // updated since. It reads the operator Deployment, after a (cached)
-// discovery of which one it is, and while a session exists the applications
-// namespace's Deployments. It returns nil when the cluster has no dashboard
+// discovery of which one it is, and while a session exists the
+// DataScienceCluster's release. It returns nil when the cluster has no dashboard
 // module (legacy flow, or RHOAI not installed) or the dashboard is removed,
 // and an error when it cannot tell.
 func OverrideSummary(c *kube.Client) (*types.DashboardOverride, error) {
@@ -474,14 +462,18 @@ func OverrideSummary(c *kube.Client) (*types.DashboardOverride, error) {
 	return dashboardOverrideFromOperator(operator, sessionReleaseNow(c, operator)), nil
 }
 
-// sessionReleaseNow is platformReleaseVersion for the operator's session,
-// "" without one.
+// sessionReleaseNow is installedRelease while the operator has a session,
+// "" without one or when it cannot be read (a status read only shows less).
 func sessionReleaseNow(c *kube.Client, operator *Deployment) string {
 	session, err := SessionOf(operator)
-	if err != nil || session == nil || session.Owner == nil {
+	if err != nil || session == nil || session.Owner == nil || c == nil {
 		return ""
 	}
-	return platformReleaseVersion(c, operator, session.Owner.UID)
+	v, err := installedRelease(c)
+	if err != nil {
+		slog.Warn("cannot read the installed release for the Dashboard Dev session", "error", err)
+	}
+	return v
 }
 
 func dashboardStaleWarning(op, from, to string) string {
@@ -489,7 +481,7 @@ func dashboardStaleWarning(op, from, to string) string {
 }
 
 func dashboardLegacyPauseWarning(op string) string {
-	return op + " is scaled to 0 replicas (the pause of Dashboard Dev before 5.0.0-alpha.3, or a change outside the tool), so the dashboard does not follow RHOAI updates. Revert to default scales it back up and returns it to the Platform."
+	return op + " is scaled to 0 replicas (the pause of earlier versions of this tool (up to 5.0.0-alpha.3), or a change outside the tool), so the dashboard does not follow RHOAI updates. Revert to default scales it back up and returns it to the Platform."
 }
 
 func dashboardExternalOptOutWarning(op string) string {
@@ -595,7 +587,6 @@ func dashboardOverrideFromOperator(operator *Deployment, releaseNow string) *typ
 		if session.OperatorTarget != "" {
 			o.OperatorBuild = OperatorBuildMatch
 			o.OperatorImage = session.OperatorTarget
-			o.Components = append(o.Components, types.DashboardOverrideComponent{Deployment: operator.Metadata.Name, Container: operatorContainerName(operator), Image: session.OperatorTarget, Source: session.Mode, Tag: session.OperatorTag})
 		}
 	}
 	o.Active = o.OperatorPaused || o.OptedOut || o.Detached || session != nil || err != nil
@@ -641,7 +632,7 @@ func PopulateStateWithOperator(c *kube.Client, state *types.DashboardState, targ
 		state.PRNumber = session.PR
 		state.Flavor = session.Flavor
 	}
-	images, workloads, err := discoverDashboardWorkloads(c, operator)
+	images, workloads, err := discoverDashboardWorkloads(c, operator, session)
 	if err != nil {
 		state.OperatorError = err.Error()
 		return

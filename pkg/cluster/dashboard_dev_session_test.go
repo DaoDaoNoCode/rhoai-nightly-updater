@@ -391,13 +391,9 @@ func TestDashboardOverrideTracksUsersAndRHOAIUpdates(t *testing.T) {
 		t.Fatalf("override after redeploy=%+v", override)
 	}
 
-	// RHOAI update during the session: the Platform skips the opted-out
-	// operator, and stamps the new version on what it still applies.
-	moduleOperator := dashboardFixtureDeployment("other-module-operator", "manager", "x", "")
-	raw, _ := json.Marshal(f.owner())
-	json.Unmarshal(raw, &moduleOperator.Metadata.OwnerReferences)
-	moduleOperator.Metadata.Annotations = map[string]string{dashdev.PlatformVersionAnnotation: "3.6.1"}
-	f.workloads["other-module-operator"] = moduleOperator
+	// RHOAI update during the session: the DataScienceCluster reports it;
+	// the Platform skips the opted-out operator.
+	f.release = "3.6.1"
 	override, _ = DashboardOverrideSummary(c)
 	if !override.Stale || len(override.StaleReasons) != 1 || override.ReleaseVersion != "3.6.1" || !strings.Contains(strings.Join(override.StaleReasons, ";"), "3.6.0 to 3.6.1") {
 		t.Fatalf("stale override=%+v", override)
