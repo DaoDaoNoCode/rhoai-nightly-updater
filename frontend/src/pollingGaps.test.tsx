@@ -212,7 +212,7 @@ describe("(a) polls stop once the session expired", () => {
 describe("(b) /api/dashboard/state is read once per poll, not twice", () => {
   it("while the Dashboard Dev page polls it, the app-wide reader does not, and gets the page's answer", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
-    const state = { operatorAvailable: false, operatorPaused: false, isDevMode: false, allDevImagesReady: true, defaultImagesRestored: true, currentImage: "img", isCustomPR: false, managed: true, podStatus: "Running", podReady: true, containersReady: 1, containersTotal: 1, rolloutPending: false, canAssistRollout: false, devImages: [], override: { active: false, operatorPaused: false, sessionRecorded: false, stale: false, dashboardDeleting: false } } as unknown as DashboardState;
+    const state = { operatorAvailable: false, operatorPaused: false, isDevMode: false, allDevImagesReady: true, defaultImagesRestored: true, currentImage: "img", isCustomPR: false, managed: true, podStatus: "Running", podReady: true, containersReady: 1, containersTotal: 1, rolloutPending: false, canAssistRollout: false, devImages: [], override: { active: false, operatorPaused: false, sessionRecorded: false, stale: false } } as unknown as DashboardState;
     let pageReads = 0;
     stubApi({
       "/api/dashboard/state": () => { pageReads++; return jsonResponse(state); },

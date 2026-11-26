@@ -23,23 +23,23 @@ function clean(over: Partial<DashboardState> = {}): DashboardState {
     isCustomPR: false, managed: true, podStatus: "Running", podReady: true, containersReady: 3, containersTotal: 3,
     rolloutPending: false, canAssistRollout: false, dashboardURL: "https://dash.example",
     devImages: [image("rhods-dashboard"), image("notebooks-ui")],
-    override: { active: false, operatorPaused: false, operatorName: "dashboard-module-manager", operatorNamespace: "custom-apps", sessionRecorded: false, stale: false, dashboardDeleting: false, releaseVersion: "3.6.0" },
+    override: { active: false, operatorPaused: false, operatorName: "dashboard-module-manager", operatorNamespace: "custom-apps", sessionRecorded: false, stale: false, releaseVersion: "3.6.0" },
     defaultFlavor: "rhoai", availableFlavors: ["rhoai", "odh"], rolloutStuck: false,
     ...over,
   };
 }
 
 const session: DashboardOverride = {
-  active: true, operatorPaused: true, operatorName: "dashboard-module-manager", operatorNamespace: "custom-apps", sessionRecorded: true, mode: "pr", prNumber: 222, flavor: "rhoai",
+  active: true, operatorPaused: false, optedOut: true, detached: true, operatorBuild: "installed", platform: "default", operatorName: "dashboard-module-manager", operatorNamespace: "custom-apps", sessionRecorded: true, mode: "pr", prNumber: 222, flavor: "rhoai",
   startedAt: "2026-10-03T14:05:00Z", startedBy: "alice", updatedAt: "2026-10-03T14:05:00Z", updatedBy: "alice",
   releaseVersionAtStart: "3.6.0", releaseVersion: "3.6.1", stale: true, staleReasons: ["RHOAI version changed from 3.6.0 to 3.6.1"],
-  dashboardDeleting: false, warnings: ["RHOAI was updated while dashboard-module-manager is paused. Revert to default to apply the new release."],
+  warnings: ["RHOAI was updated from 3.6.0 to 3.6.1 while dashboard-module-manager is opted out of Platform management. Revert to default to apply it."],
   components: [{ deployment: "rhods-dashboard", container: "rhods-dashboard", source: "pr", tag: "odh-pr-222" }, { deployment: "notebooks-ui", container: "notebooks-ui", source: "baseline" }],
 };
 
 function active(over: Partial<DashboardState> = {}): DashboardState {
   return clean({
-    operatorPaused: true, isDevMode: true, devMode: "pr", isCustomPR: true, prNumber: 222, flavor: "rhoai",
+    managed: false, isDevMode: true, devMode: "pr", isCustomPR: true, prNumber: 222, flavor: "rhoai",
     devImages: [image("rhods-dashboard", { running: "pr", runningPR: 222, flavor: "rhoai", currentImage: `quay.io/opendatahub/odh-dashboard:odh-pr-222@sha256:${"2".repeat(64)}` }), image("notebooks-ui")],
     override: session,
     ...over,
@@ -62,7 +62,7 @@ describe("Dashboard Dev session panel", () => {
     expect(await screen.findByText("Dashboard Dev session active: PR #222")).toBeInTheDocument();
     expect(screen.getByText("alice")).toBeInTheDocument();
     expect(screen.getAllByText("RHOAI build (Konflux)").length).toBeGreaterThan(0);
-    expect(screen.getByText("RHOAI was updated while dashboard-module-manager is paused")).toBeInTheDocument();
+    expect(screen.getByText("RHOAI was updated during the session")).toBeInTheDocument();
     expect(screen.getByText("RHOAI version changed from 3.6.0 to 3.6.1")).toBeInTheDocument();
     expect(screen.getByText("1 of 2 run the PR build; 1 run the release image")).toBeInTheDocument();
     expect(screen.getByText("3.6.0 at start, now 3.6.1")).toBeInTheDocument();
@@ -71,6 +71,8 @@ describe("Dashboard Dev session panel", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("custom-apps/dashboard-module-manager")).toBeInTheDocument();
     expect(within(dialog).getByText(/ending alice's session/)).toBeInTheDocument();
+    expect(within(dialog).getByText("rhoai-nightly-updater/reconcile-requested")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/scaled back up/)).not.toBeInTheDocument();
     expect(api.calls.some((c) => c.startsWith("POST /api/dashboard/revert"))).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "Revert to default" }));
     expect(await screen.findByText("Reverted")).toBeInTheDocument();
@@ -78,17 +80,17 @@ describe("Dashboard Dev session panel", () => {
     await settleApps();
   });
 
-  it("a 404 with a paused operator still offers Revert and flags the blocked Dashboard deletion", async () => {
+  it("a 404 with an overridden operator still offers Revert", async () => {
     stubApi({
       "/api/dashboard/state": () => jsonResponse({
         error: "failed to get dashboard state: deployment not found", errorCode: "dashboard_not_deployed",
-        override: { ...session, dashboardDeleting: true, stale: false, warnings: ["A Dashboard CR is being deleted while dashboard-operator is paused."] },
+        override: { ...session, stale: false, warnings: [] },
       }, 404),
     });
     renderPage();
     await settleApps();
     expect(await screen.findByText("The RHOAI dashboard is not deployed")).toBeInTheDocument();
-    expect(screen.getByText("Dashboard deletion is blocked until you revert")).toBeInTheDocument();
+    expect(screen.queryByText(/deletion is blocked/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Revert to default" })).toBeInTheDocument();
     await settleApps();
   });
@@ -106,12 +108,15 @@ describe("Dashboard Dev session panel", () => {
   });
 
   it("overrideAlerts titles each backend warning by its flag", () => {
-    const alerts = overrideAlerts({ ...session, dashboardDeleting: true, sessionRecorded: false, warnings: ["deleting text", "stale text", "external text"] });
+    const alerts = overrideAlerts({ ...session, sessionRecorded: false, warnings: ["stale text", "external text"] });
     expect(alerts.map((a) => [a.title, a.body, a.variant])).toEqual([
-      ["Dashboard deletion is blocked until you revert", "deleting text", "danger"],
-      ["RHOAI was updated while dashboard-module-manager is paused", "stale text", "warning"],
-      ["dashboard-module-manager was paused outside Dashboard Dev", "external text", "warning"],
+      ["RHOAI was updated during the session", "stale text", "warning"],
+      ["dashboard-module-manager was opted out outside Dashboard Dev", "external text", "warning"],
     ]);
+    const paused = overrideAlerts({ ...session, stale: false, operatorPaused: true, warnings: ["pause text"] });
+    expect(paused.map((a) => [a.title, a.body])).toEqual([["dashboard-module-manager is at 0 replicas", "pause text"]]);
+    const migrating = overrideAlerts({ ...session, stale: false, operatorPaused: true, warnings: ["pause text"] }).length;
+    expect(migrating).toBe(1);
   });
 });
 
@@ -122,8 +127,10 @@ describe("Dashboard Dev deploy confirmations and flavor", () => {
     await settleApps();
     fireEvent.click(await screen.findByRole("button", { name: "Deploy latest main" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/is scaled to 0 so it stops resetting the dashboard images/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/All 2 dashboard containers are updated/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/is opted out of Platform management/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Its image variables for all 2 dashboard containers are set/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/keeps the installed operator image/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/scaled to 0/)).not.toBeInTheDocument();
     expect(api.calls.some((c) => c.startsWith("POST"))).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     // PatternFly 6.7 keeps a closing modal in the DOM for its close animation.
@@ -157,6 +164,24 @@ describe("Dashboard Dev deploy confirmations and flavor", () => {
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Deploy latest main" }));
     await screen.findByText("ok");
     expect(api.bodies["POST /api/dashboard/deploy-main"]).toEqual([{ flavor: "rhoai" }]);
+    await settleApps();
+  });
+
+  it("the operator build defaults to the installed operator; the same build's operator is sent on request", async () => {
+    const api = stubApi({ "/api/dashboard/state": clean(), "POST /api/dashboard/deploy-pr": { success: true, message: "ok", logs: [] } });
+    renderPage();
+    await settleApps();
+    expect(await screen.findByRole("radio", { name: /Installed operator/ })).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: /Operator of the same build/ }));
+    expect(screen.getByText(/the installed release's CRDs and RBAC; the tool never changes either/)).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Pull request number" }), { target: { value: "444" } });
+    fireEvent.click(screen.getByRole("button", { name: "Deploy PR" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/runs the/)).toBeInTheDocument();
+    expect(within(dialog).getByText("the operator of the same build")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy PR #444" }));
+    await screen.findByText("ok");
+    expect(api.bodies["POST /api/dashboard/deploy-pr"]).toEqual([{ pr: 444, flavor: "rhoai", operatorBuild: "build" }]);
     await settleApps();
   });
 
@@ -286,7 +311,7 @@ describe("Dashboard Dev build commits (GET /api/dashboard/builds)", () => {
   /** A main session: the host runs its commit tag, gen-ai too. */
   function mainSession(): DashboardState {
     return clean({
-      operatorPaused: true, isDevMode: true, devMode: "main", flavor: "rhoai",
+      managed: false, isDevMode: true, devMode: "main", flavor: "rhoai",
       devImages: [
         image("rhods-dashboard", { running: "main", flavor: "rhoai", targetTag: "odh-stable", currentImage: pinned("odh-dashboard", HOST_SHA, "1") }),
         image("gen-ai-ui", { running: "main", flavor: "rhoai", targetTag: "odh-stable", currentImage: pinned("odh-mod-arch-gen-ai", GENAI_SHA, "2") }),

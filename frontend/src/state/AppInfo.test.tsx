@@ -88,7 +88,7 @@ describe("Dashboard Dev override", () => {
   });
 
   it("exposes an active session to every page", async () => {
-    renderWithApp(<Probe />, { dashboard: async () => ({ override: { active: true, operatorPaused: true, sessionRecorded: true, stale: false, dashboardDeleting: false } }) as never });
+    renderWithApp(<Probe />, { dashboard: async () => ({ override: { active: true, operatorPaused: true, sessionRecorded: true, stale: false } }) as never });
     await settleApps();
     await waitFor(() => expect(probe().override).toBe(true));
     await settleApps();

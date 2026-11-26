@@ -98,7 +98,7 @@ describe("Recipes page: models, MaaS, the playground, the model registry, the wo
     fireEvent.click(switchNamed("Pipelines"));
     expect(screen.getByText(/Usually about 9 minutes in all, up to 30\./)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "A pull request build" }));
-    expect(screen.getByText(/Deployed last: it pauses the dashboard's operator/)).toBeInTheDocument();
+    expect(screen.getByText(/Deployed last: it opts the dashboard's operator out of Platform management/)).toBeInTheDocument();
     // PR number validation runs on the client before any plan request goes out.
     fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
     expect(screen.getByText("Enter the number of an odh-dashboard pull request.")).toBeInTheDocument();
@@ -189,7 +189,7 @@ describe("Recipes page: models, MaaS, the playground, the model registry, the wo
     await settleApps();
     await settle();
     expect(screen.getByText("Every step of full is set up.")).toBeInTheDocument();
-    expect(screen.getByText(/Project recipe-full is set up\. Its workbench may still be starting: the Workbench tab shows when it runs\. The dashboard runs a Dashboard Dev build: its operator stays paused, and RHOAI updates wait, until you revert it on the Dashboard Dev page\./)).toBeInTheDocument();
+    expect(screen.getByText(/Project recipe-full is set up\. Its workbench may still be starting: the Workbench tab shows when it runs\. The dashboard runs a Dashboard Dev build: its operator stays out of Platform management, and RHOAI updates wait, until you revert it on the Dashboard Dev page\./)).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Last run of recipe full" })).toBeInTheDocument();
     for (const title of ["Models as a Service", "Model Qwen3 1.7B (CPU, tool calling)", "Publish the model through MaaS", "Playground", "Model registry", "Workbench", "Dashboard Dev (PR #4321)"]) {
       expect(screen.getAllByText(title).length).toBeGreaterThan(0);

@@ -15,7 +15,7 @@ function state(by: string): DashboardState {
   return {
     operatorAvailable: false, operatorPaused: false, isDevMode: false, allDevImagesReady: true, defaultImagesRestored: true, currentImage: "img",
     isCustomPR: false, managed: true, podStatus: "Running", podReady: true, containersReady: 1, containersTotal: 1, rolloutPending: false, canAssistRollout: false, devImages: [],
-    override: { active: false, operatorPaused: false, sessionRecorded: false, stale: false, dashboardDeleting: false, startedBy: by },
+    override: { active: false, operatorPaused: false, sessionRecorded: false, stale: false, startedBy: by },
   } as unknown as DashboardState;
 }
 

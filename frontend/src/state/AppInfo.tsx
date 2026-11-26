@@ -37,7 +37,7 @@ export {
 } from "./Permissions";
 
 // ---------------------------------------------------------------------------
-// Dashboard Dev override (paused dashboard module operator)
+// Dashboard Dev override (the dashboard module operator opted out of the Platform)
 // ---------------------------------------------------------------------------
 
 export interface DashboardOverrideValue {

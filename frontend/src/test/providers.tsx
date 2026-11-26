@@ -163,7 +163,7 @@ export function renderWithApp(ui: React.ReactNode, fetchers: AppFetchers = {}, r
   const permissions = track("permissions", fetchers.permissions ?? (async () => ADMIN_PERMISSIONS));
   const version = track("version", fetchers.version ?? (async () => ({ version: "dev", commit: "unknown", buildDate: "unknown", templateOutdated: false })));
   const update = track("update check", fetchers.update ?? (async () => ({ updateAvailable: false, majorUpgrade: false })));
-  const dashboard = track("Dashboard Dev state", fetchers.dashboard ?? (async () => ({ currentImage: "", isCustomPR: false, managed: true, podStatus: "", podReady: true, containersReady: 1, containersTotal: 1, rolloutPending: false, canAssistRollout: false, override: { active: false, operatorPaused: false, sessionRecorded: false, stale: false, dashboardDeleting: false } } as DashboardState)));
+  const dashboard = track("Dashboard Dev state", fetchers.dashboard ?? (async () => ({ currentImage: "", isCustomPR: false, managed: true, podStatus: "", podReady: true, containersReady: 1, containersTotal: 1, rolloutPending: false, canAssistRollout: false, override: { active: false, operatorPaused: false, sessionRecorded: false, stale: false } } as DashboardState)));
   /**
    * Waits, inside act, until the app-wide reads (permissions, status,
    * operation, version, update check, dashboard state) answered and React

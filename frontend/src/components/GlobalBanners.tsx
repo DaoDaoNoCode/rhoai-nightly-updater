@@ -372,7 +372,7 @@ function overrideWhat(o: DashboardOverride): string {
 }
 
 /**
- * A04-1: a paused dashboard operator is invisible unless every page says
+ * A04-1: an overridden dashboard operator is invisible unless every page says
  * so. The Dashboard Dev page's session panel says it all there, so the
  * notice is not repeated on that page.
  */
@@ -380,16 +380,14 @@ function useDashboardOverrideNotice(onDashboardDevPage: boolean): Notice | null 
   const { override } = useDashboardOverride();
   const navigate = useNavigate();
   if (!override?.active || onDashboardDevPage) return null;
-  const variant = override.dashboardDeleting ? "danger" : override.stale ? "warning" : "info";
-  const title = override.dashboardDeleting
-    ? `A dashboard deletion is waiting for the paused ${dashboardOperatorLabel(override.operatorName)}`
-    : override.stale
-      ? "RHOAI was updated while the dashboard was paused"
-      : "Dashboard Dev session active: the dashboard does not follow RHOAI updates";
-  const reasons = [...(override.staleReasons ?? []), ...(override.dashboardDeleting ? override.warnings ?? [] : [])];
+  const variant = override.stale ? "warning" : "info";
+  const title = override.stale
+    ? "RHOAI was updated during the Dashboard Dev session"
+    : "Dashboard Dev session active: the dashboard does not follow RHOAI updates";
+  const reasons = [...(override.staleReasons ?? [])];
   return {
     key: "dashboard-override",
-    priority: override.dashboardDeleting ? 2 : 5,
+    priority: 5,
     element: (
       <Alert
         variant={variant}
@@ -399,7 +397,7 @@ function useDashboardOverrideNotice(onDashboardDevPage: boolean): Notice | null 
         title={title}
         actionLinks={<AlertActionLink onClick={() => navigate("/dashboard-dev")}>Open Dashboard Dev</AlertActionLink>}
       >
-        {overrideWhat(override)}; {dashboardOperatorLabel(override.operatorName)} stays paused until someone reverts it on the Dashboard Dev page.
+        {overrideWhat(override)}; {dashboardOperatorLabel(override.operatorName)} stays out of Platform management until someone reverts it on the Dashboard Dev page.
         {override.stale && " The dashboard still runs the images from before the update."}
         {reasons.length > 0 && <> {reasons.map(sentence).join(" ")}</>}
         {" "}Update, Re-deploy and Reinstall offer to revert it first.

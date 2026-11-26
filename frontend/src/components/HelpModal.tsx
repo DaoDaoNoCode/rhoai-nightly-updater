@@ -77,9 +77,9 @@ const AdminGuide: React.FC = () => (
 
     <Content component={ContentVariants.h3}>Dashboard Dev</Content>
     <Content component={ContentVariants.p}>
-      Deploys an odh-dashboard PR or main build into RHOAI by pausing the dashboard module's operator (dashboard-operator on RHOAI 3.6). While it is paused, the
-      dashboard does not follow RHOAI updates; a notice on every page says so. Update, Re-deploy and Reinstall
-      offer to revert it first.
+      Deploys an odh-dashboard PR or main build into RHOAI through the dashboard module's operator (dashboard-operator on RHOAI 3.6), which it opts out of
+      Platform management; optionally the operator itself runs the same build. While it is opted out, the dashboard does not follow RHOAI updates; a
+      notice on every page says so. Update, Re-deploy and Reinstall offer to revert it first.
     </Content>
 
     <Content component={ContentVariants.h3}>Environment</Content>

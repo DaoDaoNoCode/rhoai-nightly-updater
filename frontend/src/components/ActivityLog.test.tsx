@@ -9,7 +9,7 @@ const refused: ActivityEntry = {
   action: "update",
   detail: "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6@sha256:0aa1",
   success: false,
-  reason: "A Dashboard Dev session is active (dashboard-operator is paused). Update was not started and nothing was changed.",
+  reason: "A Dashboard Dev session is active (Deployment redhat-ods-applications/dashboard-operator is opted out of Platform management). Update was not started and nothing was changed.",
   label: "Update to nightly failed",
   category: "operator",
   build: "rhoai-3.6 · 0aa1",

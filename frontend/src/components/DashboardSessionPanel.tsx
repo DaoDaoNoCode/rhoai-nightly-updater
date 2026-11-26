@@ -38,41 +38,40 @@ export function flavorName(flavor?: string): string {
 export function sessionTitle(o: Pick<DashboardOverride, "mode" | "prNumber" | "sessionRecorded" | "operatorPaused" | "operatorName">): string {
   if (o.mode === "pr" && o.prNumber) return `PR #${o.prNumber}`;
   if (o.mode === "main") return "Latest main";
-  return o.operatorPaused ? `${dashboardOperatorLabel(o.operatorName)} paused` : "Custom dashboard images";
+  return o.operatorPaused ? `${dashboardOperatorLabel(o.operatorName)} at 0 replicas` : "Custom dashboard images";
 }
 
 const When: React.FC<{ at?: string }> = ({ at }) => (at ? <RelativeTime date={at} size="inherit" /> : <>unknown</>);
 
 /**
  * Titled alerts for the backend's override warnings (B4). The backend sends
- * full sentences in a fixed order (deletion blocked, stale release, paused
- * outside the tool); the flags say which of them are present, so each gets
- * the right title and severity without parsing the text.
+ * full sentences in a fixed order (stale release, then left at 0 replicas or
+ * opted out outside the tool); the flags say which of them are present, so
+ * each gets the right title and severity without parsing the text.
  */
 export function overrideAlerts(o: DashboardOverride): { title: string; body: string; variant: "danger" | "warning"; list?: string[] }[] {
   const warnings = [...(o.warnings ?? [])];
   const take = (fallback: string) => warnings.shift() ?? fallback;
   const op = dashboardOperatorLabel(o.operatorName);
   const out: { title: string; body: string; variant: "danger" | "warning"; list?: string[] }[] = [];
-  if (o.dashboardDeleting) {
+  if (o.stale) {
     out.push({
-      title: "Dashboard deletion is blocked until you revert",
-      body: take(`A Dashboard CR is being deleted while ${op} is paused; only ${op} can finish the deletion. Revert to default to resume it.`),
-      variant: "danger",
-    });
-  }
-  if (o.stale && o.operatorPaused) {
-    out.push({
-      title: `RHOAI was updated while ${op} is paused`,
-      body: take("The dashboard keeps its current images. Revert to default to apply the new release."),
+      title: `RHOAI was updated during the session`,
+      body: take("The dashboard keeps its images from before the update. Revert to default to apply the new release."),
       variant: "warning",
       list: o.staleReasons ?? undefined,
     });
   }
-  if (o.operatorPaused && !o.sessionRecorded) {
+  if (o.operatorPaused) {
     out.push({
-      title: `${op} was paused outside Dashboard Dev`,
-      body: take("The dashboard does not follow RHOAI updates. Revert to default resumes it."),
+      title: `${op} is at 0 replicas`,
+      body: take("The dashboard does not follow RHOAI updates. Revert to default scales it back up."),
+      variant: "warning",
+    });
+  } else if ((o.optedOut || o.detached) && !o.sessionRecorded) {
+    out.push({
+      title: `${op} was opted out outside Dashboard Dev`,
+      body: take("The dashboard does not follow RHOAI updates. Revert to default returns it to the Platform."),
       variant: "warning",
     });
   }
@@ -80,7 +79,7 @@ export function overrideAlerts(o: DashboardOverride): { title: string; body: str
   if (o.sessionError) {
     out.push({
       title: "The saved session cannot be read",
-      body: `${o.sessionError}. Revert to default still works: it resumes ${op} (with 1 replica when the original count is unknown).`,
+      body: `${o.sessionError}. Revert to default still works: it returns ${op} to the Platform.`,
       variant: "warning",
     });
   }
@@ -112,7 +111,8 @@ export const DashboardSessionPanel: React.FC<DashboardSessionPanelProps> = ({ ov
           actions: (
             <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }}>
               {o.flavor && <FlexItem><TagLabel color="blue">{flavorName(o.flavor)}</TagLabel></FlexItem>}
-              {o.operatorPaused && <FlexItem><StatusLabel status="warning">Operator paused</StatusLabel></FlexItem>}
+              {o.operatorBuild === "build" && <FlexItem><TagLabel color="purple">Dev operator</TagLabel></FlexItem>}
+              {o.operatorPaused && <FlexItem><StatusLabel status="warning">Operator at 0 replicas</StatusLabel></FlexItem>}
             </Flex>
           ),
           hasNoOffset: true,
@@ -183,7 +183,7 @@ export const DashboardSessionPanel: React.FC<DashboardSessionPanelProps> = ({ ov
         <ActionList>
           <ActionListGroup>
             <ActionListItem>
-              <TooltipButton variant={o.dashboardDeleting ? "danger" : "primary"} onClick={onRevert} isLoading={reverting} disabledReason={revertDisabledReason}>
+              <TooltipButton variant="primary" onClick={onRevert} isLoading={reverting} disabledReason={revertDisabledReason}>
                 Revert to default
               </TooltipButton>
             </ActionListItem>

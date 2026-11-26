@@ -75,7 +75,7 @@ describe("polls with unchanged answers", () => {
       "/api/status": nightlyStatus(),
       "/api/operation": { inProgress: false, operation: null },
       "/api/version": { version: "dev", commit: "c", buildDate: "d", templateOutdated: false },
-      "/api/dashboard/state": { currentImage: "", isCustomPR: false, managed: true, podStatus: "", podReady: true, containersReady: 1, containersTotal: 1, rolloutPending: false, canAssistRollout: false, override: { active: false, operatorPaused: false, sessionRecorded: false, stale: false, dashboardDeleting: false } },
+      "/api/dashboard/state": { currentImage: "", isCustomPR: false, managed: true, podStatus: "", podReady: true, containersReady: 1, containersTotal: 1, rolloutPending: false, canAssistRollout: false, override: { active: false, operatorPaused: false, sessionRecorded: false, stale: false } },
     });
     await openAndSettle("/components");
     const at = (p: string) => calls[p] ?? 0;

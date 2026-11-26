@@ -190,17 +190,17 @@ describe("GlobalBanners", () => {
     await settleApps();
   });
 
-  it("shows a paused dashboard-operator with who, what and the RHOAI update warning", async () => {
+  it("shows an overridden dashboard-operator with who, what and the RHOAI update warning", async () => {
     renderWithApp(<GlobalBanners />, {
       dashboard: async () => ({
         override: {
-          active: true, operatorPaused: true, sessionRecorded: true, mode: "pr", prNumber: 222, flavor: "rhoai", startedBy: "bob",
-          startedAt: "2026-10-04T10:00:00Z", stale: true, staleReasons: ["RHOAI version changed from 3.6.0 to 3.6.1"], dashboardDeleting: false,
+          active: true, operatorPaused: false, optedOut: true, sessionRecorded: true, mode: "pr", prNumber: 222, flavor: "rhoai", startedBy: "bob",
+          startedAt: "2026-10-04T10:00:00Z", stale: true, staleReasons: ["RHOAI version changed from 3.6.0 to 3.6.1"],
         },
       }) as never,
     });
     await settleApps();
-    expect(await screen.findByText("RHOAI was updated while the dashboard was paused")).toBeInTheDocument();
+    expect(await screen.findByText("RHOAI was updated during the Dashboard Dev session")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Warning alert details/ }));
     expect(screen.getByText(/bob deployed PR #222 \(RHOAI build\)/)).toBeInTheDocument();
     expect(screen.getByText(/RHOAI version changed from 3.6.0 to 3.6.1\./)).toBeInTheDocument();

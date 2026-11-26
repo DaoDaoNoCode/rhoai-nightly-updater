@@ -537,7 +537,7 @@ export function dashboardIdle() {
     devImagesMatchTarget: false, defaultImagesRestored: true, currentImage: images[0].currentImage, deploymentMode: "operator",
     isCustomPR: false, managed: true, podStatus: "Running", podReady: true, containersReady: 5, containersTotal: 5,
     rolloutPending: false, canAssistRollout: false, dashboardURL: DASHBOARD_URL,
-    override: { active: false, operatorPaused: false, sessionRecorded: false, stale: false, dashboardDeleting: false },
+    override: { active: false, operatorPaused: false, optedOut: false, detached: false, sessionRecorded: false, stale: false },
     defaultFlavor: "rhoai", availableFlavors: ["rhoai", "odh"], rolloutStuck: false,
   };
 }
@@ -556,13 +556,13 @@ export function dashboardSession() {
     };
   });
   Object.assign(s, {
-    operatorPaused: true, isDevMode: true, devMode: "pr", isCustomPR: true, prNumber: pr, prContainers: ["rhods-dashboard", "gen-ai-ui"],
+    operatorPaused: false, managed: false, isDevMode: true, devMode: "pr", isCustomPR: true, prNumber: pr, prContainers: ["rhods-dashboard", "gen-ai-ui"],
     devImagesMatchTarget: true, defaultImagesRestored: false, currentImage: s.devImages[0].currentImage, flavor: "rhoai",
   });
   s.override = {
-    active: true, operatorPaused: true, sessionRecorded: true, mode: "pr", prNumber: pr, flavor: "rhoai",
+    active: true, operatorPaused: false, optedOut: true, detached: true, operatorBuild: "installed", platform: "default", sessionRecorded: true, mode: "pr", prNumber: pr, flavor: "rhoai",
     startedAt: ago(40), startedBy: USER, updatedAt: ago(40), updatedBy: USER,
-    releaseVersionAtStart: "3.6.0", releaseVersion: "3.6.0", stale: false, dashboardDeleting: false,
+    releaseVersionAtStart: "3.6.0", releaseVersion: "3.6.0", stale: false,
     components: s.devImages.map((i) => ({ deployment: i.deployment, container: i.container, image: i.targetImage, source: i.targetSource, tag: i.targetTag })),
     lastAction: { action: "deploy-pr", by: USER, at: ago(40), detail: `PR #${pr} (RHOAI build)` },
   };

@@ -14,11 +14,15 @@ export function revertDashboard(): Promise<OperationResponse> {
   });
 }
 
-/** Deploy a dashboard PR build of the given flavor ("rhoai" default, or "odh"). */
-export function deployDashboardPR(pr: number, flavor?: string): Promise<OperationResponse> {
+/**
+ * Deploy a dashboard PR build of the given flavor ("rhoai" default, or "odh").
+ * operatorBuild "build" also runs that PR's dashboard-operator ("installed",
+ * the default, keeps the installed one).
+ */
+export function deployDashboardPR(pr: number, flavor?: string, operatorBuild?: string): Promise<OperationResponse> {
   return request('/api/dashboard/deploy-pr', {
     method: 'POST',
-    body: JSON.stringify(flavor ? { pr, flavor } : { pr }),
+    body: JSON.stringify({ pr, ...(flavor ? { flavor } : {}), ...(operatorBuild === 'build' ? { operatorBuild } : {}) }),
     acceptStatuses: [422],
   });
 }
@@ -33,11 +37,12 @@ export function getDashboardBuilds(signal?: AbortSignal): Promise<DashboardBuild
   return request('/api/dashboard/builds', { signal });
 }
 
-/** Deploy the latest main dashboard build of the given flavor. */
-export function deployDashboardLatestMain(flavor?: string): Promise<OperationResponse> {
+/** Deploy the latest main dashboard build of the given flavor (operatorBuild as for a PR). */
+export function deployDashboardLatestMain(flavor?: string, operatorBuild?: string): Promise<OperationResponse> {
+  const body = { ...(flavor ? { flavor } : {}), ...(operatorBuild === 'build' ? { operatorBuild } : {}) };
   return request('/api/dashboard/deploy-main', {
     method: 'POST',
-    body: flavor ? JSON.stringify({ flavor }) : undefined,
+    body: Object.keys(body).length > 0 ? JSON.stringify(body) : undefined,
     acceptStatuses: [422],
   });
 }
