@@ -62,3 +62,17 @@ func mustBeTest(what string) {
 		panic(what + " is only for tests")
 	}
 }
+
+// LastCallCheckForTest is the call check remembered for the model, of
+// any UID; nil when none was.
+func LastCallCheckForTest(c *kube.Client, project, name string) *types.ModelCallCheck {
+	mustBeTest("LastCallCheckForTest")
+	callChecks.Lock()
+	defer callChecks.Unlock()
+	r, ok := callChecks.m[callCheckKey(c, project, name)]
+	if !ok {
+		return nil
+	}
+	check := r.check
+	return &check
+}

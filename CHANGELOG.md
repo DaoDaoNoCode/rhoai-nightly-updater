@@ -521,6 +521,11 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   and points to the new RUNBOOK row "Created but not recorded", which
   shows how to find it by its label and delete it before you set up
   again.
+- **Cancel during a model's "can it be called?" check** (a project's
+  model deploy) now stops the check before its next attempt; it kept
+  retrying for up to a minute and a half. The model stays set up and
+  recorded as the tool's (Delete removes it), and no check result is
+  kept for it.
 - **"This page could not be loaded" after a rollback**, with a Reload
   button that did not help: the app's page was revalidated by its file
   date, so after installing an older build the browser's newer copy was

@@ -355,9 +355,9 @@ func (r *projectModelRun) callInternal(model LLMISvcObject, progress func(string
 }
 
 // ready waits for the model, then calls it once at its in-cluster
-// address. Its safe points are the polls of the wait: a cancel there
-// leaves the model, recorded as the tool's. The call check after the wait
-// runs to its end (bounded by modelCallRetryWindow).
+// address. Its safe points are the polls of the wait and each attempt of
+// the call check (runModelCall): a cancel there leaves the model,
+// recorded as the tool's, and no check is remembered.
 func (r *projectModelRun) ready(p *modelPlan) (*types.OperationResponse, error) {
 	c := r.c
 	r.step("model-ready", "running", "Waiting for the model to start (typically 3 to 5 minutes the first time)")
@@ -399,6 +399,11 @@ func (r *projectModelRun) ready(p *modelPlan) (*types.OperationResponse, error) 
 		check = types.ModelCallCheck{Result: "not-checked", Message: "Not checked: the model does not exist any more."}
 	default:
 		check = r.callInternal(model, func(line string) { r.step("callable", "running", line) })
+		if check.Result == callCancelled {
+			if cancel := record.CancelRequested(c); cancel != nil {
+				return r.cancelled("callable", cancel, "The model stays set up, recorded as this tool's, and was not checked: Delete removes it.")
+			}
+		}
 		check.At = kube.NowRFC3339()
 		rememberCallCheck(c, p.project, p.entry.Name, model.Metadata.UID, check)
 	}
