@@ -860,20 +860,20 @@ if [ -n "$PLATFORM_UID" ]; then
   PLATFORM=$(oc get platforms.config.opendatahub.io -o json | jq -r --arg uid "$PLATFORM_UID" '.items[] | select(.metadata.uid == $uid) | .metadata.name')
 else
   COUNT=$(oc get platforms.config.opendatahub.io -o json | jq '.items | length')
-  [ "$COUNT" = 1 ] || { echo "$COUNT Platforms and no session names one: stop and ask the cluster's owner which one owns $OP"; exit 1; }
-  PLATFORM=$(oc get platforms.config.opendatahub.io -o jsonpath='{.items[0].metadata.name}')
+  PLATFORM=""
+  [ "$COUNT" = 1 ] && PLATFORM=$(oc get platforms.config.opendatahub.io -o jsonpath='{.items[0].metadata.name}')
 fi
-[ -n "$PLATFORM" ] || { echo "the recorded Platform no longer exists: stop"; exit 1; }
-echo "$NS/$OP owned by Platform $PLATFORM"
+echo "$NS/$OP owned by Platform ${PLATFORM:-<none: stop here; several Platforms and no session, or the recorded one is gone>}"
+# Go on only when the line above names one Platform.
 # Only an operator at 0 replicas (the pause of earlier versions of this tool, up to 5.0.0-alpha.3): scale it back up, to the saved count when the session has one.
 if [ "$(oc get deploy "$OP" -n "$NS" -o jsonpath='{.spec.replicas}')" = 0 ]; then
   oc scale deploy/"$OP" -n "$NS" --replicas="$(echo "$SESSION" | jq -r '.replicas // 1' 2>/dev/null || echo 1)"
 fi
 oc annotate deploy/"$OP" -n "$NS" opendatahub.io/managed-
-oc annotate platforms.config.opendatahub.io "$PLATFORM" rhoai-nightly-updater/reconcile-requested="$(date -u +%Y-%m-%dT%H:%M:%SZ)" --overwrite
+oc annotate platforms.config.opendatahub.io "${PLATFORM:?no single Platform: stop}" rhoai-nightly-updater/reconcile-requested="$(date -u +%Y-%m-%dT%H:%M:%SZ)" --overwrite
 # Wait until the Platform owns the operator again and the dashboard is Ready on the release images:
 oc get deploy "$OP" -n "$NS" -o jsonpath='{.metadata.ownerReferences[*].kind}{"\n"}'
-oc annotate platforms.config.opendatahub.io "$PLATFORM" rhoai-nightly-updater/reconcile-requested-
+oc annotate platforms.config.opendatahub.io "${PLATFORM:?no single Platform: stop}" rhoai-nightly-updater/reconcile-requested-
 oc annotate deploy/"$OP" -n "$NS" rhoai-nightly-updater.opendatahub.io/dashboard-dev-
 ```
 
