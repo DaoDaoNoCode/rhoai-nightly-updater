@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,9 +35,25 @@ func viewerMissing(t *testing.T, id string) []MissingPermission {
 func TestMissingSummaryNamesOnlyTheRequestedModel(t *testing.T) {
 	missing := MissingFor(viewerMissing(t, "models.setup"), "smollm2-135m-instruct", "team-a")
 	got := MissingSummary("Deploy a model", "team-a", missing)
-	want := "Deploy a model in team-a needs permissions your OpenShift account does not have there: create llminferenceservices.serving.kserve.io; create, delete and patch llminferenceservices.serving.kserve.io smollm2-135m-instruct. Ask an admin of project team-a to give you the edit role there. Nothing was changed."
+	// The create once, without a name: RBAC cannot restrict create by
+	// resource name, so the model's name would suggest a grant that
+	// cannot be made.
+	want := "Deploy a model in team-a needs permissions your OpenShift account does not have there: create llminferenceservices.serving.kserve.io; delete and patch llminferenceservices.serving.kserve.io smollm2-135m-instruct. Ask an admin of project team-a to give you the edit role there. Nothing was changed."
 	if got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	// The 403's list (and the capabilities'): one text per permission,
+	// the create once and without a name.
+	const grant = " in namespace team-a: ask an admin of project team-a to give you the edit role there."
+	wantTexts := []string{
+		"create llminferenceservices.serving.kserve.io" + grant,
+		"delete llminferenceservices.serving.kserve.io smollm2-135m-instruct" + grant,
+		"patch llminferenceservices.serving.kserve.io smollm2-135m-instruct" + grant,
+	}
+	texts := MissingTexts(missing)
+	slices.Sort(texts)
+	if !slices.Equal(texts, wantTexts) {
+		t.Fatalf("texts %q", texts)
 	}
 	for _, m := range serving.ModelCatalog {
 		if m.Name != "smollm2-135m-instruct" && strings.Contains(got, m.Name) {

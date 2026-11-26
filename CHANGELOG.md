@@ -531,6 +531,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   checked: KServe shortens such a model's Service name with a hash, and
   the tool looked only for the full name. It now recognises KServe's
   shortened names.
+- **"Needs permissions" messages named a create twice**, once for the
+  kind of object and once with the object's name ("create
+  llminferenceservices...; create, delete and patch llminferenceservices
+  ... smollm2-135m-instruct"). OpenShift cannot grant create for one name
+  only, so the message and the list of missing permissions now say each
+  create once, without a name.
 - **"This page could not be loaded" after a rollback**, with a Reload
   button that did not help: the app's page was revalidated by its file
   date, so after installing an older build the browser's newer copy was
