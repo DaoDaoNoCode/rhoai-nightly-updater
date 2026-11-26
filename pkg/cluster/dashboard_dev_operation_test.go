@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -9,13 +10,7 @@ import (
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
-	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
-
-func shortDashboardOperatorWait(t *testing.T) {
-	t.Helper()
-	t.Cleanup(dashdev.SetOperatorTimingForTest(300*time.Millisecond, 10*time.Millisecond))
-}
 
 func TestDashboardDevActive(t *testing.T) {
 	for _, tc := range []struct {
@@ -28,9 +23,18 @@ func TestDashboardDevActive(t *testing.T) {
 			mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 			mustDeploy(t, c, "pr", 1, "")
 		}, true},
-		{"paused-outside-tool", func(t *testing.T, f *dashboardDevFixture, c *Client) {
+		{"old-pause", func(t *testing.T, f *dashboardDevFixture, c *Client) {
 			zero := 0
 			f.operator.Spec.Replicas = &zero
+		}, true},
+		{"opted-out-outside-tool", func(t *testing.T, f *dashboardDevFixture, c *Client) {
+			f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
+		}, true},
+		{"detached-outside-tool", func(t *testing.T, f *dashboardDevFixture, c *Client) {
+			// The opt-out was removed by hand after the Platform dropped
+			// its owner: only the tool's last action marks it.
+			f.operator.Metadata.OwnerReferences = nil
+			f.operator.Metadata.Annotations[dashdev.SessionAnnotation+"-last-action"] = `{"action":"deploy-pr"}`
 		}, true},
 		{"corrupt-annotation-on-running-operator", func(t *testing.T, f *dashboardDevFixture, c *Client) {
 			f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = "{"
@@ -65,17 +69,15 @@ func TestRevertDashboardDevForOperation(t *testing.T) {
 			t.Fatalf("err=%v writes=%v", err, f.writes)
 		}
 	})
-	t.Run("reverts-and-waits-until-ready", func(t *testing.T) {
-		shortDashboardOperatorWait(t)
+	t.Run("reverts-and-waits-until-restored", func(t *testing.T) {
 		f, c := newDashboardDevFixture(t)
-		f.readyOnResume = true
 		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 		mustDeploy(t, c, "pr", 1, "")
 		if err := dashdev.RevertForOperation(c); err != nil {
 			t.Fatal(err)
 		}
-		if *f.operator.Spec.Replicas != 2 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" {
-			t.Fatalf("replicas=%d annotations=%v", *f.operator.Spec.Replicas, f.operator.Metadata.Annotations)
+		if !f.owned() || len(f.changedEnv()) != 0 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" {
+			t.Fatalf("annotations=%v env=%v", f.operator.Metadata.Annotations, f.changedEnv())
 		}
 		// Idempotent: nothing is left to do.
 		writes := len(f.writes)
@@ -83,61 +85,37 @@ func TestRevertDashboardDevForOperation(t *testing.T) {
 			t.Fatalf("second call err=%v writes=%v", err, f.writes[writes:])
 		}
 	})
-	t.Run("D1-dashboard-deleting-while-paused", func(t *testing.T) {
-		shortDashboardOperatorWait(t)
-		f, c := newDashboardDevFixture(t)
-		f.readyOnResume = true
-		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
-		mustDeploy(t, c, "pr", 1, "")
-		f.dashboardDeleting = true
-		override, err := DashboardOverrideSummary(c)
-		if err != nil || !override.DashboardDeleting || !strings.Contains(strings.Join(override.Warnings, " "), "finalizer") {
-			t.Fatalf("override=%+v err=%v", override, err)
-		}
-		var state types.DashboardState
-		populateDashboardDevState(c, &state)
-		if state.Override == nil || !state.Override.DashboardDeleting {
-			t.Fatalf("state override=%+v", state.Override)
-		}
-		if err := dashdev.RevertForOperation(c); err != nil || *f.operator.Spec.Replicas != 2 {
-			t.Fatalf("err=%v replicas=%d", err, *f.operator.Spec.Replicas)
-		}
-		if override, _ := DashboardOverrideSummary(c); override.DashboardDeleting {
-			t.Fatal("deletion warning shown for a running operator")
-		}
-	})
-	t.Run("operator-never-ready", func(t *testing.T) {
-		shortDashboardOperatorWait(t)
+	t.Run("platform-never-restores", func(t *testing.T) {
 		f, c := newDashboardDevFixture(t)
 		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 		mustDeploy(t, c, "pr", 1, "")
+		f.noRestore = true
 		err := dashdev.RevertForOperation(c)
-		if err == nil || !strings.Contains(err.Error(), "did not become ready") || *f.operator.Spec.Replicas != 2 {
-			t.Fatalf("err=%v replicas=%d", err, *f.operator.Spec.Replicas)
+		if err == nil || !strings.Contains(err.Error(), "did not happen within") || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
+			t.Fatalf("err=%v", err)
 		}
 	})
 	t.Run("caller-cancels", func(t *testing.T) {
 		f, c := newDashboardDevFixture(t)
 		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 		mustDeploy(t, c, "pr", 1, "")
-		// The caller gives up after 50ms, long before the operator's
-		// readiness timeout.
+		f.noRestore = true
+		// The caller gives up after 50ms, long before the wait's bound.
 		ctx, cancel := kube.Clock().WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 		editTestClient(c, func(o *testClientOptions) { o.Ctx = ctx })
 		start := kube.Clock().Now()
 		err := dashdev.RevertForOperation(c)
-		if err == nil || kube.Clock().Since(start) != 50*time.Millisecond || *f.operator.Spec.Replicas != 2 {
+		if err == nil || kube.Clock().Since(start) >= time.Minute {
 			t.Fatalf("err=%v elapsed=%v", err, kube.Clock().Since(start))
 		}
 	})
-	t.Run("resume-rejected", func(t *testing.T) {
-		shortDashboardOperatorWait(t)
+	t.Run("opt-out-removal-rejected", func(t *testing.T) {
 		f, c := newDashboardDevFixture(t)
 		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 		mustDeploy(t, c, "pr", 1, "")
 		f.failOperatorPatch = http.StatusForbidden
-		if err := dashdev.RevertForOperation(c); err == nil || *f.operator.Spec.Replicas != 0 {
+		if err := dashdev.RevertForOperation(c); err == nil || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "false" || len(f.platformPatches) != 0 {
 			t.Fatalf("err=%v", err)
 		}
 	})
@@ -156,34 +134,135 @@ func TestRevertDashboardDevForOperation(t *testing.T) {
 	})
 }
 
-func TestDashboardDeployRefusesWhileDashboardDeleting(t *testing.T) {
+// Migration: an operator left at 0 replicas by the pause of 5.0.0-alpha.2 and
+// older (with its session) is scaled back up first; when it is opted out or
+// detached too, it is then returned to the Platform.
+func TestDashboardRevertMigratesTheOldPause(t *testing.T) {
+	for _, alsoOptedOut := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pause-only", true: "pause-and-opt-out"}[alsoOptedOut], func(t *testing.T) {
+			f, c := newDashboardDevFixture(t)
+			zero := 0
+			f.operator.Spec.Replicas = &zero
+			f.operator.Status.Replicas, f.operator.Status.ReadyReplicas, f.operator.Status.UpdatedReplicas = 0, 0, 0
+			f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = `{"operatorUID":"operator-uid","replicas":3,"mode":"pr","pr":7}`
+			if alsoOptedOut {
+				f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
+				f.operator.Metadata.OwnerReferences = nil
+			}
+			override, _ := DashboardOverrideSummary(c)
+			if !override.Active || !override.OperatorPaused || !override.SessionRecorded || !strings.Contains(strings.Join(override.Warnings, " "), "0 replicas") {
+				t.Fatalf("override=%+v", override)
+			}
+			if result, err := DeployPRImage(c, 7); err != nil || result.Success || len(f.writes) != 0 {
+				t.Fatalf("deploy over the old pause: %+v %v", result, err)
+			}
+			result, err := RevertDashboardImage(c)
+			if err != nil || !result.Success {
+				t.Fatalf("revert=%+v err=%v", result, err)
+			}
+			if *f.operator.Spec.Replicas != 3 || !f.owned() || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "" || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" {
+				t.Fatalf("replicas=%d owned=%v annotations=%v", *f.operator.Spec.Replicas, f.owned(), f.operator.Metadata.Annotations)
+			}
+			if wantPlatform := alsoOptedOut; (len(f.platformPatches) > 0) != wantPlatform {
+				t.Fatalf("platform patches = %v", f.platformPatches)
+			}
+			if override, _ := DashboardOverrideSummary(c); override.Active {
+				t.Fatalf("still overridden: %+v", override)
+			}
+		})
+	}
+}
+
+// Without a session, Revert asks the only Platform there is; with several
+// it refuses and says what to run.
+func TestDashboardRevertWithoutASession(t *testing.T) {
+	t.Run("one-platform", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
+		f.operator.Metadata.OwnerReferences = nil
+		f.operator.Spec.Template.Spec.Containers[0].Env[0].Value = "someone-elses-host"
+		f.render()
+		result, err := RevertDashboardImage(c)
+		if err != nil || !result.Success || !f.owned() || len(f.changedEnv()) != 0 || fixtureImage(f, dashdev.DeploymentName) != "release-host" {
+			t.Fatalf("revert=%+v err=%v", result, err)
+		}
+	})
+	t.Run("two-platforms", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
+		f.operator.Metadata.OwnerReferences = nil
+		f.platforms = []map[string]any{{"metadata": map[string]any{"name": "second", "uid": "second-uid"}}}
+		result, err := RevertDashboardImage(c)
+		if err != nil || result.Success || len(f.platformPatches) != 0 || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "false" || !strings.Contains(result.Message, "oc annotate deploy/"+fixtureOperatorName) {
+			t.Fatalf("revert=%+v err=%v", result, err)
+		}
+	})
+}
+
+// When the DataScienceCluster removes the dashboard, the Platform deletes the
+// operator Deployment with its Dashboard CR, opted out or not (live on 3.7.0-ea.1):
+// the session goes with it, and nothing reads as overridden or fails.
+func TestDashboardRemovedReadsAsNoOverride(t *testing.T) {
 	f, c := newDashboardDevFixture(t)
-	f.dashboardDeleting = true
-	mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
-	result, err := dashdev.DeployBuild(c, "pr", 1, "")
-	if err != nil || result.Success || result.ErrorCode != "prerequisites" || len(f.writes) != 0 {
-		t.Fatalf("result=%+v err=%v writes=%v", result, err, f.writes)
+	f.removed = true
+	override, err := DashboardOverrideSummary(c)
+	if err != nil || override != nil {
+		t.Fatalf("override=%+v err=%v", override, err)
+	}
+	if active, err := dashdev.Active(c); err != nil || active {
+		t.Fatalf("active=%v err=%v", active, err)
+	}
+	if err := dashdev.RevertForOperation(c); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := RevertDashboardImage(c); err != nil || !result.Success {
+		t.Fatalf("revert=%+v err=%v", result, err)
+	}
+	if result, err := DeployPRImage(c, 1); err != nil || result.Success || !strings.Contains(result.Message, "not deployed") {
+		t.Fatalf("deploy=%+v err=%v", result, err)
+	}
+	if len(f.writes) != 0 {
+		t.Fatalf("writes=%v", f.writes)
 	}
 }
 
 func TestDashboardOverrideWarnings(t *testing.T) {
-	t.Run("stale-warns-about-runlevel-delay", func(t *testing.T) {
+	t.Run("stale-after-an-rhoai-update", func(t *testing.T) {
 		f, c := newDashboardDevFixture(t)
 		f.operator.Metadata.Annotations[dashdev.PlatformVersionAnnotation] = "3.6.0"
+		// Another Deployment the Platform applies carries the release it is at.
+		other := dashboardFixtureDeployment("other-module-operator", "manager", "x", "")
+		raw, _ := json.Marshal(f.owner())
+		json.Unmarshal(raw, &other.Metadata.OwnerReferences)
+		other.Metadata.Annotations = map[string]string{dashdev.PlatformVersionAnnotation: "3.6.0"}
+		f.workloads["other-module-operator"] = other
 		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 		mustDeploy(t, c, "pr", 1, "")
-		f.operator.Metadata.Annotations[dashdev.PlatformVersionAnnotation] = "3.6.1"
+		if override, _ := DashboardOverrideSummary(c); override.Stale {
+			t.Fatalf("stale before an update: %+v", override)
+		}
+		other.Metadata.Annotations[dashdev.PlatformVersionAnnotation] = "3.6.1"
+		f.workloads["other-module-operator"] = other
 		override, _ := DashboardOverrideSummary(c)
-		if !override.Stale || len(override.Warnings) != 1 || !strings.Contains(override.Warnings[0], "10 minutes") {
+		if !override.Stale || len(override.Warnings) != 1 || !strings.Contains(override.Warnings[0], "3.6.0 to 3.6.1") || strings.Contains(override.Warnings[0], "runlevel") || override.ReleaseVersion != "3.6.1" {
 			t.Fatalf("override=%+v", override)
 		}
 	})
-	t.Run("external-pause", func(t *testing.T) {
+	t.Run("opted-out-outside-the-tool", func(t *testing.T) {
 		f, c := newDashboardDevFixture(t)
-		zero := 0
-		f.operator.Spec.Replicas = &zero
+		f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
 		override, _ := DashboardOverrideSummary(c)
-		if len(override.Warnings) != 1 || !strings.Contains(override.Warnings[0], "outside Dashboard Dev") {
+		if !override.Active || !override.OptedOut || len(override.Warnings) != 1 || !strings.Contains(override.Warnings[0], "outside Dashboard Dev") {
+			t.Fatalf("override=%+v", override)
+		}
+	})
+	t.Run("deleting-dashboard-is-no-warning", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
+		mustDeploy(t, c, "pr", 1, "")
+		f.dashboardDeleting = true
+		override, _ := DashboardOverrideSummary(c)
+		if len(override.Warnings) != 0 {
 			t.Fatalf("override=%+v", override)
 		}
 	})

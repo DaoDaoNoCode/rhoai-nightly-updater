@@ -128,13 +128,13 @@ func TestUpdateGitOpsProfile_RefusesAMissingOperatorGroup(t *testing.T) {
 	}
 }
 
-// A paused dashboard-operator is a refusal: ending the session patches
-// Deployments, which the profile cannot do.
+// An overridden dashboard-operator is a refusal: ending the session patches
+// it and the Platform, which the profile cannot do.
 func TestUpdateGitOpsProfile_RefusesADashboardDevSession(t *testing.T) {
 	f := servesGitOpsPolicy(t, gitOpsFake(t))
-	f.dashboardOp = `{"metadata":{"uid":"u1","annotations":{"` + dashdev.SessionAnnotation + `":"{}"}},"spec":{"replicas":0}}`
+	f.dashboardOp = `{"metadata":{"ownerReferences":[{"apiVersion":"config.opendatahub.io/v1alpha2","kind":"Platform","name":"default","uid":"p1","controller":true}],"uid":"u1","annotations":{"` + dashdev.SessionAnnotation + `":"{}"}},"spec":{"replicas":0}}`
 	result, err := UpdateStreamGitOpsProfile(f.client(context.Background()), gitOpsImage, func(UpdateStepEvent) {})
-	if err != nil || result.Success || result.ErrorCode != operator.ErrorCodeDashboardDevActive || !strings.Contains(result.Message, "full profile") || !strings.Contains(result.Message, "scale Deployment "+fixtureAppsNS+"/"+fixtureOperatorName+" back up") {
+	if err != nil || result.Success || result.ErrorCode != operator.ErrorCodeDashboardDevActive || !strings.Contains(result.Message, "full profile") || !strings.Contains(result.Message, "Deployment "+fixtureAppsNS+"/"+fixtureOperatorName+" is opted out") {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 	if w := f.writes(); len(w) != 0 {

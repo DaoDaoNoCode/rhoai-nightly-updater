@@ -23,6 +23,14 @@ func DeployPRImageWithFlavor(c *Client, prNumber int, flavor string) (*types.Ope
 	return dashdev.DeployPR(c, prNumber, flavor)
 }
 
+// DeployPRImageWithOperator is dashdev.DeployPRWith.
+func DeployPRImageWithOperator(c *Client, prNumber int, flavor, operatorBuild string) (*types.OperationResponse, error) {
+	return dashdev.DeployPRWith(c, prNumber, flavor, operatorBuild)
+}
+
+// ValidDashboardOperatorBuild is dashdev.ValidOperatorBuild.
+func ValidDashboardOperatorBuild(v string) bool { return dashdev.ValidOperatorBuild(v) }
+
 // RevertDashboardImage is dashdev.Revert.
 func RevertDashboardImage(c *Client) (*types.OperationResponse, error) {
 	return dashdev.Revert(c)
@@ -39,6 +47,11 @@ func DashboardOverrideSummary(c *Client) (*types.DashboardOverride, error) {
 // DeployDashboardMainWithFlavor is dashdev.DeployMain.
 func DeployDashboardMainWithFlavor(c *Client, flavor string) (*types.OperationResponse, error) {
 	return dashdev.DeployMain(c, flavor)
+}
+
+// DeployDashboardMainWithOperator is dashdev.DeployMainWith.
+func DeployDashboardMainWithOperator(c *Client, flavor, operatorBuild string) (*types.OperationResponse, error) {
+	return dashdev.DeployMainWith(c, flavor, operatorBuild)
 }
 
 // GetDashboardBuilds is dashdev.Builds.

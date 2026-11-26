@@ -16,9 +16,9 @@ type OperationOptions struct {
 	// OLM replaces the CRDs of the older bundle with their older versions).
 	AllowDowngrade bool
 	// RevertDashboardDev ends an active Dashboard Dev session first. The
-	// operations refuse to run while dashboard-operator is paused: the new
-	// operator keeps it at 0 replicas, and a Dashboard CR deletion would hang
-	// on its finalizer (RHOAI_OPERATOR_NOTES D1).
+	// operations refuse to run while dashboard-operator is opted out of
+	// Platform management: the Platform skips it, so it keeps its images and
+	// env through the update and the dashboard stays on the old or dev build.
 	RevertDashboardDev bool
 }
 
@@ -39,7 +39,7 @@ func dashboardDevGuard(c *kube.Client, opts OperationOptions, operation string) 
 		return "", false, nil
 	}
 	if !opts.RevertDashboardDev {
-		return fmt.Sprintf("A Dashboard Dev session is active (%s). %s would keep the dashboard paused under the new operator, so it was not started and nothing was changed. Revert the dashboard first, or confirm reverting it as part of this %s.", dashdev.PausedOperatorText(operator), operation, operation), false, nil
+		return fmt.Sprintf("A Dashboard Dev session is active (%s). %s would leave the dashboard on its Dashboard Dev builds while RHOAI moves on, so it was not started and nothing was changed. Revert the dashboard first, or confirm reverting it as part of this %s.", dashdev.OverriddenOperatorText(operator), operation, operation), false, nil
 	}
 	return "", true, nil
 }

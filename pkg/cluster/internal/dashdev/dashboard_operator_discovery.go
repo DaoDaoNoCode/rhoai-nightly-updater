@@ -47,6 +47,12 @@ type Target struct {
 	// Namespace is the applications namespace, where the dashboard runs; ""
 	// when no DSCInitialization exists (legacy flow only).
 	Namespace string
+	// Removed says why the dashboard module is there but the dashboard is
+	// not ("" when it is): no Dashboard CR exists and no Deployment runs its
+	// operator, as after the DataScienceCluster set the dashboard Removed
+	// (the Platform deletes the operator Deployment with it, opted out or
+	// not). Operator is nil then, and nothing is overridden.
+	Removed string
 }
 
 // OperatorError: the dashboard module's operator cannot be
@@ -86,6 +92,15 @@ func DiscoverTarget(c *kube.Client) (Target, error) {
 		case err != nil:
 			return Target{}, &OperatorError{err: err}
 		case op == nil:
+			// Without an operator and without a Dashboard CR the dashboard
+			// is removed; with a CR, the operator is unknown (fail closed).
+			if crs, err := readDashboardCRs(c); err == nil && crs.Listed && crs.Count == 0 {
+				ns, err := rhoai.AppsNamespace(c)
+				if err != nil {
+					return Target{}, &OperatorError{err: err}
+				}
+				return Target{Namespace: ns, Removed: "no Dashboard CR exists, and " + why}, nil
+			}
 			return Target{}, &OperatorError{why: why}
 		case !op.RHOAI:
 			return Target{Operator: op, Namespace: op.Namespace}, nil

@@ -83,9 +83,9 @@ func UpdateStream(c *kube.Client, image string, emit func(types.UpdateStepEvent)
 	if active {
 		end := "end it with the full profile"
 		if dashOperator != "" {
-			end += ", or scale Deployment " + dashOperator + " back up"
+			end += ", or by hand as RUNBOOK.md (Dashboard Dev, manual revert) shows"
 		}
-		return fail("A Dashboard Dev session is active ("+dashdev.PausedOperatorText(dashOperator)+"), and Update would keep the dashboard paused under the new operator. "+
+		return fail("A Dashboard Dev session is active ("+dashdev.OverriddenOperatorText(dashOperator)+"), and Update would leave the dashboard on its Dashboard Dev builds while RHOAI moves on. "+
 			"The gitops profile cannot end the session: "+end+". Nothing was changed.", operator.ErrorCodeDashboardDevActive)
 	}
 

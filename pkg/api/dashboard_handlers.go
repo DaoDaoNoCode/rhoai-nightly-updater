@@ -20,9 +20,9 @@ var HandleDashboardState = withAuth(func(c *cluster.Client, w http.ResponseWrite
 			writeError(w, message, status, code)
 			return
 		}
-		// Not deployed: still report a paused dashboard-operator so the page
-		// can offer Revert (for example while a Dashboard CR deletion waits
-		// for the paused operator to process its finalizer).
+		// Not deployed: still report an overridden dashboard-operator so the
+		// page can offer Revert (for example while a Dashboard CR deletion
+		// waits for the operator under test to process its finalizer).
 		body := map[string]any{"error": message, "errorCode": code}
 		if override, oErr := cluster.DashboardOverrideSummary(c); oErr == nil && override != nil && override.Active {
 			body["override"] = override
@@ -74,11 +74,15 @@ var HandleDashboardDeployPR = withMutationAuth(func(c *cluster.Client, w http.Re
 		writeError(w, "flavor must be rhoai or odh", http.StatusBadRequest, "validation")
 		return
 	}
+	if !cluster.ValidDashboardOperatorBuild(req.OperatorBuild) {
+		writeError(w, "operatorBuild must be installed or build", http.StatusBadRequest, "validation")
+		return
+	}
 
 	beginOperation(w, fmt.Sprintf("PR #%d", req.PR))
-	slog.Info("mutation", "op", "deploy-pr", "pr", req.PR, "flavor", req.Flavor)
+	slog.Info("mutation", "op", "deploy-pr", "pr", req.PR, "flavor", req.Flavor, "operatorBuild", req.OperatorBuild)
 
-	result, err := cluster.DeployPRImageWithFlavor(c, req.PR, req.Flavor)
+	result, err := cluster.DeployPRImageWithOperator(c, req.PR, req.Flavor, req.OperatorBuild)
 	if err != nil {
 		slog.Error("deploy-pr failed", "error", err)
 		writeOperationError(w, "deploy PR image failed", err)
@@ -119,9 +123,13 @@ var HandleDashboardDeployMain = withMutationAuth(func(c *cluster.Client, w http.
 		writeError(w, "flavor must be rhoai or odh", http.StatusBadRequest, "validation")
 		return
 	}
+	if !cluster.ValidDashboardOperatorBuild(req.OperatorBuild) {
+		writeError(w, "operatorBuild must be installed or build", http.StatusBadRequest, "validation")
+		return
+	}
 	beginOperation(w, req.Flavor)
-	slog.Info("mutation", "op", "deploy-dashboard-main", "flavor", req.Flavor)
-	result, err := cluster.DeployDashboardMainWithFlavor(c, req.Flavor)
+	slog.Info("mutation", "op", "deploy-dashboard-main", "flavor", req.Flavor, "operatorBuild", req.OperatorBuild)
+	result, err := cluster.DeployDashboardMainWithOperator(c, req.Flavor, req.OperatorBuild)
 	if err != nil {
 		slog.Error("deploy dashboard main failed", "error", err)
 		writeOperationError(w, "deploy dashboard main failed", err)

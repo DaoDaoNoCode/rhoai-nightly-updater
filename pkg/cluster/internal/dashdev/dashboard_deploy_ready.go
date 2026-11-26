@@ -39,10 +39,12 @@ const (
 	progressDeadlineExceeded = "ProgressDeadlineExceeded"
 )
 
-// WaitDeploymentsReady polls the Deployments that run the dashboard's build
-// containers (DiscoverImages) until every one is rolled out and ready
-// (DeploymentReady), after a Dashboard Dev deploy (DeployBuild). It
-// returns the containers as last read, and:
+// WaitDeploymentsReady polls the dashboard module's operator and the
+// Deployments that run the dashboard's build containers (DiscoverImages)
+// until the operator carries the session's values and is ready, and every
+// workload runs the image the session set and is rolled out and ready
+// (DeploymentReady), after a Dashboard Dev deploy (DeployBuildOperator,
+// which calls it). It returns the containers as last read, and:
 //
 //   - nil once every Deployment is ready;
 //   - an error wrapping ErrDeploymentsFailed, with the reason, as soon as
@@ -50,8 +52,9 @@ const (
 //     controller's own judgement (Progressing=False with
 //     ProgressDeadlineExceeded, or ReplicaFailure=True, for its current
 //     generation), Dashboard Dev is no longer active (no session on the
-//     operator, or the operator was scaled up), or there is no dashboard
-//     module operator;
+//     operator, or it is no longer opted out), the operator does not carry
+//     the session's values (the deploy did not finish), or there is no
+//     dashboard module operator;
 //   - an error wrapping ErrDeploymentsNotReady, naming the Deployments that
 //     are not ready, after DeploymentsReadyTimeout;
 //   - the client context's error when that ends first, and any read error
@@ -108,15 +111,40 @@ func deploymentsReadyOnce(c *kube.Client, images *[]types.DashboardDevImage, las
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrDeploymentsFailed, err)
 	}
-	if session == nil || dashboardOperatorReplicas(operator) != 0 {
-		return false, fmt.Errorf("%w: Dashboard Dev is no longer active (%s was resumed or reverted)", ErrDeploymentsFailed, operator.Metadata.Name)
+	if session == nil || session.legacyPause() || !optedOut(operator) {
+		return false, fmt.Errorf("%w: Dashboard Dev is no longer active (%s was reverted)", ErrDeploymentsFailed, operator.Metadata.Name)
+	}
+	env := dashboardOperatorEnv(operator)
+	for _, b := range session.Bindings {
+		if b.TargetImage != "" && env[b.EnvVar] != b.TargetImage {
+			return false, fmt.Errorf("%w: %s does not carry the session's %s (the deploy did not finish; deploy again)", ErrDeploymentsFailed, operator.Metadata.Name, b.EnvVar)
+		}
+	}
+	if session.OperatorTarget != "" && operatorContainerImage(operator) != session.OperatorTarget {
+		return false, fmt.Errorf("%w: %s does not run the session's operator build (the deploy did not finish; deploy again)", ErrDeploymentsFailed, operator.Metadata.Name)
+	}
+	if !DeploymentReady(*operator) {
+		if why := rolloutFailure(*operator); why != "" {
+			return false, fmt.Errorf("%w: Deployment %s: %s", ErrDeploymentsFailed, operator.Metadata.Name, why)
+		}
+		*last = fmt.Sprintf("not ready: %s (%d of %d replicas ready and updated)", operator.Metadata.Name, min(operator.Status.ReadyReplicas, operator.Status.UpdatedReplicas), dashboardOperatorReplicas(operator))
+		return false, nil
 	}
 	found, workloads, err := discoverDashboardWorkloads(c, operator)
 	if err != nil {
 		return false, err
 	}
 	*images = found
+	targets := map[string]string{}
+	for _, b := range session.Bindings {
+		targets[b.Deployment+"/"+b.Container] = b.TargetImage
+	}
 	var waiting []string
+	for _, image := range found {
+		if want := targets[image.Deployment+"/"+image.Container]; want != "" && image.CurrentImage != want {
+			waiting = append(waiting, image.Deployment+"/"+image.Container+" (still on "+kube.TruncateText(image.CurrentImage, 80)+")")
+		}
+	}
 	for _, name := range deploymentNames(found) {
 		d := workloads[name]
 		if DeploymentReady(d) {

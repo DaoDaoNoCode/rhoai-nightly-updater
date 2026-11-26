@@ -106,7 +106,7 @@ func TestWaitDashboardDeploymentsReady_StopsAtATerminalState(t *testing.T) {
 			if result, err := RevertDashboardImage(c); err != nil || !result.Success {
 				t.Fatalf("revert: %+v %v", result, err)
 			}
-		}, "Dashboard Dev is no longer active (" + fixtureOperatorName + " was resumed or reverted)"},
+		}, "Dashboard Dev is no longer active (" + fixtureOperatorName + " was reverted)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

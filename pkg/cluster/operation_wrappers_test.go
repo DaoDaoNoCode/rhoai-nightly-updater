@@ -78,10 +78,6 @@ func populateDashboardDevState(c *Client, state *types.DashboardState) {
 	dashdev.PopulateStateWithOperator(c, state, target, operator, err)
 }
 
-func patchControlledDashboardImage(c *Client, operator *dashdev.Deployment, image types.DashboardDevImage, target string) error {
-	return dashdev.PatchControlledImages(c, operator, []dashdev.ImagePatch{{Image: image, Target: target}})
-}
-
 func checkDSCCompatibility(c *Client, obj map[string]any) *types.DSCCompatibility {
 	op, err := components.ReadInstalledOperator(c)
 	apiVersion, _ := obj["apiVersion"].(string)

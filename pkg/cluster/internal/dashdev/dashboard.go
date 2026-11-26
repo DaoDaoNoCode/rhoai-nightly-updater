@@ -308,6 +308,15 @@ func State(c *kube.Client) (*types.DashboardState, error) {
 // ("" means the RHOAI build). Clusters without dashboard-operator (RHOAI 2.x)
 // use the legacy flow, which only knows the OpenShift CI pr-N builds.
 func DeployPR(c *kube.Client, prNumber int, flavor string) (*types.OperationResponse, error) {
+	return DeployPRWith(c, prNumber, flavor, OperatorBuildInstalled)
+}
+
+// DeployPRWith is DeployPR with an operator build choice (ValidOperatorBuild);
+// the legacy flow has no module operator and refuses a dev one.
+func DeployPRWith(c *kube.Client, prNumber int, flavor, operatorBuild string) (*types.OperationResponse, error) {
+	if !ValidOperatorBuild(operatorBuild) {
+		return &types.OperationResponse{Success: false, Message: "Unknown operator build " + strconv.Quote(operatorBuild) + "; use installed or build.", ErrorCode: "validation"}, nil
+	}
 	if !ValidFlavor(flavor) {
 		return &types.OperationResponse{Success: false, Message: "Unknown dashboard build flavor " + strconv.Quote(flavor) + "; use rhoai or odh.", ErrorCode: "validation"}, nil
 	}
@@ -323,7 +332,13 @@ func DeployPR(c *kube.Client, prNumber int, flavor string) (*types.OperationResp
 		return &types.OperationResponse{Success: false, Message: kube.SentenceStart(err.Error()) + ". No changes were made.", ErrorCode: kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites")}, nil
 	}
 	if target.Operator != nil {
-		return DeployBuild(c, "pr", prNumber, flavor)
+		return DeployBuildOperator(c, "pr", prNumber, flavor, operatorBuild)
+	}
+	if target.Removed != "" {
+		return &types.OperationResponse{Success: false, Message: "The dashboard is not deployed (" + target.Removed + "). No changes were made.", ErrorCode: "prerequisites"}, nil
+	}
+	if operatorBuild == OperatorBuildMatch {
+		return &types.OperationResponse{Success: false, Message: "This cluster has no dashboard module operator (" + target.Legacy + "), so there is no operator build to run. No changes were made.", ErrorCode: "validation"}, nil
 	}
 	ns := target.Namespace
 	if ns == "" {
@@ -577,8 +592,10 @@ func Revert(c *kube.Client) (*types.OperationResponse, error) {
 		return &types.OperationResponse{Success: false, Message: kube.SentenceStart(err.Error()) + ". No changes were made; retry Revert to default.", ErrorCode: kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites")}, nil
 	}
 	if target.Operator != nil {
-		result, _ := RevertOperatorTo(c, target)
-		return result, nil
+		return RevertOperatorTo(c, target), nil
+	}
+	if target.Removed != "" {
+		return &types.OperationResponse{Success: true, Message: "Nothing to revert: the dashboard is not deployed (" + target.Removed + ")."}, nil
 	}
 	ns := target.Namespace
 	if ns == "" {
