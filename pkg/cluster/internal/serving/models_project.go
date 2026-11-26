@@ -145,7 +145,13 @@ const CancelledCode = "cancelled"
 // (record.CancelRequested): step id failed with the reason and what stays,
 // and the activity entry failed with the reason.
 func (r *projectModelRun) cancelled(id string, cancel *record.ActionCancelledError, kept string) (*types.OperationResponse, error) {
-	msg := cancel.Reason() + " before this step. " + kept
+	return r.cancelledAt(id, cancel, " before this step", kept)
+}
+
+// cancelledAt is cancelled with when it stopped (" before this step",
+// ": stopped during the call check").
+func (r *projectModelRun) cancelledAt(id string, cancel *record.ActionCancelledError, when, kept string) (*types.OperationResponse, error) {
+	msg := cancel.Reason() + when + ". " + kept
 	if r.emit != nil {
 		r.emit(types.UpdateStepEvent{Step: id, Status: "failed", Message: msg, ErrorCode: CancelledCode})
 	}
@@ -401,7 +407,7 @@ func (r *projectModelRun) ready(p *modelPlan) (*types.OperationResponse, error) 
 		check = r.callInternal(model, func(line string) { r.step("callable", "running", line) })
 		if check.Result == callCancelled {
 			if cancel := record.CancelRequested(c); cancel != nil {
-				return r.cancelled("callable", cancel, "The model stays set up, recorded as this tool's, and was not checked: Delete removes it.")
+				return r.cancelledAt("callable", cancel, ": stopped during the call check", "The model stays set up, recorded as this tool's, and was not checked: Delete removes it.")
 			}
 		}
 		check.At = kube.NowRFC3339()

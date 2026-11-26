@@ -343,10 +343,13 @@ func checkModelCall(c *kube.Client, project, name string, rec ModelsRecord, prog
 	default:
 		check = callModelDirectly(c, model, project, name, served, entry.Type, exposure, gw, rec, progress)
 	}
-	check.At = now()
-	if check.Result != callCancelled {
-		rememberCallCheck(c, project, name, model.Metadata.UID, check)
+	if check.Result == callCancelled {
+		// Only a cancellable project action stops a check; here it is
+		// one that was not made, and it is not remembered.
+		return types.ModelCallCheck{Result: "not-checked", Message: "Not checked: the check was stopped.", At: now()}
 	}
+	check.At = now()
+	rememberCallCheck(c, project, name, model.Metadata.UID, check)
 	return check
 }
 

@@ -331,7 +331,7 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 		}
 		if _, err := updateRecord(c, func(e *Record) { *o.uid(e) = meta.UID }); err != nil {
 			if _, delErr := kube.DeleteWithUID(c, queuePath(o.kind, o.project), meta.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("queues", record.NotRecordedNorUndone(c, o.kind+" "+o.name, err, delErr), codeOf(err), "record failed")
+				return r.fail("queues", record.NotRecordedNorUndone(o.kind+" "+o.name, err, delErr), codeOf(err), "record failed")
 			}
 			return r.fail("queues", fmt.Sprintf("%s %s was created, but this tool could not record it as its own (%v), so it was deleted again. Set up again to retry.", o.kind, o.name, err), codeOf(err), "record failed")
 		}
@@ -375,7 +375,7 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 		}
 		if _, err := updateRecord(c, func(e *Record) { e.setSampleUID(kind, meta.UID) }); err != nil {
 			if _, delErr := kube.DeleteWithUID(c, samplePath(kind, project), meta.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("samples", record.NotRecordedNorUndone(c, sampleText(kind)+" in "+project, err, delErr), codeOf(err), "record failed")
+				return r.fail("samples", record.NotRecordedNorUndone(sampleText(kind)+" in "+project, err, delErr), codeOf(err), "record failed")
 			}
 			return r.fail("samples", fmt.Sprintf("%s was created, but this tool could not record it (%v), so it was deleted again. Set up again to retry.", sampleText(kind), err), codeOf(err), "record failed")
 		}
@@ -599,10 +599,9 @@ const leavingShown = 3
 
 // leavingText is the step text of the wait for the leaving Workloads (by
 // what is waited on) before queue o is deleted: what it waits on, up to
-// leavingShown names, that a Pod stuck terminating (behind a finalizer)
-// holds it until the operation's deadline, and, when this operation can
-// be cancelled, that a cancel stops it.
-func leavingText(c *kube.Client, o toolObject, leaving [][]string) string {
+// leavingShown names, and that a Pod stuck terminating (behind a
+// finalizer) holds it until the operation's deadline.
+func leavingText(o toolObject, leaving [][]string) string {
 	var names []string
 	for _, n := range leaving {
 		names = append(names, n...)
@@ -612,12 +611,8 @@ func leavingText(c *kube.Client, o toolObject, leaving [][]string) string {
 	if len(names) > leavingShown {
 		names = append(names[:leavingShown:leavingShown], fmt.Sprintf("%d more", len(names)-leavingShown))
 	}
-	text := fmt.Sprintf("Waiting for %s of pods being deleted to finish: %s. A pod stuck terminating (for example behind a finalizer) keeps this wait going up to the operation's %d-minute limit",
-		kube.Verb(len(leaving), "the workload", fmt.Sprintf("%d workloads", len(leaving))), kube.JoinTitles(names), int(record.OperationDeadline/time.Minute))
-	if record.Cancellable(c) {
-		return text + fmt.Sprintf(". Cancel stops it sooner; either way %s %s stays", o.kind, o.name)
-	}
-	return text + fmt.Sprintf("; %s %s then stays", o.kind, o.name)
+	return fmt.Sprintf("Waiting for %s of pods being deleted to finish: %s. A pod stuck terminating (for example behind a finalizer) keeps this wait going up to the operation's %d-minute limit; %s %s then stays",
+		kube.Verb(len(leaving), "the workload", fmt.Sprintf("%d workloads", len(leaving))), kube.JoinTitles(names), int(record.OperationDeadline/time.Minute), o.kind, o.name)
 }
 
 // podOwned reports whether only Pods own Workload w and it is not being
@@ -670,7 +665,7 @@ func (r *run) settledUsers(o toolObject, rec Record) (users []string, waited boo
 			}
 			return users, last != "", "", "", ""
 		}
-		if text := leavingText(r.c, o, leaving); text != last {
+		if text := leavingText(o, leaving); text != last {
 			last = text
 			r.step("queues", "running", text)
 		}
@@ -1018,7 +1013,7 @@ func (r *run) optIn() (*types.OperationResponse, error) {
 			e.OptIn.ProfileUID, e.OptIn.ProfileNamespace, e.OptIn.ProfileResourceVersion = pm.UID, apps, pm.ResourceVersion
 		}); err != nil {
 			if _, delErr := kube.DeleteWithUID(c, profilePath(apps), pm.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("profile", record.NotRecordedNorUndone(c, "Hardware profile "+ProfileName+" in "+apps, err, delErr), codeOf(err), "record failed")
+				return r.fail("profile", record.NotRecordedNorUndone("Hardware profile "+ProfileName+" in "+apps, err, delErr), codeOf(err), "record failed")
 			}
 			return r.fail("profile", fmt.Sprintf("Hardware profile %s was created, but this tool could not record it (%v), so it was deleted again.", ProfileName, err), codeOf(err), "record failed")
 		}

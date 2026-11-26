@@ -1486,23 +1486,19 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 		})
 	}
 
-	// The wait's step says what it waits on (a few names), that a pod
-	// stuck terminating keeps it going until the operation's limit, and
-	// that a cancel stops it when the operation can be cancelled.
+	// The wait's step says what it waits on (a few names), and that a pod
+	// stuck terminating keeps it going until the operation's limit.
 	t.Run("the wait names what it waits on", func(t *testing.T) {
 		const limit = " A pod stuck terminating (for example behind a finalizer) keeps this wait going up to the operation's 15-minute limit"
 		for _, tc := range []struct {
 			name      string
 			workloads []string
-			cancel    bool
 			want      string
 		}{
-			{"one workload", []string{"pa"}, false,
+			{"one workload", []string{"pa"},
 				"Waiting for the workload of pods being deleted to finish: pod pa." + limit + "; LocalQueue nightly-kueue then stays"},
-			{"more than a few", []string{"pd", "pa", "pc", "pb"}, false,
+			{"more than a few", []string{"pd", "pa", "pc", "pb"},
 				"Waiting for 4 workloads of pods being deleted to finish: pod pa, pod pb, pod pc and 1 more." + limit + "; LocalQueue nightly-kueue then stays"},
-			{"a cancellable operation", []string{"pa"}, true,
-				"Waiting for the workload of pods being deleted to finish: pod pa." + limit + ". Cancel stops it sooner; either way LocalQueue nightly-kueue stays"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				f, u := putKueueCluster(t)
@@ -1516,9 +1512,6 @@ func TestKueueTeardownWaitsForLeavingWorkloads(t *testing.T) {
 					paths = append(paths, kqWorkloads+"/"+w)
 				}
 				goneAfter(f, 2, paths...)
-				if tc.cancel {
-					u = withCancel(u, &cancelSwitch{})
-				}
 				res, events := runKueueOp(t, u, types.KueueRequest{Action: "teardown"})
 				var texts []string
 				for _, e := range events {

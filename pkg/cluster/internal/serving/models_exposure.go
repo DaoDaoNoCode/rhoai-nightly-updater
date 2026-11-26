@@ -149,8 +149,6 @@ func gatewayAddress(g GatewayObject, project, model string) string {
 	return ""
 }
 
-// internalAddress is the cluster-internal address KServe gives a model
-// without a route (status.addresses).
 // ModelInClusterURL is the model's own in-cluster address among those
 // KServe reports (status.addresses). RHOAI 3.6 lists, for a model on a
 // gateway, the gateway's external and internal routing bases (".../")
@@ -294,6 +292,8 @@ func ModelInClusterAddress(c *kube.Client, m LLMISvcObject) (string, bool) {
 	return working, AddressMissesPort(reported, working)
 }
 
+// internalAddress is the cluster-internal address KServe gives a model
+// without a route (status.addresses): its own Service.
 func internalAddress(project, model string) string {
 	return fmt.Sprintf("https://%s.%s.svc.cluster.local", workloadServiceName(model), project)
 }

@@ -1,5 +1,9 @@
 package types
 
+// MaxUIDLength bounds a UID a request names (Kubernetes UIDs are
+// 36-character UUIDs).
+const MaxUIDLength = 128
+
 // ProjectStorageRequest is the body of POST /api/resources/project-s3/stream:
 // set up, repair or delete the S3 storage of one data science project.
 type ProjectStorageRequest struct {

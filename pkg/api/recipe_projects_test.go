@@ -117,3 +117,43 @@ func TestRecipeRunStatus_ListsTheProjectsRecipesCreated(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 }
+
+// A Clean up that deletes a project storage's volume checks, before any
+// part deletes anything, that the volume is the one reviewed (its UID in
+// the storage's status): another one (made again by Repair or outside
+// the tool) or one that cannot be read refuses the whole run.
+func TestCleanupStream_ChecksReviewedVolumesUpFront(t *testing.T) {
+	setupDevMode(t)
+	allowMutations(t)
+	calls := fakeCleanUp(t, func(types.CleanupRequest, func(cluster.UpdateStepEvent)) *types.OperationResponse {
+		return &types.OperationResponse{Success: true}
+	})
+	volume := types.ProjectStorageObject{Kind: "PersistentVolumeClaim", Name: "nightly-s3-data", Present: true, UID: "uid-now"}
+	prev := getProjectStorageStatus
+	t.Cleanup(func() { getProjectStorageStatus = prev })
+	getProjectStorageStatus = func(_ *cluster.Client, project string) *types.ProjectStorageStatus {
+		return &types.ProjectStorageStatus{Project: project, Objects: []types.ProjectStorageObject{volume}}
+	}
+	const body = `{"workbenches":["a"],"pipelineServers":["a"],"projectStorages":["a"],"projectStorageData":["a"],"projectStorageDataUids":{"a":"uid-reviewed"}}`
+	for _, tc := range []struct {
+		name string
+		obj  types.ProjectStorageObject
+		want string
+	}{
+		{"made again", volume, "Volume nightly-s3-data in a is not the one you reviewed: it was deleted and made again since. Look at the storage again before you delete its data. Nothing was deleted."},
+		{"unreadable", types.ProjectStorageObject{Kind: "PersistentVolumeClaim", Name: "nightly-s3-data", Problem: "HTTP 503."}, "Cannot check volume nightly-s3-data in a: HTTP 503. Nothing was deleted."},
+	} {
+		volume = tc.obj
+		w := httptest.NewRecorder()
+		HandleCleanupStream(w, postJSON(t, "/api/resources/cleanup/stream", "user:"+strings.ReplaceAll(tc.name, " ", "-"), body))
+		if w.Code != http.StatusConflict || decodeError(t, w)["error"] != tc.want || len(*calls) != 0 {
+			t.Fatalf("%s: %d %s, runs %d", tc.name, w.Code, w.Body.String(), len(*calls))
+		}
+	}
+	volume = types.ProjectStorageObject{Kind: "PersistentVolumeClaim", Name: "nightly-s3-data", Present: true, UID: "uid-reviewed"}
+	w := httptest.NewRecorder()
+	HandleCleanupStream(w, postJSON(t, "/api/resources/cleanup/stream", "user:same", body))
+	if w.Code != http.StatusOK || len(*calls) != 1 {
+		t.Fatalf("the volume reviewed: %d %s", w.Code, w.Body.String())
+	}
+}

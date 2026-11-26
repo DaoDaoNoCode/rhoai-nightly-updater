@@ -720,6 +720,45 @@ func TestProjectStorageDeleteBindsTheReviewedVolume(t *testing.T) {
 	}
 }
 
+// A volume of that name made again outside the tool (not the tool's)
+// refuses a delete of the reviewed one before anything goes; the outcome
+// says the volume's data was deleted only when its delete ran, and that
+// it was already gone when it was.
+func TestProjectStorageDeleteVolumeMadeAgainOutside(t *testing.T) {
+	pvc := psPVCs + "/" + storage.ProjectS3PVC
+	setup := func(t *testing.T) (*resourceFake, *Client, string) {
+		t.Helper()
+		f, u := newProjectStorageEnv(t)
+		if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "setup"}); !res.Success {
+			t.Fatalf("%+v", res)
+		}
+		return f, u, psRecord(t, u).PVCUID
+	}
+	t.Run("made again outside the tool", func(t *testing.T) {
+		f, u, reviewed := setup(t)
+		f.deleteObject(pvc)
+		f.putJSON(pvc, `{"metadata":{"name":"nightly-s3-data","uid":"someone-elses"}}`)
+		before := len(writesOf(f))
+		res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC, DeleteDataUID: reviewed})
+		if res.Success || res.ErrorCode != "conflict" || len(writesOf(f)) != before || !strings.HasPrefix(res.Message, "Volume nightly-s3-data in proj is not the one you reviewed") {
+			t.Fatalf("%+v, writes %v", res, writesOf(f)[before:])
+		}
+		for _, o := range psObjectPaths {
+			if !f.has(o.path) {
+				t.Fatalf("%s went", o.kind)
+			}
+		}
+	})
+	t.Run("already gone", func(t *testing.T) {
+		f, u, reviewed := setup(t)
+		f.deleteObject(pvc)
+		res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "delete", DeleteData: storage.ProjectS3PVC, DeleteDataUID: reviewed})
+		if !res.Success || strings.Contains(res.Message, "the data on it were deleted") || !strings.HasSuffix(res.Message, "Its volume nightly-s3-data was already gone.") || len(f.callsTo("DELETE", pvc)) != 0 {
+			t.Fatalf("%+v", res)
+		}
+	})
+}
+
 // Clean up everything lists the recorded project storages (from the
 // record: the ServiceAccount reads none of their objects) and deletes
 // each with a cluster-admin's token, its volume only when confirmed.

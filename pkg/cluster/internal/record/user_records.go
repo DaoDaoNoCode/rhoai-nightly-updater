@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -212,20 +211,18 @@ func ErrorText(c *kube.Client, err error) string {
 // (its kind and name, and where) and then could neither record it as this
 // tool's (recordErr) nor delete it again (undoErr). It names both failures
 // in neutral words (a refusal by the caps as it is, else the HTTP status
-// or category; each error is logged), says what is left (the object, with
+// or category; each is logged by those only), says what is left (the object, with
 // the tool's label but without its record, so the tool shows it as not
 // its own and does not delete it), and points to the RUNBOOK's recovery.
-func NotRecordedNorUndone(c *kube.Client, what string, recordErr, undoErr error) string {
+func NotRecordedNorUndone(what string, recordErr, undoErr error) string {
 	recordText := "the record write failed: " + kube.FactReadProblem(recordErr)
 	if full, ok := errors.AsType[*RecordsFullError](recordErr); ok {
 		recordText = full.Msg
 	}
-	if c.ProjectUser() {
-		kube.LogFactReadFailure("a created object could not be recorded", "snapshot", recordErr, "object", what)
-		kube.LogFactReadFailure("a created object could not be deleted again", "undo", undoErr, "object", what)
-	} else {
-		slog.Warn("a created object could not be recorded nor deleted again", "object", what, "recordError", recordErr, "undoError", undoErr)
-	}
+	// By HTTP status and category only, for every user: an API error's
+	// text carries the server's Status message.
+	kube.LogFactReadFailure("a created object could not be recorded", "snapshot", recordErr, "object", what)
+	kube.LogFactReadFailure("a created object could not be deleted again", "undo", undoErr, "object", what)
 	return fmt.Sprintf("%s was created, but this tool could not record it as its own (%s) nor delete it again (the delete failed: %s). It stays, with the label %s=%s but without this tool's record, so this tool shows it as not its own and does not delete it. Delete it yourself, then set up again: RUNBOOK section 10, \"Created but not recorded\".",
 		what, recordText, kube.FactReadProblem(undoErr), kube.ManagedByLabelKey, kube.ManagedByLabelValue)
 }

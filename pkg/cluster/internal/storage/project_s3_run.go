@@ -47,7 +47,7 @@ func ValidateProjectStorageRequest(req types.ProjectStorageRequest) string {
 	if req.DeleteData != "" && (req.Action != "delete" || req.DeleteData != ProjectS3PVC) {
 		return fmt.Sprintf("deleteData goes with delete and names the storage's volume %s", ProjectS3PVC)
 	}
-	if (req.DeleteData == "") != (req.DeleteDataUID == "") || len(req.DeleteDataUID) > 128 {
+	if (req.DeleteData == "") != (req.DeleteDataUID == "") || len(req.DeleteDataUID) > types.MaxUIDLength {
 		return "deleteData goes with deleteDataUid, the UID of the volume reviewed"
 	}
 	return ""
@@ -334,7 +334,7 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 					return err
 				})
 				if undoErr != nil && !kube.IsK8sNotFound(undoErr) {
-					return r.fail(id, record.NotRecordedNorUndone(c, kind+" "+name+" in "+project, err, undoErr)+rollback(), record.ErrorCode(err), "record failed")
+					return r.fail(id, record.NotRecordedNorUndone(kind+" "+name+" in "+project, err, undoErr)+rollback(), record.ErrorCode(err), "record failed")
 				}
 				return r.fail(id, fmt.Sprintf("%s %s was created, but this tool could not record it as its own (%s), so it was deleted again.%s", kind, name, record.ErrorText(c, err), rollback()), record.ErrorCode(err), "record failed")
 			}
@@ -434,10 +434,16 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 	}
 	live := map[string]*liveObject{}
 	var kept []string
+	// The volume of that name as it is, the tool's or not.
+	var volume kube.ObjectMeta
+	volumeThere := false
 	for _, kind := range ProjectS3Kinds {
 		meta, found, err := readProjectS3Object(c, kind, project)
 		if err != nil {
 			return r.fail(ProjectS3StepCheck, fmt.Sprintf("Cannot read %s %s in %s: %v. Nothing was deleted.", kind, ProjectS3ObjectName(kind), project, err), kube.ErrorCodeFromK8sErr(err), "read failed")
+		}
+		if kind == kindPVC {
+			volume, volumeThere = meta, found
 		}
 		if found && !rec.Owns(kind, meta) {
 			kept = append(kept, fmt.Sprintf("%s %s (not created by this tool)", kind, ProjectS3ObjectName(kind)))
@@ -458,7 +464,9 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 	if !deleteData && live[kindPVC].found {
 		kept = append(kept, fmt.Sprintf("PersistentVolumeClaim %s (its data; delete it by typing its name)", ProjectS3PVC))
 	}
-	if pvc := live[kindPVC]; deleteData && pvc.found && pvc.meta.UID != dataUID {
+	// Any volume of that name but the one reviewed refuses, the tool's
+	// (made again by Repair) or not (made again outside the tool).
+	if deleteData && volumeThere && volume.UID != dataUID {
 		return r.fail(ProjectS3StepCheck, fmt.Sprintf("Volume %s in %s is not the one you reviewed: it was deleted and made again since. Nothing was deleted; look at the storage again before you delete its data.", ProjectS3PVC, project), "conflict", "volume replaced")
 	}
 	r.step(ProjectS3StepCheck, "success", "OK: The storage is this tool's and no pipeline server uses it")
@@ -519,7 +527,9 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 		}
 		done = append(done, kind)
 	}
-	if deleteData {
+	// Whether the volume's delete ran: the reviewed volume, the tool's.
+	volumeDeleted := deleteData && live[kindPVC].found
+	if volumeDeleted {
 		if err := del(kindPVC, "Background"); err != nil {
 			return stop(err, done)
 		}
@@ -536,8 +546,11 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 	r.step(ProjectS3StepDelete, "success", "OK: The storage was deleted")
 	slog.Info("project storage deleted", "project", project, "deleteData", deleteData, "user", kube.GetUser(c))
 	msg := fmt.Sprintf("S3 storage %s was deleted from %s.", ProjectS3Deployment, project)
-	if deleteData {
+	switch {
+	case volumeDeleted:
 		msg += fmt.Sprintf(" Its volume %s and the data on it were deleted too.", ProjectS3PVC)
+	case deleteData && !volumeThere:
+		msg += fmt.Sprintf(" Its volume %s was already gone.", ProjectS3PVC)
 	}
 	if len(kept) > 0 {
 		msg += fmt.Sprintf(" Kept: %s.", strings.Join(kept, "; "))

@@ -76,3 +76,23 @@ func LastCallCheckForTest(c *kube.Client, project, name string) *types.ModelCall
 	check := r.check
 	return &check
 }
+
+// ChildNameForTest is childName (kmeta.ChildName for a suffix shorter
+// than 31 characters).
+func ChildNameForTest(parent, suffix string) string {
+	mustBeTest("ChildNameForTest")
+	return childName(parent, suffix)
+}
+
+// ChildOfForTest is childOf.
+func ChildOfForTest(child, parent string) bool {
+	mustBeTest("ChildOfForTest")
+	return childOf(child, parent)
+}
+
+// InternalAddressForTest is internalAddress, the address a model's check
+// falls back on when KServe reports none.
+func InternalAddressForTest(project, model string) string {
+	mustBeTest("InternalAddressForTest")
+	return internalAddress(project, model)
+}

@@ -510,10 +510,20 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 - **Deleting a project S3 storage's volume is bound to the volume you
   reviewed.** When you type the volume's name (the project's S3 storage)
   or tick "Also delete its volume" in Clean up everything, the delete now
-  names that volume by its UID: if it was deleted and made again in the
-  meantime (for example by Repair), nothing is deleted and you are asked
-  to look at the storage again. The volume option is offered only while
-  the volume this tool recorded is there.
+  names that volume by its UID. If any volume of that name with another
+  UID is there (made again by Repair, or outside this tool), nothing is
+  deleted and you are asked to look at the storage again; Clean up checks
+  this before any of its parts deletes anything. The outcome says the
+  volume and its data were deleted only when its delete ran, and that it
+  was already gone when it was. The volume option is offered only while
+  the volume this tool recorded is there. API: a volume delete now
+  requires its UID, refused with `validation` without it:
+  `deleteDataUid` with `deleteData` on `POST
+  /api/resources/project-s3/stream` (from the volume's `uid` in `objects`
+  of `GET /api/resources/project-s3`), and `projectStorageDataUids`
+  (project to UID) with `projectStorageData` on `POST
+  /api/resources/cleanup/stream` (from `dataVolumeUid` in
+  `projectStorages` of `GET /api/resources/status`).
 - **A setup whose object could be neither recorded nor deleted again**
   said so with the raw API errors and a guessed command. The message now
   names both failures in plain words (the HTTP status), says that the
