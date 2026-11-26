@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
@@ -216,6 +217,14 @@ func finishHelp(yamlText string) string {
 // (removal blockers, the operator), the delete's and the new spec's server
 // dry runs. It stops without creating anything when the old DSC is not
 // gone by HardResetDeleteTimeout; it never removes a finalizer.
+// revertDashboardDev ends a Dashboard Dev session before the hard reset
+// changes anything (dashdev.RevertForOperation; tests replace it).
+var revertDashboardDev = dashdev.RevertForOperation
+
+// operatorErrorCodeDashboardDevActive is operator.ErrorCodeDashboardDevActive
+// (that package is a layer above).
+const operatorErrorCodeDashboardDevActive = "dashboard_dev_active"
+
 func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 	r := &hardResetRun{emit: emit}
 	r.step("check", "running", "Checking the DataScienceCluster, the operator and every component")
@@ -264,6 +273,11 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	objJSON, err := json.Marshal(obj)
 	if err != nil {
 		return r.fail("check", "Cannot build the new DataScienceCluster: "+err.Error()+". Nothing was changed.", "internal"), nil
+	}
+	// A Dashboard Dev session ends first, as before Update and Refresh: the
+	// recreated DataScienceCluster must bring the release dashboard.
+	if err := revertDashboardDev(c); err != nil {
+		return r.fail("check", "Could not end the Dashboard Dev session, so the hard reset was not started: "+err.Error()+". The DataScienceCluster was not changed.", operatorErrorCodeDashboardDevActive), nil
 	}
 	// The module operators whose removal (the platform's phase 2) the reset
 	// waits for after their module CRs are gone.

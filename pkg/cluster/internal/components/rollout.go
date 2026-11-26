@@ -674,9 +674,11 @@ type RolloutDeployment struct {
 	Metadata struct {
 		Name            string            `json:"name"`
 		Namespace       string            `json:"namespace"`
+		UID             string            `json:"uid"`
 		ResourceVersion string            `json:"resourceVersion"`
 		Generation      int64             `json:"generation"`
 		Annotations     map[string]string `json:"annotations"`
+		OwnerReferences []OwnerRef        `json:"ownerReferences"`
 	} `json:"metadata"`
 	Spec struct {
 		Replicas *int `json:"replicas"`

@@ -229,10 +229,6 @@ func TestDashboardSwitchingBuildsResetsComponentsWithoutNewBuild(t *testing.T) {
 			mockDashboardTags(t, allFixtureTags("odh-stable")...)
 			mustDeploy(t, c, "main", 0, "")
 		}},
-		{name: "pr-to-pr-session-without-baseline", legacy: true, first: func(t *testing.T, c *Client) {
-			mockDashboardTags(t, allFixtureTags("odh-pr-111")...)
-			mustDeploy(t, c, "pr", 111, "")
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, c := newDashboardDevFixture(t)
@@ -271,12 +267,11 @@ func TestDashboardSwitchingBuildsResetsComponentsWithoutNewBuild(t *testing.T) {
 			if notebooks.TargetSource != "baseline" || notebooks.Running != "release" || notebooks.TargetImage != "release-notebooks" || !notebooks.MatchesTarget {
 				t.Errorf("notebooks=%+v", notebooks)
 			}
-			if *f.operator.Spec.Replicas != 0 {
-				t.Fatal("operator resumed during a build switch")
+			if f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "false" || f.owned() || len(f.platformPatches) != 0 {
+				t.Fatal("the operator was returned to the Platform during a build switch")
 			}
-			session, _ := dashdev.SessionOf(&f.operator)
-			if session.Replicas != 2 {
-				t.Fatalf("original replica count lost across sessions: %d", session.Replicas)
+			if session, _ := dashdev.SessionOf(&f.operator); session == nil || session.Replicas != 0 {
+				t.Fatalf("session = %+v", session)
 			}
 		})
 	}
@@ -375,7 +370,7 @@ func TestDashboardOverrideTracksUsersAndRHOAIUpdates(t *testing.T) {
 	if err != nil || override == nil {
 		t.Fatalf("override=%+v err=%v", override, err)
 	}
-	if !override.Active || !override.OperatorPaused || !override.SessionRecorded || override.Stale || override.StartedBy != "alice" || override.UpdatedBy != "alice" || override.StartedAt == "" || override.PRNumber != 111 || override.Mode != "pr" || override.Flavor != "rhoai" || len(override.Components) != 3 || override.ReleaseVersionAtStart != "3.6.0" {
+	if !override.Active || !override.OptedOut || override.OperatorPaused || !override.SessionRecorded || override.Stale || override.StartedBy != "alice" || override.UpdatedBy != "alice" || override.StartedAt == "" || override.PRNumber != 111 || override.Mode != "pr" || override.Flavor != "rhoai" || len(override.Components) != 3 || override.ReleaseVersionAtStart != "3.6.0" {
 		t.Fatalf("override=%+v", override)
 	}
 	if override.LastAction == nil || override.LastAction.Action != "deploy-pr" || override.LastAction.By != "alice" {
@@ -387,15 +382,20 @@ func TestDashboardOverrideTracksUsersAndRHOAIUpdates(t *testing.T) {
 		}
 	}
 
-	// RHOAI update while paused: the platform re-applies the Deployment with
-	// new images and version but keeps replicas at 0.
-	f.operator.Metadata.Annotations[dashdev.PlatformVersionAnnotation] = "3.6.1"
-	f.operator.Spec.Template.Spec.Containers[0].Image = "operator@sha256:v2"
-	for i, env := range f.operator.Spec.Template.Spec.Containers[0].Env {
-		f.operator.Spec.Template.Spec.Containers[0].Env[i].Value = env.Value + "-v2"
-	}
+	// A later deploy keeps who started the session.
+	c.SetUsername("bob")
+	mockDashboardTags(t, "odh-dashboard:odh-pr-222")
+	mustDeploy(t, c, "pr", 222, "")
 	override, _ = DashboardOverrideSummary(c)
-	if !override.Stale || len(override.StaleReasons) != 3 || override.ReleaseVersion != "3.6.1" || !strings.Contains(strings.Join(override.StaleReasons, ";"), "3.6.0 to 3.6.1") {
+	if override.Stale || override.StartedBy != "alice" || override.UpdatedBy != "bob" || override.PRNumber != 222 {
+		t.Fatalf("override after redeploy=%+v", override)
+	}
+
+	// RHOAI update during the session: the DataScienceCluster reports it;
+	// the Platform skips the opted-out operator.
+	f.release = "3.6.1"
+	override, _ = DashboardOverrideSummary(c)
+	if !override.Stale || len(override.StaleReasons) != 1 || override.ReleaseVersion != "3.6.1" || !strings.Contains(strings.Join(override.StaleReasons, ";"), "3.6.0 to 3.6.1") {
 		t.Fatalf("stale override=%+v", override)
 	}
 	var state types.DashboardState
@@ -403,23 +403,15 @@ func TestDashboardOverrideTracksUsersAndRHOAIUpdates(t *testing.T) {
 	if state.Override == nil || !state.Override.Stale {
 		t.Fatalf("state does not carry the stale override: %+v", state.Override)
 	}
-
-	// A new deploy on the updated release resets unbuilt components to the
-	// new release image and refreshes the session, keeping who started it.
-	c.SetUsername("bob")
-	mockDashboardTags(t, "odh-dashboard:odh-pr-222")
-	mustDeploy(t, c, "pr", 222, "")
-	if got := fixtureImage(f, "notebooks-ui"); got != "release-notebooks-v2" {
-		t.Fatalf("notebooks reset to %s, want the updated release image", got)
-	}
-	override, _ = DashboardOverrideSummary(c)
-	if override.Stale || override.StartedBy != "alice" || override.UpdatedBy != "bob" || override.PRNumber != 222 {
-		t.Fatalf("override after redeploy=%+v", override)
+	// Deploying on top would mix the two releases: refused.
+	writes := len(f.writes)
+	if result, err := dashdev.DeployBuild(c, "pr", 222, ""); err != nil || result.Success || !strings.Contains(result.Message, "Revert to default") || len(f.writes) != writes {
+		t.Fatalf("deploy on a stale session=%+v err=%v", result, err)
 	}
 
 	c.SetUsername("carol")
 	result, err := RevertDashboardImage(c)
-	if err != nil || !result.Success || *f.operator.Spec.Replicas != 2 {
+	if err != nil || !result.Success || !f.owned() {
 		t.Fatalf("revert=%+v err=%v", result, err)
 	}
 	override, _ = DashboardOverrideSummary(c)
@@ -500,16 +492,14 @@ func TestDashboardRevertRecoversFromAnyState(t *testing.T) {
 			f.operator.Spec.Replicas = &zero
 			f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = `{"operatorUID":"old","replicas":3}`
 		}, dashdev.OperatorDefaultReplicas},
-		{"annotation-lost-while-paused", func(t *testing.T, f *dashboardDevFixture, c *Client) {
+		{"annotation-lost-during-session", func(t *testing.T, f *dashboardDevFixture, c *Client) {
 			mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 			mustDeploy(t, c, "pr", 1, "")
 			delete(f.operator.Metadata.Annotations, dashdev.SessionAnnotation)
-		}, dashdev.OperatorDefaultReplicas},
-		{"dashboard-removed-while-paused", func(t *testing.T, f *dashboardDevFixture, c *Client) {
+		}, 2},
+		{"workloads-gone-during-session", func(t *testing.T, f *dashboardDevFixture, c *Client) {
 			mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 			mustDeploy(t, c, "pr", 1, "")
-			// Deleting the Dashboard CR (DSC disable or uninstall) removes its
-			// workloads; the CR itself waits for the paused operator's finalizer.
 			for name := range f.workloads {
 				delete(f.workloads, name)
 			}
@@ -537,8 +527,8 @@ func TestDashboardRevertRecoversFromAnyState(t *testing.T) {
 				if err != nil || !result.Success {
 					t.Fatalf("revert %d=%+v err=%v", attempt, result, err)
 				}
-				if *f.operator.Spec.Replicas != tc.wantReplicas {
-					t.Fatalf("revert %d: replicas=%d want %d", attempt, *f.operator.Spec.Replicas, tc.wantReplicas)
+				if *f.operator.Spec.Replicas != tc.wantReplicas || !f.owned() || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "" {
+					t.Fatalf("revert %d: replicas=%d want %d, owned=%v", attempt, *f.operator.Spec.Replicas, tc.wantReplicas, f.owned())
 				}
 				if _, ok := f.operator.Metadata.Annotations[dashdev.SessionAnnotation]; ok {
 					t.Fatalf("revert %d left the session annotation", attempt)
@@ -571,23 +561,23 @@ func TestDashboardRevertReportsFailures(t *testing.T) {
 		}))
 		defer srv.Close()
 		c := newTestClient(testClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client(), Ctx: context.Background()})
-		result, _ := dashdev.RevertOperatorTo(c, dashdev.Target{Operator: &components.ModuleOperator{Namespace: fixtureAppsNS, Name: fixtureOperatorName}})
+		result := dashdev.RevertOperatorTo(c, dashdev.Target{Operator: &components.ModuleOperator{Namespace: fixtureAppsNS, Name: fixtureOperatorName}})
 		var err error
 		if err != nil || result.Success || result.ErrorCode != "forbidden" {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
 	})
-	t.Run("resume-rejected", func(t *testing.T) {
+	t.Run("opt-out-removal-rejected", func(t *testing.T) {
 		f, c := newDashboardDevFixture(t)
 		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 		mustDeploy(t, c, "pr", 1, "")
 		f.failOperatorPatch = http.StatusInternalServerError
 		result, err := RevertDashboardImage(c)
-		if err != nil || result.Success || *f.operator.Spec.Replicas != 0 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
+		if err != nil || result.Success || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "false" || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" || len(f.platformPatches) != 0 {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
 		f.failOperatorPatch = 0
-		if result, err := RevertDashboardImage(c); err != nil || !result.Success || *f.operator.Spec.Replicas != 2 {
+		if result, err := RevertDashboardImage(c); err != nil || !result.Success || !f.owned() {
 			t.Fatalf("retry=%+v err=%v", result, err)
 		}
 	})
@@ -600,8 +590,8 @@ func TestDashboardRevertReportsFailures(t *testing.T) {
 		f.workloads["notebooks-ui"] = d
 		f.failWorkload = "notebooks-ui"
 		result, err := RevertDashboardImage(c)
-		// The operator resumes anyway; the session stays so Revert is offered again.
-		if err != nil || result.Success || result.ErrorCode != "partial_failure" || *f.operator.Spec.Replicas != 2 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
+		// The operator is returned anyway; the session stays so Revert is offered again.
+		if err != nil || result.Success || result.ErrorCode != "partial_failure" || !f.owned() || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
 		f.failWorkload = ""
@@ -612,12 +602,12 @@ func TestDashboardRevertReportsFailures(t *testing.T) {
 }
 
 // An interrupted deploy (failed patch, updater restart) is finished by
-// deploying again and keeps the original replica count and session start.
+// deploying again and keeps the session start and the recorded owner.
 func TestDashboardInterruptedDeployCanBeRetried(t *testing.T) {
 	f, c := newDashboardDevFixture(t)
 	c.SetUsername("alice")
 	mockDashboardTags(t, allFixtureTags("odh-pr-7")...)
-	f.failWorkload = "notebooks-ui"
+	f.failEnvPatch = http.StatusForbidden
 	result, err := dashdev.DeployBuild(c, "pr", 7, "")
 	if err != nil || result.Success || result.ErrorCode != "partial_failure" {
 		t.Fatalf("result=%+v err=%v", result, err)
@@ -629,12 +619,12 @@ func TestDashboardInterruptedDeployCanBeRetried(t *testing.T) {
 		t.Fatalf("partial deploy reported as applied: %+v", state.DevImages)
 	}
 	// A restarted updater has a new client and no in-memory state.
-	f.failWorkload = ""
+	f.failEnvPatch = 0
 	restarted := newTestClient(testClientOptions{BaseURL: c.BaseURL(), HTTPClient: c.TestOptions().HTTPClient, Ctx: context.Background()})
 	restarted.SetUsername("bob")
 	mustDeploy(t, restarted, "pr", 7, "")
 	session, _ := dashdev.SessionOf(&f.operator)
-	if session.Replicas != 2 || session.StartedAt != started.StartedAt || session.StartedBy != "alice" || session.UpdatedBy != "bob" {
+	if session.Owner == nil || session.StartedAt != started.StartedAt || session.StartedBy != "alice" || session.UpdatedBy != "bob" {
 		t.Fatalf("session=%+v", session)
 	}
 	state = types.DashboardState{}
@@ -642,7 +632,7 @@ func TestDashboardInterruptedDeployCanBeRetried(t *testing.T) {
 	if !state.DevImagesMatchTarget {
 		t.Fatalf("retry did not finish the deploy: %+v", state.DevImages)
 	}
-	if result, err := RevertDashboardImage(restarted); err != nil || !result.Success || *f.operator.Spec.Replicas != 2 {
+	if result, err := RevertDashboardImage(restarted); err != nil || !result.Success || !f.owned() {
 		t.Fatalf("revert=%+v err=%v", result, err)
 	}
 }

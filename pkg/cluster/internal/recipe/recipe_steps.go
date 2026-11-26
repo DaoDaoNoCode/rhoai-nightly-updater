@@ -469,7 +469,7 @@ func checkRHOAI(c *kube.Client, s *State) (Check, error) {
 		return Check{}, fmt.Errorf("check for a Dashboard Dev session: %w", err)
 	}
 	if active {
-		return Check{Blocked: fmt.Sprintf("A Dashboard Dev session is active (%s), and installing or updating RHOAI under it would keep the dashboard paused. Revert the dashboard on the Dashboard Dev page first. Nothing was changed.", dashdev.PausedOperatorText(op)), Fix: fixAt(types.RecipeFixDashboardDevActive, pageDashboardDev)}, nil
+		return Check{Blocked: fmt.Sprintf("A Dashboard Dev session is active (%s), and installing or updating RHOAI under it would leave the dashboard on its Dashboard Dev builds. Revert the dashboard on the Dashboard Dev page first. Nothing was changed.", dashdev.OverriddenOperatorText(op)), Fix: fixAt(types.RecipeFixDashboardDevActive, pageDashboardDev)}, nil
 	}
 	return Check{}, nil
 }

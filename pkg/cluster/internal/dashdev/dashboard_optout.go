@@ -1,0 +1,769 @@
+package dashdev
+
+// Dashboard Dev runs builds through the dashboard module's own operator.
+//
+// The Platform applies the dashboard module's operator (dashboard-operator on
+// RHOAI 3.6 and later) from its chart, with the release's images in the
+// operator's env (RELATED_IMAGE_*, from the rhods-operator CSV), and owns it
+// as controller. Dashboard Dev uses the documented opt-out instead of
+// pausing anything:
+//
+//   - Deploy records that controller owner (it must be a Platform), sets
+//     opendatahub.io/managed: "false" on the operator Deployment together
+//     with the session, and waits until the Platform has dropped its owner
+//     reference (its deploy action does that for an opted-out object and
+//     skips it from then on; odh-platform-utilities framework
+//     controller/actions/deploy). Only then it changes the values of
+//     RELATED_IMAGE_* entries that already exist (never adds one: the
+//     Platform restores only fields it owns) and, on request, the operator's
+//     own image. The operator restarts and rolls the dashboard and its module
+//     UIs out on those images itself; Deploy waits until it has.
+//   - Revert removes the opt-out and asks the recorded Platform to reconcile
+//     once by setting ReconcileRequestedAnnotation on it (a metadata-only
+//     merge patch with the user's token): without an owner reference the
+//     Platform does not watch the Deployment, and its resync interval is
+//     10 hours. The Platform then applies the release's image and env and
+//     its owner reference again. Revert waits until that is observed, then
+//     removes the annotation (one more harmless reconcile) and the session.
+//
+// Values the tool relies on, all read at run time: the operator Deployment
+// (module finder), its controller owner and the Platform's API version and
+// name (from that owner reference; listed when no session recorded it), the
+// served Platform version (API discovery), and the release env values (the
+// operator's env when the session starts).
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
+)
+
+const (
+	// ManagedAnnotation is the platform's opt-out (components.ManagedAnnotation).
+	ManagedAnnotation = components.ManagedAnnotation
+	// ReconcileRequestedAnnotation on the Platform asks it to reconcile once:
+	// a Platform reconciles on any change of its own annotations.
+	ReconcileRequestedAnnotation = "rhoai-nightly-updater/reconcile-requested"
+	// OperatorBuildRepo publishes the dashboard-operator's dev builds
+	// (odh-dashboard dashboard-operator/), under the same tags as the
+	// dashboard: main, main-<sha> and pr-N (OpenShift CI), odh-stable and
+	// odh-pr-N (Konflux).
+	OperatorBuildRepo = "opendatahub/odh-dashboard-operator"
+	// The operator build choices of a deploy: keep the installed operator
+	// (the default, also ""), or run the operator of the selected build.
+	OperatorBuildInstalled = "installed"
+	OperatorBuildMatch     = "build"
+)
+
+// ValidOperatorBuild reports whether v is an operator build choice.
+func ValidOperatorBuild(v string) bool {
+	return v == "" || v == OperatorBuildInstalled || v == OperatorBuildMatch
+}
+
+// DevOperatorCaveat is said wherever a dev operator build is offered or runs.
+const DevOperatorCaveat = "A dev dashboard-operator runs with the installed release's CRDs and RBAC; the tool never changes either, so a build that needs new fields or permissions fails."
+
+// LiveSession reports whether a Deployment (uid, annotations) is the
+// dashboard module's operator during this tool's Dashboard Dev session: it
+// carries a valid session of the opt-out kind for that Deployment. Such an
+// opt-out is the tool's own; Diagnostics does not flag it.
+func LiveSession(uid string, annotations map[string]string) bool {
+	var d Deployment
+	d.Metadata.UID, d.Metadata.Annotations = uid, annotations
+	s, err := SessionOf(&d)
+	return err == nil && s != nil && !s.legacyPause()
+}
+
+// desiredOperatorImage is the operator image the session wants: its dev
+// build, else the installed one it started with (OperatorImage).
+func (s *dashboardDevSession) desiredOperatorImage() string {
+	return kube.NonEmpty(s.OperatorTarget, s.OperatorImage)
+}
+
+// dashboardDevOwner is the operator Deployment's controller owner reference.
+type dashboardDevOwner struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	UID        string `json:"uid"`
+}
+
+func (o *dashboardDevOwner) String() string { return o.Kind + " " + o.Name }
+
+// isPlatform: the owner is a Platform (config.opendatahub.io, any version).
+func (o *dashboardDevOwner) isPlatform() bool {
+	group, version, ok := strings.Cut(o.APIVersion, "/")
+	return ok && version != "" && group == rhoai.PlatformGroup && o.Kind == "Platform" && o.Name != "" && o.UID != ""
+}
+
+// controllerOwner is d's controller owner reference, nil when it has none.
+func controllerOwner(d *Deployment) *dashboardDevOwner {
+	for _, o := range d.Metadata.OwnerReferences {
+		if o.Controller {
+			return &dashboardDevOwner{APIVersion: o.APIVersion, Kind: o.Kind, Name: o.Name, UID: o.UID}
+		}
+	}
+	return nil
+}
+
+func optedOut(d *Deployment) bool { return d.Metadata.Annotations[ManagedAnnotation] == "false" }
+
+// ownedByPlatform: the Platform with uid is d's controller.
+func ownedByPlatform(d *Deployment, uid string) bool {
+	o := controllerOwner(d)
+	return o != nil && o.isPlatform() && o.UID == uid
+}
+
+// operatorContainerName is the operator's own container: manager (the
+// chart's), else the only one; "" when that is ambiguous.
+func operatorContainerName(d *Deployment) string {
+	containers := d.Spec.Template.Spec.Containers
+	for _, ct := range containers {
+		if ct.Name == "manager" {
+			return ct.Name
+		}
+	}
+	if len(containers) == 1 {
+		return containers[0].Name
+	}
+	return ""
+}
+
+func operatorContainerImage(d *Deployment) string {
+	name := operatorContainerName(d)
+	for _, ct := range d.Spec.Template.Spec.Containers {
+		if ct.Name == name {
+			return ct.Image
+		}
+	}
+	return ""
+}
+
+// platformObject is the part of a Platform the tool reads.
+type platformObject struct {
+	Metadata struct {
+		Name              string            `json:"name"`
+		UID               string            `json:"uid"`
+		DeletionTimestamp string            `json:"deletionTimestamp"`
+		Annotations       map[string]string `json:"annotations"`
+	} `json:"metadata"`
+}
+
+// listPlatforms lists the Platforms at the served version; apiVersion is
+// that version's group/version ("" when the API is not served).
+func listPlatforms(c *kube.Client) (items []platformObject, apiVersion string, err error) {
+	r, err := rhoai.ListServed(c, rhoai.PlatformGroup, rhoai.PlatformListFmt, nil, rhoai.PlatformFallbackVersions)
+	if err != nil {
+		return nil, "", fmt.Errorf("list Platforms: %w", err)
+	}
+	if r.Version == "" {
+		return nil, "", nil
+	}
+	var list struct {
+		Items []platformObject `json:"items"`
+	}
+	if err := json.Unmarshal(r.Body, &list); err != nil {
+		return nil, "", fmt.Errorf("parse Platforms: %w", err)
+	}
+	return list.Items, rhoai.PlatformGroup + "/" + r.Version, nil
+}
+
+// findPlatform is the Platform owner names (by UID) in items, or nil.
+func findPlatform(items []platformObject, owner *dashboardDevOwner) *platformObject {
+	for i := range items {
+		if items[i].Metadata.UID == owner.UID {
+			return &items[i]
+		}
+	}
+	return nil
+}
+
+// requestPlatformReconcile sets (value a time) or removes (nil) the
+// reconcile request on the Platform owner, with c's token (the user's on a
+// change), as a metadata-only merge patch bound to its UID.
+func requestPlatformReconcile(c *kube.Client, owner *dashboardDevOwner, value any) error {
+	_, version, _ := strings.Cut(owner.APIVersion, "/")
+	return c.PatchJSON(fmt.Sprintf(rhoai.PlatformListFmt, version)+"/"+owner.Name, map[string]any{
+		"metadata": map[string]any{"uid": owner.UID, "annotations": map[string]any{ReconcileRequestedAnnotation: value}},
+	})
+}
+
+// reconcileCommands are the manual equivalent of requestPlatformReconcile:
+// set the request, then remove it.
+func reconcileCommands(owner *dashboardDevOwner, at string) string {
+	resource := "platforms." + rhoai.PlatformGroup
+	return kube.ShellCommand("oc", "annotate", resource, owner.Name, ReconcileRequestedAnnotation+"="+at, "--overwrite") +
+		", then, once it is restored, " + kube.ShellCommand("oc", "annotate", resource, owner.Name, ReconcileRequestedAnnotation+"-")
+}
+
+// optOutCommand removes the opt-out by hand.
+func optOutCommand(operator *Deployment) string {
+	return kube.ShellCommand("oc", "annotate", "deploy/"+operator.Metadata.Name, "-n", operator.Metadata.Namespace, ManagedAnnotation+"-")
+}
+
+// annotateOperator sets (nil removes) annotations on the operator, bound to
+// the read it is based on (uid and resourceVersion).
+func annotateOperator(c *kube.Client, operator *Deployment, annotations map[string]any) error {
+	return c.PatchJSON(rhoai.NamespacedPath("apps/v1", "deployments", operator.Metadata.Namespace, operator.Metadata.Name), map[string]any{
+		"metadata": map[string]any{"uid": operator.Metadata.UID, "resourceVersion": operator.Metadata.ResourceVersion, "annotations": annotations},
+	})
+}
+
+// annotateOperatorRetrying is annotateOperator on a fresh read, retried on
+// conflicts (status updates move resourceVersion); check runs on each read.
+func annotateOperatorRetrying(c *kube.Client, operator *Deployment, annotations map[string]any, check func(*Deployment) error) error {
+	current := operator
+	for attempt := 0; ; attempt++ {
+		if check != nil {
+			if err := check(current); err != nil {
+				return err
+			}
+		}
+		err := annotateOperator(c, current, annotations)
+		if err == nil || !kube.IsK8sConflict(err) || attempt >= 4 {
+			return err
+		}
+		next, rerr := readDashboardOperatorAt(c, operator.Metadata.Namespace, operator.Metadata.Name)
+		if rerr != nil {
+			return rerr
+		}
+		if next == nil || next.Metadata.UID != operator.Metadata.UID {
+			return fmt.Errorf("%s was replaced", operator.Ref())
+		}
+		current = next
+	}
+}
+
+// operatorChange is what Deploy sets on the operator: env values by name
+// (only existing entries) and, when Image is set, its own image. Before are
+// the values the deploy read, so a concurrent edit is not overwritten.
+type operatorChange struct {
+	Env         map[string]string
+	Before      map[string]string
+	Image       string
+	BeforeImage string
+}
+
+// patchOperatorEnv applies change to the opted-out operator with a strategic
+// merge patch of its containers (env entries merge by name), bound to a
+// fresh read and retried on conflicts. It refuses when the operator was
+// replaced, is no longer opted out or owned by nobody, an env entry is gone,
+// or someone else changed a value since Deploy read it.
+func patchOperatorEnv(c *kube.Client, operator *Deployment, change operatorChange) error {
+	ns, name := operator.Metadata.Namespace, operator.Metadata.Name
+	path := rhoai.NamespacedPath("apps/v1", "deployments", ns, name)
+	for attempt := range 5 {
+		current, err := readDashboardOperatorAt(c, ns, name)
+		if err != nil {
+			return err
+		}
+		switch {
+		case current == nil || current.Metadata.UID != operator.Metadata.UID:
+			return fmt.Errorf("%s was replaced", operator.Ref())
+		case !optedOut(current):
+			return fmt.Errorf("%s is no longer opted out of Platform management", name)
+		case controllerOwner(current) != nil:
+			return fmt.Errorf("%s is owned by %s again", name, controllerOwner(current))
+		}
+		var containers []map[string]any
+		seen := map[string]bool{}
+		managerName := operatorContainerName(current)
+		for _, ct := range current.Spec.Template.Spec.Containers {
+			patch := map[string]any{"name": ct.Name}
+			var env []map[string]string
+			for _, e := range ct.Env {
+				target, ok := change.Env[e.Name]
+				if !ok {
+					continue
+				}
+				seen[e.Name] = true
+				if e.Value == target {
+					continue
+				}
+				if e.Value != change.Before[e.Name] {
+					return fmt.Errorf("%s changed during the deployment; refusing to overwrite it", e.Name)
+				}
+				env = append(env, map[string]string{"name": e.Name, "value": target})
+			}
+			if len(env) > 0 {
+				patch["env"] = env
+			}
+			if change.Image != "" && ct.Name == managerName && ct.Image != change.Image {
+				if ct.Image != change.BeforeImage {
+					return fmt.Errorf("the image of %s changed during the deployment; refusing to overwrite it", name)
+				}
+				patch["image"] = change.Image
+			}
+			if len(patch) > 1 {
+				containers = append(containers, patch)
+			}
+		}
+		for env := range change.Env {
+			if !seen[env] {
+				return fmt.Errorf("%s no longer has %s", name, env)
+			}
+		}
+		if change.Image != "" && managerName == "" {
+			return fmt.Errorf("cannot tell which container of %s runs the operator", name)
+		}
+		if len(containers) == 0 {
+			return nil
+		}
+		data, _ := json.Marshal(map[string]any{
+			"metadata": map[string]any{"uid": current.Metadata.UID, "resourceVersion": current.Metadata.ResourceVersion},
+			"spec":     map[string]any{"template": map[string]any{"spec": map[string]any{"containers": containers}}},
+		})
+		_, _, err = c.StrategicPatch(path, data)
+		if err == nil {
+			return nil
+		}
+		if !kube.IsK8sConflict(err) || attempt == 4 {
+			return err
+		}
+		if err := kube.Clock().Sleep(c.Context(), time.Duration(attempt+1)*100*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("operator env patch exhausted conflict retries")
+}
+
+// Bounds of the observed waits: the Platform dropping or setting its owner
+// reference, the operator rolling out, and its workloads following. Live,
+// the Platform answered within seconds and the workloads were Ready about
+// 35 seconds later; the bound leaves room for a slow image pull. Variables
+// so tests can shorten them (SetOperatorTimingForTest).
+var (
+	observeTimeout = 5 * time.Minute
+	observePoll    = 2 * time.Second
+)
+
+// errObserveFailed wraps a state waiting cannot change.
+var errObserveFailed = errors.New("waiting cannot help")
+
+// observe polls check until it is done, it fails, the bound passes or the
+// client's context ends (the caller cancelled). Network errors are retried.
+func observe(c *kube.Client, what string, check func(c *kube.Client) (done bool, waiting string, err error)) error {
+	ctx, cancel := kube.Clock().WithTimeout(c.Context(), observeTimeout)
+	defer cancel()
+	cc := c.WithContext(ctx)
+	last := "not read yet"
+	ended := func() error {
+		if cerr := c.Context().Err(); cerr != nil {
+			return fmt.Errorf("stopped waiting for %s (%s): %w", what, last, cerr)
+		}
+		return fmt.Errorf("%s did not happen within %s: %s", what, observeTimeout, last)
+	}
+	for {
+		done, waiting, err := check(cc)
+		if ctx.Err() != nil {
+			return ended()
+		}
+		switch {
+		case err != nil && kube.IsNetworkError(err):
+			last = err.Error()
+		case err != nil:
+			return err
+		case done:
+			return nil
+		default:
+			last = waiting
+		}
+		if kube.Clock().Sleep(ctx, observePoll) != nil {
+			return ended()
+		}
+	}
+}
+
+// detachedFromPlatform waits until the Platform dropped its owner reference
+// from the opted-out operator.
+func detachedFromPlatform(c *kube.Client, operator *Deployment) error {
+	return observe(c, "the Platform dropping its owner reference from "+operator.Metadata.Name, func(c *kube.Client) (bool, string, error) {
+		current, err := readDashboardOperatorAt(c, operator.Metadata.Namespace, operator.Metadata.Name)
+		switch {
+		case err != nil:
+			return false, "", err
+		case current == nil || current.Metadata.UID != operator.Metadata.UID:
+			return false, "", fmt.Errorf("%w: %s was replaced", errObserveFailed, operator.Ref())
+		case !optedOut(current):
+			return false, "", fmt.Errorf("%w: the opt-out was removed from %s", errObserveFailed, operator.Ref())
+		case controllerOwner(current) == nil:
+			return true, "", nil
+		}
+		return false, controllerOwner(current).String() + " still owns it", nil
+	})
+}
+
+// restoredCheck is one observation of Revert: the Platform with uid owns the
+// operator again, it is not opted out, none of the session's values is left
+// (session may be nil), it is Ready, and every dashboard workload runs the
+// image the operator's env names and is Ready.
+func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSession) (bool, string, error) {
+	current, err := readDashboardOperatorAt(c, ns, name)
+	switch {
+	case err != nil:
+		return false, "", err
+	case current == nil:
+		return false, "Deployment " + ns + "/" + name + " does not exist (the Platform recreates it)", nil
+	case optedOut(current):
+		return false, "", fmt.Errorf("%w: %s is opted out again", errObserveFailed, name)
+	case !ownedByPlatform(current, uid):
+		return false, "the Platform does not own " + name + " yet", nil
+	}
+	if session != nil {
+		env := dashboardOperatorEnv(current)
+		for _, b := range session.Bindings {
+			if b.TargetImage != "" && b.TargetImage != releaseValue(session, b.EnvVar, "") && env[b.EnvVar] == b.TargetImage {
+				return false, b.EnvVar + " still names the Dashboard Dev build", nil
+			}
+		}
+		if session.OperatorTarget != "" && operatorContainerImage(current) == session.OperatorTarget {
+			return false, name + " still runs the dev operator build", nil
+		}
+	}
+	if !DeploymentReady(*current) {
+		return false, fmt.Sprintf("%s: %d of %d replicas ready", name, current.Status.ReadyReplicas, dashboardOperatorReplicas(current)), nil
+	}
+	images, workloads, err := discoverDashboardWorkloads(c, current, session)
+	if errors.Is(err, errNoDashboard) {
+		return true, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	env := dashboardOperatorEnv(current)
+	for _, image := range images {
+		if d := workloads[image.Deployment]; optedOut(&d) {
+			// The operator leaves it alone by design (Revert reports the
+			// annotation it could not remove).
+			continue
+		}
+		if image.CurrentImage != env[image.EnvVar] {
+			return false, image.Deployment + "/" + image.Container + " does not run the release image yet", nil
+		}
+		if !DeploymentReady(workloads[image.Deployment]) {
+			return false, image.Deployment + " is not ready yet", nil
+		}
+	}
+	return true, "", nil
+}
+
+// DeployMain deploys the latest main build of the given flavor ("" means
+// the RHOAI build) with the installed operator.
+func DeployMain(c *kube.Client, flavor string) (*types.OperationResponse, error) {
+	return DeployBuildOperator(c, "main", 0, flavor, OperatorBuildInstalled)
+}
+
+// DeployMainWith is DeployMain with an operator build choice.
+func DeployMainWith(c *kube.Client, flavor, operatorBuild string) (*types.OperationResponse, error) {
+	return DeployBuildOperator(c, "main", 0, flavor, operatorBuild)
+}
+
+// DeployBuild deploys a build with the installed operator.
+func DeployBuild(c *kube.Client, mode string, pr int, flavor string) (*types.OperationResponse, error) {
+	return DeployBuildOperator(c, mode, pr, flavor, OperatorBuildInstalled)
+}
+
+// DeployBuildOperator deploys the dashboard build mode ("main" or "pr" with
+// pr) of flavor through the dashboard module's operator (see the top of
+// the file). operatorBuild says whether the operator itself runs the same
+// build. It waits until everything runs it, bounded by observeTimeout and
+// DeploymentsReadyTimeout and the client's context.
+func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBuild string) (*types.OperationResponse, error) {
+	if flavor == "" {
+		flavor = FlavorRHOAI
+	}
+	logs := []string{}
+	fail := func(message, code string) (*types.OperationResponse, error) {
+		return &types.OperationResponse{Success: false, Message: message, ErrorCode: code, Logs: logs}, nil
+	}
+	if !ValidFlavor(flavor) {
+		return fail("Unknown dashboard build flavor "+strconv.Quote(flavor)+"; use rhoai or odh.", "validation")
+	}
+	if !ValidOperatorBuild(operatorBuild) {
+		return fail("Unknown operator build "+strconv.Quote(operatorBuild)+"; use installed or build.", "validation")
+	}
+	devOperator := operatorBuild == OperatorBuildMatch
+	dashboardDevMu.Lock()
+	defer dashboardDevMu.Unlock()
+	target, operator, err := LoadOperator(c, true)
+	if err != nil {
+		return fail(kube.SentenceStart(err.Error())+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
+	}
+	if operator == nil {
+		if target.Removed != "" {
+			return fail("The dashboard is not deployed ("+target.Removed+"). No changes were made.", "prerequisites")
+		}
+		return fail("Dashboard Dev needs the dashboard module's operator, and this cluster has no dashboard module ("+target.Legacy+"). No changes were made.", "prerequisites")
+	}
+	opName := operator.Metadata.Name
+	logs = append(logs, fmt.Sprintf("Dashboard operator: Deployment %s (%s)", operator.Ref(), target.Operator.Via))
+	if dashboardOperatorReplicas(operator) == 0 {
+		return fail(opName+" is scaled to 0 replicas (the pause of earlier versions of this tool (up to 5.0.0-alpha.3), or a change outside the tool). Click Revert to default to scale it back up, then deploy again. No changes were made.", "prerequisites")
+	}
+	session, err := SessionOf(operator)
+	if err != nil {
+		return fail(err.Error()+". Click Revert to default to return the operator to the Platform, then deploy again.", "prerequisites")
+	}
+	if session != nil && session.legacyPause() {
+		return fail("The Dashboard Dev session on "+opName+" was started by an older version that paused the operator. Click Revert to default, then deploy again. No changes were made.", "prerequisites")
+	}
+	newSession := session == nil
+	var owner *dashboardDevOwner
+	if newSession {
+		// The owner is recorded before the opt-out makes the Platform drop it.
+		owner = controllerOwner(operator)
+		switch {
+		case optedOut(operator) || owner == nil:
+			return fail(opName+" is already opted out of Platform management outside Dashboard Dev (opendatahub.io/managed: \"false\", or no owner). Click Revert to default to return it to the Platform, then deploy again. No changes were made.", "prerequisites")
+		case !owner.isPlatform():
+			return fail(opName+" is controlled by "+owner.String()+" ("+owner.APIVersion+"), not by a Platform, so the tool cannot tell how it is restored. No changes were made.", "prerequisites")
+		}
+	} else {
+		owner = session.Owner
+		// The opted-out operator kept the old release's env through the
+		// update; a new build on top would mix the two releases.
+		// Fail closed: without the current release the mix cannot be ruled out.
+		release, err := installedRelease(c)
+		if err != nil {
+			return fail("Cannot tell whether RHOAI was updated since the session started: "+err.Error()+". Click Revert to default, then deploy again. No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
+		}
+		if session.ReleaseVersion == "" {
+			return fail("The session does not record the RHOAI release it started on, so an update since cannot be ruled out. Click Revert to default, then deploy again. No changes were made.", "prerequisites")
+		}
+		if reasons := dashboardStaleReasons(session, release); len(reasons) > 0 {
+			return fail(kube.SentenceStart(strings.Join(reasons, "; "))+" since the session started. Click Revert to default to apply the new release, then deploy again. No changes were made.", "prerequisites")
+		}
+	}
+	platforms, _, err := listPlatforms(c)
+	if err != nil {
+		return fail("Cannot read the Platform that owns "+opName+": "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
+	}
+	switch platform := findPlatform(platforms, owner); {
+	case platform == nil:
+		return fail(owner.String()+" (uid "+owner.UID+"), which owns "+opName+", does not exist. No changes were made.", "prerequisites")
+	case platform.Metadata.DeletionTimestamp != "":
+		return fail(owner.String()+" is being deleted (RHOAI uninstall in progress); an opted-out "+opName+" would not be deleted with it. No changes were made.", "prerequisites")
+	}
+	if deleting, err := dashboardCRDeleting(c); err != nil {
+		return fail("Cannot check whether the Dashboard is being deleted: "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
+	} else if deleting {
+		return fail("The Dashboard CR is being deleted (dashboard removal or RHOAI uninstall in progress). No changes were made.", "prerequisites")
+	}
+	images, _, err := discoverDashboardWorkloads(c, operator, session)
+	if err != nil {
+		return fail(err.Error(), "prerequisites")
+	}
+	managerName := operatorContainerName(operator)
+	if devOperator && managerName == "" {
+		return fail("Cannot tell which container of "+opName+" runs the operator (no container named manager, and more than one). No changes were made.", "prerequisites")
+	}
+	tags := BuildTags(mode, pr, flavor)
+	label := "latest main"
+	if mode == "pr" {
+		label = fmt.Sprintf("PR #%d", pr)
+	}
+	label += " (" + dashboardFlavorLabel(flavor) + ")"
+	type checked struct {
+		image string
+		tag   string
+		found bool
+		err   error
+	}
+	resolve := func(ctx context.Context, repo string) checked {
+		image, tag, found, err := ResolveBuildTags(ctx, repo, tags)
+		if err == nil && found && mode == "main" {
+			// One labels read and one HEAD more per repository: the
+			// operator's env then names the commit, not a tag that moves.
+			image = pinDashboardMainBuild(ctx, repo, tag, image)
+		}
+		return checked{image, tag, found, err}
+	}
+	repos := make([]string, 0, len(images)+1)
+	for _, image := range images {
+		repos = append(repos, image.Repository)
+	}
+	if devOperator {
+		repos = append(repos, OperatorBuildRepo)
+	}
+	resolved := make([]checked, len(repos))
+	done := make(chan struct{}, len(repos))
+	for i, repo := range repos {
+		go func() {
+			resolved[i] = resolve(c.Context(), repo)
+			done <- struct{}{}
+		}()
+	}
+	for range repos {
+		<-done
+	}
+	now := kube.NowRFC3339()
+	user := kube.GetUser(c)
+	if newSession {
+		release, err := installedRelease(c)
+		if err != nil {
+			return fail("Cannot read the installed RHOAI release: "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
+		}
+		session = &dashboardDevSession{OperatorUID: operator.Metadata.UID, Owner: owner, StartedAt: now, StartedBy: user,
+			ReleaseVersion: release, OperatorImage: operatorContainerImage(operator)}
+	}
+	// Baselines: the release values, recorded when the session started.
+	var baseline []dashboardDevBaseline
+	for _, image := range images {
+		original := image.CurrentImage
+		for _, b := range session.Baseline {
+			if b.Deployment == image.Deployment && b.Container == image.Container && b.UID == image.WorkloadUID && b.Image != "" {
+				original = b.Image
+			}
+		}
+		baseline = append(baseline, dashboardDevBaseline{Deployment: image.Deployment, UID: image.WorkloadUID, Container: image.Container, EnvVar: image.EnvVar, Image: original, DefaultImage: image.DefaultImage})
+	}
+	// Every container gets an explicit target so switching builds never leaves
+	// a container on the previous session's build.
+	var bindings []dashboardDevBinding
+	envTargets := map[string]string{}
+	built := 0
+	for i, image := range images {
+		r := resolved[i]
+		if r.err != nil {
+			return fail("Cannot verify "+image.Repository+": "+r.err.Error()+". No changes were made.", "network")
+		}
+		binding := dashboardDevBinding{Deployment: image.Deployment, UID: image.WorkloadUID, Container: image.Container, EnvVar: image.EnvVar}
+		if r.found {
+			built++
+			binding.TargetImage, binding.Source, binding.Tag = r.image, mode, r.tag
+		} else {
+			if mode == "main" {
+				return fail("Missing main image for "+image.Repository+" (tags "+strings.Join(tags, ", ")+"). No changes were made.", "validation")
+			}
+			binding.TargetImage, binding.Source = image.DefaultImage, "baseline"
+		}
+		if prev, ok := envTargets[image.EnvVar]; ok && prev != binding.TargetImage {
+			return fail(image.EnvVar+" feeds containers that would need different images. No changes were made.", "prerequisites")
+		}
+		envTargets[image.EnvVar] = binding.TargetImage
+		bindings = append(bindings, binding)
+	}
+	if built == 0 {
+		return fail("No installed dashboard components have an image for "+strings.Join(tags, " or ")+". Ensure CI has published the PR images.", "validation")
+	}
+	operatorTarget, operatorTag := "", ""
+	if devOperator {
+		r := resolved[len(images)]
+		switch {
+		case r.err != nil:
+			return fail("Cannot verify "+OperatorBuildRepo+": "+r.err.Error()+". No changes were made.", "network")
+		case !r.found:
+			return fail("No dashboard-operator build for "+strings.Join(tags, " or ")+" in "+OperatorBuildRepo+"; deploy with the installed operator instead. No changes were made.", "validation")
+		}
+		operatorTarget, operatorTag = r.image, r.tag
+	}
+	session.Mode = mode
+	session.PR = pr
+	session.Flavor = flavor
+	session.Bindings = bindings
+	session.Baseline = baseline
+	session.TargetsRecorded = true
+	session.UpdatedAt = now
+	session.UpdatedBy = user
+	session.OperatorTarget, session.OperatorTag = operatorTarget, operatorTag
+	// The image the operator must run, saved with the session before it is
+	// set: a retry after a failed patch sets and checks the same one (the
+	// installed image when going back from a dev operator).
+	setImage := session.desiredOperatorImage()
+	raw, err := json.Marshal(session)
+	if err != nil {
+		return fail("Cannot record the session: "+err.Error(), "internal")
+	}
+	action, _ := json.Marshal(types.DashboardDevAction{Action: "deploy-" + mode, By: user, At: now, Detail: "Deploying " + label})
+	// 0. opendatahub.io/managed left on Dashboard-owned workloads by the PR
+	// flow of older versions: the operator skips such a workload, so it
+	// would never run the build. They are the tool's own leftovers, which
+	// Revert removes too.
+	cleared, failures := clearDashboardManagedAnnotations(c, operator.Metadata.Namespace, opName)
+	if len(failures) > 0 {
+		return fail("Cannot remove opendatahub.io/managed left by an older version from "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+".", "prerequisites")
+	}
+	for _, w := range cleared {
+		logs = append(logs, w+": removed opendatahub.io/managed left by an older version, so "+opName+" manages it again")
+	}
+	// 1. The opt-out and the session (with the recorded owner) in one patch.
+	unchanged := func(current *Deployment) error {
+		// A retry after a conflict re-checks what the deploy was decided on.
+		if current.Metadata.Annotations[SessionAnnotation] != operator.Metadata.Annotations[SessionAnnotation] ||
+			(newSession && (optedOut(current) || !ownedByPlatform(current, owner.UID))) {
+			return fmt.Errorf("%s changed during the deployment", opName)
+		}
+		return nil
+	}
+	if err := annotateOperatorRetrying(c, operator, map[string]any{ManagedAnnotation: "false", SessionAnnotation: string(raw), dashboardDevLastActionAnnotation: string(action)}, unchanged); err != nil {
+		return fail("Could not opt "+opName+" out of Platform management: "+err.Error()+". No changes were made.", kube.ErrorCodeFromK8sErr(err))
+	}
+	if newSession {
+		logs = append(logs, fmt.Sprintf("%s: set %s: \"false\" and saved the session (owner %s, uid %s).", opName, ManagedAnnotation, owner, owner.UID))
+	} else {
+		logs = append(logs, opName+": session updated.")
+	}
+	// 2. The Platform drops its owner reference: from then on it leaves the
+	// operator alone, and the values below stick.
+	if err := detachedFromPlatform(c, operator); err != nil {
+		return fail(err.Error()+". No images were changed. Click Revert to default to remove the opt-out.", "prerequisites")
+	}
+	logs = append(logs, owner.String()+" dropped its owner reference from "+opName+".")
+	// 3. The values: existing env entries only, and the operator's image.
+	before := dashboardOperatorEnv(operator)
+	if err := patchOperatorEnv(c, operator, operatorChange{Env: envTargets, Before: before, Image: setImage, BeforeImage: operatorContainerImage(operator)}); err != nil {
+		message := fmt.Sprintf("Could not set the images on %s: %s. Retry the deploy to finish, or Revert to default.", opName, err.Error())
+		record.Activity(c, types.ActivityEntry{Timestamp: now, User: user, Action: "deploy-dashboard-" + mode, Detail: message, Success: false})
+		return fail(message, "partial_failure")
+	}
+	for _, b := range bindings {
+		note := ""
+		if b.Source == "baseline" {
+			note = " (no build for " + strings.Join(tags, "/") + "; release image)"
+		}
+		logs = append(logs, b.Deployment+"/"+b.Container+" ("+b.EnvVar+"): "+b.TargetImage+note)
+	}
+	operatorNote := opName + " keeps the installed operator"
+	if setImage != operatorContainerImage(operator) {
+		logs = append(logs, opName+"/"+managerName+": "+setImage)
+	}
+	if operatorTarget != "" {
+		operatorNote = opName + " runs the " + label + " operator (" + DevOperatorCaveat + ")"
+	}
+	// 4. The operator restarts and rolls the workloads out itself.
+	_, waitErr := WaitDeploymentsReady(c)
+	message := fmt.Sprintf("Deployed %s: %d of %d dashboard containers run the new build", label, built, len(images))
+	if built < len(images) {
+		message += fmt.Sprintf("; the other %d have no build for it and run the release image", len(images)-built)
+	}
+	message += "; " + operatorNote + ". " + opName + " is opted out of Platform management and does not follow RHOAI updates; revert after testing."
+	success, code := true, ""
+	if waitErr != nil {
+		success, code = false, "not_ready"
+		message = fmt.Sprintf("Deployed %s, but it is not running yet: %s. Revert to default returns the dashboard to the release.", label, waitErr.Error())
+	} else if crs, err := readDashboardCRs(c); err == nil && len(crs.NotReady) > 0 {
+		success, code = false, "not_ready"
+		message += " But " + strings.Join(crs.NotReady, "; ") + ". Revert to default returns the dashboard to the release."
+	}
+	// The last action says how it ended (the page shows it).
+	ended, _ := json.Marshal(types.DashboardDevAction{Action: "deploy-" + mode, By: user, At: now, Detail: map[bool]string{true: "Deployed ", false: "Deployed, not ready: "}[success] + label})
+	if current, err := readDashboardOperatorAt(c, operator.Metadata.Namespace, opName); err == nil && current != nil && current.Metadata.UID == operator.Metadata.UID {
+		if err := annotateOperatorRetrying(c, current, map[string]any{dashboardDevLastActionAnnotation: string(ended)}, nil); err != nil {
+			slog.Warn("cannot record the end of the Dashboard Dev deploy", "error", err)
+		}
+	}
+	logs = append(logs, message)
+	record.Activity(c, types.ActivityEntry{Timestamp: now, User: user, Action: "deploy-dashboard-" + mode, Detail: message, Success: success})
+	return &types.OperationResponse{Success: success, Message: message, Logs: logs, ErrorCode: code}, nil
+}

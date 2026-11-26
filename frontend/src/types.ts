@@ -559,11 +559,11 @@ export interface DashboardState {
   schedulingFailureReason?: string;
   canAssistRollout: boolean;
   dashboardURL?: string;
-  /** Present whenever the dashboard module's operator exists; `active` while it is paused. */
+  /** Present whenever the dashboard module's operator exists; `active` while it is overridden. */
   override?: DashboardOverride;
 }
 
-/** A paused dashboard module operator / Dashboard Dev session (pkg/types DashboardOverride). */
+/** An overridden dashboard module operator / Dashboard Dev session (pkg/types DashboardOverride). */
 export interface DashboardOverride {
   active: boolean;
   operatorPaused: boolean;
@@ -578,11 +578,9 @@ export interface DashboardOverride {
   updatedBy?: string;
   releaseVersionAtStart?: string;
   releaseVersion?: string;
-  /** RHOAI was updated while paused. */
+  /** RHOAI was updated during the session. */
   stale: boolean;
   staleReasons?: string[] | null;
-  /** A Dashboard CR deletion is waiting for the paused operator. */
-  dashboardDeleting: boolean;
   warnings?: string[] | null;
   lastAction?: { action: string; by: string; at: string; detail?: string };
 }
@@ -1114,8 +1112,17 @@ export interface DashboardOverrideComponent {
 /** The Dashboard Dev session recorded on the dashboard module's operator (pkg/types DashboardOverride). */
 export interface DashboardOverride {
   active: boolean;
+  /** At 0 replicas, as the pause of earlier versions of this tool (up to 5.0.0-alpha.3) left it. */
   operatorPaused: boolean;
-  /** The paused Deployment, discovered at run time (e.g. dashboard-operator on RHOAI 3.6). */
+  /** opendatahub.io/managed: "false" on the operator, and no controller owner. */
+  optedOut?: boolean;
+  detached?: boolean;
+  /** "installed" or "build" (the operator runs the session's build, operatorImage). */
+  operatorBuild?: string;
+  operatorImage?: string;
+  /** The Platform the session recorded as the operator's owner. */
+  platform?: string;
+  /** The overridden Deployment, discovered at run time (e.g. dashboard-operator on RHOAI 3.6). */
   operatorName?: string;
   operatorNamespace?: string;
   sessionRecorded: boolean;
@@ -1131,11 +1138,9 @@ export interface DashboardOverride {
   updatedBy?: string;
   releaseVersionAtStart?: string;
   releaseVersion?: string;
-  /** RHOAI changed while the operator was paused. */
+  /** RHOAI changed during the session. */
   stale: boolean;
   staleReasons?: string[] | null;
-  /** The Dashboard CR is being deleted and waits for the paused operator. */
-  dashboardDeleting: boolean;
   warnings?: string[] | null;
   components?: DashboardOverrideComponent[] | null;
   lastAction?: DashboardDevAction;

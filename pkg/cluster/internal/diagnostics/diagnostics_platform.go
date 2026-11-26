@@ -12,6 +12,7 @@ import (
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/catalog"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dsc"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/registry"
@@ -191,11 +192,11 @@ func StuckModuleProblem(c *kube.Client, operators *components.ModuleOperatorFind
 	}
 	switch m.Module {
 	case "dashboard":
-		paused := "the dashboard's operator"
+		which := "the dashboard's operator"
 		if op != nil {
-			paused = op.Name
+			which = op.Name
 		}
-		fix += " If Dashboard Dev paused " + paused + " (0 replicas), use Revert on the Dashboard Dev page; the deletion then completes."
+		fix += " If Dashboard Dev overrides " + which + " (a dev build, or 0 replicas from an older version), use Revert on the Dashboard Dev page; the release operator then completes the deletion."
 	case "mlflowoperator":
 		fix = "The MLflowOperator finalizer waits until no MLflow CR exists. Delete MLflow on the Environment page, or delete the MLflow CR; the deletion then completes. " + fix
 	case "aipipelines":
@@ -211,6 +212,16 @@ func StuckModuleProblem(c *kube.Client, operators *components.ModuleOperatorFind
 		Fix:             fix,
 		TechnicalCmd:    kube.ShellCommand("oc", "get", kube.NonEmpty(m.CRD, m.Module+"s."+rhoai.ComponentAPIGroup), m.Name, "-o", "yaml"),
 	}
+}
+
+// dashDevTouched: Dashboard Dev left its annotations (components.DashboardDevAnnotation) on it.
+func dashDevTouched(annotations map[string]string) bool {
+	for k := range annotations {
+		if strings.HasPrefix(k, components.DashboardDevAnnotation) {
+			return true
+		}
+	}
+	return false
 }
 
 func CheckManagedConfig(c *kube.Client) CheckOutput {
@@ -245,13 +256,18 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 			count++
 			target := ns + "/" + d.Metadata.Name
 			ann := d.Metadata.Annotations
-			if ann["opendatahub.io/managed"] == "false" {
+			// Dashboard Dev's own opt-out is shown, with Revert, on its page.
+			liveSession := dashdev.LiveSession(d.Metadata.UID, ann)
+			if liveSession {
+				details = append(details, fmt.Sprintf("Deployment %s is opted out by a Dashboard Dev session (Dashboard Dev page)", target))
+			}
+			if ann["opendatahub.io/managed"] == "false" && !liveSession {
 				out.Check.Status = "fail"
 				evidence := []string{fmt.Sprintf("Deployment %s has opendatahub.io/managed=false", target)}
 				if v := ann["platform.opendatahub.io/version"]; v != "" {
 					evidence = append(evidence, fmt.Sprintf("It was last applied for version %s; the platform is at %s", v, kube.NonEmpty(release, "unknown")))
 				}
-				out.Problems = append(out.Problems, report.Problem{
+				p := report.Problem{
 					ID:       "deployment-unmanaged-" + d.Metadata.Name,
 					Severity: "warning",
 					Title:    fmt.Sprintf("%s is excluded from operator management", d.Metadata.Name),
@@ -261,6 +277,30 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 					AffectedObjects: []string{"Deployment " + target},
 					Fix:             "If nobody needs the manual change any more, remove the annotation; the operator then re-applies the current version on its next reconcile. The tool does not do this automatically.",
 					TechnicalCmd:    fmt.Sprintf("oc annotate deployment %s -n %s opendatahub.io/managed-", d.Metadata.Name, ns),
+				}
+				if len(d.Metadata.OwnerReferences) == 0 && ann["platform.opendatahub.io/version"] != "" {
+					// The Platform applied it and dropped its owner: it no
+					// longer watches it, so removing the annotation alone
+					// waits for its next resync (10 hours).
+					p.Fix = "If nobody needs the manual change any more, remove the annotation, then annotate the Platform once so it reconciles now (it no longer watches this Deployment, and its resync interval is 10 hours), and remove that annotation once the Deployment is owned again. The tool does not do this automatically."
+					p.TechnicalCmd = fmt.Sprintf("oc annotate deployment %s -n %s opendatahub.io/managed- && oc annotate platforms.config.opendatahub.io <name> rhoai-nightly-updater/reconcile-requested=$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ) --overwrite", d.Metadata.Name, ns)
+				}
+				out.Problems = append(out.Problems, p)
+			} else if len(d.Metadata.OwnerReferences) == 0 && dashDevTouched(ann) && !liveSession {
+				// Dashboard Dev's opt-out made the Platform drop its owner;
+				// without one the Platform no longer watches the Deployment,
+				// so removing the opt-out alone changes nothing until it
+				// reconciles (a session lost, or the opt-out removed by hand).
+				out.Check.Status = "fail"
+				out.Problems = append(out.Problems, report.Problem{
+					ID:              "deployment-detached-" + d.Metadata.Name,
+					Severity:        "warning",
+					Title:           fmt.Sprintf("%s is detached from the Platform", d.Metadata.Name),
+					Description:     "Dashboard Dev opted this Deployment out of Platform management before (opendatahub.io/managed=false), and the Platform dropped its owner reference. Without a Dashboard Dev session or the opt-out, nothing returns it: the Platform does not watch it, so it stays as it is until the Platform reconciles for another reason (its resync interval is 10 hours).",
+					Evidence:        []string{fmt.Sprintf("Deployment %s has no owner reference and Dashboard Dev annotations, but no Dashboard Dev session", target)},
+					AffectedObjects: []string{"Deployment " + target},
+					Fix:             "Ask the Platform to reconcile once by changing an annotation on it, then remove that annotation (RUNBOOK.md, Dashboard Dev, manual revert). For the dashboard module's operator, Revert to default on the Dashboard Dev page does this. The tool does not do it automatically here.",
+					TechnicalCmd:    "oc annotate platforms.config.opendatahub.io <name> rhoai-nightly-updater/reconcile-requested=<time> --overwrite",
 				})
 			} else if v := ann["platform.opendatahub.io/version"]; v != "" && release != "" && v != release && ann["platform.opendatahub.io/instance.name"] == "default" &&
 				installed.Name != "" && ann["platform.opendatahub.io/type"] == installed.Name {

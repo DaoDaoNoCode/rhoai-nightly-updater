@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
@@ -56,13 +57,21 @@ func dashboardModuleDiscoveryRoutes(appsNS string) map[string]string {
 }
 
 // dashboardModuleOperatorListItem is operator as the Deployment list shows
-// it: owned by Platform/default and running as sa.
+// it: running as sa, with its owner references, or owned by
+// Platform/default when it has none and is not detached (opted out or
+// carrying a Dashboard Dev annotation).
 func dashboardModuleOperatorListItem(operator dashdev.Deployment) map[string]any {
 	raw, _ := json.Marshal(operator)
 	var item map[string]any
 	_ = json.Unmarshal(raw, &item)
 	meta := item["metadata"].(map[string]any)
-	meta["ownerReferences"] = []any{map[string]any{"apiVersion": "config.opendatahub.io/v1alpha1", "kind": "Platform", "name": "default", "controller": true}}
+	detached := operator.Metadata.Annotations[dashdev.ManagedAnnotation] == "false"
+	for k := range operator.Metadata.Annotations {
+		detached = detached || strings.HasPrefix(k, dashdev.SessionAnnotation)
+	}
+	if len(operator.Metadata.OwnerReferences) == 0 && !detached {
+		meta["ownerReferences"] = []any{map[string]any{"apiVersion": "config.opendatahub.io/v1alpha1", "kind": "Platform", "name": "default", "controller": true}}
+	}
 	spec, _ := item["spec"].(map[string]any)
 	if spec == nil {
 		spec = map[string]any{}
@@ -95,9 +104,17 @@ func serveDashboardModule(f *fakeAPI, appsNS, name, body string, others ...map[s
 	if op.Metadata.UID == "" {
 		op.Metadata.UID = "operator-uid"
 	}
-	items := append([]any{dashboardModuleOperatorListItem(op)}, anySlice(others)...)
+	item := dashboardModuleOperatorListItem(op)
+	items := append([]any{item}, anySlice(others)...)
 	f.obj("/apis/apps/v1/namespaces/"+appsNS+"/deployments", map[string]any{"items": items})
-	f.json("GET", rhoai.NamespacedPath("apps/v1", "deployments", appsNS, name), 200, body)
+	// The Deployment as read agrees with the list (its owner included).
+	var raw map[string]any
+	_ = json.Unmarshal([]byte(body), &raw)
+	if meta, ok := raw["metadata"].(map[string]any); ok && meta["ownerReferences"] == nil {
+		meta["ownerReferences"] = item["metadata"].(map[string]any)["ownerReferences"]
+	}
+	b, _ := json.Marshal(raw)
+	f.json("GET", rhoai.NamespacedPath("apps/v1", "deployments", appsNS, name), 200, string(b))
 }
 
 func anySlice(ms []map[string]any) []any {

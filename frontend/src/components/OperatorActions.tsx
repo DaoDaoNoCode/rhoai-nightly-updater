@@ -40,7 +40,12 @@ const ACTION_NAMES: Record<OperatorRequest["kind"], string> = {
 /** "PR #222 (RHOAI build) by alice, 2h ago" */
 export function describeDashboardSession(o: DashboardOverride | null): string {
   if (!o) return "a Dashboard Dev session";
-  if (!o.sessionRecorded) return `${dashboardOperatorLabel(o.operatorName)}, scaled down outside this tool`;
+  if (!o.sessionRecorded) {
+    const op = dashboardOperatorLabel(o.operatorName);
+    if (o.operatorPaused) return `${op}, at 0 replicas`;
+    if (o.optedOut || o.detached) return `${op}, opted out of Platform management outside this tool`;
+    return `${op}, with a session that cannot be read`;
+  }
   const what = o.mode === "pr" && o.prNumber ? `PR #${o.prNumber}` : o.mode === "main" ? "the main branch" : "a dashboard build";
   const by = o.startedBy ? ` by ${o.startedBy}` : "";
   const when = o.startedAt ? `, ${formatRelativeTime(o.startedAt)}` : "";
@@ -48,19 +53,21 @@ export function describeDashboardSession(o: DashboardOverride | null): string {
 }
 
 /**
- * What reverting the Dashboard Dev session does (B4 RevertDashboardDevForOperation:
- * resume the dashboard module's operator, which puts the release images back).
+ * What reverting the Dashboard Dev session does (B4 RevertForOperation:
+ * return the dashboard module's operator to the Platform, which puts the
+ * release images back).
  */
 export const REVERT_DASHBOARD_EXPLANATION =
-  "Reverting resumes the dashboard operator, which puts the release dashboard images back; the Dashboard Dev deployment ends. You can deploy it again afterwards.";
+  "Reverting returns the dashboard operator to the Platform, which puts the release dashboard images back; the Dashboard Dev deployment ends. You can deploy it again afterwards.";
 
 /**
- * In an operator action's confirmation: a Dashboard Dev session pauses the
- * dashboard operator. `children` says what the action does about it.
+ * In an operator action's confirmation: a Dashboard Dev session opts the
+ * dashboard operator out of Platform management. `children` says what the
+ * action does about it.
  */
 export const DashboardSessionAlert: React.FC<{ override: DashboardOverride | null; children: string }> = ({ override, children }) => (
   <Alert variant="warning" isInline component="p" title="A Dashboard Dev session is active">
-    {dashboardOperatorLabel(override?.operatorName)} is paused ({describeDashboardSession(override)}). {children}{" "}{REVERT_DASHBOARD_EXPLANATION}
+    {dashboardOperatorLabel(override?.operatorName)} is opted out of Platform management ({describeDashboardSession(override)}). {children}{" "}{REVERT_DASHBOARD_EXPLANATION}
   </Alert>
 );
 
@@ -164,8 +171,8 @@ export function useOperatorActions(): {
           <Stack hasGutter>
             <StackItem>
               <Content component="p">
-                A Dashboard Dev session is active ({describeDashboardSession(override)}), so {dashboardOperatorLabel(override?.operatorName)} is paused.
-                The {action} would keep the dashboard paused under the new operator, so it did not start and nothing was changed.
+                A Dashboard Dev session is active ({describeDashboardSession(override)}), so {dashboardOperatorLabel(override?.operatorName)} is opted out of Platform management.
+                The {action} would leave the dashboard on its Dashboard Dev builds while RHOAI moves on, so it did not start and nothing was changed.
               </Content>
             </StackItem>
             <StackItem>

@@ -1043,7 +1043,7 @@ type DashboardState struct {
 	SchedulingFailureReason string              `json:"schedulingFailureReason,omitempty"`
 	CanAssistRollout        bool                `json:"canAssistRollout"`
 	DashboardURL            string              `json:"dashboardURL,omitempty"`
-	// Override describes a Dashboard Dev session or an otherwise paused
+	// Override describes a Dashboard Dev session or an otherwise overridden
 	// dashboard-operator (who, when, what, and whether RHOAI changed since).
 	Override *DashboardOverride `json:"override,omitempty"`
 	// Flavor is the build flavor of the active session: "rhoai" or "odh".
@@ -1088,19 +1088,33 @@ type DashboardDevImage struct {
 	PodName        string `json:"podName,omitempty"`
 }
 
-// DashboardOverride summarizes a paused dashboard-operator. It is cheap to
-// compute (one read of the dashboard-operator Deployment) so any page can show it.
+// DashboardOverride summarizes an overridden dashboard-operator. It is cheap
+// to compute (a read of the dashboard-operator Deployment, and during a
+// session one Deployment list) so any page can show it.
 type DashboardOverride struct {
-	// Active is true while the dashboard-operator is paused or a Dashboard Dev
+	// Active is true while the dashboard-operator is opted out of Platform
+	// management, has no Platform owner, is at 0 replicas, or a Dashboard Dev
 	// session is recorded; the dashboard then does not follow RHOAI updates.
-	Active         bool `json:"active"`
+	Active bool `json:"active"`
+	// OperatorPaused: the operator is at 0 replicas, as the pause of
+	// earlier versions of this tool (up to 5.0.0-alpha.3) left it (Revert scales it back up).
 	OperatorPaused bool `json:"operatorPaused"`
-	// OperatorName and OperatorNamespace name the paused Deployment: the
+	// OptedOut: opendatahub.io/managed is "false" on the operator. Detached:
+	// it has no controller owner (the Platform drops it under the opt-out).
+	OptedOut bool `json:"optedOut"`
+	Detached bool `json:"detached"`
+	// OperatorBuild is "installed" or "build" (the operator runs the session's
+	// build, OperatorImage) during a session. Platform names the Platform the
+	// session recorded as the operator's owner.
+	OperatorBuild string `json:"operatorBuild,omitempty"`
+	OperatorImage string `json:"operatorImage,omitempty"`
+	Platform      string `json:"platform,omitempty"`
+	// OperatorName and OperatorNamespace name the overridden Deployment: the
 	// dashboard module's operator, discovered at run time.
 	OperatorName      string `json:"operatorName"`
 	OperatorNamespace string `json:"operatorNamespace"`
-	// SessionRecorded is false when the operator was paused outside the tool
-	// or the session annotation was lost; SessionError explains a corrupt one.
+	// SessionRecorded is false when the operator was overridden outside the
+	// tool or the session annotation was lost; SessionError explains a corrupt one.
 	SessionRecorded bool   `json:"sessionRecorded"`
 	SessionError    string `json:"sessionError,omitempty"`
 	Mode            string `json:"mode,omitempty"`
@@ -1114,13 +1128,10 @@ type DashboardOverride struct {
 	// dashboard-operator when the session started; ReleaseVersion is the current one.
 	ReleaseVersionAtStart string `json:"releaseVersionAtStart,omitempty"`
 	ReleaseVersion        string `json:"releaseVersion,omitempty"`
-	// Stale is true when RHOAI was updated while paused: the operator would
-	// now deploy different images than when the session started.
+	// Stale is true when RHOAI was updated during the session: the opted-out
+	// operator keeps the images and env from before the update.
 	Stale        bool     `json:"stale"`
 	StaleReasons []string `json:"staleReasons,omitempty"`
-	// DashboardDeleting is true when a Dashboard CR is being deleted while the
-	// operator is paused: its finalizer waits until the operator resumes.
-	DashboardDeleting bool `json:"dashboardDeleting"`
 	// Warnings are user-facing explanations of the risks above.
 	Warnings   []string                     `json:"warnings,omitempty"`
 	Components []DashboardOverrideComponent `json:"components,omitempty"`
@@ -1152,11 +1163,16 @@ type DeployPRRequest struct {
 	// Flavor selects the dashboard build: "rhoai" (Konflux, BUILD_MODE=RHOAI,
 	// the default) or "odh" (OpenShift CI). The MLflow endpoint ignores it.
 	Flavor string `json:"flavor,omitempty"`
+	// OperatorBuild is "installed" (the default) to keep the installed
+	// dashboard-operator, or "build" to run the dashboard-operator of the
+	// same PR and flavor.
+	OperatorBuild string `json:"operatorBuild,omitempty"`
 }
 
 // DeployMainRequest is the optional JSON body for POST /api/dashboard/deploy-main.
 type DeployMainRequest struct {
-	Flavor string `json:"flavor,omitempty"`
+	Flavor        string `json:"flavor,omitempty"`
+	OperatorBuild string `json:"operatorBuild,omitempty"`
 }
 
 // ResourcesStatus reports the state of test infrastructure.

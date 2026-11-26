@@ -5,15 +5,15 @@ import (
 	"time"
 )
 
-// SetOperatorTimingForTest bounds RevertForOperation's
-// wait for the dashboard operator by timeout, polling every interval, and
-// returns the function that puts the previous bounds back. It panics
-// outside a test binary.
+// SetOperatorTimingForTest bounds the observed waits of Deploy and Revert
+// (the Platform's owner reference, the operator's rollout) by timeout,
+// polling every interval, and returns the function that puts the previous
+// bounds back. It panics outside a test binary.
 func SetOperatorTimingForTest(timeout, interval time.Duration) (restore func()) {
-	mustBeTest("setDashboardOperatorTimingForTest")
-	prevTimeout, prevInterval := dashboardOperatorReadyTimeout, dashboardOperatorPollInterval
-	dashboardOperatorReadyTimeout, dashboardOperatorPollInterval = timeout, interval
-	return func() { dashboardOperatorReadyTimeout, dashboardOperatorPollInterval = prevTimeout, prevInterval }
+	mustBeTest("SetOperatorTimingForTest")
+	prevTimeout, prevInterval := observeTimeout, observePoll
+	observeTimeout, observePoll = timeout, interval
+	return func() { observeTimeout, observePoll = prevTimeout, prevInterval }
 }
 
 // SetBuildContainerTimeoutForTest makes d the bound of one

@@ -80,7 +80,7 @@ export function blockedDashboardImages(state: DashboardState | null): DashboardD
 
 type Action = "pr" | "main" | "revert" | "assist";
 
-/** The override for a 404 dashboard_not_deployed body (B4 sends it while the operator is paused). */
+/** The override for a 404 dashboard_not_deployed body (B4 sends it while the operator is overridden). */
 function overrideFromError(err: ApiError): DashboardOverride | undefined {
   const details = err.details as { override?: DashboardOverride } | undefined;
   return details?.override?.active ? details.override : undefined;
@@ -131,6 +131,7 @@ export const DashboardDevPage: React.FC = () => {
 
   const [prNumber, setPrNumber] = useState("");
   const [flavor, setFlavor] = useState<string | null>(null);
+  const [operatorBuild, setOperatorBuild] = useState<"installed" | "build">("installed");
   const [running, setRunning] = useState<Action | null>(null);
   const [confirm, setConfirm] = useState<Action | null>(null);
   const [waitingFor, setWaitingFor] = useState<"main" | "pr" | "revert" | null>(null);
@@ -202,13 +203,13 @@ export const DashboardDevPage: React.FC = () => {
     if (waitingFor === "pr" && matches && dashState.isCustomPR && dashState.prNumber === parsedPR) {
       setWaitingFor(null);
       setResult((prev) => ({ success: true, message: `PR #${dashState.prNumber} is running and every dashboard container is ready. Revert after testing.`, logs: prev?.logs ?? [] }));
-    } else if (waitingFor === "main" && matches && dashState.devMode === "main" && dashState.operatorPaused) {
+    } else if (waitingFor === "main" && matches && dashState.devMode === "main" && !dashState.managed) {
       setWaitingFor(null);
       setResult((prev) => ({ success: true, message: "Latest main is running and every dashboard container is ready. Revert after testing.", logs: prev?.logs ?? [] }));
-    } else if (waitingFor === "revert" && (dashState.operatorAvailable ? !dashState.operatorPaused && dashState.defaultImagesRestored : !dashState.isCustomPR)) {
+    } else if (waitingFor === "revert" && (dashState.operatorAvailable ? dashState.managed && dashState.defaultImagesRestored : !dashState.isCustomPR)) {
       setWaitingFor(null);
       setPrNumber("");
-      setResult((prev) => ({ success: true, message: "The dashboard runs the installed release again, and the dashboard operator manages it.", logs: prev?.logs ?? [] }));
+      setResult((prev) => ({ success: true, message: "The dashboard runs the installed release again, and the Platform manages the dashboard operator.", logs: prev?.logs ?? [] }));
     }
   }, [waitingFor, dashState, running, parsedPR]);
 
@@ -237,6 +238,8 @@ export const DashboardDevPage: React.FC = () => {
   const nsLabel = appsNS || "the applications namespace";
   const operatorName = dashState?.operatorName ?? override?.operatorName;
   const operatorLabel = dashboardOperatorLabel(operatorName);
+  /** operatorLabel at the start of a sentence. */
+  const OperatorLabel = operatorLabel.charAt(0).toUpperCase() + operatorLabel.slice(1);
   const operatorRef = operatorName ? `${dashState?.operatorNamespace ?? override?.operatorNamespace ?? nsLabel}/${operatorName}` : operatorLabel;
 
   const run = async (action: Action) => {
@@ -248,10 +251,10 @@ export const DashboardDevPage: React.FC = () => {
     try {
       if (action === "pr") {
         trackFeature("deploy_pr");
-        res = await deployDashboardPR(parsedPR, flavors.length > 1 ? chosenFlavor : undefined);
+        res = await deployDashboardPR(parsedPR, flavors.length > 1 ? chosenFlavor : undefined, legacy ? undefined : operatorBuild);
       } else if (action === "main") {
         trackFeature("deploy_dashboard_main");
-        res = await deployDashboardLatestMain(flavors.length > 1 ? chosenFlavor : undefined);
+        res = await deployDashboardLatestMain(flavors.length > 1 ? chosenFlavor : undefined, operatorBuild);
       } else if (action === "revert") {
         trackFeature("revert_dashboard");
         res = await revertDashboard();
@@ -277,7 +280,6 @@ export const DashboardDevPage: React.FC = () => {
     if (running) return "Another Dashboard Dev action is running.";
     if (waitingFor) return "Waiting for the last change to roll out.";
     if (needsOperator && dashState?.operatorError) return `The state of ${operatorLabel} cannot be read.`;
-    if (needsOperator && override?.dashboardDeleting) return "A Dashboard CR is being deleted. Revert first.";
     if (needsOperator && !dashState) return "The dashboard state is not loaded.";
     return null;
   };
@@ -293,8 +295,14 @@ export const DashboardDevPage: React.FC = () => {
   const deployChanges = (kind: "pr" | "main"): React.ReactNode[] => legacy ? [
     <>Deployment <code>{nsLabel}/rhods-dashboard</code> runs the <code>{tagsFor(kind)}</code> image and is marked <code>opendatahub.io/managed: &quot;false&quot;</code> so the operator leaves it alone until you revert.</>,
   ] : [
-    <>Deployment <code>{operatorRef}</code> is scaled to 0 so it stops resetting the dashboard images. The original replica count is saved for Revert.</>,
-    <>All {containers || "the"} dashboard containers are updated: those with a <code>{tagsFor(kind)}</code> build run it (pinned by digest); the others run their release image.</>,
+    <>Deployment <code>{operatorRef}</code> is opted out of Platform management (<code>opendatahub.io/managed: &quot;false&quot;</code>); the Platform then leaves it alone until you revert.</>,
+    <>Its image variables for all {containers || "the"} dashboard containers are set: those with a <code>{tagsFor(kind)}</code> build get it (pinned by digest); the others keep their release image. {OperatorLabel} then rolls the dashboard out itself.</>,
+    operatorBuild === "build"
+      ? <>{OperatorLabel} itself runs the <code>odh-dashboard-operator</code> build of <code>{tagsFor(kind)}</code> (pinned by digest), with the installed release&apos;s CRDs and RBAC.</>
+      : <>{OperatorLabel} keeps the installed operator image.</>,
+    ...(operatorBuild === "build" ? [
+      <><strong>That image runs with the installed operator&apos;s cluster permissions</strong> (its ServiceAccount and ClusterRole){kind === "pr" ? <>: the pull request&apos;s author decides what code runs with them on this cluster. Deploy it only from a pull request you trust.</> : "."}</>,
+    ] : []),
     ...(sessionActive ? [<>This replaces {sessionOwner}.</>] : []),
   ];
 
@@ -327,7 +335,7 @@ export const DashboardDevPage: React.FC = () => {
       )}
       {!dashState && !error && loading && <PageLoading title="Loading the dashboard state" />}
 
-      {/* A paused dashboard operator is shown (with Revert) even when the dashboard itself is gone. */}
+      {/* An overridden dashboard operator is shown (with Revert) even when the dashboard itself is gone. */}
       {override?.active && (
         <PageSection>
           <DashboardSessionPanel
@@ -422,6 +430,14 @@ export const DashboardDevPage: React.FC = () => {
                               description={<>RHOAI branding and docs links; tags <code>odh-pr-N</code> and <code>odh-stable</code>.</>} />
                             <Radio id="flavor-odh" name="dashboard-flavor" label="ODH build (OpenShift CI)" isChecked={chosenFlavor === "odh"} onChange={() => setFlavor("odh")}
                               description={<>Open Data Hub branding; tags <code>pr-N</code> and <code>main</code>. Fewer components have a PR build.</>} />
+                          </FormGroup>
+                        )}
+                        {!legacy && (
+                          <FormGroup role="radiogroup" fieldId="dashboard-operator-build" label="Operator build" isStack>
+                            <Radio id="operator-installed" name="dashboard-operator-build" label="Installed operator" isChecked={operatorBuild === "installed"} onChange={() => setOperatorBuild("installed")}
+                              description={<>{OperatorLabel} keeps the image the installed RHOAI release runs.</>} />
+                            <Radio id="operator-build" name="dashboard-operator-build" label="Operator of the same build" isChecked={operatorBuild === "build"} onChange={() => setOperatorBuild("build")}
+                              description={<>Runs <code>quay.io/opendatahub/odh-dashboard-operator</code> from the same PR or main build. It runs with the installed release&apos;s CRDs and RBAC; the tool never changes either, so a build that needs new fields or permissions fails.</>} />
                           </FormGroup>
                         )}
                         <FormGroup label="Pull request number" fieldId="dashboard-pr">
@@ -527,6 +543,7 @@ export const DashboardDevPage: React.FC = () => {
         onCancel={() => setConfirm(null)}
       >
         {flavors.length > 1 && !legacy && <Content component="p">Build: <strong>{flavorName(chosenFlavor)}</strong>.</Content>}
+        {!legacy && <Content component="p">Operator: <strong>{operatorBuild === "build" ? "the operator of the same build" : "the installed operator"}</strong>.</Content>}
         <Content component="p">The dashboard restarts and may be unavailable briefly. RHOAI updates do not reach the dashboard until you revert.</Content>
       </ConfirmActionModal>
 
@@ -536,16 +553,17 @@ export const DashboardDevPage: React.FC = () => {
         changes={legacy ? [
           <>Deployment <code>{nsLabel}/rhods-dashboard</code>: the operator takes it back and restores the release image.</>,
         ] : [
-          <>Deployment <code>{operatorRef}</code> is scaled back to its saved replica count (1 when it is unknown).</>,
-          <>{operatorLabel} then puts the release images back on all {containers || "the"} dashboard containers.</>,
-          <>The saved session on {operatorLabel} is removed{override?.startedBy ? `, ending ${sessionOwner}` : ""}.</>,
+          ...(override?.operatorPaused ? [<>Deployment <code>{operatorRef}</code> is scaled back up from 0 replicas, left by an older Dashboard Dev (to its saved count, or 1).</>] : []),
+          <>The opt-out is removed from <code>{operatorRef}</code>, and {override?.platform ? <>Platform <code>{override.platform}</code></> : "its Platform"} is asked to reconcile once (annotation <code>rhoai-nightly-updater/reconcile-requested</code>, removed again afterwards).</>,
+          <>The Platform puts the release image and variables back on {operatorLabel} and owns it again, and it then puts the release images back on all {containers || "the"} dashboard containers.</>,
+          <>The saved session on {operatorLabel} is removed once that is observed{override?.startedBy ? `, ending ${sessionOwner}` : ""}.</>,
         ]}
         confirmLabel="Revert to default"
         isLoading={running === "revert"}
         onConfirm={() => void run("revert")}
         onCancel={() => setConfirm(null)}
       >
-        <Content component="p">The dashboard restarts and may be unavailable briefly. Reverting twice is safe.</Content>
+        <Content component="p">The dashboard restarts and may be unavailable briefly. Reverting twice is safe. Objects a dev operator created are left in place.</Content>
       </ConfirmActionModal>
 
       <ConfirmActionModal

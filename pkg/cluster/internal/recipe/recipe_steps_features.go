@@ -122,8 +122,8 @@ func featureSteps(r types.EnvironmentRecipe) []Step {
 	}
 	steps = append(steps, kueueSteps(r)...)
 	if d := r.Spec.DashboardDev; d.Deploy == DashboardDevMain || d.Deploy == DashboardDevPR {
-		// Placed last: a paused dashboard module operator stalls RHOAI upgrades
-		// until the pause ends.
+		// Placed last: RHOAI steps refuse while the dashboard module operator is
+		// opted out of Platform management.
 		add(StepDashboardDev, dashboardDevTitle(d), 3*time.Minute, 8*time.Minute, checkDashboardDev, runDashboardDev)
 	}
 	return steps

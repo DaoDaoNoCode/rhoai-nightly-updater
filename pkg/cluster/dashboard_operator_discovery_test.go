@@ -238,34 +238,35 @@ func TestLegacyRevertReadsTheCSVsOperatorDeployment(t *testing.T) {
 
 // Pause and revert act on the discovered Deployment in the discovered
 // namespace, and the state names it.
-func TestDashboardDevPauseRevertRoundTripOnTheDiscoveredOperator(t *testing.T) {
+func TestDashboardDevOptOutRevertRoundTripOnTheDiscoveredOperator(t *testing.T) {
 	f, c := newDashboardDevFixture(t)
 	mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 	result := mustDeploy(t, c, "pr", 1, "")
-	if *f.operator.Spec.Replicas != 0 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
-		t.Fatalf("not paused: replicas=%d annotations=%v", *f.operator.Spec.Replicas, f.operator.Metadata.Annotations)
+	if f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "false" || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
+		t.Fatalf("not opted out: annotations=%v", f.operator.Metadata.Annotations)
 	}
-	if !strings.Contains(result.Message, fixtureOperatorName+" is paused") || !slices.Contains(result.Logs, "Dashboard Dev recovery information saved; "+fixtureOperatorName+" scaled to 0.") {
+	if !strings.Contains(result.Message, fixtureOperatorName+" is opted out of Platform management") || !slices.ContainsFunc(result.Logs, func(l string) bool { return strings.HasPrefix(l, fixtureOperatorName+": set opendatahub.io/managed") }) {
 		t.Fatalf("deploy result does not name the operator: %+v", result)
 	}
 	wantPath := rhoai.NamespacedPath("apps/v1", "deployments", fixtureAppsNS, fixtureOperatorName)
 	if !slices.Contains(f.patchPaths, wantPath) {
 		t.Fatalf("operator patches went to %v, want %s", f.patchPaths, wantPath)
 	}
+	// Detached from the Platform, it is still identified (by its opt-out).
 	override, err := DashboardOverrideSummary(c)
-	if err != nil || override.OperatorName != fixtureOperatorName || override.OperatorNamespace != fixtureAppsNS || !override.OperatorPaused {
+	if err != nil || override.OperatorName != fixtureOperatorName || override.OperatorNamespace != fixtureAppsNS || !override.OptedOut || !override.Detached {
 		t.Fatalf("override = %+v, %v", override, err)
 	}
 	revert, err := RevertDashboardImage(c)
-	if err != nil || !revert.Success || !strings.Contains(revert.Message, fixtureOperatorName+" restored to 2 replicas") {
+	if err != nil || !revert.Success || !strings.Contains(revert.Message, fixtureOperatorName+" is managed by the Platform again") {
 		t.Fatalf("revert = %+v, %v", revert, err)
 	}
-	if *f.operator.Spec.Replicas != 2 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" {
-		t.Fatalf("not resumed: replicas=%d annotations=%v", *f.operator.Spec.Replicas, f.operator.Metadata.Annotations)
+	if !f.owned() || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" {
+		t.Fatalf("not restored: annotations=%v", f.operator.Metadata.Annotations)
 	}
 	for _, p := range f.patchPaths {
-		if !strings.Contains(p, "/namespaces/"+fixtureAppsNS+"/") {
-			t.Fatalf("a patch outside the discovered namespace: %s", p)
+		if !strings.Contains(p, "/namespaces/"+fixtureAppsNS+"/") && !strings.HasSuffix(p, "/platforms/"+fixturePlatformName) {
+			t.Fatalf("a patch outside the discovered namespace and Platform: %s", p)
 		}
 	}
 }

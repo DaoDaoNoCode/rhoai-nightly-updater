@@ -7,9 +7,11 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -17,37 +19,85 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
-// Model operator pause and workload patches on a stateful Kubernetes API. This
-// exercises the production functions, including restart recovery, without
-// changing an actual cluster.
+// The Platform that owns the fixture's operator: not named "default" and at
+// a version the code must read from the owner reference, not assume.
+const (
+	fixturePlatformName       = "fixture-platform"
+	fixturePlatformUID        = "platform-uid"
+	fixturePlatformAPIVersion = "config.opendatahub.io/v1alpha2"
+	fixtureOperatorImage      = "quay.io/rhoai/odh-dashboard-operator-rhel9@sha256:" + "0000000000000000000000000000000000000000000000000000000000000001"
+)
+
+// dashboardDevFixture is a stateful Kubernetes API with the behaviour Dashboard
+// Dev relies on, as observed live on RHOAI 3.7.0-ea.1:
+//   - the Platform owns the operator; opendatahub.io/managed: "false" on it
+//     makes the Platform drop its owner reference (unless noDetach);
+//   - a change of the operator's env or image restarts it, and it renders
+//     each workload's container from its RELATED_IMAGE_* env (unless
+//     noRollout);
+//   - a change of the Platform's annotations makes it reconcile: when the
+//     operator is not opted out, it applies the release image and env and
+//     its owner reference again (unless noRestore).
 type dashboardDevFixture struct {
-	mu               sync.Mutex
-	operator         dashdev.Deployment
-	workloads        map[string]dashdev.Deployment
-	writes           []string
-	operatorPods     bool
-	failWorkload     string
-	failResume       bool
-	conflicts        map[string]int
-	onConflict       func(*dashdev.Deployment)
-	containerPatches map[string][][]string
-	// pods are returned for namespace pod lists without the operator selector.
-	pods []map[string]any
+	mu        sync.Mutex
+	operator  dashdev.Deployment
+	workloads map[string]dashdev.Deployment
+	// renders maps a workload to the operator env var its container runs.
+	renders map[string]string
+	// The release the Platform applies.
+	releaseEnv   map[string]string
+	releaseImage string
+	platform     map[string]any
+	platforms    []map[string]any // more Platforms in the list
+	writes       []string
+	failWorkload string
+	pods         []map[string]any
+	podListCalls int
 	// failOperatorPatch makes every dashboard-operator patch fail with this status.
 	failOperatorPatch int
 	// operatorConflicts makes the next N dashboard-operator patches conflict.
 	operatorConflicts int
-	podListCalls      int
-	// dashboardDeleting gives the Dashboard CR a deletionTimestamp.
+	// envConflicts makes the next N env patches conflict, calling onEnvConflict.
+	envConflicts  int
+	onEnvConflict func(*dashdev.Deployment)
+	// failEnvPatch makes the next env patches fail with this status.
+	failEnvPatch int
+	envPatches   []map[string]any
+	// failPlatformPatch makes Platform patches fail with this status.
+	failPlatformPatch int
+	platformPatches   []map[string]any
+	noDetach          bool
+	noRollout         bool
+	noRestore         bool
 	dashboardDeleting bool
-	// readyOnResume reports the operator Ready as soon as it is scaled up.
-	readyOnResume bool
-	// discovery serves the dashboard module discovery by path (nil: none
-	// served, as on a cluster without RHOAI); paths are recorded in reads.
-	discovery map[string]string
-	reads     []string
-	// patchPaths are the paths of every PATCH.
-	patchPaths []string
+	dashboardNotReady bool
+	// removed: the DataScienceCluster removed the dashboard; the operator,
+	// its workloads and the Dashboard CR are gone.
+	removed bool
+	// release is the DataScienceCluster's status.release.version ("" none).
+	release string
+	// lag: the cluster answers late, as a real one does: the Platform drops
+	// its owner reference, and the restore applies, only on later reads of
+	// the operator (the owner back before the image and env); the operator's
+	// status trails its generation; and it renders one workload per read.
+	lag           bool
+	pendingDetach int
+	// restoreOrder is the order a lagging Platform restores in, one step
+	// per read once nothing else is pending: "owner", "env", "image", or
+	// "release" (all three); default owner, then release.
+	restoreOrder []string
+	restoreSteps []string
+	// statusAfterRender: the operator renders its workloads before its own
+	// status catches up (its new pod works while the old one terminates).
+	statusAfterRender    bool
+	pendingStatus        int
+	pendingRender        []string
+	pendingWorkloadReady []string
+	operatorGets         int
+	onEnvPatch           func(*dashboardDevFixture)
+	discovery            map[string]string
+	reads                []string
+	patchPaths           []string
 }
 
 func dashboardFixtureDeployment(name, container, image, owner string) dashdev.Deployment {
@@ -60,18 +110,226 @@ func dashboardFixtureDeployment(name, container, image, owner string) dashdev.De
 func newDashboardDevFixture(t *testing.T) (*dashboardDevFixture, *Client) {
 	t.Helper()
 	f := &dashboardDevFixture{workloads: map[string]dashdev.Deployment{}}
-	json.Unmarshal([]byte(`{"metadata":{"name":"dashboard-module-manager","namespace":"custom-apps","uid":"operator-uid","resourceVersion":"1","annotations":{}},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"dashboard-operator"}},"template":{"spec":{"containers":[{"name":"manager","env":[{"name":"RELATED_IMAGE_ODH_DASHBOARD_IMAGE","value":"release-host"},{"name":"RELATED_IMAGE_ODH_MOD_ARCH_NOTEBOOKS_IMAGE","value":"release-notebooks"},{"name":"RELATED_IMAGE_ODH_MOD_ARCH_FUTURE_IMAGE","value":"release-future"},{"name":"RELATED_IMAGE_ODH_KUBE_RBAC_PROXY_IMAGE","value":"release-proxy"}]}]}}}}`), &f.operator)
+	json.Unmarshal([]byte(`{"metadata":{"name":"dashboard-module-manager","namespace":"custom-apps","uid":"operator-uid","resourceVersion":"1","generation":1,"annotations":{},
+		"ownerReferences":[{"apiVersion":"`+fixturePlatformAPIVersion+`","kind":"Platform","name":"`+fixturePlatformName+`","uid":"`+fixturePlatformUID+`","controller":true}]},
+		"spec":{"replicas":2,"selector":{"matchLabels":{"app":"dashboard-operator"}},"template":{"spec":{"containers":[{"name":"manager","image":"`+fixtureOperatorImage+`","env":[{"name":"RELATED_IMAGE_ODH_DASHBOARD_IMAGE","value":"release-host"},{"name":"RELATED_IMAGE_ODH_MOD_ARCH_NOTEBOOKS_IMAGE","value":"release-notebooks"},{"name":"RELATED_IMAGE_ODH_MOD_ARCH_FUTURE_IMAGE","value":"release-future"},{"name":"RELATED_IMAGE_ODH_KUBE_RBAC_PROXY_IMAGE","value":"release-proxy"}]}]}}},
+		"status":{"observedGeneration":1,"replicas":2,"updatedReplicas":2,"readyReplicas":2}}`), &f.operator)
 	f.workloads[dashdev.DeploymentName] = dashboardFixtureDeployment(dashdev.DeploymentName, dashdev.ContainerName, "release-host", "dashboard-owner")
 	f.workloads["notebooks-ui"] = dashboardFixtureDeployment("notebooks-ui", "notebooks-ui", "release-notebooks", "dashboard-owner")
 	// No naming convention is required when the original image matches the env.
 	f.workloads["future-workload"] = dashboardFixtureDeployment("future-workload", "custom-name", "release-future", "dashboard-owner")
 	f.workloads["unrelated"] = dashboardFixtureDeployment("unrelated", dashdev.ContainerName, "release-host", "different-owner")
 	f.workloads["proxy"] = dashboardFixtureDeployment("proxy", "kube-rbac-proxy", "release-proxy", "dashboard-owner")
+	f.renders = map[string]string{dashdev.DeploymentName: "RELATED_IMAGE_ODH_DASHBOARD_IMAGE", "notebooks-ui": "RELATED_IMAGE_ODH_MOD_ARCH_NOTEBOOKS_IMAGE", "future-workload": "RELATED_IMAGE_ODH_MOD_ARCH_FUTURE_IMAGE", "proxy": "RELATED_IMAGE_ODH_KUBE_RBAC_PROXY_IMAGE"}
+	f.snapshotRelease()
+	f.platform = map[string]any{"apiVersion": fixturePlatformAPIVersion, "kind": "Platform", "metadata": map[string]any{"name": fixturePlatformName, "uid": fixturePlatformUID, "annotations": map[string]any{}}}
 	isolateClusterCaches(t)
 	f.discovery = dashboardModuleDiscoveryRoutes(fixtureAppsNS)
+	f.release = "3.6.0"
+	f.discovery["/apis/datasciencecluster.opendatahub.io"] = `{"kind":"APIGroup","name":"datasciencecluster.opendatahub.io","versions":[{"groupVersion":"datasciencecluster.opendatahub.io/v2","version":"v2"}],"preferredVersion":{"groupVersion":"datasciencecluster.opendatahub.io/v2","version":"v2"}}`
+	f.discovery["/apis/config.opendatahub.io"] = `{"kind":"APIGroup","name":"config.opendatahub.io","versions":[{"groupVersion":"config.opendatahub.io/v1alpha2","version":"v1alpha2"}],"preferredVersion":{"groupVersion":"config.opendatahub.io/v1alpha2","version":"v1alpha2"}}`
+	t.Cleanup(dashdev.SetOperatorTimingForTest(time.Minute, time.Second))
+	t.Cleanup(dashdev.SetDeploymentsReadyTimingForTest(time.Minute, time.Second))
 	srv := newFakePlainServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 	return f, newTestClient(testClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client(), Ctx: context.Background()})
+}
+
+// snapshotRelease records the operator's current image and env as the
+// release the Platform applies (a test that changes them calls it again).
+func (f *dashboardDevFixture) snapshotRelease() {
+	f.releaseEnv = map[string]string{}
+	for _, e := range f.operator.Spec.Template.Spec.Containers[0].Env {
+		f.releaseEnv[e.Name] = e.Value
+	}
+	f.releaseImage = f.operator.Spec.Template.Spec.Containers[0].Image
+}
+
+func (f *dashboardDevFixture) env(name string) string {
+	for _, e := range f.operator.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == name {
+			return e.Value
+		}
+	}
+	return ""
+}
+
+func (f *dashboardDevFixture) owned() bool {
+	return len(f.operator.Metadata.OwnerReferences) == 1 && f.operator.Metadata.OwnerReferences[0].UID == f.platform["metadata"].(map[string]any)["uid"]
+}
+
+// rollout is the operator restarting on its new template: it becomes ready
+// and renders every workload from its env.
+func (f *dashboardDevFixture) rollout() {
+	f.operator.Metadata.Generation++
+	if f.noRollout {
+		return
+	}
+	if f.lag {
+		f.pendingStatus, f.pendingRender = 2, nil
+		if f.statusAfterRender {
+			f.pendingRender = f.renderNames()
+		}
+		return
+	}
+	f.statusCaughtUp()
+	f.render()
+}
+
+func (f *dashboardDevFixture) renderNames() []string {
+	var names []string
+	for name := range f.renders {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (f *dashboardDevFixture) statusCaughtUp() {
+	f.operator.Status.ObservedGeneration = f.operator.Metadata.Generation
+	r := *f.operator.Spec.Replicas
+	f.operator.Status.Replicas, f.operator.Status.UpdatedReplicas, f.operator.Status.ReadyReplicas = r, r, r
+}
+
+// readOperator is one read of the operator: with lag, the next pending step
+// of the cluster becomes visible.
+func (f *dashboardDevFixture) readOperator() {
+	f.operatorGets++
+	if !f.lag {
+		return
+	}
+	switch {
+	case f.pendingDetach > 0:
+		if f.pendingDetach--; f.pendingDetach == 0 && f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] == "false" {
+			f.operator.Metadata.OwnerReferences = nil
+		}
+	case f.pendingStatus > 0 && (!f.statusAfterRender || len(f.pendingRender) == 0):
+		if f.pendingStatus--; f.pendingStatus == 0 {
+			f.statusCaughtUp()
+			if !f.statusAfterRender {
+				f.pendingRender = f.renderNames()
+			}
+		}
+	case len(f.pendingRender) > 0:
+		name := f.pendingRender[0]
+		f.pendingRender = f.pendingRender[1:]
+		f.renderOne(name)
+	case len(f.pendingWorkloadReady) > 0:
+		name := f.pendingWorkloadReady[0]
+		f.pendingWorkloadReady = f.pendingWorkloadReady[1:]
+		if d, ok := f.workloads[name]; ok {
+			d.Status.ObservedGeneration = d.Metadata.Generation
+			f.workloads[name] = d
+		}
+	case len(f.restoreSteps) > 0:
+		step := f.restoreSteps[0]
+		f.restoreSteps = f.restoreSteps[1:]
+		switch step {
+		case "owner":
+			raw, _ := json.Marshal(f.owner())
+			json.Unmarshal(raw, &f.operator.Metadata.OwnerReferences)
+		case "env":
+			f.applyEnv()
+		case "image":
+			f.applyImage()
+		case "release":
+			f.applyRelease()
+		}
+	}
+}
+
+func (f *dashboardDevFixture) render() {
+	for name := range f.renders {
+		f.renderOne(name)
+	}
+}
+
+// renderOne is the operator applying one workload from its env; it skips a
+// workload with opendatahub.io/managed: "false" (pkg/deploy's opt-out).
+func (f *dashboardDevFixture) renderOne(name string) {
+	env := f.renders[name]
+	d, ok := f.workloads[name]
+	if !ok || f.env(env) == "" || d.Spec.Template.Spec.Containers[0].Image == f.env(env) || d.Metadata.Annotations[dashdev.ManagedAnnotation] == "false" {
+		return
+	}
+	d.Spec.Template.Spec.Containers[0].Image = f.env(env)
+	d.Metadata.Generation++
+	if f.lag {
+		// Its new pods are not ready yet.
+		f.pendingWorkloadReady = append(f.pendingWorkloadReady, name)
+	} else {
+		d.Status.ObservedGeneration = d.Metadata.Generation
+	}
+	f.workloads[name] = d
+}
+
+// owner is the live Platform as the operator's controller owner reference.
+func (f *dashboardDevFixture) owner() any {
+	pm := f.platform["metadata"].(map[string]any)
+	return []any{map[string]any{"apiVersion": f.platform["apiVersion"], "kind": "Platform", "name": pm["name"], "uid": pm["uid"], "controller": true}}
+}
+
+// restore is the Platform's reconcile of a Deployment it may manage.
+func (f *dashboardDevFixture) restore() {
+	if f.noRestore || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] == "false" {
+		return
+	}
+	if f.lag {
+		f.restoreSteps = append([]string{}, f.restoreOrder...)
+		if len(f.restoreSteps) == 0 {
+			f.restoreSteps = []string{"owner", "release"}
+		}
+		return
+	}
+	f.applyRelease()
+}
+
+// applyRelease is the Platform's apply of the release image and env, with
+// its owner reference.
+func (f *dashboardDevFixture) applyRelease() {
+	raw, _ := json.Marshal(f.owner())
+	json.Unmarshal(raw, &f.operator.Metadata.OwnerReferences)
+	changed := f.setImage()
+	if f.setEnv() {
+		changed = true
+	}
+	if changed {
+		f.rollout()
+	}
+}
+
+func (f *dashboardDevFixture) applyEnv() {
+	if f.setEnv() {
+		f.rollout()
+	}
+}
+
+func (f *dashboardDevFixture) applyImage() {
+	if f.setImage() {
+		f.rollout()
+	}
+}
+
+func (f *dashboardDevFixture) setImage() bool {
+	changed := f.operator.Spec.Template.Spec.Containers[0].Image != f.releaseImage
+	f.operator.Spec.Template.Spec.Containers[0].Image = f.releaseImage
+	return changed
+}
+
+func (f *dashboardDevFixture) setEnv() bool {
+	changed := false
+	for i, e := range f.operator.Spec.Template.Spec.Containers[0].Env {
+		if v, ok := f.releaseEnv[e.Name]; ok && v != e.Value {
+			f.operator.Spec.Template.Spec.Containers[0].Env[i].Value = v
+			changed = true
+		}
+	}
+	return changed
+}
+
+func writeStatus(w http.ResponseWriter, code int, reason string) {
+	w.WriteHeader(code)
+	io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"`+reason+`","message":"injected","code":`+fmt.Sprint(code)+`}`)
 }
 
 func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -85,15 +343,46 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, body)
 			return
 		}
+		if f.removed {
+			switch name {
+			case "dashboards", "deployments":
+				io.WriteString(w, `{"items":[]}`)
+				return
+			case fixtureOperatorName, dashdev.DeploymentName:
+				writeStatus(w, http.StatusNotFound, "NotFound")
+				return
+			}
+		}
 		switch name {
 		case fixtureOperatorName:
+			f.readOperator()
 			json.NewEncoder(w).Encode(f.operator)
-		case "dashboards":
-			deletion := ""
-			if f.dashboardDeleting {
-				deletion = `,"deletionTimestamp":"2026-10-05T10:00:00Z"`
+		case "datascienceclusters", "default-dsc":
+			dsc := map[string]any{"apiVersion": "datasciencecluster.opendatahub.io/v2", "kind": "DataScienceCluster", "metadata": map[string]any{"name": "default-dsc", "uid": "dsc-uid"}}
+			if f.release != "" {
+				dsc["status"] = map[string]any{"release": map[string]any{"name": "OpenShift AI Self-Managed", "version": f.release}}
 			}
-			io.WriteString(w, `{"items":[{"metadata":{"name":"default-dashboard"`+deletion+`}}]}`)
+			if name == "default-dsc" {
+				json.NewEncoder(w).Encode(dsc)
+			} else {
+				json.NewEncoder(w).Encode(map[string]any{"items": []any{dsc}})
+			}
+		case "platforms":
+			items := []any{f.platform}
+			for _, p := range f.platforms {
+				items = append(items, p)
+			}
+			json.NewEncoder(w).Encode(map[string]any{"items": items})
+		case "dashboards":
+			meta := map[string]any{"name": "default-dashboard"}
+			if f.dashboardDeleting {
+				meta["deletionTimestamp"] = "2026-10-05T10:00:00Z"
+			}
+			status := "True"
+			if f.dashboardNotReady {
+				status = "False"
+			}
+			json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"metadata": meta, "status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": status, "reason": "Fixture"}}}}}})
 		case "deployments", "":
 			items := []any{dashboardModuleOperatorListItem(f.operator)}
 			for _, d := range f.workloads {
@@ -101,24 +390,17 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			json.NewEncoder(w).Encode(map[string]any{"items": items})
 		case "pods":
-			if !strings.Contains(r.URL.RawQuery, "labelSelector") {
-				f.podListCalls++
-				items := f.pods
-				if items == nil {
-					items = []map[string]any{}
-				}
-				json.NewEncoder(w).Encode(map[string]any{"items": items})
-			} else if f.operatorPods {
-				io.WriteString(w, `{"items":[{"metadata":{"name":"still-running"}}]}`)
-			} else {
-				io.WriteString(w, `{"items":[]}`)
+			f.podListCalls++
+			items := f.pods
+			if items == nil {
+				items = []map[string]any{}
 			}
+			json.NewEncoder(w).Encode(map[string]any{"items": items})
 		default:
 			if d, ok := f.workloads[name]; ok {
 				json.NewEncoder(w).Encode(d)
 			} else {
-				w.WriteHeader(http.StatusNotFound)
-				io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"NotFound","code":404}`)
+				writeStatus(w, http.StatusNotFound, "NotFound")
 			}
 		}
 		return
@@ -131,240 +413,186 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&patch)
 	f.writes = append(f.writes, name)
 	f.patchPaths = append(f.patchPaths, r.URL.Path)
-	if name == fixtureOperatorName {
-		spec := patch["spec"].(map[string]any)
-		replicas := int(spec["replicas"].(float64))
-		if replicas > 0 && f.failResume {
-			w.WriteHeader(403)
-			io.WriteString(w, `{"kind":"Status","message":"forbidden"}`)
+	metadata, _ := patch["metadata"].(map[string]any)
+	switch {
+	case strings.Contains(r.URL.Path, "/platforms/"):
+		f.platformPatches = append(f.platformPatches, patch)
+		if f.failPlatformPatch != 0 {
+			writeStatus(w, f.failPlatformPatch, "Forbidden")
 			return
 		}
-		if f.failOperatorPatch != 0 {
-			w.WriteHeader(f.failOperatorPatch)
-			io.WriteString(w, `{"kind":"Status","status":"Failure","message":"injected"}`)
+		pm := f.platform["metadata"].(map[string]any)
+		if name != pm["name"] || !strings.Contains(r.URL.Path, "/"+strings.Split(f.platform["apiVersion"].(string), "/")[1]+"/") {
+			writeStatus(w, http.StatusNotFound, "NotFound")
 			return
 		}
-		metadata := patch["metadata"].(map[string]any)
-		if f.operatorConflicts > 0 {
+		if metadata["uid"] != nil && metadata["uid"] != pm["uid"] {
+			// As the API server answers a merge patch whose uid differs.
+			writeStatus(w, http.StatusUnprocessableEntity, "Invalid")
+			return
+		}
+		ann := pm["annotations"].(map[string]any)
+		for k, v := range metadata["annotations"].(map[string]any) {
+			if v == nil {
+				delete(ann, k)
+			} else {
+				ann[k] = v
+			}
+		}
+		f.restore()
+		json.NewEncoder(w).Encode(f.platform)
+		return
+	case name == fixtureOperatorName:
+		f.patchOperator(w, r, patch, metadata)
+		return
+	}
+	if name == f.failWorkload {
+		writeStatus(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	d, ok := f.workloads[name]
+	if !ok {
+		writeStatus(w, http.StatusNotFound, "NotFound")
+		return
+	}
+	if _, ok := patch["spec"]; ok {
+		panic("Dashboard Dev patched a workload's spec: the operator renders workloads")
+	}
+	if uid, ok := metadata["uid"].(string); ok && uid != d.Metadata.UID {
+		writeStatus(w, http.StatusConflict, "Conflict")
+		return
+	}
+	if annotations, ok := metadata["annotations"].(map[string]any); ok {
+		merged := map[string]string{}
+		maps.Copy(merged, d.Metadata.Annotations)
+		for k, v := range annotations {
+			if v == nil {
+				delete(merged, k)
+			} else {
+				merged[k] = v.(string)
+			}
+		}
+		d.Metadata.Annotations = merged
+	}
+	f.workloads[name] = d
+	// The dashboard operator owns its workloads and reconciles one at once
+	// when its opt-out goes (odh-dashboard controller_setup.go Owns).
+	if _, still := d.Metadata.Annotations[dashdev.ManagedAnnotation]; !still {
+		f.renderOne(name)
+		d = f.workloads[name]
+	}
+	json.NewEncoder(w).Encode(d)
+}
+
+func (f *dashboardDevFixture) patchOperator(w http.ResponseWriter, r *http.Request, patch, metadata map[string]any) {
+	strategic := strings.Contains(r.Header.Get("Content-Type"), "strategic")
+	if f.failOperatorPatch != 0 {
+		writeStatus(w, f.failOperatorPatch, "Forbidden")
+		return
+	}
+	if strategic && f.failEnvPatch != 0 {
+		writeStatus(w, f.failEnvPatch, "Forbidden")
+		return
+	}
+	if f.operatorConflicts > 0 || (strategic && f.envConflicts > 0) {
+		if strategic {
+			f.envConflicts--
+			if f.onEnvConflict != nil {
+				f.onEnvConflict(&f.operator)
+			}
+		} else {
 			f.operatorConflicts--
-			f.operator.Metadata.ResourceVersion += "-next"
-			w.WriteHeader(http.StatusConflict)
-			io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"Conflict","message":"object has been modified"}`)
-			return
 		}
-		if version, ok := metadata["resourceVersion"].(string); ok && version != f.operator.Metadata.ResourceVersion {
-			w.WriteHeader(http.StatusConflict)
-			io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"Conflict","message":"stale resourceVersion"}`)
-			return
-		}
-		f.operator.Spec.Replicas = &replicas
-		if f.operator.Metadata.Annotations == nil {
-			f.operator.Metadata.Annotations = map[string]string{}
-		}
-		for key, value := range metadata["annotations"].(map[string]any) {
+		f.operator.Metadata.ResourceVersion += "-next"
+		writeStatus(w, http.StatusConflict, "Conflict")
+		return
+	}
+	if v, ok := metadata["resourceVersion"].(string); ok && v != f.operator.Metadata.ResourceVersion {
+		writeStatus(w, http.StatusConflict, "Conflict")
+		return
+	}
+	if v, ok := metadata["uid"].(string); ok && v != f.operator.Metadata.UID {
+		writeStatus(w, http.StatusConflict, "Conflict")
+		return
+	}
+	if f.operator.Metadata.Annotations == nil {
+		f.operator.Metadata.Annotations = map[string]string{}
+	}
+	if annotations, ok := metadata["annotations"].(map[string]any); ok {
+		for key, value := range annotations {
 			if value == nil {
 				delete(f.operator.Metadata.Annotations, key)
 			} else {
 				f.operator.Metadata.Annotations[key] = value.(string)
 			}
 		}
-		f.operator.Metadata.ResourceVersion += "+"
-		if f.readyOnResume && replicas > 0 {
-			f.operator.Status.Replicas, f.operator.Status.UpdatedReplicas, f.operator.Status.ReadyReplicas = replicas, replicas, replicas
-		}
-		json.NewEncoder(w).Encode(f.operator)
-		return
 	}
-	if name == f.failWorkload {
-		w.WriteHeader(403)
-		io.WriteString(w, `{"kind":"Status","message":"forbidden"}`)
-		return
-	}
-	d, ok := f.workloads[name]
-	if !ok {
-		w.WriteHeader(404)
-		return
-	}
-	if remaining := f.conflicts[name]; remaining > 0 {
-		f.conflicts[name] = remaining - 1
-		d.Metadata.ResourceVersion += "-next"
-		if f.onConflict != nil {
-			f.onConflict(&d)
-		}
-		f.workloads[name] = d
-		w.WriteHeader(http.StatusConflict)
-		io.WriteString(w, `{"kind":"Status","reason":"Conflict","message":"object has been modified"}`)
-		return
-	}
-	if metadata, ok := patch["metadata"].(map[string]any); ok {
-		if version, ok := metadata["resourceVersion"].(string); ok && version != d.Metadata.ResourceVersion {
-			w.WriteHeader(http.StatusConflict)
-			io.WriteString(w, `{"kind":"Status","reason":"Conflict","message":"stale resourceVersion"}`)
-			return
-		}
-		if uid, ok := metadata["uid"].(string); ok && uid != d.Metadata.UID {
-			w.WriteHeader(http.StatusConflict)
-			io.WriteString(w, `{"kind":"Status","reason":"Conflict","message":"uid precondition failed"}`)
-			return
-		}
-		if annotations, ok := metadata["annotations"].(map[string]any); ok {
-			merged := map[string]string{}
-			maps.Copy(merged, d.Metadata.Annotations)
-			for k, v := range annotations {
-				if v == nil {
-					delete(merged, k)
-				} else {
-					merged[k] = v.(string)
-				}
-			}
-			d.Metadata.Annotations = merged
-		}
-	}
+	changed := false
 	if spec, ok := patch["spec"].(map[string]any); ok {
-		if *f.operator.Spec.Replicas != 0 {
-			panic("image patch while operator running")
+		if replicas, ok := spec["replicas"].(float64); ok {
+			n := int(replicas)
+			f.operator.Spec.Replicas = &n
+			changed = true
 		}
-		containers := spec["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
-		if f.containerPatches == nil {
-			f.containerPatches = map[string][][]string{}
-		}
-		var names []string
-		for _, raw := range containers {
-			ct := raw.(map[string]any)
-			names = append(names, ct["name"].(string))
-			for i := range d.Spec.Template.Spec.Containers {
-				if d.Spec.Template.Spec.Containers[i].Name == ct["name"] {
-					d.Spec.Template.Spec.Containers[i].Image = ct["image"].(string)
+		if tmpl, ok := spec["template"].(map[string]any); ok {
+			f.envPatches = append(f.envPatches, patch)
+			for _, raw := range tmpl["spec"].(map[string]any)["containers"].([]any) {
+				ct := raw.(map[string]any)
+				for i := range f.operator.Spec.Template.Spec.Containers {
+					c := &f.operator.Spec.Template.Spec.Containers[i]
+					if c.Name != ct["name"] {
+						continue
+					}
+					if image, ok := ct["image"].(string); ok {
+						c.Image = image
+					}
+					envs, _ := ct["env"].([]any)
+					for _, e := range envs {
+						entry := e.(map[string]any)
+						found := false
+						for j := range c.Env {
+							if c.Env[j].Name == entry["name"] {
+								c.Env[j].Value, found = entry["value"].(string), true
+							}
+						}
+						if !found {
+							panic("Dashboard Dev added env var " + entry["name"].(string))
+						}
+					}
 				}
 			}
+			changed = true
 		}
-		f.containerPatches[name] = append(f.containerPatches[name], names)
 	}
-	f.workloads[name] = d
-	json.NewEncoder(w).Encode(d)
+	f.operator.Metadata.ResourceVersion += "+"
+	// The Platform's deploy action on an opted-out object: drop its owner reference.
+	if f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] == "false" && !f.noDetach && len(f.operator.Metadata.OwnerReferences) > 0 {
+		if f.lag {
+			if f.pendingDetach == 0 {
+				f.pendingDetach = 2
+			}
+		} else {
+			f.operator.Metadata.OwnerReferences = nil
+		}
+	}
+	if changed {
+		f.rollout()
+	}
+	if strategic && f.onEnvPatch != nil {
+		f.onEnvPatch(f)
+	}
+	json.NewEncoder(w).Encode(f.operator)
 }
 
-func TestDashboardAtomicHostPatchRetriesStatusConflicts(t *testing.T) {
-	mockDashboardRegistry(t, nil)
-	f, c := newDashboardDevFixture(t)
-	d := f.workloads[dashdev.DeploymentName]
-	core := d.Spec.Template.Spec.Containers[0]
-	core.Name = "core-bff"
-	core.Image = "release-core"
-	d.Spec.Template.Spec.Containers = append(d.Spec.Template.Spec.Containers, core)
-	f.workloads[dashdev.DeploymentName] = d
-	env := f.operator.Spec.Template.Spec.Containers[0].Env[0]
-	env.Name = "RELATED_IMAGE_ODH_CORE_BFF_IMAGE"
-	env.Value = "release-core"
-	f.operator.Spec.Template.Spec.Containers[0].Env = append(f.operator.Spec.Template.Spec.Containers[0].Env, env)
-	f.conflicts = map[string]int{dashdev.DeploymentName: 2}
-	result, err := DeployDashboardMain(c)
-	if err != nil || !result.Success {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-	patches := f.containerPatches[dashdev.DeploymentName]
-	if len(patches) != 1 || len(patches[0]) != 2 {
-		t.Fatalf("expected one atomic host/core patch after retries, got %v", patches)
-	}
-	var state types.DashboardState
-	populateDashboardDevState(c, &state)
-	if !state.DevImagesMatchTarget {
-		t.Fatalf("target images did not apply: %+v", state.DevImages)
-	}
-}
-
-func TestDashboardConflictRetriesRejectConcurrentChanges(t *testing.T) {
-	for _, change := range []string{"owner", "uid", "image", "container", "operator-resumed"} {
-		t.Run(change, func(t *testing.T) {
-			f, c := newDashboardDevFixture(t)
-			images, err := dashdev.DiscoverImages(c, &f.operator)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var image types.DashboardDevImage
-			for _, candidate := range images {
-				if candidate.Deployment == dashdev.DeploymentName {
-					image = candidate
-				}
-			}
-			zero := 0
-			f.operator.Spec.Replicas = &zero
-			f.conflicts = map[string]int{dashdev.DeploymentName: 1}
-			f.onConflict = func(d *dashdev.Deployment) {
-				switch change {
-				case "owner":
-					d.Metadata.OwnerReferences[0].UID = "another-dashboard"
-				case "uid":
-					d.Metadata.UID = "replacement"
-				case "image":
-					d.Spec.Template.Spec.Containers[0].Image = "someone-elses-build"
-				case "container":
-					d.Spec.Template.Spec.Containers = nil
-				case "operator-resumed":
-					one := 1
-					f.operator.Spec.Replicas = &one
-				}
-			}
-			if err := patchControlledDashboardImage(c, &f.operator, image, "selected-build"); err == nil {
-				t.Fatal("overwrote a concurrent change")
-			}
-			if len(f.containerPatches[dashdev.DeploymentName]) != 0 {
-				t.Fatal("unsafe retry patched a changed workload")
-			}
-		})
-	}
-}
-
-func TestDashboardConflictRetriesAreBounded(t *testing.T) {
-	f, c := newDashboardDevFixture(t)
-	images, err := dashdev.DiscoverImages(c, &f.operator)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var image types.DashboardDevImage
-	for _, candidate := range images {
-		if candidate.Deployment == dashdev.DeploymentName {
-			image = candidate
+// envTargets are the operator's env values that differ from the release.
+func (f *dashboardDevFixture) changedEnv() map[string]string {
+	out := map[string]string{}
+	for _, e := range f.operator.Spec.Template.Spec.Containers[0].Env {
+		if e.Value != f.releaseEnv[e.Name] {
+			out[e.Name] = e.Value
 		}
 	}
-	zero := 0
-	f.operator.Spec.Replicas = &zero
-	f.conflicts = map[string]int{dashdev.DeploymentName: 10}
-	err = patchControlledDashboardImage(c, &f.operator, image, "selected-build")
-	if !kube.IsK8sError(err, http.StatusConflict) || len(f.writes) != 5 {
-		t.Fatalf("err=%v attempts=%v", err, f.writes)
-	}
-}
-
-func TestDashboardPartialStateDoesNotClaimMainIsApplied(t *testing.T) {
-	mockDashboardRegistry(t, nil)
-	f, c := newDashboardDevFixture(t)
-	f.failWorkload = dashdev.DeploymentName
-	result, err := DeployDashboardMain(c)
-	if err != nil || result.Success {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-	for _, oldSession := range []bool{false, true} {
-		if oldSession {
-			session, _ := dashdev.SessionOf(&f.operator)
-			session.TargetsRecorded = false
-			for i := range session.Bindings {
-				session.Bindings[i].TargetImage = ""
-			}
-			raw, _ := json.Marshal(session)
-			f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = string(raw)
-		}
-		var state types.DashboardState
-		populateDashboardDevState(c, &state)
-		if !state.AllDevImagesReady || state.DevImagesMatchTarget {
-			t.Fatalf("oldSession=%v state=%+v", oldSession, state)
-		}
-		for _, image := range state.DevImages {
-			if image.Deployment == dashdev.DeploymentName && (image.MatchesTarget || image.TargetImage == "") {
-				t.Fatalf("failed host incorrectly marked applied: %+v", image)
-			}
-		}
-	}
+	return out
 }
 
 func mockDashboardRegistry(t *testing.T, statuses map[string]int) {
@@ -380,40 +608,272 @@ func mockDashboardRegistry(t *testing.T, statuses map[string]int) {
 	})}))
 }
 
-func TestDashboardMainDiscoversOwnedComponentsAndRecoversAfterRestart(t *testing.T) {
+// Deploy opts the operator out, waits for the Platform to drop its owner,
+// sets only the existing RELATED_IMAGE_* values (never a workload), and the
+// operator rolls the workloads out; Revert removes the opt-out, asks the
+// recorded Platform to reconcile, and waits until the release is back.
+func TestDashboardMainOptsOutAndRevertRestoresThroughThePlatform(t *testing.T) {
 	mockDashboardRegistry(t, nil)
 	f, c := newDashboardDevFixture(t)
 	result, err := DeployDashboardMain(c)
 	if err != nil || !result.Success {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	if *f.operator.Spec.Replicas != 0 || f.writes[0] != fixtureOperatorName {
-		t.Fatalf("operator not paused first: %v", f.writes)
+	if f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "false" || f.owned() {
+		t.Fatalf("operator not opted out: %+v", f.operator.Metadata)
+	}
+	session, _ := dashdev.SessionOf(&f.operator)
+	if session == nil {
+		t.Fatal("no session")
+	}
+	raw := f.operator.Metadata.Annotations[dashdev.SessionAnnotation]
+	if !strings.Contains(raw, `"owner":{"apiVersion":"`+fixturePlatformAPIVersion+`","kind":"Platform","name":"`+fixturePlatformName+`","uid":"`+fixturePlatformUID+`"}`) || strings.Contains(raw, `"replicas"`) {
+		t.Fatalf("session does not record the owner (or records replicas): %s", raw)
+	}
+	if *f.operator.Spec.Replicas != 2 {
+		t.Fatal("the operator was scaled")
+	}
+	changed := f.changedEnv()
+	if len(changed) != 3 || changed["RELATED_IMAGE_ODH_KUBE_RBAC_PROXY_IMAGE"] != "" {
+		t.Fatalf("env changes = %v", changed)
 	}
 	if f.workloads["unrelated"].Spec.Template.Spec.Containers[0].Image != "release-host" || f.workloads["proxy"].Spec.Template.Spec.Containers[0].Image != "release-proxy" {
 		t.Fatal("changed uncontrolled or infrastructure images")
 	}
 	// The default RHOAI flavor deploys the Konflux odh-stable build of main.
 	if got := f.workloads["future-workload"].Spec.Template.Spec.Containers[0].Image; !strings.Contains(got, "odh-mod-arch-future:odh-stable@sha256:") {
-		t.Fatalf("future module not discovered: %s", got)
+		t.Fatalf("future module not rolled out: %s", got)
 	}
-	// Re-reading persisted session data must retain even nonstandard container names.
+	if f.operator.Spec.Template.Spec.Containers[0].Image != fixtureOperatorImage {
+		t.Fatal("the operator image changed without an operator build")
+	}
+	if !strings.Contains(result.Message, "opted out of Platform management") || strings.Contains(result.Message, "paused") {
+		t.Fatalf("message = %q", result.Message)
+	}
 	var state types.DashboardState
 	populateDashboardDevState(c, &state)
-	if !state.IsDevMode || state.DevMode != "main" || len(state.DevImages) != 3 {
+	if !state.IsDevMode || state.DevMode != "main" || len(state.DevImages) != 3 || state.Managed || !state.DevImagesMatchTarget || state.DefaultImagesRestored {
 		t.Fatalf("state=%+v", state)
+	}
+	if host := devImage(t, state, dashdev.DeploymentName); host.DefaultImage != "release-host" || host.Running != "main" {
+		t.Fatalf("host=%+v", host)
+	}
+	if len(f.platformPatches) != 0 {
+		t.Fatal("deploy patched the Platform")
 	}
 	fresh := *c
 	result, err = RevertDashboardImage(&fresh)
-	if err != nil || !result.Success || *f.operator.Spec.Replicas != 2 {
-		t.Fatalf("revert=%+v err=%v replicas=%d", result, err, *f.operator.Spec.Replicas)
+	if err != nil || !result.Success {
+		t.Fatalf("revert=%+v err=%v", result, err)
 	}
-	if f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" {
+	if !f.owned() || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "" || len(f.changedEnv()) != 0 {
+		t.Fatalf("not restored: %+v env=%v", f.operator.Metadata, f.changedEnv())
+	}
+	if _, ok := f.operator.Metadata.Annotations[dashdev.SessionAnnotation]; ok {
 		t.Fatal("session retained after successful revert")
 	}
-	// Images remain until the controller reconciles; the tool only resumes it.
-	if !strings.Contains(f.workloads[dashdev.DeploymentName].Spec.Template.Spec.Containers[0].Image, ":odh-stable@") {
-		t.Fatal("revert unexpectedly patched image directly")
+	if got := fixtureImage(f, dashdev.DeploymentName); got != "release-host" {
+		t.Fatalf("host = %s after revert", got)
+	}
+	// One reconcile request with the time, then its removal.
+	if len(f.platformPatches) != 2 {
+		t.Fatalf("platform patches = %v", f.platformPatches)
+	}
+	first := f.platformPatches[0]["metadata"].(map[string]any)
+	if first["uid"] != fixturePlatformUID || first["annotations"].(map[string]any)[dashdev.ReconcileRequestedAnnotation] == nil {
+		t.Fatalf("reconcile request = %v", first)
+	}
+	if len(f.platformPatches[0]) != 1 {
+		t.Fatalf("the Platform patch is not metadata-only: %v", f.platformPatches[0])
+	}
+	if v, ok := f.platformPatches[1]["metadata"].(map[string]any)["annotations"].(map[string]any)[dashdev.ReconcileRequestedAnnotation]; !ok || v != nil {
+		t.Fatalf("request not removed: %v", f.platformPatches[1])
+	}
+	if _, left := f.platform["metadata"].(map[string]any)["annotations"].(map[string]any)[dashdev.ReconcileRequestedAnnotation]; left {
+		t.Fatal("the request annotation stays on the Platform")
+	}
+	if !slices.Contains(f.patchPaths, "/apis/config.opendatahub.io/v1alpha2/platforms/"+fixturePlatformName) {
+		t.Fatalf("platform patch paths = %v", f.patchPaths)
+	}
+	state = types.DashboardState{}
+	populateDashboardDevState(c, &state)
+	if !state.Managed || (state.Override != nil && state.Override.Active) || !state.DefaultImagesRestored {
+		t.Fatalf("state after revert = %+v", state)
+	}
+}
+
+// Every dev tag resolves to its own digest in the dev repository: a release
+// image's digest under a dev repository's name is not a dev build.
+func TestDashboardDevResolvesEachTagToItsOwnDigest(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	releaseDigest := "sha256:" + strings.Repeat("e", 64)
+	for i, e := range f.operator.Spec.Template.Spec.Containers[0].Env {
+		f.operator.Spec.Template.Spec.Containers[0].Env[i].Value = "quay.io/rhoai/" + strings.ToLower(e.Name) + "@" + releaseDigest
+	}
+	f.render()
+	f.snapshotRelease()
+	mockDashboardTags(t, append(allFixtureTags("odh-pr-5"), "odh-dashboard-operator:odh-pr-5")...)
+	if result, err := dashdev.DeployBuildOperator(c, "pr", 5, "", dashdev.OperatorBuildMatch); err != nil || !result.Success {
+		t.Fatalf("deploy: %+v %v", result, err)
+	}
+	for env, repo := range map[string]string{"RELATED_IMAGE_ODH_DASHBOARD_IMAGE": "odh-dashboard", "RELATED_IMAGE_ODH_MOD_ARCH_NOTEBOOKS_IMAGE": "odh-mod-arch-notebooks", "RELATED_IMAGE_ODH_MOD_ARCH_FUTURE_IMAGE": "odh-mod-arch-future"} {
+		if got, want := f.env(env), "quay.io/opendatahub/"+repo+":odh-pr-5@"+fixtureDigest(repo+":odh-pr-5"); got != want {
+			t.Errorf("%s = %s, want %s", env, got, want)
+		}
+	}
+	if got, want := f.operator.Spec.Template.Spec.Containers[0].Image, "quay.io/opendatahub/odh-dashboard-operator:odh-pr-5@"+fixtureDigest("odh-dashboard-operator:odh-pr-5"); got != want {
+		t.Fatalf("operator image = %s, want %s", got, want)
+	}
+	for _, e := range f.operator.Spec.Template.Spec.Containers[0].Env {
+		if strings.Contains(e.Value, "opendatahub") && strings.Contains(e.Value, releaseDigest) {
+			t.Fatalf("%s kept the release digest: %s", e.Name, e.Value)
+		}
+	}
+}
+
+// The operator of the selected build runs with the dashboard; switching back
+// to the installed operator within the session restores its image; Revert
+// brings the release operator back through the Platform.
+func TestDashboardDevOperatorBuild(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	mockDashboardTags(t, append(append(allFixtureTags("odh-pr-5"), "odh-dashboard-operator:odh-pr-5"), append(allFixtureTags("odh-stable"), "odh-dashboard-operator:odh-stable")...)...)
+	result, err := dashdev.DeployBuildOperator(c, "pr", 5, "", dashdev.OperatorBuildMatch)
+	if err != nil || !result.Success || !strings.Contains(result.Message, "CRDs and RBAC") {
+		t.Fatalf("deploy: %+v %v", result, err)
+	}
+	override, _ := DashboardOverrideSummary(c)
+	if override.OperatorBuild != dashdev.OperatorBuildMatch || !strings.Contains(override.OperatorImage, "odh-dashboard-operator:odh-pr-5@") || override.Platform != fixturePlatformName {
+		t.Fatalf("override = %+v", override)
+	}
+	// Components count dashboard containers, as the deploy message does.
+	if len(override.Components) != 3 || slices.ContainsFunc(override.Components, func(c types.DashboardOverrideComponent) bool { return c.Deployment == fixtureOperatorName }) {
+		t.Fatalf("components = %+v", override.Components)
+	}
+	// Latest main pins the operator under its commit tag, like the dashboard.
+	mustDeployOperator(t, c, "main", 0, dashdev.OperatorBuildMatch)
+	if got, want := f.operator.Spec.Template.Spec.Containers[0].Image, "quay.io/opendatahub/odh-dashboard-operator:"+fixtureCommitTag("odh-dashboard-operator:odh-stable")+"@"+fixtureDigest("odh-dashboard-operator:odh-stable"); got != want {
+		t.Fatalf("operator image = %s, want %s", got, want)
+	}
+	mustDeployOperator(t, c, "main", 0, dashdev.OperatorBuildInstalled)
+	if got := f.operator.Spec.Template.Spec.Containers[0].Image; got != fixtureOperatorImage {
+		t.Fatalf("operator image = %s after switching to the installed operator", got)
+	}
+	mustDeployOperator(t, c, "pr", 5, dashdev.OperatorBuildMatch)
+	result, err = RevertDashboardImage(c)
+	if err != nil || !result.Success || f.operator.Spec.Template.Spec.Containers[0].Image != fixtureOperatorImage || !strings.Contains(result.Message, "dashboard-namespaced-rbac-state") {
+		t.Fatalf("revert: %+v %v image=%s", result, err, f.operator.Spec.Template.Spec.Containers[0].Image)
+	}
+	t.Run("missing-build-changes-nothing", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		mockDashboardTags(t, allFixtureTags("odh-pr-6")...)
+		result, err := dashdev.DeployBuildOperator(c, "pr", 6, "", dashdev.OperatorBuildMatch)
+		if err != nil || result.Success || result.ErrorCode != "validation" || len(f.writes) != 0 {
+			t.Fatalf("result=%+v err=%v writes=%v", result, err, f.writes)
+		}
+	})
+	t.Run("invalid-choice", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		result, err := dashdev.DeployBuildOperator(c, "pr", 6, "", "latest")
+		if err != nil || result.Success || result.ErrorCode != "validation" || len(f.writes) != 0 {
+			t.Fatalf("result=%+v err=%v", result, err)
+		}
+	})
+}
+
+func mustDeployOperator(t *testing.T, c *Client, mode string, pr int, operatorBuild string) {
+	t.Helper()
+	if result, err := dashdev.DeployBuildOperator(c, mode, pr, "", operatorBuild); err != nil || !result.Success {
+		t.Fatalf("deploy %s %d %s: %+v %v", mode, pr, operatorBuild, result, err)
+	}
+}
+
+// The env patch only changes values of entries the operator already has.
+func TestDashboardDeployOnlyChangesExistingEnv(t *testing.T) {
+	mockDashboardRegistry(t, nil)
+	f, c := newDashboardDevFixture(t)
+	mustDeploy(t, c, "pr", 3, "")
+	if len(f.envPatches) != 1 {
+		t.Fatalf("env patches = %v", f.envPatches)
+	}
+	raw, _ := json.Marshal(f.envPatches[0])
+	for _, unwanted := range []string{"RELATED_IMAGE_ODH_KUBE_RBAC_PROXY_IMAGE", "RELATED_IMAGE_ODH_DASHBOARD_OPERATOR_IMAGE", `"image"`, "replicas"} {
+		if strings.Contains(string(raw), unwanted) {
+			t.Fatalf("env patch has %s: %s", unwanted, raw)
+		}
+	}
+}
+
+func TestDashboardOperatorEnvPatchRetriesConflicts(t *testing.T) {
+	mockDashboardRegistry(t, nil)
+	f, c := newDashboardDevFixture(t)
+	f.envConflicts = 2
+	if result, err := DeployDashboardMain(c); err != nil || !result.Success {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if len(f.envPatches) != 1 || len(f.changedEnv()) != 3 {
+		t.Fatalf("env patches=%d changed=%v", len(f.envPatches), f.changedEnv())
+	}
+}
+
+func TestDashboardOperatorEnvPatchRejectsConcurrentChanges(t *testing.T) {
+	for _, change := range []string{"env-value", "env-gone", "uid", "owner-back", "opt-out-removed"} {
+		t.Run(change, func(t *testing.T) {
+			mockDashboardRegistry(t, nil)
+			f, c := newDashboardDevFixture(t)
+			f.envConflicts = 1
+			f.onEnvConflict = func(d *dashdev.Deployment) {
+				switch change {
+				case "env-value":
+					d.Spec.Template.Spec.Containers[0].Env[1].Value = "someone-elses-build"
+				case "env-gone":
+					d.Spec.Template.Spec.Containers[0].Env = d.Spec.Template.Spec.Containers[0].Env[:1]
+				case "uid":
+					d.Metadata.UID = "replacement"
+				case "owner-back":
+					raw, _ := json.Marshal(f.owner())
+					json.Unmarshal(raw, &d.Metadata.OwnerReferences)
+				case "opt-out-removed":
+					delete(d.Metadata.Annotations, dashdev.ManagedAnnotation)
+				}
+			}
+			result, err := DeployDashboardMain(c)
+			if err != nil || result.Success || len(f.envPatches) != 0 {
+				t.Fatalf("overwrote a concurrent change: result=%+v err=%v patches=%v", result, err, f.envPatches)
+			}
+		})
+	}
+}
+
+func TestDashboardOperatorEnvPatchRetriesAreBounded(t *testing.T) {
+	mockDashboardRegistry(t, nil)
+	f, c := newDashboardDevFixture(t)
+	f.envConflicts = 10
+	result, err := DeployDashboardMain(c)
+	if err != nil || result.Success || result.ErrorCode != "partial_failure" || f.envConflicts != 5 {
+		t.Fatalf("result=%+v err=%v conflicts left=%d", result, err, f.envConflicts)
+	}
+}
+
+func TestDashboardPartialStateDoesNotClaimMainIsApplied(t *testing.T) {
+	mockDashboardRegistry(t, nil)
+	f, c := newDashboardDevFixture(t)
+	f.failEnvPatch = http.StatusForbidden
+	result, err := DeployDashboardMain(c)
+	if err != nil || result.Success || result.ErrorCode != "partial_failure" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	var state types.DashboardState
+	populateDashboardDevState(c, &state)
+	if state.DevImagesMatchTarget || !state.IsDevMode {
+		t.Fatalf("state=%+v", state)
+	}
+	for _, image := range state.DevImages {
+		if image.MatchesTarget || image.TargetImage == "" {
+			t.Fatalf("unchanged container marked applied: %+v", image)
+		}
+	}
+	if _, err := dashdev.WaitDeploymentsReady(c); err == nil || !strings.Contains(err.Error(), "did not finish") {
+		t.Fatalf("wait = %v", err)
 	}
 }
 
@@ -425,10 +885,10 @@ func TestDashboardPRSkipsUnbuiltComponents(t *testing.T) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 	if f.workloads["notebooks-ui"].Spec.Template.Spec.Containers[0].Image != "release-notebooks" {
-		t.Fatal("unbuilt component patched")
+		t.Fatal("unbuilt component changed")
 	}
 	if !strings.Contains(f.workloads[dashdev.DeploymentName].Spec.Template.Spec.Containers[0].Image, ":odh-pr-123@") {
-		t.Fatal("host PR not patched")
+		t.Fatal("host PR not rolled out")
 	}
 	var state types.DashboardState
 	populateDashboardDevState(c, &state)
@@ -470,7 +930,7 @@ func TestDashboardLegacyTargetStatusPreservesPRReadiness(t *testing.T) {
 	}
 }
 
-func TestDashboardPreflightFailuresDoNotPauseOrPatch(t *testing.T) {
+func TestDashboardPreflightFailuresChangeNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -487,113 +947,118 @@ func TestDashboardPreflightFailuresDoNotPauseOrPatch(t *testing.T) {
 	}
 }
 
-func TestDashboardPauseFailurePreservesRecoveryAndPreventsImagePatches(t *testing.T) {
+// When the Platform never drops its owner reference, no value is changed:
+// it would roll them back. The opt-out stays, and Revert removes it.
+func TestDashboardPlatformNotDetachingStopsBeforeTheImages(t *testing.T) {
 	mockDashboardRegistry(t, nil)
 	f, c := newDashboardDevFixture(t)
-	f.operatorPods = true
-	ctx, cancel := context.WithCancel(context.Background())
-	editTestClient(c, func(o *testClientOptions) { o.Ctx = ctx })
-	// Cancel as soon as the first pod check proves the controller still runs.
-	hc := c.TestOptions().HTTPClient
-	original := hc.Transport
-	hc.Transport = dscSampleTransport(func(r *http.Request) (*http.Response, error) {
-		resp, err := original.RoundTrip(r)
-		if strings.HasSuffix(r.URL.Path, "/pods") {
-			cancel()
-		}
-		return resp, err
-	})
+	f.noDetach = true
 	result, err := DeployDashboardMain(c)
-	if err != nil || result.Success || len(f.writes) != 1 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
-		t.Fatalf("result=%+v err=%v writes=%v", result, err, f.writes)
+	if err != nil || result.Success || len(f.envPatches) != 0 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" || !strings.Contains(result.Message, "owner reference") {
+		t.Fatalf("result=%+v err=%v env patches=%v", result, err, f.envPatches)
 	}
-	// Recovery uses a fresh request after the failed/cancelled operation.
-	editTestClient(c, func(o *testClientOptions) { o.Ctx = context.Background() })
-	f.operatorPods = false
 	result, err = RevertDashboardImage(c)
-	if err != nil || !result.Success || *f.operator.Spec.Replicas != 2 {
+	if err != nil || !result.Success || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "" || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" {
 		t.Fatalf("revert=%+v err=%v", result, err)
 	}
 }
 
-func TestDashboardPartialFailureAndRetryKeepOriginalReplicas(t *testing.T) {
+// A failed env patch leaves the session; deploying again finishes it. A
+// failed Platform patch stops Revert with the manual command and never
+// writes the release values itself.
+func TestDashboardPartialFailureAndRetry(t *testing.T) {
 	mockDashboardRegistry(t, nil)
 	f, c := newDashboardDevFixture(t)
-	f.failWorkload = "notebooks-ui"
+	f.failEnvPatch = http.StatusForbidden
 	result, err := DeployDashboardMain(c)
 	if err != nil || result.Success || result.ErrorCode != "partial_failure" {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	f.failWorkload = ""
-	result, err = DeployPRImage(c, 123)
-	if err != nil || !result.Success {
+	f.failEnvPatch = 0
+	if result, err = DeployPRImage(c, 123); err != nil || !result.Success {
 		t.Fatalf("retry=%+v err=%v", result, err)
 	}
-	f.failResume = true
+	f.failPlatformPatch = http.StatusForbidden
+	envPatches := len(f.envPatches)
 	result, err = RevertDashboardImage(c)
 	if err != nil || result.Success || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
-		t.Fatalf("failed resume=%+v err=%v", result, err)
+		t.Fatalf("failed trigger=%+v err=%v", result, err)
 	}
-	f.failResume = false
-	result, err = RevertDashboardImage(c)
-	if err != nil || !result.Success || *f.operator.Spec.Replicas != 2 {
+	for _, want := range []string{"oc annotate platforms.config.opendatahub.io " + fixturePlatformName + " " + dashdev.ReconcileRequestedAnnotation + "=", "--overwrite", dashdev.ReconcileRequestedAnnotation + "-"} {
+		if !strings.Contains(result.Message, want) {
+			t.Fatalf("message %q lacks %q", result.Message, want)
+		}
+	}
+	if len(f.envPatches) != envPatches || len(f.changedEnv()) == 0 {
+		t.Fatal("revert wrote the values itself")
+	}
+	f.failPlatformPatch = 0
+	if result, err = RevertDashboardImage(c); err != nil || !result.Success || len(f.changedEnv()) != 0 || !f.owned() {
 		t.Fatalf("recovery=%+v err=%v", result, err)
 	}
 }
 
-func TestDashboardRefusesExternallyPausedOperatorAndInvalidOwnership(t *testing.T) {
-	for _, tc := range []string{"external-pause", "unowned-host", "invalid-session"} {
+func TestDashboardRefusesUnknownOwnershipAndOverridesOutsideTheTool(t *testing.T) {
+	for _, tc := range []string{"legacy-pause", "opted-out-outside", "no-owner", "dsc-owner", "unowned-host", "invalid-session", "platform-deleting", "platform-gone", "dashboard-deleting"} {
 		t.Run(tc, func(t *testing.T) {
 			mockDashboardRegistry(t, nil)
 			f, c := newDashboardDevFixture(t)
 			switch tc {
-			case "external-pause":
+			case "legacy-pause":
 				zero := 0
 				f.operator.Spec.Replicas = &zero
+			case "opted-out-outside":
+				f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
+			case "no-owner":
+				f.operator.Metadata.OwnerReferences = nil
+				f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
+			case "dsc-owner":
+				f.operator.Metadata.OwnerReferences[0].APIVersion = "datasciencecluster.opendatahub.io/v2"
+				f.operator.Metadata.OwnerReferences[0].Kind = "DataScienceCluster"
 			case "unowned-host":
 				d := f.workloads[dashdev.DeploymentName]
 				d.Metadata.OwnerReferences = nil
 				f.workloads[dashdev.DeploymentName] = d
 			case "invalid-session":
 				f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = `{"operatorUID":"old-operator","replicas":1}`
+			case "platform-deleting":
+				f.platform["metadata"].(map[string]any)["deletionTimestamp"] = "2026-11-26T10:00:00Z"
+			case "platform-gone":
+				f.platform["metadata"].(map[string]any)["uid"] = "another-platform"
+			case "dashboard-deleting":
+				f.dashboardDeleting = true
 			}
 			result, err := DeployDashboardMain(c)
-			if err != nil || result.Success || len(f.writes) > 0 {
+			if err != nil || result.Success || result.ErrorCode != "prerequisites" || len(f.writes) > 0 {
 				t.Fatalf("result=%+v err=%v writes=%v", result, err, f.writes)
 			}
 		})
 	}
 }
 
-func TestDashboardImagePatchRefusesReplacedWorkloads(t *testing.T) {
-	for _, change := range []string{"uid", "owner", "container"} {
-		t.Run(change, func(t *testing.T) {
-			f, c := newDashboardDevFixture(t)
-			images, err := dashdev.DiscoverImages(c, &f.operator)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var target types.DashboardDevImage
-			for _, image := range images {
-				if image.Deployment == dashdev.DeploymentName {
-					target = image
-				}
-			}
-			zero := 0
-			f.operator.Spec.Replicas = &zero
-			d := f.workloads[dashdev.DeploymentName]
-			switch change {
-			case "uid":
-				d.Metadata.UID = "replacement"
-			case "owner":
-				d.Metadata.OwnerReferences[0].UID = "another-dashboard"
-			case "container":
-				d.Spec.Template.Spec.Containers = nil
-			}
-			f.workloads[dashdev.DeploymentName] = d
-			if err := patchControlledDashboardImage(c, &f.operator, target, "test-image"); err == nil || len(f.writes) > 0 {
-				t.Fatalf("err=%v writes=%v", err, f.writes)
-			}
-		})
+// A not-Ready Dashboard CR after the rollout is reported, with Revert.
+func TestDashboardDeployReportsANotReadyDashboard(t *testing.T) {
+	mockDashboardRegistry(t, nil)
+	f, c := newDashboardDevFixture(t)
+	f.dashboardNotReady = true
+	result, err := DeployDashboardMain(c)
+	if err != nil || result.Success || result.ErrorCode != "not_ready" || !strings.Contains(result.Message, "Ready=False") || !strings.Contains(result.Message, "Revert to default") {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+}
+
+// A rollout that never happens ends at the bound with what is missing, and
+// a caller that cancels stops the wait.
+func TestDashboardDeployWaitsByObservation(t *testing.T) {
+	mockDashboardRegistry(t, nil)
+	f, c := newDashboardDevFixture(t)
+	f.noRollout = true
+	start := kube.Clock().Now()
+	result, err := DeployDashboardMain(c)
+	if err != nil || result.Success || result.ErrorCode != "not_ready" || !strings.Contains(result.Message, fixtureOperatorName) {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if elapsed := kube.Clock().Since(start); elapsed < time.Minute {
+		t.Fatalf("gave up after %v, before the bound", elapsed)
 	}
 }

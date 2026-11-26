@@ -128,14 +128,14 @@ Removed fixes (refused if an old page sends them): `recreate-subscription`, `fix
 
 ## 7. Dashboard Dev
 
-All objects are in `redhat-ods-applications`.
+All objects are in the applications namespace (`redhat-ods-applications` by default), except the Platform.
 
 | Action | Object | Change |
 |---|---|---|
-| Deploy PR / main (installs with `dashboard-operator`, RHOAI 3.5+) | Deployment `dashboard-operator` | merge-patch (uid + resourceVersion): `replicas: 0` and annotations `rhoai-nightly-updater.opendatahub.io/dashboard-dev` (saved replicas, mode, image bindings) and `…/dashboard-dev-last-action` |
-| | Dashboard-owned Deployments (the host and installed modules) | strategic-merge-patch of the selected containers' images, pinned by digest, after the operator pods are gone (ownership and resourceVersion re-checked). A main build is written under its commit tag when the registry publishes one for the same digest: `quay.io/opendatahub/<repo>:<40-hex commit>@sha256:...` for the RHOAI (Konflux) build, `quay.io/opendatahub/<repo>:main-<7-hex commit>@sha256:...` for the ODH (OpenShift CI) build; otherwise the floating tag (`odh-stable`, `main`) stays in the reference. PR builds keep their `odh-pr-<N>`/`pr-<N>` tag. Components without a build keep their release image. A new deploy replaces the whole session |
-| Revert | Deployment `dashboard-operator` | restore the saved replica count (1 if unknown) and remove the session annotation; dashboard-operator then puts the release images back |
-| | Dashboard-owned Deployments | remove any `opendatahub.io/managed` annotation |
+| Deploy PR / main (installs with `dashboard-operator`, RHOAI 3.5+) | Deployment `dashboard-operator` | merge-patch (uid + resourceVersion): `opendatahub.io/managed: "false"` and annotations `rhoai-nightly-updater.opendatahub.io/dashboard-dev` (the recorded Platform owner, mode, image bindings, release values) and `.../dashboard-dev-last-action`; then, once the Platform has dropped its owner reference, a strategic-merge-patch of the values of existing `RELATED_IMAGE_*` entries (never a new one) and, with the operator build, the `manager` image (`quay.io/opendatahub/odh-dashboard-operator:<tag>@sha256:...`). Images are pinned by digest; a main build is written under its commit tag when the registry publishes one for the same digest: `quay.io/opendatahub/<repo>:<40-hex commit>@sha256:...` for the RHOAI (Konflux) build, `quay.io/opendatahub/<repo>:main-<7-hex commit>@sha256:...` for the ODH (OpenShift CI) build; otherwise the floating tag (`odh-stable`, `main`) stays in the reference. PR builds keep their `odh-pr-<N>`/`pr-<N>` tag. Components without a build keep their release value. A new deploy replaces the whole session. The dashboard Deployments are changed by `dashboard-operator` itself |
+| Revert | Deployment `dashboard-operator` | scale back up when at 0 replicas (from earlier versions of this tool (up to 5.0.0-alpha.3)); remove `opendatahub.io/managed`; once the Platform restored it, remove the session annotation |
+| | Platform (the recorded one) | merge-patch of `metadata.annotations` only, with the user's token: set `rhoai-nightly-updater/reconcile-requested: <time>`, then remove it once the release is back |
+| | Dashboard-owned Deployments | remove any `opendatahub.io/managed` annotation (left by older versions) |
 | Legacy deploy (no `dashboard-operator`, RHOAI ≤3.4) | Deployment `rhods-dashboard` | image patch plus `opendatahub.io/managed: "false"`; the prior value is saved in `rhoai-nightly-updater.opendatahub.io/original-managed` |
 | Legacy revert | Deployment `rhods-dashboard` | restore the images and restore or remove `opendatahub.io/managed` |
 
@@ -275,6 +275,6 @@ A recipe run changes nothing beyond what the steps' own buttons change (Install 
 - Read or list Secrets cluster-wide.
 - Create an IDMS or touch `openshift-config/pull-secret` other than by the four one-click setup actions of §3 that a user confirms (never on a hosted control plane; the pull secret never on ROSA Classic or OSD), or change any registry login in it other than `quay.io/rhoai`.
 - Delete webhook configurations of a live CSV or operand.
-- Pause any operator other than `dashboard-operator`.
+- Pause or scale down any operator (Dashboard Dev opts `dashboard-operator` out of Platform management instead).
 - Set `opendatahub.io/managed=false` where `dashboard-operator` exists (it would freeze the resource across upgrades).
 - Delete the DSCI or operator CRDs. It deletes the DSC only in a hard reset you confirm by typing its name (§5), and never removes its finalizer.

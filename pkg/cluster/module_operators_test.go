@@ -264,6 +264,14 @@ func TestModuleOperatorFinderUnknown(t *testing.T) {
 			func(w *moduleOperatorWorld) {
 				w.deployments = append(w.deployments, platformDeployment("trustyai-copy", trusty.ServiceAccount, "config.opendatahub.io/v1alpha1", "Platform", "default"))
 			}},
+		// No owner and no opt-out or Dashboard Dev annotation: not the operator.
+		{"unowned without a marker", "trustyai", "default-trustyai", "no Deployment owned by the Platform runs as it", "",
+			func(w *moduleOperatorWorld) {
+				w.dropDeployment(trusty.Deployment)
+				d := platformDeployment(trusty.Deployment, trusty.ServiceAccount, "", "", "")
+				d["metadata"].(map[string]any)["annotations"] = map[string]any{components.ManagedAnnotation: "true"}
+				w.deployments = append(w.deployments, d)
+			}},
 		{"not owned by the Platform", "mcplifecycleoperator", "default", "no Deployment owned by the Platform runs as it", "",
 			func(w *moduleOperatorWorld) {
 				o := liveOperator("mcplifecycleoperator")
@@ -289,6 +297,22 @@ func TestModuleOperatorFinderUnknown(t *testing.T) {
 				w.bindings = append(w.bindings, crb("broad", "broad", saSubject(liveAppsNS, "broad")), crb("wild", "cluster-admin", saSubject(liveAppsNS, "wild")))
 				w.deployments = append(w.deployments, platformDeployment("broad-operator", "broad", "config.opendatahub.io/v1alpha1", "Platform", "default"),
 					platformDeployment("wild-operator", "wild", "config.opendatahub.io/v1alpha1", "Platform", "default"))
+			}},
+		// The platform's opt-out drops its owner reference (Dashboard Dev):
+		// the opted-out Deployment is still the operator.
+		{"detached by the opt-out", "trustyai", "default-trustyai", "", trusty.Deployment,
+			func(w *moduleOperatorWorld) {
+				w.dropDeployment(trusty.Deployment)
+				d := platformDeployment(trusty.Deployment, trusty.ServiceAccount, "", "", "")
+				d["metadata"].(map[string]any)["annotations"] = map[string]any{components.ManagedAnnotation: "false"}
+				w.deployments = append(w.deployments, d)
+			}},
+		{"detached, opt-out removed, Dashboard Dev annotation left", "trustyai", "default-trustyai", "", trusty.Deployment,
+			func(w *moduleOperatorWorld) {
+				w.dropDeployment(trusty.Deployment)
+				d := platformDeployment(trusty.Deployment, trusty.ServiceAccount, "", "", "")
+				d["metadata"].(map[string]any)["annotations"] = map[string]any{components.DashboardDevAnnotation: "{}"}
+				w.deployments = append(w.deployments, d)
 			}},
 		{"owned by the DataScienceCluster", "ray", "default-ray", "", liveOperator("ray").Deployment,
 			func(w *moduleOperatorWorld) {

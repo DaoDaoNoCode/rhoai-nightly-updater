@@ -38,7 +38,7 @@ const Harness: React.FC<{ request: OperatorRequest }> = ({ request }) => {
 
 describe("dashboard_dev_active", () => {
   it("offers to revert Dashboard Dev and continue, and resends with revertDashboardDev", async () => {
-    const refusal = "A Dashboard Dev session is active (dashboard-operator is paused). Update would keep the dashboard paused under the new operator, so it was not started and nothing was changed.";
+    const refusal = "A Dashboard Dev session is active (Deployment redhat-ods-applications/dashboard-operator is opted out of Platform management). Update would leave the dashboard on its Dashboard Dev builds while RHOAI moves on, so it was not started and nothing was changed.";
     const { bodies, urls } = stubStreams([
       sse(sseEvent("validate_prerequisites", "failed", refusal, { errorCode: "dashboard_dev_active" }), sseEvent("operation_complete", "failed", refusal, { errorCode: "dashboard_dev_active" })),
       sse(sseEvent("operation_complete", "success", "RHOAI nightly update complete")),
@@ -91,7 +91,7 @@ describe("dashboard_dev_active", () => {
     const onConfirm = vi.fn();
     renderWithApp(
       <UpdateConfirmModal target={{ image: IMAGE, tag: "rhoai-3.6", digest: "sha256:" + "b".repeat(64) }} status={nightlyStatus()} onConfirm={onConfirm} onClose={vi.fn()} />,
-      { dashboard: async () => ({ override: { active: true, operatorPaused: true, sessionRecorded: true, mode: "pr", prNumber: 7, startedBy: "bob", stale: false, dashboardDeleting: false } }) as never },
+      { dashboard: async () => ({ override: { active: true, operatorPaused: true, sessionRecorded: true, mode: "pr", prNumber: 7, startedBy: "bob", stale: false } }) as never },
     );
     await settleApps();
     const button = await screen.findByRole("button", { name: "Revert Dashboard Dev and update" });

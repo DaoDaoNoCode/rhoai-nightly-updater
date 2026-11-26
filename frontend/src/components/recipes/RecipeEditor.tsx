@@ -265,7 +265,7 @@ export const RecipeEditor: React.FC<{
               ))}
               {form.dashboardDev !== "none" && (
                 <FieldHelperText>
-                  Deployed last: it pauses the dashboard's operator, so RHOAI updates wait until you revert it on the Dashboard Dev page.
+                  Deployed last: it opts the dashboard's operator out of Platform management, so RHOAI updates wait until you revert it on the Dashboard Dev page.
                 </FieldHelperText>
               )}
             </FormGroup>
