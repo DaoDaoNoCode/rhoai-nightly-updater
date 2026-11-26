@@ -1,6 +1,8 @@
 package serving
 
 import (
+	"crypto/md5" //nolint:gosec // KServe's name rule (kmeta.ChildName), not cryptography.
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -157,7 +159,8 @@ func gatewayAddress(g GatewayObject, project, model string) string {
 // own Service. The first in-cluster address is the internal routing base,
 // which is not the model's (seen live), so the address is chosen by what
 // it points at: an in-cluster address of the model's own path, else the
-// model's own Service; "" when KServe reports neither.
+// model's own Service (a name KServe made for the model, childOf: a long
+// model name is shortened with a hash); "" when KServe reports neither.
 func ModelInClusterURL(m LLMISvcObject) string {
 	ns, name := m.Metadata.Namespace, m.Metadata.Name
 	service := ""
@@ -176,7 +179,7 @@ func ModelInClusterURL(m LLMISvcObject) string {
 		switch path := strings.Trim(u.Path, "/"); {
 		case path == ns+"/"+name:
 			return a.URL
-		case path == "" && service == "" && strings.HasPrefix(host, name+"-") && strings.Contains(host, "."+ns+".svc"):
+		case path == "" && service == "" && childOf(strings.SplitN(host, ".", 2)[0], name) && strings.Contains(host, "."+ns+".svc"):
 			service = a.URL
 		}
 	}
@@ -292,7 +295,45 @@ func ModelInClusterAddress(c *kube.Client, m LLMISvcObject) (string, bool) {
 }
 
 func internalAddress(project, model string) string {
-	return fmt.Sprintf("https://%s-kserve-workload-svc.%s.svc.cluster.local", model, project)
+	return fmt.Sprintf("https://%s.%s.svc.cluster.local", workloadServiceName(model), project)
+}
+
+// workloadServiceName is the name KServe gives model's own Service:
+// kmeta.ChildName(name, "-kserve-workload-svc") (red-hat-data-services/
+// kserve rhoai-3.6, pkg/controller/v1alpha2/llmisvc/workload.go:346-347).
+func workloadServiceName(model string) string {
+	return childName(model, "-kserve-workload-svc")
+}
+
+// childName is knative.dev/pkg kmeta.ChildName (kmeta/names.go, the
+// version KServe rhoai-3.6 pins) for a suffix shorter than 31 characters:
+// parent+suffix while that fits in 63 characters, else the first
+// 31-len(suffix) characters of parent, the MD5 of parent in hex, and the
+// suffix.
+func childName(parent, suffix string) string {
+	if len(parent)+len(suffix) <= 63 {
+		return parent + suffix
+	}
+	h := md5.Sum([]byte(parent)) //nolint:gosec // KServe's name rule, not cryptography.
+	return parent[:31-len(suffix)] + hex.EncodeToString(h[:]) + suffix
+}
+
+// childOf reports whether a name is one kmeta.ChildName made for parent,
+// with any suffix shorter than 31 characters that starts with "-" (as
+// KServe's do): parent+suffix, or, for a parent too long for that, the
+// shortened form childName makes. It needs no suffix list, so a Service
+// KServe names with another suffix still matches.
+func childOf(child, parent string) bool {
+	if strings.HasPrefix(child, parent+"-") && len(child) <= 63 {
+		return true
+	}
+	h := md5.Sum([]byte(parent)) //nolint:gosec // KServe's name rule, not cryptography.
+	i := strings.Index(child, hex.EncodeToString(h[:]))
+	if i < 0 {
+		return false
+	}
+	suffix := child[i+md5.Size*2:]
+	return strings.HasPrefix(suffix, "-") && len(suffix) < 31 && i == 31-len(suffix) && len(parent)+len(suffix) > 63 && strings.HasPrefix(parent, child[:i])
 }
 
 // foreignGatewayAdmitReason says that someone else's gateway does not let

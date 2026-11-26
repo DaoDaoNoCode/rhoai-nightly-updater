@@ -526,6 +526,11 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   retrying for up to a minute and a half. The model stays set up and
   recorded as the tool's (Delete removes it), and no check result is
   kept for it.
+- **Models with names longer than 43 characters** (deployed by other
+  tools) had no in-cluster address on the Models tab and could not be
+  checked: KServe shortens such a model's Service name with a hash, and
+  the tool looked only for the full name. It now recognises KServe's
+  shortened names.
 - **"This page could not be loaded" after a rollback**, with a Reload
   button that did not help: the app's page was revalidated by its file
   date, so after installing an older build the browser's newer copy was

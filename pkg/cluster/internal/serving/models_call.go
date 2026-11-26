@@ -362,7 +362,7 @@ func callInternalModel(c *kube.Client, model LLMISvcObject, project, name, serve
 	if target := WithServicePort(c, kube.FirstNonEmpty(ModelInClusterURL(model), internalAddress(project, name))); target != "" {
 		return runModelCall(c, target, served, typ, "", true, progress)
 	}
-	return types.ModelCallCheck{Result: "not-checked", Message: "Not checked: the model's Service " + name + "-kserve-workload-svc in " + project + " could not be read for its port."}
+	return types.ModelCallCheck{Result: "not-checked", Message: "Not checked: the model's Service " + workloadServiceName(name) + " in " + project + " could not be read for its port."}
 }
 
 // callModelVia is callModelDirectly with cause, which says what may be

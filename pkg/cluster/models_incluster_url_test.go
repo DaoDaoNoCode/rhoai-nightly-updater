@@ -2,6 +2,8 @@ package cluster
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -52,6 +54,36 @@ func TestModelInClusterURL(t *testing.T) {
 		{"not https", []string{"http://smollm2-135m-instruct-kserve-workload-svc.e2e-400.svc.cluster.local"}, ""},
 	} {
 		m := llmisvcWithAddresses(t, "e2e-400", "smollm2-135m-instruct", c.urls...)
+		if got := serving.ModelInClusterURL(m); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A model name too long for "<name>-kserve-workload-svc" (63 characters
+// at most) gets KServe's shortened Service name, kmeta.ChildName: its
+// first 11 characters, the MD5 of the name in hex and the suffix
+// (red-hat-data-services/kserve rhoai-3.6 llmisvc/workload.go:346-347,
+// knative.dev/pkg kmeta/names.go). It is still the model's own Service.
+func TestModelInClusterURLLongName(t *testing.T) {
+	name := "a-model-name-of-sixty-characters-from-another-tool-abcdefghi"
+	if len(name) != 60 {
+		t.Fatalf("len %d", len(name))
+	}
+	h := md5.Sum([]byte(name))
+	svc := name[:11] + hex.EncodeToString(h[:]) + "-kserve-workload-svc"
+	if len(svc) != 63 {
+		t.Fatalf("Service name %q has %d characters", svc, len(svc))
+	}
+	other := md5.Sum([]byte(name + "x"))
+	for _, c := range []struct {
+		name, url, want string
+	}{
+		{"its shortened Service", "https://" + svc + ".e2e-400.svc.cluster.local", "https://" + svc + ".e2e-400.svc.cluster.local"},
+		{"the long name's Service of another model", "https://" + name[:11] + hex.EncodeToString(other[:]) + "-kserve-workload-svc.e2e-400.svc.cluster.local", ""},
+		{"its Service in another project", "https://" + svc + ".other.svc.cluster.local", ""},
+	} {
+		m := llmisvcWithAddresses(t, "e2e-400", name, c.url)
 		if got := serving.ModelInClusterURL(m); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
