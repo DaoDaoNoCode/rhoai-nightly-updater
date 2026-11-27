@@ -22,6 +22,7 @@ import { GITOPS_UPDATE_STEPS, PIPELINE_TITLES, RESTORE_STEP, STEP_SETS, type Ope
 import { formatElapsed } from "../utils";
 import { TagLabel } from "./StatusLabel";
 import { InlineItems } from "./InlineItems";
+import { SummaryWithMore } from "./LongText";
 
 export type { OperationKind as OperationType } from "../operationSteps";
 
@@ -214,8 +215,14 @@ export const UpdatePipeline: React.FC<UpdatePipelineProps> = ({
                   isInline
                   component="p"
                 >
-                  {e.message}
-                  {e.errorCode && <> (<code>{e.errorCode}</code>)</>}
+                  {e.errorCode === "catalog_image_pull" ? (
+                    <SummaryWithMore text={e.message} after={<>(<code>{e.errorCode}</code>)</>} />
+                  ) : (
+                    <>
+                      {e.message}
+                      {e.errorCode && <> (<code>{e.errorCode}</code>)</>}
+                    </>
+                  )}
                 </Alert>
               </StackItem>
             ))}

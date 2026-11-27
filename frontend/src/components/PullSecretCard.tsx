@@ -35,6 +35,7 @@ import { formatBuildDate, sentence } from "../build";
 import { TooltipButton } from "./TooltipButton";
 import { ConfirmActionModal } from "./ConfirmActionModal";
 import { StatusLabel } from "./StatusLabel";
+import { SummaryWithMore } from "./LongText";
 import { useClusterBusyHandler, useMutationBlocker } from "../state/AppInfo";
 import { errorResult } from "../outcomes";
 
@@ -253,7 +254,7 @@ const NodePullSecret: React.FC<{
             isPlain
             isLiveRegion
           >
-            {result.message}
+            {result.errorCode === "catalog_image_pull" ? <SummaryWithMore text={result.message} /> : result.message}
           </Alert>
         </StackItem>
       )}

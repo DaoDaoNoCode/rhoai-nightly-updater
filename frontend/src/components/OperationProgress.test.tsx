@@ -1,9 +1,11 @@
 import React from "react";
-import { describe, expect, it } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { OperationProgress } from "./OperationProgress";
+import { useOperatorActions } from "./OperatorActions";
 import { useOperation } from "../state/AppState";
-import { renderWithApp } from "../test/providers";
+import { renderWithApp, settleApps } from "../test/providers";
+import { jsonResponse, sseEvent } from "../test/utils";
 import type { CompletedOperation, OperationStatusResponse, ServerOperation } from "../types";
 
 const bobUpdate: ServerOperation = {
@@ -46,5 +48,44 @@ describe("OperationProgress for an operation another user ran", () => {
   it("shows success when the server reports it", async () => {
     await watchBobFinish({ id: "op-bob", type: "update", label: "Update to nightly", user: "bob", startedAt: bobUpdate.startedAt, success: true, message: "Updated" });
     expect(screen.getByText("Update complete")).toBeInTheDocument();
+  });
+});
+
+/** Starts an Update from this tab (its run, so OperationProgress shows its outcome). */
+const RunUpdate: React.FC = () => {
+  const { runOperator, followUps } = useOperatorActions();
+  return (
+    <>
+      <button onClick={() => runOperator({ kind: "update", image: bobUpdate.target })}>go</button>
+      {followUps}
+    </>
+  );
+};
+
+describe("OperationProgress for an Update that did not start", () => {
+  // The Update on the ROSA Classic cluster of 2026-11-27 (kubelet message shortened).
+  const lead = "The cluster's nodes could not log in to quay.io/rhoai: Quay rejected the login of robot rhoai+testops_rhoai_readonly_bot in the nodes' pull secret (openshift-config/pull-secret).";
+  const rest = "The updater's own saved token works, so the nodes' copy is out of date or wrong: update the quay.io/rhoai entry with the command under Pull secret in the cluster setup (Status page), then click Check that the nodes can pull. " +
+    "Replacement catalog validation failed: the catalog image quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.4@sha256:abc cannot be pulled (ErrImagePull: [pull image err: unable to retrieve auth token: invalid username/password: unauthorized: Could not find robot with username: rhoai+testops_rhoai_readonly_bot and supplied password.]). " +
+    "This cluster is run by Red Hat (ROSA Classic or OpenShift Dedicated): its nodes pull with the cluster pull secret, openshift-config/pull-secret, not with additional-pull-secret. Nothing was changed.";
+
+  it("shows the first sentence of a catalog pull failure and the rest under Show more", async () => {
+    const message = `${lead} ${rest}`;
+    const events = [sseEvent("validate_prerequisites", "failed", message, { errorCode: "catalog_image_pull" }), sseEvent("operation_complete", "failed", message, { errorCode: "catalog_image_pull" })];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/pageview") return jsonResponse({});
+      return new Response(events.join(""), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }));
+    renderWithApp(<><RunUpdate /><OperationProgress /></>);
+    fireEvent.click(screen.getByText("go"));
+    await settleApps();
+
+    const title = await screen.findByText("Update did not start; nothing was changed");
+    const alert = within(title.closest(".pf-v6-c-alert") as HTMLElement);
+    expect(alert.getByText(lead, { exact: false })).toBeVisible();
+    expect(alert.getByText(/check the pull secret under Cluster setup/)).toBeVisible();
+    expect(alert.getByText(rest)).not.toBeVisible();
+    fireEvent.click(alert.getByRole("button", { name: "Show more" }));
+    expect(alert.getByText(rest)).toBeVisible();
   });
 });

@@ -35,6 +35,50 @@ export const TruncatedText: React.FC<{ children: React.ReactNode; lines?: number
 };
 
 /**
+ * The first sentence of a backend message, and the rest: the text up to the
+ * first ". " (or "? ", "! ") followed by a capital letter, outside
+ * parentheses and brackets, so a kubelet or registry answer quoted in them
+ * stays whole. "quay.io/rhoai" has no space after its dot.
+ */
+export function splitFirstSentence(text: string): [string, string] {
+  let depth = 0;
+  for (let i = 0; i + 2 < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(" || ch === "[") depth++;
+    else if ((ch === ")" || ch === "]") && depth > 0) depth--;
+    else if (depth === 0 && ".?!".includes(ch) && text[i + 1] === " " && /[A-Z]/.test(text[i + 2])) {
+      return [text.slice(0, i + 1), text.slice(i + 2)];
+    }
+  }
+  return [text, ""];
+}
+
+/**
+ * A long backend message as its first sentence, the summary, with the rest
+ * under "Show more". `after` (a hint) follows the summary.
+ */
+export const SummaryWithMore: React.FC<{ text: string; after?: React.ReactNode }> = ({ text, after }) => {
+  const [expanded, setExpanded] = useState(false);
+  const [summary, rest] = splitFirstSentence(text);
+  return (
+    <>
+      {summary}
+      {after && <> {after}</>}
+      {rest && (
+        <ExpandableSection
+          isExpanded={expanded}
+          onToggle={(_e, value) => setExpanded(value)}
+          toggleTextCollapsed="Show more"
+          toggleTextExpanded="Show less"
+        >
+          {rest}
+        </ExpandableSection>
+      )}
+    </>
+  );
+};
+
+/**
  * Machine output (logs, raw errors, JSON) behind a "Show details" toggle,
  * in a code block that keeps line breaks and wraps long tokens.
  */

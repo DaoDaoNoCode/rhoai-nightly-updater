@@ -18,6 +18,7 @@ import { OpenDiagnosticsLink } from "./NavigationActions";
 import { UpdatePipeline } from "./UpdatePipeline";
 import { ReconciliationProgress } from "./ReconciliationProgress";
 import { BuildSummary } from "./BuildSummary";
+import { SummaryWithMore } from "./LongText";
 import { OPERATION_NAMES, STEP_SETS, type ReconcileKind } from "../operationSteps";
 import { describeOutcomeError } from "../errors";
 import { operatorManaged } from "../gitops";
@@ -129,7 +130,12 @@ export const OperationProgress: React.FC = () => {
             title={nothingChanged ? `${OPERATION_NAMES[run.kind]} did not start; nothing was changed` : notStartedText.title}
             actionClose={<AlertActionCloseButton onClose={() => setDismissedRun(run.id)} />}
           >
-            {notStartedText.body}{notStartedText.hint && <> {notStartedText.hint}</>}
+            {outcome?.status === "failed" && outcome.errorCode === "catalog_image_pull" ? (
+              // A pull failure's message is long (the kubelet's answer, the advice): its first sentence says what happened.
+              <SummaryWithMore text={notStartedText.body} after={notStartedText.hint} />
+            ) : (
+              <>{notStartedText.body}{notStartedText.hint && <> {notStartedText.hint}</>}</>
+            )}
           </Alert>
         </StackItem>
       )}
@@ -145,7 +151,7 @@ export const OperationProgress: React.FC = () => {
       {run && outcome?.status === "failed" && !notStarted && !run.steps.some((s) => s.status === "failed") && (
         <StackItem>
           <Alert variant={nothingChanged ? "warning" : "danger"} isInline component="p" title={`${OPERATION_NAMES[run.kind]} failed`}>
-            {outcome.message}
+            {outcome.errorCode === "catalog_image_pull" ? <SummaryWithMore text={outcome.message} /> : outcome.message}
           </Alert>
         </StackItem>
       )}
