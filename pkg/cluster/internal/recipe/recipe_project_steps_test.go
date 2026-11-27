@@ -138,15 +138,15 @@ func installProjectSeams(t *testing.T) *projectSeams {
 		sampleStates = saved[12].(func(*kube.Client, string) (*types.MLflowSamplesStatus, error))
 		runSamples = saved[13].(func(*kube.Client, types.MLflowSamplesRequest, func(types.UpdateStepEvent)) (*types.OperationResponse, error))
 	})
-	ran := func(req any) (*types.OperationResponse, error) {
+	ran := func(req any) *types.OperationResponse {
 		f.requests = append(f.requests, req)
 		if f.afterRun != nil {
 			f.afterRun()
 		}
 		if f.result != nil {
-			return f.result, nil
+			return f.result
 		}
-		return &types.OperationResponse{Success: true}, nil
+		return &types.OperationResponse{Success: true}
 	}
 	projectStorageStatus = func(_ *kube.Client, p string) *types.ProjectStorageStatus {
 		switch uid := f.uid[StepProjectS3]; uid {
@@ -159,7 +159,7 @@ func installProjectSeams(t *testing.T) *projectSeams {
 		}
 	}
 	runProjectStorage = func(_ *kube.Client, r types.ProjectStorageRequest, _ func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-		return ran(r)
+		return ran(r), nil
 	}
 	projectDSPAs = func(_ *kube.Client, p string) ([]storage.DSPA, error) {
 		if uid := f.uid[StepProjectPipelineServer]; uid != "" {
@@ -175,14 +175,14 @@ func installProjectSeams(t *testing.T) *projectSeams {
 		return storage.PipelineRecord{"p/" + storage.DSPAName: {UID: uid, Storage: storage.RecordedOnProjectStorage}}, nil
 	}
 	runProjectPipeline = func(_ *kube.Client, r types.ProjectPipelineServerRequest, _ func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-		return ran(r)
+		return ran(r), nil
 	}
 	toolNotebook = func(*kube.Client, string) (bool, bool, bool, string, error) {
 		uid := f.uid[StepWorkbench]
 		return uid != "", uid != "" && uid != "foreign", false, uid, nil
 	}
 	runWorkbench = func(_ *kube.Client, r types.WorkbenchRequest, _ func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-		return ran(r)
+		return ran(r), nil
 	}
 	toolModel = func(_ *kube.Client, p, name string) (serving.LLMISvcObject, bool, error) {
 		uid := f.uid[StepModel]
@@ -195,7 +195,7 @@ func installProjectSeams(t *testing.T) *projectSeams {
 		return serving.ModelsRecord{}, nil
 	}
 	runProjectModel = func(_ *kube.Client, r types.ProjectModelRequest, _ func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-		return ran(r)
+		return ran(r), nil
 	}
 	toolPlayground = func(*kube.Client, string) (string, error) {
 		if uid := f.uid[StepPlayground]; uid != "foreign" {
@@ -204,7 +204,7 @@ func installProjectSeams(t *testing.T) *projectSeams {
 		return "", nil
 	}
 	runPlayground = func(_ *kube.Client, r types.PlaygroundRequest, _ func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-		return ran(r)
+		return ran(r), nil
 	}
 	sampleStates = func(*kube.Client, string) (*types.MLflowSamplesStatus, error) {
 		st := &types.MLflowSamplesStatus{Available: true}
@@ -218,7 +218,7 @@ func installProjectSeams(t *testing.T) *projectSeams {
 		return st, nil
 	}
 	runSamples = func(_ *kube.Client, r types.MLflowSamplesRequest, _ func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-		return ran(r)
+		return ran(r), nil
 	}
 	return f
 }

@@ -155,9 +155,10 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 	return f
 }
 
-// hold makes step id's Run wait for the returned release; started is
-// closed once it runs.
-func (f *projectRecipeFake) hold(id string) (started, release chan struct{}) {
+// hold makes the workbench step's Run wait for the returned release;
+// started is closed once it runs.
+func (f *projectRecipeFake) hold() (started, release chan struct{}) {
+	const id = "workbench"
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	started, release = make(chan struct{}), make(chan struct{})
@@ -311,7 +312,7 @@ func TestStepGateRerunsPreflight(t *testing.T) {
 // runs with the cluster-admin's own token.
 func TestProjectRecipeStopResumeByStarterAdminOther(t *testing.T) {
 	f := newProjectRecipeFake(t)
-	started, release := f.hold("workbench")
+	started, release := f.hold()
 	startProjectRecipe(t, "workbench", "playground")
 	<-started
 	stop := `{"project":"team-a"}`
@@ -386,7 +387,7 @@ func TestProjectRecipeLockConflicts(t *testing.T) {
 	if w.Code != http.StatusConflict || decodeError(t, w)["errorCode"] != "cluster_busy" {
 		t.Fatalf("under the cluster lock: %d %s", w.Code, w.Body.String())
 	}
-	started, release := f.hold("workbench")
+	started, release := f.hold()
 	startProjectRecipe(t, "workbench")
 	<-started
 	for _, c := range []struct{ token, project string }{{"user:bob", "team-a"}, {"user:alice", "team-b"}} {
@@ -454,7 +455,7 @@ func TestProjectRecipeCleanup(t *testing.T) {
 // starter stops the run before its next step.
 func TestProjectRecipeCancel(t *testing.T) {
 	f := newProjectRecipeFake(t)
-	started, release := f.hold("workbench")
+	started, release := f.hold()
 	startProjectRecipe(t, "workbench", "playground")
 	<-started
 	opID := locks.projectOp("uid-team-a")
@@ -677,7 +678,7 @@ func TestProjectRecipeStaleTamperedAndNonMember(t *testing.T) {
 // call (lockFreeMutationRoutes).
 func TestProjectRecipeStopTakesNoLock(t *testing.T) {
 	f := newProjectRecipeFake(t)
-	started, release := f.hold("workbench")
+	started, release := f.hold()
 	startProjectRecipe(t, "workbench")
 	<-started
 	locked, reads := 0, 0
