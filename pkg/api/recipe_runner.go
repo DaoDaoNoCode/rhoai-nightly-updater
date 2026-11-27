@@ -470,6 +470,9 @@ type recipeExec struct {
 	// project is set for a project recipe run: the gate each step passes
 	// again, the project its steps act in.
 	project *projectScope
+	// retire, when set, runs once the run ended and its last record and
+	// activity writes settled (a project run's runner leaves the table).
+	retire func()
 }
 
 // runner is the run's runner: rr, or this process's environment recipe
@@ -773,11 +776,10 @@ func (x *recipeExec) startSteps(l *recipeLoop, results chan<- stepResult) bool {
 	// meanwhile starts nothing either. Nothing that waits lies between this
 	// check and the steps' deadlines (runStep's first line), so every step
 	// that starts ends by the drain's start plus OperationDeadline.
-	if draining, stop := mutations.isDraining(), x.runner().stopRequested(); draining || stop {
-		l.halt = &recipeHalt{kind: haltStopped}
-		if draining {
-			l.halt.kind = haltRestart
-		}
+	if h := x.halted(); h != nil {
+		// Stop, the drain, a cancel, the lease's loss or the run's limit
+		// that came while the transition was written: no step starts.
+		l.halt = h
 		for _, i := range batch {
 			x.stepEnded(i, types.RecipeStepPending, "", "", l.ending())
 		}
@@ -951,12 +953,16 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 		if refusal != nil && refusal.code != notForClusterAdminsCode {
 			return types.RecipeStepPending, "", "", refusal
 		}
+		// Every step writes only in the project, a cluster-admin's too:
+		// the run holds the project's lock, not the cluster's. The role
+		// decides only whose records these are.
+		c.SetProjectScope()
 		if !admin {
 			c.SetProjectUser(x.project.uid)
 		}
 		if refusal != nil {
 			if chk, err := step.Check(c, st); err == nil && chk.Done && chk.Blocked == "" {
-				return types.RecipeStepSkipped, "Already set up: " + chk.Reason, "", nil
+				return types.RecipeStepSkipped, kubeFirst(step.SkipNote, "Already set up: ") + chk.Reason, "", nil
 			}
 			return types.RecipeStepPending, "", "", refusal
 		}
@@ -967,14 +973,21 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 		if ctxErr := stepCtx.Err(); ctxErr != nil {
 			return types.RecipeStepFailed, stepStopped(x.runCtx, ctxErr), stepStoppedCode(x.runCtx), nil
 		}
+		if x.project != nil {
+			// A project run's record keeps the read's status or category,
+			// never the API server's words.
+			return types.RecipeStepFailed, fmt.Sprintf("Cannot check %s (%s).", step.Title, cluster.FactReadProblem(err)), errorCodeOf(err, "prerequisites"), nil
+		}
 		return types.RecipeStepFailed, fmt.Sprintf("Cannot check %s: %v.", step.Title, err), errorCodeOf(err, "prerequisites"), nil
 	case chk.Blocked != "":
 		return types.RecipeStepFailed, chk.Blocked, "prerequisites", nil
 	case chk.Done:
-		return types.RecipeStepSkipped, "Already set up: " + chk.Reason, "", nil
+		return types.RecipeStepSkipped, kubeFirst(step.SkipNote, "Already set up: ") + chk.Reason, "", nil
 	}
 	res, err := step.Run(c, st, emit)
 	switch {
+	case err != nil && x.project != nil && x.runCtx.Err() == nil:
+		return types.RecipeStepFailed, fmt.Sprintf("The step stopped (%s).", cluster.FactReadProblem(err)), errorCodeOf(err, "internal"), nil
 	case err != nil:
 		return types.RecipeStepFailed, stepStopped(x.runCtx, err), stepStoppedCode(x.runCtx), nil
 	case res == nil:
@@ -1127,6 +1140,9 @@ func (x *recipeExec) finish(end recipeEnd) {
 	wg.Wait()
 	mutations.end()
 	close(x.done)
+	if x.retire != nil {
+		x.retire()
+	}
 }
 
 // recipeRunStatus is GET /api/recipes/run: this process's run while it

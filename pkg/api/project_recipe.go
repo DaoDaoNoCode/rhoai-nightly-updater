@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"sync"
@@ -104,6 +105,43 @@ func (t *projectRunnerTable) lookup(uid string) *recipeRunner {
 	return t.byUID[uid]
 }
 
+// retire removes the project's runner once its run ended and its last
+// writes settled, when it is still rr (no other run started since): the
+// record is what is shown from then on.
+func (t *projectRunnerTable) retire(uid string, rr *recipeRunner) {
+	t.mu.Lock()
+	if cur := t.byUID[uid]; cur == rr {
+		rr.mu.Lock()
+		running := rr.running
+		rr.mu.Unlock()
+		if !running {
+			delete(t.byUID, uid)
+		}
+	}
+	t.mu.Unlock()
+	projectRecipeEnded(uid)
+}
+
+// projectRecipeEnded is told each project run that ended and retired;
+// tests replace it.
+var projectRecipeEnded = func(string) {}
+
+// uidPattern is the form of a Kubernetes object UID.
+var uidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// otherRunMessage refuses a run over another member's run (blocksOthers).
+const otherRunMessage = "Another member's project recipe run in this project stopped, failed or created parts that are not cleaned up yet. Whoever started it, or a cluster-admin, resumes or cleans it up first. Nothing was changed."
+
+// blocksOthers: the recorded run is another user's than user, and it did
+// not end well or created parts not cleaned up: a new run would replace
+// its record, and with it its Resume and Clean up.
+func blocksOthers(run *types.RecipeRun, user string) bool {
+	if run == nil || run.ProjectRecipe == nil || run.User == user {
+		return false
+	}
+	return run.State != types.RecipeRunSucceeded || len(cluster.ProjectRecipeCreatedSteps(run)) > 0
+}
+
 // requestStopBy asks the running run to stop after its step, for user
 // (admin: a cluster-admin); false when none runs that they may stop.
 func (rr *recipeRunner) requestStopBy(user string, admin bool) bool {
@@ -186,7 +224,7 @@ func (p *projectScope) gate(ctx context.Context, step cluster.RecipeStep) (bool,
 	halt := func(msg, code string) *recipeHalt { return &recipeHalt{kind: haltGate, msg: msg, code: code} }
 	admin, err := mutationPermission(ctx, p.token)
 	if err != nil {
-		return false, halt(fmt.Sprintf("Cannot verify your permissions (%v). Nothing was changed; Resume once the API server answers.", err), "authorization_unavailable")
+		return false, halt("Cannot verify your permissions. Nothing was changed; Resume once the API server answers.", "authorization_unavailable")
 	}
 	u := projectCheckClient(ctx, p.token, p.user, p.serviceAccountToken())
 	if !admin {
@@ -200,9 +238,6 @@ func (p *projectScope) gate(ctx context.Context, step cluster.RecipeStep) (bool,
 	}
 	if uid, err := readProjectUID(u, p.project); err != nil || uid != p.uid {
 		return admin, halt(fmt.Sprintf("Project %s is not the project the run started in any more (it was deleted, or cannot be read). Nothing was changed.", p.project), "conflict")
-	}
-	if admin && adminClusterLockAction(step.Action) {
-		return admin, halt(adminClusterLockRefusal(step.Title)+" Nothing was changed.", notForClusterAdminsCode)
 	}
 	v := verdictOf(projectActionVerdicts(u, admin, []string{step.Action}, p.project, step.Target), step.Action)
 	if v.reason != "" {
@@ -225,30 +260,6 @@ func withProjectRecipeAuth(fn func(w http.ResponseWriter, r *http.Request, usern
 		}
 		fn(w, r, username)
 	}
-}
-
-// adminClusterLockAction reports whether a cluster-admin's run of the
-// project action id takes the cluster lock as a single action
-// (projectRoute.adminClusterLock: the MLflow samples, whose Add can change
-// the cluster-wide MLflow CR). A project recipe holds only its project's
-// lock, so it refuses such a step for a cluster-admin.
-func adminClusterLockAction(id string) bool {
-	a, ok := cluster.ProjectActionByID(id)
-	if !ok {
-		return false
-	}
-	for _, r := range projectActionRoutes {
-		if r.adminClusterLock && r.feature == a.Feature {
-			return true
-		}
-	}
-	return false
-}
-
-// adminClusterLockRefusal refuses a cluster-admin a project recipe step
-// that would need the cluster lock.
-func adminClusterLockRefusal(title string) string {
-	return title + " is not a step of a cluster-admin's project recipe: a cluster-admin's MLflow sample changes can change the cluster's MLflow server, so they run on their own (the MLflow samples card)."
 }
 
 // projectRecipeCaller is a request that passed the gate's checks before
@@ -387,9 +398,6 @@ func projectRecipeRefusal(u *cluster.Client, admin bool, spec types.ProjectRecip
 	var problems []types.RecipeProblem
 	for _, s := range steps {
 		v := verdictOf(verdicts, s.Action)
-		if admin && adminClusterLockAction(s.Action) && v.reason == "" {
-			v = actionVerdict{status: http.StatusForbidden, code: notForClusterAdminsCode, reason: adminClusterLockRefusal(s.Title)}
-		}
 		if v.reason == "" {
 			continue
 		}
@@ -423,7 +431,11 @@ func endedWellBefore(prior *types.RecipeRun, id string) bool {
 // runner: 202 with its ID, or the refusal, with the lock given back. prior
 // is the run a resume continues (its ID, start and created parts kept),
 // nil for a new one.
-func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec types.ProjectRecipe, prior *types.RecipeRun) {
+//
+// owner is who the run belongs to: the caller of a new run, the recorded
+// owner of a resume or a Clean up (a cluster-admin's runs with their token
+// and is recorded as RunBy, the owner keeps the run).
+func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec types.ProjectRecipe, prior *types.RecipeRun, owner string) {
 	spec.Project, spec.ProjectUID = st.project, st.uid
 	steps := projectRecipeSteps(spec)
 	if len(steps) == 0 {
@@ -439,8 +451,11 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	run := &types.RecipeRun{
-		ID: newOperationID(), OperationID: st.op.ID, BootID: bootID, Pod: os.Getenv("HOSTNAME"), User: st.caller.user,
+		ID: newOperationID(), OperationID: st.op.ID, BootID: bootID, Pod: os.Getenv("HOSTNAME"), User: owner,
 		StartedAt: now, State: types.RecipeRunRunning, ProjectRecipe: &spec,
+	}
+	if owner != st.caller.user {
+		run.RunBy = st.caller.user
 	}
 	state := cluster.RecipeState{}
 	if prior != nil {
@@ -504,12 +519,13 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		client: client, newBookkeeper: st.scope.bookkeeper, state: state, steps: steps, done: done,
 		rr: rr, name: name, kind: "project-recipe", doneMessage: doneMessage,
 		saveRun: saveProjectRecipeRun, release: func() { releaseProjectLock(st.uid) }, project: st.scope,
+		retire: func() { projectRunners.retire(st.uid, rr) },
 	}
 	verb := "Started"
 	if prior != nil {
 		verb = "Resumed"
 	}
-	slog.Info("project recipe run", "verb", verb, "run", run.ID, "project", st.project, "steps", len(steps), "cleanup", spec.Cleanup, "user", st.caller.user)
+	slog.Info("project recipe run", "verb", verb, "run", run.ID, "project", st.project, "steps", len(steps), "cleanup", spec.Cleanup)
 	st.handedOff = true
 	go x.execute()
 	w.Header().Set("Content-Type", "application/json")
@@ -564,8 +580,22 @@ var HandleProjectRecipeRun = withProjectRecipeAuth(func(w http.ResponseWriter, r
 	}
 	defer st.abandon()
 	defer recoverOperation(w, "project-recipe-run")
+	// A run replaces the project's record: never another member's that
+	// they still have to resume or clean up.
+	ctx, cancel := context.WithTimeout(st.runCtx, recipeRecordTimeout)
+	prior, err := readProjectRecipeRun(st.scope.bookkeeper(ctx), st.uid)
+	cancel()
+	if err != nil {
+		slog.Warn("project recipe: the run record cannot be read", "error", err)
+		writeError(w, "Cannot read the recorded project recipe run. Nothing was changed.", http.StatusServiceUnavailable, "record_unavailable")
+		return
+	}
+	if !caller.admin && blocksOthers(prior, caller.user) {
+		writeError(w, otherRunMessage, http.StatusConflict, "other_members_run")
+		return
+	}
 	slog.Info("mutation", "op", "project-recipe-run", "project", req.Project, "steps", spec.Steps)
-	beginProjectRecipe(w, st, spec, nil)
+	beginProjectRecipe(w, st, spec, nil, caller.user)
 })
 
 // priorProjectRun reads the project's recorded run for a resume or a
@@ -598,6 +628,13 @@ func recordedSpec(rec types.ProjectRecipe) (types.ProjectRecipe, []types.RecipeP
 	spec, problems := cluster.ValidateProjectRecipe(types.ProjectRecipeRequest{Project: rec.Project, Steps: rec.Steps, Model: rec.Model})
 	if rec.Cleanup {
 		spec.Cleanup, spec.CleanupOf = true, rec.CleanupOf
+		for _, p := range rec.Parts {
+			if !slices.Contains(spec.Steps, p.Part) || !uidPattern.MatchString(p.UID) {
+				problems = append(problems, types.RecipeProblem{Field: "parts", Message: "A recorded part is not one of the Clean up's steps, or has no valid UID."})
+				break
+			}
+			spec.Parts = append(spec.Parts, p)
+		}
 		if len(rec.Samples) > 0 {
 			if problem := cluster.ValidateMLflowSamplesRequest(types.MLflowSamplesRequest{Project: rec.Project, Action: "remove", Samples: rec.Samples}); problem != "" {
 				problems = append(problems, types.RecipeProblem{Field: "samples", Message: problem})
@@ -635,8 +672,12 @@ var HandleProjectRecipeResume = withProjectRecipeAuth(func(w http.ResponseWriter
 		writeRecipeRefusal(w, http.StatusUnprocessableEntity, "validation", "The recorded project recipe is not valid for this updater. Nothing was changed.", problems, nil)
 		return
 	}
+	if prior.State == types.RecipeRunSucceeded {
+		writeError(w, "The recorded run ended with every step done: there is nothing to resume. Nothing was changed.", http.StatusConflict, "already_done")
+		return
+	}
 	slog.Info("mutation", "op", "project-recipe-resume", "project", req.Project, "run", prior.ID)
-	beginProjectRecipe(w, st, spec, prior)
+	beginProjectRecipe(w, st, spec, prior, prior.User)
 })
 
 // HandleProjectRecipeCleanup removes what the project's recorded run
@@ -677,7 +718,7 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 		resumed = nil // a new run: the Clean up of prior
 	}
 	slog.Info("mutation", "op", "project-recipe-cleanup", "project", req.Project, "of", prior.ID, "steps", spec.Steps)
-	beginProjectRecipe(w, st, spec, resumed)
+	beginProjectRecipe(w, st, spec, resumed, prior.User)
 })
 
 // HandleProjectRecipeStop asks the project's running run, in this updater
@@ -735,8 +776,10 @@ var HandleProjectRecipeStatus = withAuth(func(c *cluster.Client, w http.Response
 })
 
 // projectRecipeStatus is the project's run: this process's while it runs
-// it, otherwise the record (running in another pod while that pod holds
-// the project's lock for the run's operation, otherwise interrupted).
+// it, otherwise the record, which is authoritative (none recorded: none),
+// running in another pod while that pod holds the project's lock for the
+// run's operation, otherwise interrupted. Who may not control the run sees
+// its steps' titles, states and error codes only.
 func projectRecipeStatus(c *cluster.Client, project, uid, user string, admin bool) types.ProjectRecipeStatus {
 	out := types.ProjectRecipeStatus{Project: project, Steps: cluster.ProjectRecipeStepCatalog()}
 	var local *types.RecipeRunStatus
@@ -744,22 +787,17 @@ func projectRecipeStatus(c *cluster.Client, project, uid, user string, admin boo
 		local = rr.status()
 	}
 	st := types.RecipeRunStatus{}
-	switch {
-	case local != nil && local.Running:
+	if local != nil && local.Running {
 		st = *local
-	default:
+	} else {
 		run, err := readProjectRecipeRun(c, uid)
 		switch {
 		case err != nil:
 			slog.Debug("could not read the project recipe run record", "error", err)
-			if local != nil {
-				st = *local
-			}
+			return out
 		case run == nil:
-			if local != nil {
-				st = *local
-			}
-		case run.BootID == bootID && local != nil && local.Run.ID == run.ID:
+			return out
+		case run.BootID == bootID && local != nil && local.Run.ID == run.ID && local.Run.OperationID == run.OperationID:
 			st = *local
 		default:
 			st.Run = run
@@ -780,13 +818,30 @@ func projectRecipeStatus(c *cluster.Client, project, uid, user string, admin boo
 	}
 	run := copyRecipeRun(st.Run)
 	out.CanControl = admin || run.User == user
+	out.Running, out.Remote, out.Interrupted = st.Running, st.Remote, st.Interrupted
+	out.StopRequested, out.Ending = st.StopRequested, st.Ending
+	out.BlockedByOtherRun = !admin && !st.Running && blocksOthers(run, user)
 	if !out.CanControl {
-		run.User = ""
+		out.Run = memberView(run)
+		return out
 	}
-	out.Run, out.Running, out.Remote, out.Interrupted = run, st.Running, st.Remote, st.Interrupted
-	out.StopRequested, out.Ending, out.Progress = st.StopRequested, st.Ending, st.Progress
+	out.Run, out.Progress = run, st.Progress
 	if !out.Running {
 		out.Cleanup = cluster.ProjectRecipeCreatedSteps(run)
+	}
+	return out
+}
+
+// memberView is what another member of the project sees of a run: its
+// steps' IDs, titles, states and error codes, and the run's state and
+// error code; no names, messages, pod, operation or parts.
+func memberView(run *types.RecipeRun) *types.RecipeRun {
+	out := &types.RecipeRun{ID: run.ID, State: run.State, ErrorCode: run.ErrorCode, StartedAt: run.StartedAt, ResumedAt: run.ResumedAt, FinishedAt: run.FinishedAt}
+	if run.ProjectRecipe != nil {
+		out.ProjectRecipe = &types.ProjectRecipe{Project: run.ProjectRecipe.Project, Steps: slices.Clone(run.ProjectRecipe.Steps), Cleanup: run.ProjectRecipe.Cleanup}
+	}
+	for _, s := range run.Steps {
+		out.Steps = append(out.Steps, types.RecipeRunStep{ID: s.ID, Title: s.Title, Status: s.Status, ErrorCode: s.ErrorCode, TypicalSeconds: s.TypicalSeconds, MaxSeconds: s.MaxSeconds})
 	}
 	return out
 }

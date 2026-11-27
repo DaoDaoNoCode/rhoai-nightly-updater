@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
@@ -18,18 +21,30 @@ import (
 // projectRecipeFake is the cluster of the project recipe tests: the run
 // records in memory (as JSON, as the ConfigMap holds them), and the real
 // steps of a run (their IDs, actions and order) whose Check finds nothing
-// set up and whose Run records who ran it, may wait for the test, and
-// records its part as created.
+// set up (or what done says) and whose Run records who ran it with which
+// client, may wait for the test, and records its part (with a UID) as
+// created. Every step's client must be project-scoped.
 type projectRecipeFake struct {
+	t       *testing.T
 	mu      sync.Mutex
 	records map[string]string
 	saved   []string
 	ran     []string
 	tokens  map[string]string
-	block   map[string]chan struct{}
-	started map[string]chan struct{}
-	onRun   map[string]func()
-	revoked atomic.Bool
+	// projectUser: the step's client was a project user's.
+	projectUser map[string]bool
+	clients     map[string]*cluster.Client
+	block       map[string]chan struct{}
+	started     map[string]chan struct{}
+	onRun       map[string]func()
+	done        map[string]bool
+	checkErr    map[string]error
+	result      map[string]*types.OperationResponse
+	// holdSave, when set, makes the first transition write (not a
+	// replace) close saving and wait for holdSave.
+	holdSave, saving chan struct{}
+	ended            chan string
+	revoked          atomic.Bool
 }
 
 // newProjectRecipeFake: users alice and bob are editors of team-a and
@@ -38,7 +53,9 @@ type projectRecipeFake struct {
 func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 	t.Helper()
 	newProjectGateEnv(t, roleEditor)
-	f := &projectRecipeFake{records: map[string]string{}, tokens: map[string]string{}, block: map[string]chan struct{}{}, started: map[string]chan struct{}{}, onRun: map[string]func(){}}
+	f := &projectRecipeFake{t: t, records: map[string]string{}, tokens: map[string]string{}, projectUser: map[string]bool{}, clients: map[string]*cluster.Client{},
+		block: map[string]chan struct{}{}, started: map[string]chan struct{}{}, onRun: map[string]func(){}, done: map[string]bool{},
+		checkErr: map[string]error{}, result: map[string]*types.OperationResponse{}, ended: make(chan string, 16)}
 	mutationLimiter.window = 0
 	mutationPermission = func(_ context.Context, token string) (bool, error) { return token == "user:admin", nil }
 	isUserProject = func(_ *cluster.Client, project string) (bool, error) {
@@ -59,15 +76,26 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 		}
 		return out, nil
 	}
-	origSteps, origSave, origRead, origRunners := projectRecipeSteps, saveProjectRecipeRun, readProjectRecipeRun, projectRunners
+	origSteps, origSave, origRead, origRunners, origEnded := projectRecipeSteps, saveProjectRecipeRun, readProjectRecipeRun, projectRunners, projectRecipeEnded
 	projectRunners = &projectRunnerTable{}
+	projectRecipeEnded = func(uid string) { f.ended <- uid }
 	t.Cleanup(func() {
-		projectRecipeSteps, saveProjectRecipeRun, readProjectRecipeRun, projectRunners = origSteps, origSave, origRead, origRunners
+		projectRecipeSteps, saveProjectRecipeRun, readProjectRecipeRun, projectRunners, projectRecipeEnded = origSteps, origSave, origRead, origRunners, origEnded
 	})
-	saveProjectRecipeRun = func(_ *cluster.Client, run *types.RecipeRun, _ bool) error {
+	saveProjectRecipeRun = func(_ *cluster.Client, run *types.RecipeRun, replace bool) error {
 		data, err := json.Marshal(run)
 		if err != nil {
 			return err
+		}
+		f.mu.Lock()
+		hold, saving := f.holdSave, f.saving
+		if !replace && hold != nil {
+			f.holdSave = nil
+		}
+		f.mu.Unlock()
+		if !replace && hold != nil {
+			close(saving)
+			<-hold
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -90,13 +118,18 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 		for i := range steps {
 			id := steps[i].ID
 			steps[i].Check = func(*cluster.Client, *cluster.RecipeState) (cluster.RecipeCheck, error) {
-				return cluster.RecipeCheck{}, nil
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				return cluster.RecipeCheck{Done: f.done[id], Reason: id + " is there"}, f.checkErr[id]
 			}
 			steps[i].Run = func(c *cluster.Client, st *cluster.RecipeState, _ func(cluster.UpdateStepEvent)) (*types.OperationResponse, error) {
+				if !c.ProjectScoped() {
+					f.t.Errorf("step %s ran with a client that may write outside the project", id)
+				}
 				f.mu.Lock()
 				f.ran = append(f.ran, id)
-				f.tokens[id] = c.BearerToken()
-				hook, blk, started := f.onRun[id], f.block[id], f.started[id]
+				f.tokens[id], f.projectUser[id], f.clients[id] = c.BearerToken(), c.ProjectUser(), c
+				hook, blk, started, res := f.onRun[id], f.block[id], f.started[id], f.result[id]
 				delete(f.started, id)
 				f.mu.Unlock()
 				if hook != nil {
@@ -109,7 +142,10 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 					<-blk
 				}
 				if !spec.Cleanup {
-					st.AddCreated(types.RecipeCreatedPart{Part: id})
+					st.AddCreated(types.RecipeCreatedPart{Part: id, UID: fmt.Sprintf("00000000-0000-0000-0000-%012d", len(id))})
+				}
+				if res != nil {
+					return res, nil
 				}
 				return &types.OperationResponse{Success: true, Message: id + " done"}, nil
 			}
@@ -153,18 +189,12 @@ func projectRecipeCall(t *testing.T, h http.HandlerFunc, path, token, body strin
 	return w
 }
 
-// waitProjectRun waits until the run in team-a ended (its lock
-// released).
-func waitProjectRun(t *testing.T) {
+// wait waits until the run in team-a ended and its runner retired.
+func (f *projectRecipeFake) wait(t *testing.T) {
 	t.Helper()
-	rr := projectRunners.lookup("uid-team-a")
-	if rr == nil {
-		t.Fatal("no run in team-a")
+	if uid := <-f.ended; uid != "uid-team-a" {
+		t.Fatalf("a run ended in %s", uid)
 	}
-	rr.mu.Lock()
-	done := rr.done
-	rr.mu.Unlock()
-	<-done
 }
 
 // startProjectRecipe starts alice's run of steps in team-a.
@@ -175,6 +205,22 @@ func startProjectRecipe(t *testing.T, steps ...string) {
 	if w := projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", token, string(body)); w.Code != http.StatusAccepted {
 		t.Fatalf("run in %s: %d %s", project, w.Code, w.Body.String())
 	}
+}
+
+// statusAs is GET /api/recipes/project/run?project=team-a as token.
+func statusAs(t *testing.T, token string) (int, types.ProjectRecipeStatus, string) {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/recipes/project/run?project=team-a", nil)
+	r.Header.Set("X-Forwarded-Access-Token", token)
+	w := httptest.NewRecorder()
+	HandleProjectRecipeStatus(w, r)
+	var st types.ProjectRecipeStatus
+	if w.Code == http.StatusOK {
+		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return w.Code, st, w.Body.String()
 }
 
 // A project recipe never runs a cluster step, whatever the client sends:
@@ -218,13 +264,6 @@ func TestProjectRecipeRefusedStepRefusesTheRun(t *testing.T) {
 	if len(f.ranSteps()) != 0 || len(f.saved) != 0 || locks.projectOp("uid-team-a") != "" {
 		t.Fatal("a refused run ran a step, was recorded or kept the lock")
 	}
-	// A cluster-admin's MLflow samples take the cluster lock on their own
-	// (they can change the cluster's MLflow server): refused in a project
-	// recipe, which holds only the project's lock.
-	w = projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", "user:admin", `{"project":"team-a","steps":["workbench","mlflow-samples"]}`)
-	if w.Code != http.StatusForbidden || decodeError(t, w)["errorCode"] != notForClusterAdminsCode || !strings.Contains(w.Body.String(), "MLflow samples") {
-		t.Fatalf("admin's MLflow samples: %d %s", w.Code, w.Body.String())
-	}
 	// A cluster-admin does not set up project S3 storage: refused too.
 	w = projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", "user:admin", `{"project":"team-a","steps":["project-s3","workbench"]}`)
 	if w.Code != http.StatusForbidden || decodeError(t, w)["errorCode"] != notForClusterAdminsCode {
@@ -239,7 +278,7 @@ func TestStepGateRerunsPreflight(t *testing.T) {
 	f := newProjectRecipeFake(t)
 	f.onRun["workbench"] = func() { f.revoked.Store(true) }
 	startProjectRecipe(t, "workbench", "model", "playground")
-	waitProjectRun(t)
+	f.wait(t)
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench"}) {
 		t.Fatalf("ran %v; only the step before the revoke may run", ran)
 	}
@@ -288,7 +327,7 @@ func TestProjectRecipeStopResumeByStarterAdminOther(t *testing.T) {
 		t.Fatalf("alice's stop: %d %s", w.Code, w.Body.String())
 	}
 	close(release)
-	waitProjectRun(t)
+	f.wait(t)
 	run := f.record(t)
 	if run.State != types.RecipeRunStopped || run.Steps[1].Status != types.RecipeStepPending {
 		t.Fatalf("after stop: %s, %v", run.State, run.Steps)
@@ -300,10 +339,26 @@ func TestProjectRecipeStopResumeByStarterAdminOther(t *testing.T) {
 	if w := projectRecipeCall(t, HandleProjectRecipeResume, "/api/recipes/project/resume", "user:admin", resume); w.Code != http.StatusAccepted {
 		t.Fatalf("admin's resume: %d %s", w.Code, w.Body.String())
 	}
-	waitProjectRun(t)
+	f.wait(t)
 	run = f.record(t)
 	if run.State != types.RecipeRunSucceeded || run.ResumedAt == "" {
 		t.Fatalf("resumed run: %s %s", run.State, run.StopReason)
+	}
+	// The starter keeps the run; the admin's Resume is recorded apart,
+	// and never shown to another member.
+	if run.User != "alice" || run.RunBy != "admin" {
+		t.Fatalf("owner %q, run by %q", run.User, run.RunBy)
+	}
+	if code, st, raw := statusAs(t, "user:bob"); code != http.StatusOK || st.CanControl || strings.Contains(raw, "admin") || strings.Contains(raw, "alice") {
+		t.Fatalf("bob's view: %d %s", code, raw)
+	}
+	if code, st, _ := statusAs(t, "user:alice"); code != http.StatusOK || !st.CanControl || st.Run.RunBy != "admin" {
+		t.Fatalf("alice's view: %d %+v", code, st.Run)
+	}
+	// A run that succeeded is not resumed.
+	w := projectRecipeCall(t, HandleProjectRecipeResume, "/api/recipes/project/resume", "user:alice", resume)
+	if w.Code != http.StatusConflict || decodeError(t, w)["errorCode"] != "already_done" {
+		t.Fatalf("resume of a run that succeeded: %d %s", w.Code, w.Body.String())
 	}
 	f.mu.Lock()
 	token := f.tokens["playground"]
@@ -346,7 +401,7 @@ func TestProjectRecipeLockConflicts(t *testing.T) {
 		t.Error("the cluster lock was taken while a project recipe runs")
 	}
 	close(release)
-	waitProjectRun(t)
+	f.wait(t)
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench"}) {
 		t.Fatalf("ran %v", ran)
 	}
@@ -358,7 +413,7 @@ func TestProjectRecipeLockConflicts(t *testing.T) {
 func TestProjectRecipeCleanup(t *testing.T) {
 	f := newProjectRecipeFake(t)
 	startProjectRecipe(t, "workbench", "playground")
-	waitProjectRun(t)
+	f.wait(t)
 	setup := f.record(t)
 	st := projectRecipeStatus(nil, "team-a", "uid-team-a", "alice", false)
 	if !slices.Equal(st.Cleanup, []string{"workbench", "playground"}) || !st.CanControl {
@@ -371,7 +426,7 @@ func TestProjectRecipeCleanup(t *testing.T) {
 	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", body); w.Code != http.StatusAccepted {
 		t.Fatalf("alice's clean up: %d %s", w.Code, w.Body.String())
 	}
-	waitProjectRun(t)
+	f.wait(t)
 	run := f.record(t)
 	if run.State != types.RecipeRunSucceeded || run.ProjectRecipe == nil || !run.ProjectRecipe.Cleanup || run.ProjectRecipe.CleanupOf != setup.ID {
 		t.Fatalf("clean up run: %s %+v", run.State, run.ProjectRecipe)
@@ -410,12 +465,323 @@ func TestProjectRecipeCancel(t *testing.T) {
 		t.Fatal("alice could not cancel her run")
 	}
 	close(release)
-	waitProjectRun(t)
+	f.wait(t)
 	run := f.record(t)
 	if run.State != types.RecipeRunStopped || run.ErrorCode != "cancelled" || run.Steps[1].Status != types.RecipeStepPending {
 		t.Fatalf("cancelled run: %s %s %v", run.State, run.ErrorCode, run.Steps)
 	}
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench"}) {
 		t.Fatalf("ran %v", ran)
+	}
+}
+
+// Another member sees the run's steps, states and error codes only: no
+// names, messages, stop reason, pod or operation. A step's failed check
+// is recorded with its status or category, never the API server's words
+// (a 403 that names a user).
+func TestProjectRecipeMemberSeesNoMessages(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	f.checkErr["playground"] = errors.New(`playground is forbidden: User "carol-secret" cannot get resource "ogxservers"`)
+	f.result["workbench"] = &types.OperationResponse{Success: true, Message: `set up for "dave-secret"`}
+	startProjectRecipe(t, "workbench", "playground")
+	f.wait(t)
+	run := f.record(t)
+	if run.State != types.RecipeRunFailed || strings.Contains(run.Steps[1].Message, "carol-secret") || !strings.Contains(run.Steps[1].Message, "Cannot check Playground") {
+		t.Fatalf("the check's failure is recorded as %q (%s)", run.Steps[1].Message, run.State)
+	}
+	code, st, raw := statusAs(t, "user:bob")
+	if code != http.StatusOK || st.Run == nil || len(st.Run.Steps) != 2 || st.Run.Steps[1].Status != types.RecipeStepFailed {
+		t.Fatalf("bob's view: %d %s", code, raw)
+	}
+	for _, leak := range []string{"alice", "dave-secret", "carol-secret", "Cannot check", run.OperationID, run.BootID, "stopReason", "createdParts", "cleanup"} {
+		if strings.Contains(raw, leak) {
+			t.Errorf("bob's view shows %q: %s", leak, raw)
+		}
+	}
+	if _, st, raw := statusAs(t, "user:alice"); !st.CanControl || !strings.Contains(raw, "dave-secret") || st.Run.StopReason == "" {
+		t.Fatalf("alice's view lacks her run's messages: %s", raw)
+	}
+}
+
+// A new run never replaces another member's run that stopped or created
+// parts not cleaned up: refused, and the status says so; its owner and a
+// cluster-admin may.
+func TestProjectRecipeNewRunOverAnotherMembersRun(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	f.result["playground"] = &types.OperationResponse{Success: false, Message: "failed", ErrorCode: "prerequisites"}
+	startProjectRecipe(t, "workbench", "playground")
+	f.wait(t)
+	body := `{"project":"team-a","steps":["model"]}`
+	w := projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", "user:bob", body)
+	if w.Code != http.StatusConflict || decodeError(t, w)["errorCode"] != "other_members_run" || strings.Contains(w.Body.String(), "alice") {
+		t.Fatalf("bob's run: %d %s", w.Code, w.Body.String())
+	}
+	if _, st, _ := statusAs(t, "user:bob"); !st.BlockedByOtherRun {
+		t.Fatal("bob's status does not say he is blocked")
+	}
+	if _, st, _ := statusAs(t, "user:alice"); st.BlockedByOtherRun {
+		t.Fatal("alice is blocked by her own run")
+	}
+	if w := projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", "user:admin", body); w.Code != http.StatusAccepted {
+		t.Fatalf("admin's run: %d %s", w.Code, w.Body.String())
+	}
+	f.wait(t)
+	if f.record(t).User != "admin" {
+		t.Fatal("the admin's run was not recorded")
+	}
+}
+
+// A cancel accepted while the step's transition is written: the step is
+// never run.
+func TestProjectRecipeCancelDuringTransitionWrite(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	f.holdSave, f.saving = make(chan struct{}), make(chan struct{})
+	hold := f.holdSave
+	startProjectRecipe(t, "workbench", "playground")
+	<-f.saving
+	if _, made := inflight.requestCancel(locks.projectOp("uid-team-a"), "alice", false); !made {
+		t.Fatal("the cancel was not accepted")
+	}
+	close(hold)
+	f.wait(t)
+	if ran := f.ranSteps(); len(ran) != 0 {
+		t.Fatalf("ran %v after the cancel", ran)
+	}
+	if run := f.record(t); run.State != types.RecipeRunStopped || run.ErrorCode != "cancelled" || run.Steps[0].Status != types.RecipeStepPending {
+		t.Fatalf("run %s %s %v", run.State, run.ErrorCode, run.Steps)
+	}
+}
+
+// Changes between steps: the sign-in revoked, the user removed from the
+// project, the project made again (another UID) stop the run before the
+// next step; a user who became a cluster-admin goes on, still only in the
+// project.
+func TestProjectRecipeMidRunChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		change     func()
+	}{
+		{"sign-in revoked", "session_expired", func() {
+			readSessionToken = func(context.Context, string) (*cluster.SessionToken, error) {
+				return nil, fmt.Errorf("x: %w", cluster.ErrSessionTokenGone)
+			}
+		}},
+		{"removed from the project", cluster.ErrorCodeForbiddenForUser, func() {
+			isUserProject = func(*cluster.Client, string) (bool, error) { return false, nil }
+		}},
+		{"project made again", "conflict", func() {
+			readProjectUID = func(*cluster.Client, string) (string, error) { return "uid-team-a-2", nil }
+		}},
+		{"became a cluster-admin", "", func() {
+			mutationPermission = func(context.Context, string) (bool, error) { return true, nil }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newProjectRecipeFake(t)
+			// The sign-in is checked (no local developer bypass).
+			setDev(t, DevConfig{Mode: true, Token: "test-cluster-token", User: "test-user", Role: DevRoleUser})
+			fakeSession(t, fullToken(sessionNow.Add(-time.Hour)), nil)
+			f.onRun["workbench"] = tc.change
+			startProjectRecipe(t, "workbench", "playground")
+			f.wait(t)
+			run := f.record(t)
+			if tc.code == "" {
+				f.mu.Lock()
+				user := f.projectUser["playground"]
+				f.mu.Unlock()
+				if run.State != types.RecipeRunSucceeded || user {
+					t.Fatalf("run %s; the next step as a project user: %v", run.State, user)
+				}
+				return
+			}
+			if run.State != types.RecipeRunStopped || run.ErrorCode != tc.code || !slices.Equal(f.ranSteps(), []string{"workbench"}) {
+				t.Fatalf("run %s %s %s, ran %v", run.State, run.ErrorCode, run.StopReason, f.ranSteps())
+			}
+			if !f.projectUserOf("workbench") {
+				t.Fatal("alice's step did not run as a project user")
+			}
+		})
+	}
+}
+
+func (f *projectRecipeFake) projectUserOf(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.projectUser[id]
+}
+
+// A cluster-admin's Resume of a run with project S3 storage (a part a
+// cluster-admin does not set up): skipped when it is set up, and the run
+// stops before it otherwise.
+func TestProjectRecipeAdminResumeSkips(t *testing.T) {
+	for _, set := range []bool{true, false} {
+		t.Run(fmt.Sprintf("set up %v", set), func(t *testing.T) {
+			f := newProjectRecipeFake(t)
+			f.result["workbench"] = &types.OperationResponse{Success: false, Message: "failed", ErrorCode: "prerequisites"}
+			startProjectRecipe(t, "project-s3", "workbench")
+			f.wait(t)
+			run := f.record(t)
+			f.mu.Lock()
+			f.done["project-s3"], f.result["workbench"] = set, nil
+			f.mu.Unlock()
+			w := projectRecipeCall(t, HandleProjectRecipeResume, "/api/recipes/project/resume", "user:admin", `{"project":"team-a","runId":"`+run.ID+`"}`)
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("admin's resume: %d %s", w.Code, w.Body.String())
+			}
+			f.wait(t)
+			run = f.record(t)
+			if set {
+				if run.State != types.RecipeRunSucceeded || run.Steps[0].Status != types.RecipeStepSkipped || f.tokens["workbench"] != "user:admin" || f.projectUserOf("workbench") {
+					t.Fatalf("resume: %s %v", run.State, run.Steps)
+				}
+				return
+			}
+			if run.State != types.RecipeRunStopped || run.ErrorCode != notForClusterAdminsCode {
+				t.Fatalf("resume over a missing S3 storage: %s %s", run.State, run.ErrorCode)
+			}
+		})
+	}
+}
+
+// A stale run ID, a record whose recipe is not valid any more, a status
+// request of someone who is not a member of the project.
+func TestProjectRecipeStaleTamperedAndNonMember(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	f.result["workbench"] = &types.OperationResponse{Success: false, Message: "failed", ErrorCode: "prerequisites"}
+	startProjectRecipe(t, "workbench")
+	f.wait(t)
+	run := f.record(t)
+	w := projectRecipeCall(t, HandleProjectRecipeResume, "/api/recipes/project/resume", "user:alice", `{"project":"team-a","runId":"ffffffffffffffff"}`)
+	if w.Code != http.StatusConflict || decodeError(t, w)["errorCode"] != "conflict" {
+		t.Fatalf("stale run ID: %d %s", w.Code, w.Body.String())
+	}
+	run.ProjectRecipe.Steps = []string{"rhoai"}
+	data, _ := json.Marshal(run)
+	f.mu.Lock()
+	f.records["uid-team-a"] = string(data)
+	f.mu.Unlock()
+	w = projectRecipeCall(t, HandleProjectRecipeResume, "/api/recipes/project/resume", "user:alice", `{"project":"team-a","runId":"`+run.ID+`"}`)
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "cluster step") {
+		t.Fatalf("resume of a tampered record: %d %s", w.Code, w.Body.String())
+	}
+	isUserProject = func(*cluster.Client, string) (bool, error) { return false, nil }
+	if code, _, raw := statusAs(t, "user:mallory"); code != http.StatusForbidden || strings.Contains(raw, "alice") {
+		t.Fatalf("a non-member's status: %d %s", code, raw)
+	}
+	if len(f.ranSteps()) != 1 {
+		t.Fatalf("ran %v", f.ranSteps())
+	}
+}
+
+// Stop takes no lock, reads and writes no record and makes no cluster
+// call (lockFreeMutationRoutes).
+func TestProjectRecipeStopTakesNoLock(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	started, release := f.hold("workbench")
+	startProjectRecipe(t, "workbench")
+	<-started
+	locked, reads := 0, 0
+	acquireOperationLock = func(*cluster.Client, string, string, func(*cluster.OperationRecord) error) error {
+		locked++
+		return nil
+	}
+	read := readProjectRecipeRun
+	readProjectRecipeRun = func(c *cluster.Client, uid string) (*types.RecipeRun, error) { reads++; return read(c, uid) }
+	f.mu.Lock()
+	saves := len(f.saved)
+	f.mu.Unlock()
+	if w := projectRecipeCall(t, HandleProjectRecipeStop, "/api/recipes/project/stop", "user:alice", `{"project":"team-a"}`); w.Code != http.StatusOK {
+		t.Fatalf("stop: %d %s", w.Code, w.Body.String())
+	}
+	f.mu.Lock()
+	wrote := len(f.saved) - saves
+	f.mu.Unlock()
+	if locked != 0 || reads != 0 || wrote != 0 {
+		t.Fatalf("stop took %d locks, read %d records, wrote %d", locked, reads, wrote)
+	}
+	close(release)
+	f.wait(t)
+}
+
+// Which credential reaches which request: the user's token the reviews,
+// the project checks and the steps; the ServiceAccount's the facts, the
+// records and the steps' bookkeeping.
+func TestProjectRecipeCredentials(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	const user, sa = "user:alice", "test-cluster-token"
+	var mu sync.Mutex
+	seen := map[string]string{}
+	note := func(what, token string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if prev, ok := seen[what]; ok && prev != token {
+			seen[what] = "mixed"
+			return
+		}
+		seen[what] = token
+	}
+	review := reviewProjectActions
+	reviewProjectActions = func(u *cluster.Client, ids []string, project, apps string) (map[string]cluster.ActionReview, error) {
+		note("review", u.BearerToken())
+		return review(u, ids, project, apps)
+	}
+	isUserProject = func(u *cluster.Client, project string) (bool, error) {
+		note("projects", u.BearerToken())
+		return project == "team-a", nil
+	}
+	readProjectUID = func(u *cluster.Client, project string) (string, error) {
+		note("uid", u.BearerToken())
+		return "uid-" + project, nil
+	}
+	// A facts client carries no token it could pass on (BearerToken ""):
+	// it is told apart by whose client it copies (the ServiceAccount's
+	// does not act as a user).
+	projectFeatureBlock = func(u *cluster.Client, _ string) (string, string) {
+		note("facts", map[bool]string{true: user, false: sa}[u.Facts().ActsAsUser()])
+		return "", ""
+	}
+	save := saveProjectRecipeRun
+	saveProjectRecipeRun = func(c *cluster.Client, run *types.RecipeRun, replace bool) error {
+		note("record", c.BearerToken())
+		return save(c, run, replace)
+	}
+	startProjectRecipe(t, "workbench", "playground")
+	f.wait(t)
+	want := map[string]string{"review": user, "projects": user, "uid": user, "facts": sa, "record": sa}
+	for k, v := range want {
+		if seen[k] != v {
+			t.Errorf("%s used %q, want %q", k, seen[k], v)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, id := range []string{"workbench", "playground"} {
+		c := f.clients[id]
+		if c == nil {
+			t.Fatalf("step %s did not run", id)
+		}
+		if c.BearerToken() != user || c.Facts().ActsAsUser() || c.Bookkeeping().BearerToken() != sa || !f.projectUser[id] {
+			t.Errorf("step %s: token %q, facts as user %v, bookkeeping %q, project user %v", id, c.BearerToken(), c.Facts().ActsAsUser(), c.Bookkeeping().BearerToken(), f.projectUser[id])
+		}
+	}
+}
+
+// A run's runner leaves the table once the run ended; the record is what
+// the status shows, and none once it is gone.
+func TestProjectRecipeRunnerRetires(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	startProjectRecipe(t, "workbench")
+	f.wait(t)
+	if projectRunners.lookup("uid-team-a") != nil {
+		t.Fatal("the ended run's runner stayed")
+	}
+	if _, st, _ := statusAs(t, "user:alice"); st.Run == nil || st.Run.State != types.RecipeRunSucceeded {
+		t.Fatalf("status from the record: %+v", st.Run)
+	}
+	f.mu.Lock()
+	delete(f.records, "uid-team-a")
+	f.mu.Unlock()
+	if _, st, _ := statusAs(t, "user:alice"); st.Run != nil {
+		t.Fatalf("a run is shown after its record was pruned: %+v", st.Run)
 	}
 }
