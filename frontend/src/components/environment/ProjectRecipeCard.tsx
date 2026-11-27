@@ -130,9 +130,9 @@ function outcomeOf(phase: Phase, run: RecipeRun, canControl: boolean): { variant
   }
 }
 
-/** The steps of a run as a compact vertical progress stepper, the same look as the Recipes page's run. */
+/** The steps of a run as a vertical progress stepper, the same look as the Recipes page's run (the compact variant shows only the current step's title). */
 const RunSteps: React.FC<{ run: RecipeRun; live: boolean; progress?: ProjectRecipeStatus["progress"] }> = ({ run, live, progress }) => (
-  <ProgressStepper isVertical isCompact aria-label={run.projectRecipe?.cleanup ? "Clean-up steps" : "Recipe steps"}>
+  <ProgressStepper isVertical aria-label={run.projectRecipe?.cleanup ? "Clean-up steps" : "Recipe steps"}>
     {run.steps.map((s) => {
       const v = stepView(s, live, progress?.[s.id]?.message);
       return (
@@ -352,7 +352,9 @@ export const ProjectRecipeCard: React.FC<{
   const canResume = !!run && !running && run.state !== "succeeded" && status.canControl && !run.projectRecipe?.cleanup;
   const canCleanup = !!run && !running && status.canControl && (status.cleanup?.length ?? 0) > 0;
   const phase = run ? phaseOf(status, run) : null;
-  const outcome = run && phase ? outcomeOf(phase, run, status.canControl) : null;
+  const told = run && phase ? outcomeOf(phase, run, status.canControl) : null;
+  // An outcome with nothing to add to the run's label (another member sees no reason) is left out.
+  const outcome = told && (told.body || told.variant === "success") ? told : null;
   const cleanupRun = !!run?.projectRecipe?.cleanup;
   const runTitle = running ? (cleanupRun ? "Current clean-up" : "Current run") : cleanupRun ? "Last clean-up" : "Last run";
   const live = phase === "running" || phase === "stopping" || phase === "cancelling";
@@ -481,7 +483,6 @@ export const ProjectRecipeCard: React.FC<{
                                 label={!permitted(m.name) ? `${m.displayName} (${targets?.[m.name]?.reason ?? "not allowed"})` : deployedModels.includes(m.name) ? `${m.displayName} (already in ${project})` : m.displayName} />
                             ))}
                           </FormSelect>
-                          <FormHelperText><HelperText><HelperTextItem>Reachable only inside the cluster: the Gen AI playground cannot use it.</HelperTextItem></HelperText></FormHelperText>
                         </FormGroup>
                       )}
                     </StepChoice>
@@ -494,15 +495,19 @@ export const ProjectRecipeCard: React.FC<{
                 </FormGroup>
                 {actionError && !running && <Alert variant="danger" isInline title={actionError.title}><Content component="p">{actionError.message}</Content></Alert>}
                 <ActionGroup>
-                  <Button variant="primary" type="submit" isLoading={acting && confirmRun === false && !cleanupPreview} isAriaDisabled={!!lockedWhy || blockedByOther || acting}>
-                    Run recipe
-                  </Button>
+                  <Flex gap={{ default: "gapMd" }} alignItems={{ default: "alignItemsCenter" }}>
+                    <FlexItem>
+                      <Button variant="primary" type="submit" isLoading={acting && confirmRun === false && !cleanupPreview} isAriaDisabled={!!lockedWhy || blockedByOther || acting}>
+                        Run recipe
+                      </Button>
+                    </FlexItem>
+                    {(lockedWhy || (takes && !blockedByOther)) && (
+                      <FlexItem>
+                        <HelperText><HelperTextItem>{lockedWhy ?? takes}</HelperTextItem></HelperText>
+                      </FlexItem>
+                    )}
+                  </Flex>
                 </ActionGroup>
-                {(lockedWhy || (takes && !blockedByOther)) && (
-                  <HelperText>
-                    <HelperTextItem>{lockedWhy ?? takes}</HelperTextItem>
-                  </HelperText>
-                )}
               </Form>
             </StackItem>
           )}

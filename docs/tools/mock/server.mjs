@@ -762,7 +762,7 @@ async function projectRecipeRoute(req, res, key, u) {
     if (!mine(project)) return json(res, 403, { error: `Project ${project} is not one of your data science projects. Nothing was read.`, errorCode: "forbidden_for_user" });
     const entry = recipes[project];
     if (entry?.run?.state === "running" && !world.gated) advanceProjectRecipe(entry);
-    return json(res, 200, F.projectRecipe(project, entry?.run ?? null, entry?.canControl ?? true));
+    return json(res, 200, { ...F.projectRecipe(project, entry?.run ?? null, entry?.canControl ?? true), ...(entry?.status ?? {}) });
   }
   const { project = "", steps = [], runId = "", preview = false } = await body(req);
   if (!mine(project)) return json(res, 403, { error: `Project ${project} is not one of your data science projects. Nothing was changed.`, errorCode: "forbidden_for_user" });
@@ -793,6 +793,7 @@ async function projectRecipeRoute(req, res, key, u) {
     run.projectRecipe = { ...run.projectRecipe, cleanup: true, cleanupOf: entry.run.id };
     run.createdParts = [];
     run.steps = run.steps.map((s) => ({ ...s, title: "Remove the " + s.title.charAt(0).toLowerCase() + s.title.slice(1), message: "Removed." }));
+    run.stopReason = `Removed what this recipe set up in ${project}.`;
     recipes[project] = { run };
     return json(res, 202, { runId: run.id });
   }
@@ -813,7 +814,7 @@ function advanceProjectRecipe(entry) {
   }
   run.state = next ? "stopped" : "succeeded";
   run.finishedAt = new Date().toISOString();
-  run.stopReason = next ? `Stopped after ${run.steps[i].title}, as asked. Resume continues with ${next.title}.` : `Every step of the project recipe in ${run.projectRecipe.project} is set up.`;
+  run.stopReason = next ? `Stopped after ${run.steps[i].title}, as asked. Resume continues with ${next.title}.` : `Every part you chose is set up in ${run.projectRecipe.project}.`;
   if (next) run.errorCode = "stopped";
 }
 

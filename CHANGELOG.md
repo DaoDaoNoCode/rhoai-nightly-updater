@@ -334,6 +334,25 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Changed
 
+- **User Environment: the project recipe card is easier to use.** It sits at
+  the top of the project, right under the project picker, and has two
+  zones: the current or last run (its steps as a progress stepper, steps
+  that never ran read "Not run", a cancelled run reads Cancelled, the
+  outcome as an inline alert, and the run's own Stop and Cancel or Resume and
+  Clean up) and the new run (each part with what it sets up, how long it
+  usually takes, the part it needs first, and "Already set up" for a part
+  the project has; the model choice under the Model part). Run recipe is the
+  card's one primary button and says what is missing when clicked, instead
+  of a grey button with a tooltip; the choices clear once a run starts; the
+  confirmation names what each part makes and how long the run takes.
+  While a recipe runs, the page says so above the parts with a "View
+  progress" link, and each part it sets up shows "Being set up by the
+  recipe". The parts' removals use the secondary danger style, a part's
+  permission refusals are said under its buttons with a lock, model
+  addresses are copyable, the S3 storage card's long text and the sample
+  pipeline how-to fold away, the cluster-admin note is an expandable alert
+  under the project picker, and the banners say "has been running since".
+
 - **Dashboard Dev no longer pauses the dashboard operator.** Deploy opts
   `dashboard-operator` out of Platform management (`opendatahub.io/managed:
   "false"`), waits for the Platform to drop its owner, sets only the existing

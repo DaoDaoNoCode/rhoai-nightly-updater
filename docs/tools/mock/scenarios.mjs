@@ -718,8 +718,8 @@ scenarios["user-update-running"] = (w) => {
 // workbench setup in dev-project, another person's playground setup in
 // their llm-eval, and an action in a project that is not theirs (never
 // shown to them). The notes are pkg/api cancellableActions'.
-const WORKBENCH_CANCEL = "It stops before its next step. Before the storage is created nothing stays; after, the storage stays, recorded as this tool's, and the next setup uses it. No workbench is created.";
-const PLAYGROUND_CANCEL = "It stops before its next step. Before the dashboard is asked to set it up nothing stays; after, the playground stays, recorded as this tool's, and you can delete it on the Playground tab.";
+const WORKBENCH_CANCEL = "It stops before its next step. Before the storage is created nothing stays; after, the storage stays for the next setup. No workbench is created.";
+const PLAYGROUND_CANCEL = "It stops before its next step. Until the dashboard accepts the setup, nothing stays; after that, the playground stays, and its Delete removes it.";
 const PROJECT_ACTIONS = () => [
   { id: "op-7a1c", type: "workbench", label: "Set up the workbench", user: F.USER, project: "dev-project", startedAt: F.ago(2), cancelNote: WORKBENCH_CANCEL },
   { id: "op-3e9d", type: "playground", label: "Set up the playground", user: "ml-engineer", project: "llm-eval", startedAt: F.ago(6), cancelNote: PLAYGROUND_CANCEL },
@@ -739,6 +739,40 @@ scenarios["user-project-recipe"] = (w) => {
 scenarios["user-project-recipe-stopped"] = (w) => {
   scenarios.user(w);
   w.projectRecipes = { "dev-project": { run: { ...F.projectRecipeRun("dev-project", ["workbench", "model", "playground"], "stopped", 1), stopReason: "Stopped before Model: You cannot deploy a model in dev-project: ask an admin of project dev-project to give you the edit role there. Nothing was changed.", errorCode: "missing_permissions" } } };
+};
+// A run of the user's that finished: Done, with Clean up.
+scenarios["user-project-recipe-done"] = (w) => {
+  scenarios.user(w);
+  w.projectRecipes = { "dev-project": { run: { ...F.projectRecipeRun("dev-project", ["workbench", "model"], "succeeded", 2), stopReason: "Every part you chose is set up in dev-project." } } };
+};
+// A run the user cancelled while its model step ran (pkg/api: stopped,
+// errorCode cancelled; the step failed with errorCode cancelled).
+scenarios["user-project-recipe-cancelled"] = (w) => {
+  scenarios.user(w);
+  const run = F.projectRecipeRun("dev-project", ["workbench", "model", "playground"], "stopped", 1);
+  run.errorCode = "cancelled";
+  run.stopReason = "Cancelled during Model Qwen2.5 0.5B Instruct (CPU), as asked. What the run set up by then stays: Clean up removes it, or Resume continues with Model Qwen2.5 0.5B Instruct (CPU).";
+  run.steps[1] = { ...run.steps[1], title: "Model Qwen2.5 0.5B Instruct (CPU)", status: "failed", errorCode: "cancelled", message: "Cancelled by the user who started it during this step. What it set up by then stays: the recipe's Clean up removes it." };
+  run.createdParts = [{ part: "workbench" }, { part: "model" }];
+  w.projectRecipes = { "dev-project": { run } };
+};
+// A run whose updater pod went away while its second step ran.
+scenarios["user-project-recipe-interrupted"] = (w) => {
+  scenarios.user(w);
+  const run = F.projectRecipeRun("dev-project", ["project-s3", "project-pipeline-server", "workbench"], "running", 1);
+  w.projectRecipes = { "dev-project": { run, status: { running: false, interrupted: true, cleanup: ["project-s3"] } } };
+  w.gated = true;
+};
+// A Clean up that finished.
+scenarios["user-project-recipe-cleaned"] = (w) => {
+  scenarios.user(w);
+  const run = F.projectRecipeRun("dev-project", ["model", "workbench"], "succeeded", 2);
+  run.id = "b1b2c3d4e5f60718";
+  run.projectRecipe = { ...run.projectRecipe, cleanup: true, cleanupOf: "a1b2c3d4e5f60718" };
+  run.createdParts = [];
+  run.steps = run.steps.map((s) => ({ ...s, title: s.id === "model" ? "Remove the model" : "Remove the workbench", message: "Removed." }));
+  run.stopReason = "Removed what this recipe set up in dev-project.";
+  w.projectRecipes = { "dev-project": { run } };
 };
 scenarios["user-project-actions"] = (w) => { scenarios.user(w); w.projectActions = PROJECT_ACTIONS(); };
 scenarios["admin-project-actions"] = (w) => { scenarios["env-overview-three"](w); w.status = F.updateAvailableStatus(); w.projectActions = PROJECT_ACTIONS().slice(1, 2); };
