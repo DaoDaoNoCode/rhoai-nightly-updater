@@ -57,7 +57,7 @@ func TestRouteTiersMatchTheDesign(t *testing.T) {
 		// workbench of one of their projects.
 		// B5: the S3 storage of one of their projects. B6: the ways a model
 		// can be reached from one of them.
-		tierPerRole: {"GET /api/activity", "GET /api/operation", "GET /api/resources/models/exposures", "GET /api/resources/project-s3", "GET /api/resources/status", "GET /api/resources/workbench"},
+		tierPerRole: {"GET /api/activity", "GET /api/operation", "GET /api/recipes/project/run", "GET /api/resources/models/exposures", "GET /api/resources/project-s3", "GET /api/resources/status", "GET /api/resources/workbench"},
 	}
 	got := map[readTier][]string{}
 	for p, tier := range getRouteTiers {

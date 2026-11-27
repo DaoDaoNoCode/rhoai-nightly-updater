@@ -125,5 +125,28 @@ func SaveRecipeRun(c *Client, run *types.RecipeRun, replace bool) error {
 // ReadRecipeRun is record.ReadRecipeRun.
 func ReadRecipeRun(c *Client) (*types.RecipeRun, error) { return record.ReadRecipeRun(c) }
 
+// The bounds of the project recipe run records (record).
+const (
+	MaxProjectRecipeRunBytes = record.MaxProjectRecipeRunBytes
+	MaxProjectRecipeRuns     = record.MaxProjectRecipeRuns
+	ProjectRecipeRunMaxAge   = record.ProjectRecipeRunMaxAge
+)
+
+// ErrProjectRecipeRunsFull is record.ErrProjectRecipeRunsFull.
+var ErrProjectRecipeRunsFull = record.ErrProjectRecipeRunsFull
+
+// ProjectRecipeRunKey is record.ProjectRecipeRunKey.
+func ProjectRecipeRunKey(uid string) string { return record.ProjectRecipeRunKey(uid) }
+
+// SaveProjectRecipeRun is record.SaveProjectRecipeRun.
+func SaveProjectRecipeRun(c *Client, run *types.RecipeRun, replace bool) error {
+	return record.SaveProjectRecipeRun(c, run, replace)
+}
+
+// ReadProjectRecipeRun is record.ReadProjectRecipeRun.
+func ReadProjectRecipeRun(c *Client, uid string) (*types.RecipeRun, error) {
+	return record.ReadProjectRecipeRun(c, uid)
+}
+
 // RecordsSweepInterval is record.SweepInterval.
 const RecordsSweepInterval = record.SweepInterval

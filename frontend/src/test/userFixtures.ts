@@ -1,4 +1,4 @@
-import type { ClusterSummary, MLflowSamplesStatus, PipelineSampleSpec, PlaygroundStatus, ProjectStatus } from "../types";
+import type { ClusterSummary, MLflowSamplesStatus, PipelineSampleSpec, PlaygroundStatus, ProjectRecipeStatus, ProjectStatus } from "../types";
 import { stubApi, jsonResponse, type Handler } from "./apiStub";
 import { contract } from "./contract";
 
@@ -25,6 +25,21 @@ export function playground(project = "dev-project"): PlaygroundStatus {
 
 export function mlflowSamples(project = "dev-project"): MLflowSamplesStatus {
   return contract.mlflowSamples(project);
+}
+
+/** The steps a project recipe offers, as pkg/cluster ProjectRecipeStepCatalog lists them. */
+export const PROJECT_RECIPE_STEPS: ProjectRecipeStatus["steps"] = [
+  { id: "project-s3", title: "Project S3 storage", action: "project-s3.setup" },
+  { id: "project-pipeline-server", title: "Pipeline server on the project storage", action: "project-pipeline-server.setup" },
+  { id: "workbench", title: "Workbench", action: "workbench.setup" },
+  { id: "model", title: "Model", action: "models.setup" },
+  { id: "playground", title: "Playground", action: "playground.setup" },
+  { id: "mlflow-samples", title: "MLflow samples", action: "mlflow-samples.add" },
+];
+
+/** A project with no project recipe run recorded. */
+export function projectRecipe(project = "dev-project", overrides: Partial<ProjectRecipeStatus> = {}): ProjectRecipeStatus {
+  return { project, steps: PROJECT_RECIPE_STEPS, running: false, canControl: false, ...overrides };
 }
 
 export const PIPELINE_SPEC: PipelineSampleSpec = {
@@ -55,6 +70,7 @@ export function stubUserApi(extra: Record<string, Handler | unknown> = {}) {
     "/api/resources/samples/pipeline/spec": PIPELINE_SPEC,
     "/api/resources/workbench": (url: string) => jsonResponse(contract.workbenchUser(new URL(url, "http://x").searchParams.get("project") ?? "dev-project")),
     "/api/resources/project-s3": (url: string) => jsonResponse(contract.projectStorageUser(new URL(url, "http://x").searchParams.get("project") ?? "dev-project")),
+    "/api/recipes/project/run": (url: string) => jsonResponse(projectRecipe(new URL(url, "http://x").searchParams.get("project") ?? "dev-project")),
     "/api/resources/projects/capabilities": (url: string) => jsonResponse(contract.capabilitiesUser(new URL(url, "http://x").searchParams.get("project") ?? "dev-project")),
     "/api/status": adminOnly,
     "/api/dashboard/state": adminOnly,
@@ -83,7 +99,8 @@ export const ADMIN_ONLY_GETS: RegExp[] = [
   /^\/api\/resources\/prerequisites/,
   /^\/api\/resources\/s3\/admin-password/,
   /^\/api\/resources\/status(?!\?project=)/,
-  /^\/api\/recipes\//,
+  // Environment recipes; a project's recipe run is the user's to read.
+  /^\/api\/recipes\/(?!project\/run\?project=)/,
 ];
 
 /** The reads a user's pages may make, and nothing else. */
@@ -104,4 +121,6 @@ export const USER_ALLOWED_GETS: RegExp[] = [
   /^\/api\/resources\/projects\/capabilities\?project=[^&]+$/,
   // Project S3 storage (B5): one of the user's projects.
   /^\/api\/resources\/project-s3\?project=[^&]+$/,
+  // Project recipes (B7): one of the user's projects.
+  /^\/api\/recipes\/project\/run\?project=[^&]+$/,
 ];

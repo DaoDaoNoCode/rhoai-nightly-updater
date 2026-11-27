@@ -33,6 +33,7 @@ import { PipelineSample } from "./PipelineSample";
 import { SAMPLE_INFO, sampleLabel, sampleNote } from "./samples";
 import { LinesSkeleton } from "./Loading";
 import { DeployProjectModel } from "./DeployProjectModel";
+import { ProjectRecipeCard } from "./ProjectRecipeCard";
 
 /** What a user does when the project's only chat models cannot be used by the playground. */
 const ASK_FOR_GATEWAY_MODEL = "Ask a cluster-admin to expose a model through the inference gateway.";
@@ -447,6 +448,19 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
   return <Part title="Models" id="user-env-models">{body}</Part>;
 };
 
+/**
+ * Why a recipe's playground step cannot succeed now: none of the project's
+ * chat models can be used by the playground (a model the recipe sets up is
+ * reached only inside the cluster); null when one can. The Playground
+ * part's Set up has the same rule (Models as a Service models are not
+ * offered to users), and pkg/api playgroundUsable decides the same.
+ */
+function recipePlaygroundBlocked(pg: PlaygroundStatus | null, project: string): string | null {
+  if (!pg || pg.project !== project) return "Checking which models the playground can use.";
+  const usable = (pg.models ?? []).some((m) => m.source === "namespace" && m.ready && m.chat && !m.unusable);
+  return usable ? null : `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL} A model this recipe sets up is reached only inside the cluster, so the playground cannot use it.`;
+}
+
 const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundStatus>; busy: boolean; start: StartAction }> = ({ project, read, busy, start }) => {
   const item = read.data ? playgroundIn(read.data, project) : undefined;
   // The project's own ready models, chat and embedding, as the admin's Set up chooses them; those the playground cannot use are left out.
@@ -699,6 +713,9 @@ export const UserProjectView: React.FC<{ project: string; refreshKey: number }> 
 
 const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd: () => void }> = ({ project, refreshKey, onRunEnd }) => {
   const { run, start: startRun, running } = useProjectRun(onRunEnd);
+  // A project recipe holds the project's lock: the parts' own actions wait.
+  const [recipeRunning, setRecipeRunning] = useState(false);
+  const busy = running || recipeRunning;
   const status = useProjectRead(loadStatus, project, refreshKey, statusSettling, running);
   const playground = useProjectRead(loadPlayground, project, refreshKey, playgroundSettling, running);
   const samples = useProjectRead(loadSamples, project, refreshKey, neverSettling, running);
@@ -726,12 +743,18 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
             actionLinks={<AlertActionLink onClick={() => reads.forEach((r) => r.reload())}>Check again</AlertActionLink>} />
         </StackItem>
       )}
-      <StackItem><StoragePart project={project} read={storage} busy={running} start={start} /></StackItem>
-      <StackItem><PipelinesPart project={project} read={status} storage={storage.data} busy={running} start={start} /></StackItem>
-      <StackItem><ModelsPart project={project} read={status} busy={running} start={start} onDeploy={() => setDeploying(true)} /></StackItem>
-      <StackItem><WorkbenchPart project={project} read={workbench} busy={running} start={start} /></StackItem>
-      <StackItem><PlaygroundPart project={project} read={playground} busy={running} start={start} /></StackItem>
-      <StackItem><SamplesPart project={project} read={samples} busy={running} start={start} /></StackItem>
+      <StackItem><StoragePart project={project} read={storage} busy={busy} start={start} /></StackItem>
+      <StackItem><PipelinesPart project={project} read={status} storage={storage.data} busy={busy} start={start} /></StackItem>
+      <StackItem><ModelsPart project={project} read={status} busy={busy} start={start} onDeploy={() => setDeploying(true)} /></StackItem>
+      <StackItem><WorkbenchPart project={project} read={workbench} busy={busy} start={start} /></StackItem>
+      <StackItem><PlaygroundPart project={project} read={playground} busy={busy} start={start} /></StackItem>
+      <StackItem><SamplesPart project={project} read={samples} busy={busy} start={start} /></StackItem>
+      <StackItem>
+        <ProjectRecipeCard project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
+          playgroundBlocked={recipePlaygroundBlocked(playground.data, project)}
+          connectionWorkbenches={projectServer(status.data, project)?.connectionWorkbenches ?? []}
+          onRunning={setRecipeRunning} onRunEnd={onRunEnd} />
+      </StackItem>
       {/* Last: the long how-to would push the project's state below the fold. */}
       {server?.ready && (
         <StackItem>

@@ -214,6 +214,9 @@ type Client struct {
 	// records are counted in the caps of users' records
 	// (record.UserRecordCapRefusal).
 	projectUser bool
+	// projectScoped: the action writes nothing outside its project
+	// (SetProjectScope), whoever runs it.
+	projectScoped bool
 	// projectUID is the namespace UID of the project a project user's
 	// action runs in (SetProjectUser): their records are keyed by it.
 	projectUID string
@@ -243,6 +246,18 @@ func (c *Client) ProjectUID() string { return c.projectUID }
 // ProjectUser reports whether SetProjectUser marked the client: the action
 // runs for a user who is not a cluster-admin.
 func (c *Client) ProjectUser() bool { return c.projectUser }
+
+// SetProjectScope marks a client whose action must write nothing outside
+// its project, whoever runs it: a project recipe's step, a cluster-admin's
+// included (pkg/api project_recipe.go, which holds only the project's
+// lock). It does not make the client a project user's: the records and
+// their caps follow the role (ProjectUser).
+func (c *Client) SetProjectScope() { c.projectScoped = true }
+
+// ProjectScoped reports whether the client's action writes only in its
+// project: a project user's (SetProjectUser), or one marked with
+// SetProjectScope.
+func (c *Client) ProjectScoped() bool { return c.projectUser || c.projectScoped }
 
 // SetSignedInUser gives a ServiceAccount client (a read request's, pkg/api
 // withAdminRead) the client of the signed-in user's own token (NewUserClient),

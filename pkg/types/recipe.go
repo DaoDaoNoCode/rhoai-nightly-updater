@@ -447,6 +447,13 @@ type RecipeRun struct {
 	// Components (absent for a run or a record from before IDs): the run
 	// claims only the enablement its step turned on.
 	ComponentIDs map[string]string `json:"componentIds,omitempty"`
+	// ProjectRecipe is set for a project recipe run (one data science
+	// project, project steps only); nil for an environment recipe run.
+	ProjectRecipe *ProjectRecipe `json:"projectRecipe,omitempty"`
+	// RunBy is who runs this attempt of a project recipe run when it is
+	// not User, its owner: a cluster-admin's Resume or Clean up. Shown only
+	// to who may control the run.
+	RunBy string `json:"runBy,omitempty"`
 }
 
 // The cluster-wide parts a run can create (RecipeCreatedPart.Part).

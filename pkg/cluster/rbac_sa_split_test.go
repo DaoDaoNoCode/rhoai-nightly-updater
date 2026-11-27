@@ -51,12 +51,13 @@ var saReachPruned = map[string]string{
 }
 
 // mutationHandlerVars are the handler variables of pkg/api built with
-// withMutationAuth or withProjectMutationAuth (the project actions'
-// gate): their work runs with the user's token.
+// withMutationAuth, withProjectMutationAuth (the project actions' gate)
+// or withProjectRecipeAuth (the project recipes', which pass that gate):
+// their work runs with the user's token.
 func (pg *profileGraph) mutationHandlerVars() []string {
 	var out []string
 	for node, refs := range pg.graph {
-		if strings.HasPrefix(node, "var "+apiPkg+".") && (refs[apiPkg+".withMutationAuth"] || refs[apiPkg+".withProjectMutationAuth"]) {
+		if strings.HasPrefix(node, "var "+apiPkg+".") && (refs[apiPkg+".withMutationAuth"] || refs[apiPkg+".withProjectMutationAuth"] || refs[apiPkg+".withProjectRecipeAuth"]) {
 			out = append(out, node)
 		}
 	}
@@ -198,6 +199,15 @@ var mutationMachinery = []string{
 	// The project actions' gate: its bookkeeper and its checks' facts
 	// client are the ServiceAccount's, as withMutationAuth's are.
 	apiPkg + ".withProjectMutationAuth", apiPkg + ".projectCheckClient", apiPkg + ".beginProject",
+	// The project recipes' gate and the run's project scope, which build
+	// both clients as the wrappers above do: the ServiceAccount's of the
+	// run's records, lock and activity, and the user's of its steps (the
+	// user's client is made with their own token: NewUserClient).
+	apiPkg + ".withProjectRecipeAuth", apiPkg + ".projectRecipeCheck", apiPkg + ".projectScope.bookkeeper",
+	clusterPkg + ".NewUserClient",
+	// The gate a project recipe run passes again before each step, as
+	// withMutationAuth's gate (statusWriter.gate) for a recipe run.
+	apiPkg + ".projectScope.sessionGate", apiPkg + ".projectScope.gate",
 }
 
 // saTokenSources are the only ways code gets the ServiceAccount's token or

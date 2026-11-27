@@ -135,7 +135,7 @@ func (rr *recipeRunner) status() *types.RecipeRunStatus {
 	st := &types.RecipeRunStatus{Run: copyRecipeRun(rr.run), Running: rr.running, StopRequested: rr.running && rr.stop}
 	if rr.running {
 		st.Pod = os.Getenv("HOSTNAME")
-		if op := inflight.snapshot(); op != nil && op.ID == rr.opID && op.Step != "" {
+		if op := inflight.get(rr.opID); op != nil && op.Step != "" {
 			st.Step = &types.UpdateStepEvent{Step: op.Step, Status: op.StepStatus, Message: op.Message}
 		}
 		if len(rr.steps) > 0 {
@@ -242,6 +242,11 @@ func copyRecipeRun(run *types.RecipeRun) *types.RecipeRun {
 	if run.Project != nil {
 		p := *run.Project
 		cp.Project = &p
+	}
+	if run.ProjectRecipe != nil {
+		p := *run.ProjectRecipe
+		p.Steps, p.Samples = slices.Clone(p.Steps), slices.Clone(p.Samples)
+		cp.ProjectRecipe = &p
 	}
 	return &cp
 }
@@ -373,7 +378,7 @@ func beginRecipeRun(c *cluster.Client, w http.ResponseWriter, st *recipeStart, r
 		writeError(w, "Cannot record the recipe run in the updater's operation ConfigMap ("+err.Error()+"). Nothing was changed; try again.", http.StatusServiceUnavailable, "record_unavailable")
 		return
 	}
-	beginHeldOperation(st.op.ID, recipeTarget(rcp, 0, len(steps), nil))
+	beginHeldOperation(st.op.ID, recipeTarget(rcp.Metadata.Name, 0, len(steps), nil))
 	recipes.mu.Lock()
 	recipes.run, recipes.opID, recipes.running, recipes.stop, recipes.steps = run, st.op.ID, true, false, nil
 	done := make(chan struct{})
@@ -383,6 +388,8 @@ func beginRecipeRun(c *cluster.Client, w http.ResponseWriter, st *recipeStart, r
 	x := &recipeExec{
 		runCtx: st.runCtx, cancelRun: st.cancelRun, opID: st.op.ID, gate: st.sw.gate, user: st.sw.user,
 		client: c, newBookkeeper: st.sw.newBookkeeper, state: state, steps: steps, done: done,
+		rr: recipes, name: rcp.Metadata.Name, kind: "recipe", doneMessage: fmt.Sprintf("Every step of recipe %s is set up.", rcp.Metadata.Name),
+		saveRun: saveRecipeRun, release: releaseClusterMutationLock,
 	}
 	verb := "Started"
 	if prior != nil {
@@ -424,8 +431,8 @@ func keepComponents(run *types.RecipeRun, state *cluster.RecipeState, prior *typ
 
 // recipeTarget is the operation's target: "<recipe>: k of n steps done",
 // and "; running: <title>, <title>" while steps run.
-func recipeTarget(rcp types.EnvironmentRecipe, done, n int, running []string) string {
-	t := fmt.Sprintf("%s: %d of %d steps done", rcp.Metadata.Name, done, n)
+func recipeTarget(name string, done, n int, running []string) string {
+	t := fmt.Sprintf("%s: %d of %d steps done", name, done, n)
 	if len(running) > 0 {
 		t += "; running: " + strings.Join(running, ", ")
 	}
@@ -449,6 +456,52 @@ type recipeExec struct {
 	state cluster.RecipeState
 	steps []cluster.RecipeStep
 	done  chan struct{}
+	// rr is the runner the run belongs to: this process's environment
+	// recipe runner (recipes), or its project's (projectRunners).
+	rr *recipeRunner
+	// name is the run's name in its operation's target and activity; kind
+	// its activity's action ("recipe", "project-recipe"); doneMessage what
+	// a run that succeeded says.
+	name, kind, doneMessage string
+	// saveRun writes the run's record; release gives its lock back once
+	// it ended.
+	saveRun func(c *cluster.Client, run *types.RecipeRun, replace bool) error
+	release func()
+	// project is set for a project recipe run: the gate each step passes
+	// again, the project its steps act in.
+	project *projectScope
+	// retire, when set, runs once the run ended and its last record and
+	// activity writes settled (a project run's runner leaves the table).
+	retire func()
+}
+
+// runner is the run's runner: rr, or this process's environment recipe
+// runner for a run made without one.
+func (x *recipeExec) runner() *recipeRunner {
+	if x.rr != nil {
+		return x.rr
+	}
+	return recipes
+}
+
+// saveFunc writes the run's record (saveRun, or the environment recipe
+// record's).
+func (x *recipeExec) saveFunc() func(*cluster.Client, *types.RecipeRun, bool) error {
+	if x.saveRun != nil {
+		return x.saveRun
+	}
+	return saveRecipeRun
+}
+
+// runName is the run's name: name, or the recipe's.
+func (x *recipeExec) runName() string { return kubeFirst(x.name, x.state.Recipe.Metadata.Name) }
+
+// kubeFirst is the first of a and b that is not "".
+func kubeFirst(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 // recipeEnd is how a run ended.
@@ -462,7 +515,7 @@ func (x *recipeExec) execute() {
 	capped, cancel := context.WithTimeout(x.runCtx, recipeRunCap(len(x.steps)))
 	defer cancel()
 	x.runCtx = capped
-	x.activity("recipe-start", "started", true)
+	x.activity(kubeFirst(x.kind, "recipe")+"-start", "started", true)
 	x.finish(x.loop())
 }
 
@@ -473,6 +526,9 @@ type stepResult struct {
 	i                 int
 	status, msg, code string
 	base, state       cluster.RecipeState
+	// halt: the step's own gate refused it (a project recipe's), so it
+	// did not run; the run starts no other step.
+	halt *recipeHalt
 }
 
 // The reasons the loop starts no more steps (the runner's notes, points 1
@@ -483,6 +539,9 @@ const (
 	haltTimeout  = "timeout"
 	haltGate     = "gate"
 	haltLockLost = "lock_lost"
+	// haltCancelled: a project recipe run's operation was cancelled
+	// (POST /api/operation/cancel).
+	haltCancelled = "cancelled"
 )
 
 // endingInternal is the ending of a run whose loop broke (recoverLoop): it
@@ -621,6 +680,16 @@ func (x *recipeExec) loop() (end recipeEnd) {
 func (x *recipeExec) takeEnd(l *recipeLoop, r stepResult) {
 	l.running--
 	x.state.Merge(r.base, r.state)
+	if r.halt != nil {
+		// Not run: pending again (Resume runs it), and the run's reason
+		// to start no other step.
+		l.started[r.i] = false
+		if l.halt == nil {
+			l.halt = r.halt
+		}
+		x.stepEnded(r.i, types.RecipeStepPending, "", "", l.ending())
+		return
+	}
 	l.status[r.i], l.lastEnded = r.status, r.i
 	l.failed = l.failed || r.status == types.RecipeStepFailed
 	x.stepEnded(r.i, r.status, r.msg, r.code, l.ending())
@@ -639,7 +708,7 @@ func (x *recipeExec) recoverLoop(l *recipeLoop, results chan stepResult) {
 	// that run shown running, while those end, which can take their whole
 	// budget. The write's own panic does not keep the steps from being
 	// waited for.
-	recipes.updateEnding(x.opID, func(run *types.RecipeRun) string {
+	x.runner().updateEnding(x.opID, func(run *types.RecipeRun) string {
 		for i := range run.Steps {
 			if s := &run.Steps[i]; s.Status == types.RecipeStepRunning && !l.started[i] {
 				s.Status, s.StartedAt, s.FinishedAt, s.Message, s.ErrorCode = types.RecipeStepPending, "", "", "", ""
@@ -657,7 +726,7 @@ func (x *recipeExec) recoverLoop(l *recipeLoop, results chan stepResult) {
 		x.state.Merge(r.base, r.state)
 		drained = append(drained, r)
 	}
-	recipes.update(func(run *types.RecipeRun) {
+	x.runner().update(func(run *types.RecipeRun) {
 		// What ended while the loop was broken is recorded as it ended.
 		for _, r := range drained {
 			s := &run.Steps[r.i]
@@ -707,11 +776,10 @@ func (x *recipeExec) startSteps(l *recipeLoop, results chan<- stepResult) bool {
 	// meanwhile starts nothing either. Nothing that waits lies between this
 	// check and the steps' deadlines (runStep's first line), so every step
 	// that starts ends by the drain's start plus OperationDeadline.
-	if draining, stop := mutations.isDraining(), recipes.stopRequested(); draining || stop {
-		l.halt = &recipeHalt{kind: haltStopped}
-		if draining {
-			l.halt.kind = haltRestart
-		}
+	if h := x.halted(); h != nil {
+		// Stop, the drain, a cancel, the lease's loss or the run's limit
+		// that came while the transition was written: no step starts.
+		l.halt = h
 		for _, i := range batch {
 			x.stepEnded(i, types.RecipeStepPending, "", "", l.ending())
 		}
@@ -744,14 +812,18 @@ func (x *recipeExec) work(i int, base cluster.RecipeState, results chan<- stepRe
 	defer recoverRun("recipe step "+x.steps[i].ID, func() {
 		r.status, r.msg, r.code = types.RecipeStepFailed, operationPanicMessage, "internal"
 	})
-	r.status, r.msg, r.code = x.runStep(x.steps[i], &r.state)
+	r.status, r.msg, r.code, r.halt = x.runStep(x.steps[i], &r.state)
+	if x.project != nil {
+		// A project run's record and status keep no API server text.
+		r.msg = sanitizeRunText(r.msg)
+	}
 }
 
 // halt makes the loop start no other step, and shows why before the
 // loop's next write (steps may still run).
 func (x *recipeExec) halt(l *recipeLoop, h *recipeHalt) {
 	l.halt = h
-	recipes.setEnding(x.opID, l.ending())
+	x.runner().setEnding(x.opID, l.ending())
 }
 
 // beforeSteps decides whether steps may start now (the runner's notes,
@@ -770,8 +842,10 @@ func (x *recipeExec) beforeSteps() *recipeHalt {
 // (Stop, the drain, the lease, the run's limit), nil when none.
 func (x *recipeExec) halted() *recipeHalt {
 	switch {
-	case recipes.stopRequested():
+	case x.runner().stopRequested():
 		return &recipeHalt{kind: haltStopped}
+	case x.project != nil && inflight.cancelRequest(x.opID) != nil:
+		return &recipeHalt{kind: haltCancelled}
 	case mutations.isDraining():
 		return &recipeHalt{kind: haltRestart}
 	case errors.Is(context.Cause(x.runCtx), cluster.ErrOperationLockLost):
@@ -822,6 +896,8 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 		switch h.kind {
 		case haltStopped:
 			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped %s, as asked. Resume continues with %s.", where, andList(next)), "stopped"}
+		case haltCancelled:
+			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Cancelled %s, as asked. Resume continues with %s.", where, andList(next)), "cancelled"}
 		case haltRestart:
 			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped %s: the updater is restarting. Resume continues with %s once it is back.", where, andList(next)), "restart"}
 		case haltGate:
@@ -838,7 +914,7 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 			return recipeEnd{types.RecipeRunFailed, fmt.Sprintf("Step %d of %d (%s) could not start: a step it comes after never ended.", i+1, n, x.steps[i].Title), "internal"}
 		}
 	}
-	return recipeEnd{state: types.RecipeRunSucceeded, reason: fmt.Sprintf("Every step of recipe %s is set up.", x.state.Recipe.Metadata.Name)}
+	return recipeEnd{state: types.RecipeRunSucceeded, reason: kubeFirst(x.doneMessage, fmt.Sprintf("Every step of recipe %s is set up.", x.state.Recipe.Metadata.Name))}
 }
 
 // andList joins items as "a", "a and b", "a, b and c".
@@ -855,40 +931,78 @@ func andList(items []string) string {
 // worker: of x it reads
 // only what stays the same during the run (never x.state), and it reports
 // progress to the operation and the runner, which lock.
-func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (string, string, string) {
+func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (status, msg, code string, halt *recipeHalt) {
 	stepCtx, cancel := context.WithTimeout(x.runCtx, cluster.OperationDeadline)
 	defer cancel()
+	if x.project != nil {
+		stepCtx = x.project.stepContext(stepCtx, x.opID)
+	}
 	c := x.client.WithContext(stepCtx)
 	sa := x.newBookkeeper(stepCtx)
 	c.SetBookkeeping(sa)
 	c.SetFacts(sa)
 	emit := func(e cluster.UpdateStepEvent) {
-		recipes.progress(x.opID, step.ID, e)
+		if x.project != nil {
+			e.Message, e.Detail = sanitizeRunText(e.Message), sanitizeRunText(e.Detail)
+		}
+		x.runner().progress(x.opID, step.ID, e)
 		inflight.recordStep(x.opID, UpdateStep{Step: e.Step, Status: e.Status, Message: e.Message, Detail: e.Detail, ErrorCode: e.ErrorCode})
 	}
 	emit(cluster.UpdateStepEvent{Step: step.ID, Status: "running", Message: fmt.Sprintf("Checking %s", step.Title)})
+	if x.project != nil {
+		// The project action's gate, again, with the signed-in user's
+		// token, before anything of the step is read: a refusal stops
+		// the run before the step. Only a cluster-admin refused an
+		// action that is not theirs to run (a part they do not set up)
+		// goes on to the check, which skips the step when its part is
+		// there (a run they resume).
+		admin, refusal := x.project.gate(stepCtx, step)
+		if refusal != nil && refusal.code != notForClusterAdminsCode {
+			return types.RecipeStepPending, "", "", refusal
+		}
+		// Every step writes only in the project, a cluster-admin's too:
+		// the run holds the project's lock, not the cluster's. The role
+		// decides only whose records these are.
+		c.SetProjectScope()
+		if !admin {
+			c.SetProjectUser(x.project.uid)
+		}
+		if refusal != nil {
+			if chk, err := step.Check(c, st); err == nil && chk.Done && chk.Blocked == "" {
+				return types.RecipeStepSkipped, kubeFirst(step.SkipNote, "Already set up: ") + chk.Reason, "", nil
+			}
+			return types.RecipeStepPending, "", "", refusal
+		}
+	}
 	chk, err := step.Check(c, st)
 	switch {
 	case err != nil:
 		if ctxErr := stepCtx.Err(); ctxErr != nil {
-			return types.RecipeStepFailed, stepStopped(x.runCtx, ctxErr), stepStoppedCode(x.runCtx)
+			return types.RecipeStepFailed, stepStopped(x.runCtx, ctxErr), stepStoppedCode(x.runCtx), nil
 		}
-		return types.RecipeStepFailed, fmt.Sprintf("Cannot check %s: %v.", step.Title, err), errorCodeOf(err, "prerequisites")
+		if x.project != nil {
+			// A project run's record keeps the read's status or category,
+			// never the API server's words.
+			return types.RecipeStepFailed, fmt.Sprintf("Cannot check %s (%s).", step.Title, cluster.FactReadProblem(err)), errorCodeOf(err, "prerequisites"), nil
+		}
+		return types.RecipeStepFailed, fmt.Sprintf("Cannot check %s: %v.", step.Title, err), errorCodeOf(err, "prerequisites"), nil
 	case chk.Blocked != "":
-		return types.RecipeStepFailed, chk.Blocked, "prerequisites"
+		return types.RecipeStepFailed, chk.Blocked, "prerequisites", nil
 	case chk.Done:
-		return types.RecipeStepSkipped, "Already set up: " + chk.Reason, ""
+		return types.RecipeStepSkipped, kubeFirst(step.SkipNote, "Already set up: ") + chk.Reason, "", nil
 	}
 	res, err := step.Run(c, st, emit)
 	switch {
+	case err != nil && x.project != nil && x.runCtx.Err() == nil:
+		return types.RecipeStepFailed, fmt.Sprintf("The step stopped (%s).", cluster.FactReadProblem(err)), errorCodeOf(err, "internal"), nil
 	case err != nil:
-		return types.RecipeStepFailed, stepStopped(x.runCtx, err), stepStoppedCode(x.runCtx)
+		return types.RecipeStepFailed, stepStopped(x.runCtx, err), stepStoppedCode(x.runCtx), nil
 	case res == nil:
-		return types.RecipeStepFailed, "The step ended without reporting a result.", "internal"
+		return types.RecipeStepFailed, "The step ended without reporting a result.", "internal", nil
 	case !res.Success:
-		return types.RecipeStepFailed, res.Message, res.ErrorCode
+		return types.RecipeStepFailed, res.Message, res.ErrorCode, nil
 	}
-	return types.RecipeStepSuccess, res.Message, ""
+	return types.RecipeStepSuccess, res.Message, "", nil
 }
 
 // stepStopped is the message of a step its context stopped.
@@ -916,13 +1030,13 @@ func errorCodeOf(err error, fallback string) string {
 
 // snapshot is a copy of the run as it is now.
 func (x *recipeExec) snapshot() *types.RecipeRun {
-	return recipes.update(func(*types.RecipeRun) {})
+	return x.runner().update(func(*types.RecipeRun) {})
 }
 
 // stepStarted marks step i running in memory (startSteps writes the
 // record) and shows the running steps in the operation.
 func (x *recipeExec) stepStarted(i int) {
-	run := recipes.update(func(run *types.RecipeRun) {
+	run := x.runner().update(func(run *types.RecipeRun) {
 		run.Steps[i].Status, run.Steps[i].StartedAt = types.RecipeStepRunning, time.Now().UTC().Format(time.RFC3339)
 		run.Steps[i].Message, run.Steps[i].ErrorCode, run.Steps[i].FinishedAt = "", "", ""
 	})
@@ -942,7 +1056,7 @@ func (x *recipeExec) showTarget(run *types.RecipeRun) {
 		}
 	}
 	inflight.update(x.opID, func(op *Operation) {
-		op.Target = truncateText(recipeTarget(x.state.Recipe, done, len(run.Steps), running), maxOperationTargetBytes)
+		op.Target = truncateText(recipeTarget(x.runName(), done, len(run.Steps), running), maxOperationTargetBytes)
 	})
 }
 
@@ -951,7 +1065,7 @@ func (x *recipeExec) showTarget(run *types.RecipeRun) {
 // parts, the exposure: x.state, merged). ending is why the run starts no
 // other step (recipeLoop.ending), recorded in the same change.
 func (x *recipeExec) stepEnded(i int, status, msg, code, ending string) {
-	run := recipes.updateEnding(x.opID, func(run *types.RecipeRun) string {
+	run := x.runner().updateEnding(x.opID, func(run *types.RecipeRun) string {
 		s := &run.Steps[i]
 		s.Status, s.Message, s.ErrorCode = status, truncateText(msg, maxOperationMessageBytes), code
 		s.FinishedAt = time.Now().UTC().Format(time.RFC3339)
@@ -972,7 +1086,7 @@ func (x *recipeExec) stepEnded(i int, status, msg, code, ending string) {
 		run.Exposure, run.GatewayRef = x.state.Exposure, x.state.GatewayRef
 		return ending
 	})
-	recipes.endProgress(x.opID, x.steps[i].ID)
+	x.runner().endProgress(x.opID, x.steps[i].ID)
 	x.showTarget(run)
 	inflight.recordStep(x.opID, UpdateStep{Step: x.steps[i].ID, Status: status, Message: msg, ErrorCode: code})
 }
@@ -983,7 +1097,7 @@ func (x *recipeExec) stepEnded(i int, status, msg, code, ending string) {
 func (x *recipeExec) save(run *types.RecipeRun) {
 	ctx, cancel := context.WithTimeout(context.Background(), recipeRecordTimeout)
 	defer cancel()
-	if err := saveRecipeRun(x.newBookkeeper(ctx), run, false); err != nil {
+	if err := x.saveFunc()(x.newBookkeeper(ctx), run, false); err != nil {
 		slog.Warn("could not record the recipe run", "run", run.ID, "error", err)
 	}
 }
@@ -993,7 +1107,11 @@ func (x *recipeExec) save(run *types.RecipeRun) {
 func (x *recipeExec) activity(action, detail string, success bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), recipeRecordTimeout)
 	defer cancel()
-	recordRecipeActivity(x.newBookkeeper(ctx), action, fmt.Sprintf("recipe=%s %s", x.state.Recipe.Metadata.Name, detail), success)
+	c := x.newBookkeeper(ctx)
+	if x.project != nil {
+		c = x.project.activityClient(ctx)
+	}
+	recordRecipeActivity(c, action, fmt.Sprintf("%s=%s %s", kubeFirst(x.kind, "recipe"), x.runName(), detail), success)
 }
 
 // finish ends the run: its outcome becomes the operation's, the record's
@@ -1006,7 +1124,7 @@ func (x *recipeExec) finish(end recipeEnd) {
 	// started as soon as it is (also while this one's bookkeeping still
 	// runs) owns the runner's state from then on, and nothing below
 	// touches it.
-	run := recipes.end(x.opID, func(run *types.RecipeRun) {
+	run := x.runner().end(x.opID, func(run *types.RecipeRun) {
 		run.State, run.StopReason, run.ErrorCode, run.Ending = end.state, end.reason, end.code, ""
 		run.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 	})
@@ -1018,11 +1136,20 @@ func (x *recipeExec) finish(end recipeEnd) {
 	slog.Info("recipe run ended", "run", run.ID, "state", end.state, "code", end.code)
 	var wg sync.WaitGroup
 	wg.Go(func() { x.save(run) })
-	wg.Go(func() { x.activity("recipe", end.state+": "+end.reason, end.state == types.RecipeRunSucceeded) })
-	releaseClusterMutationLock()
+	wg.Go(func() {
+		x.activity(kubeFirst(x.kind, "recipe"), end.state+": "+end.reason, end.state == types.RecipeRunSucceeded)
+	})
+	if x.release != nil {
+		x.release()
+	} else {
+		releaseClusterMutationLock()
+	}
 	wg.Wait()
 	mutations.end()
 	close(x.done)
+	if x.retire != nil {
+		x.retire()
+	}
 }
 
 // recipeRunStatus is GET /api/recipes/run: this process's run while it

@@ -585,3 +585,38 @@ func TestUserImagePlanIsKindAndFixedWords(t *testing.T) {
 		t.Errorf("admin status: %q %q", st.ImagePlan, st.ImagePlanReason)
 	}
 }
+
+// A user's model whose readiness wait fails on a read (a 403 whose text
+// names a user) is told by its HTTP status only: the API server's words
+// never reach the user's stream or result.
+func TestProjectModelWaitFailureIsNeutral(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	u := projectModelUser(mc)
+	created := false
+	mc.f.beforeServe = func(method, path string) {
+		if method == http.MethodPost && strings.HasSuffix(path, "/namespaces/proj/llminferenceservices") && !created {
+			created = true
+			mc.f.mu.Lock()
+			mc.f.failAs[fakeUserToken+" GET "+testModelPath] = http.StatusForbidden
+			mc.f.failMessage[fakeUserToken+" GET "+testModelPath] = `llminferenceservices.serving.kserve.io "qwen25-05b-instruct" is forbidden: User "rhoai-user1" cannot get resource`
+			mc.f.mu.Unlock()
+		}
+	}
+	res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	if res.Success || !created {
+		t.Fatalf("setup: %+v (created %v)", res, created)
+	}
+	shown := []string{res.Message}
+	for _, e := range events {
+		shown = append(shown, e.Message)
+	}
+	for _, m := range shown {
+		if strings.Contains(m, "rhoai-user1") || strings.Contains(m, "cannot get resource") {
+			t.Fatalf("the API server's text reached the user: %q", m)
+		}
+	}
+	if !strings.Contains(res.Message, "HTTP 403") {
+		t.Errorf("result: %q", res.Message)
+	}
+}

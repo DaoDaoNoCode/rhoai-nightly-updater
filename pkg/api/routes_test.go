@@ -48,6 +48,10 @@ func TestEveryNonGetRouteIsGated(t *testing.T) {
 		if _, project := projectActionRoutes[path]; project {
 			body, wantCode = projectRouteBodies[path], cluster.ErrorCodeForbiddenForUser
 		}
+		// A project recipe's route passes the same project check.
+		if b, ok := projectRecipeRouteBodies[path]; ok {
+			body, wantCode = b, cluster.ErrorCodeForbiddenForUser
+		}
 		// Cancel is open to an action's starter: a user who names no
 		// action of theirs gets "no such action" (TestCancelOnlyStarterOrAdmin).
 		if rt.Pattern == "POST /api/operation/cancel" {
@@ -102,14 +106,23 @@ var projectRouteBodies = map[string]string{
 	"/api/resources/models/project/stream":          `{"action":"setup","project":"team-a"}`,
 }
 
+// projectRecipeRouteBodies are valid bodies of the project recipes' routes.
+var projectRecipeRouteBodies = map[string]string{
+	"/api/recipes/project/run":     `{"project":"team-a","steps":["workbench"]}`,
+	"/api/recipes/project/resume":  `{"project":"team-a","runId":"0123456789abcdef"}`,
+	"/api/recipes/project/cleanup": `{"project":"team-a","runId":"0123456789abcdef"}`,
+	"/api/recipes/project/stop":    `{"project":"team-a"}`,
+}
+
 // lockFreeMutationRoutes are the gated routes that take no cluster lock,
 // with why. Each has a test that it changes nothing in the cluster and
 // takes no lock (TestRecipeStopTakesNoLockAndMakesNoClusterCall,
 // TestCancelOnlyStarterOrAdmin); a cancel's only call is the mutation
 // gate's access review with the caller's own token.
 var lockFreeMutationRoutes = map[string]string{
-	"POST /api/recipes/stop":     "asks the running recipe run, which holds the lock, to stop after its step",
-	"POST /api/operation/cancel": "asks a running project action, which holds its lock, to stop at its next safe point",
+	"POST /api/recipes/stop":         "asks the running recipe run, which holds the lock, to stop after its step",
+	"POST /api/operation/cancel":     "asks a running project action, which holds its lock, to stop at its next safe point",
+	"POST /api/recipes/project/stop": "asks the project's running recipe run, which holds the project's lock, to stop after its step",
 }
 
 func postJSONMethod(t testing.TB, method, path, token, body string) *http.Request {

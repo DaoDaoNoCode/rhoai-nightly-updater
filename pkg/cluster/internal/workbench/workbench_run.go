@@ -360,7 +360,7 @@ const HostedPullCopyNote = "On this cluster (hosted control plane) a cluster-adm
 // hosted control plane (the facts client's read) it notes that a
 // cluster-admin makes the copy, elsewhere it says nothing.
 func (r *run) registryPullCopy() []string {
-	if !r.c.ProjectUser() {
+	if !r.c.ProjectScoped() {
 		return registry.EnsureRegistryPullCopyFromPullSecret(r.c)
 	}
 	if rhoai.CachedControlPlane(r.c) == rhoai.ControlPlaneHosted {

@@ -24,6 +24,32 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Added
 
+- **Project recipes for users who are not cluster-admins.** On the
+  Environment page, "Run a recipe in this project" runs the parts a user
+  chooses in one of their own data science projects (project S3 storage, its
+  pipeline server, the workbench, a catalog model inside the cluster, the
+  playground, the MLflow samples), one after the other, each with the
+  project action the page already offers. A part their role does not allow
+  is shown disabled with the reason, and a run that includes one is refused
+  before it starts; cluster steps (install, the DataScienceCluster, project
+  creation, Kueue, MaaS, shared S3, MLflow setup, the model registry, the
+  inference gateway) are refused on the server. The run holds the project's
+  lock, checks the user's permissions again before each part (a role taken
+  away mid-run stops it before the next part), and is recorded under
+  `recipeRun.p.<namespace UID>` in the operation ConfigMap (at most 8 KiB
+  each, 32 kept, pruned after 7 days or once the project is gone). Stop,
+  Cancel, Resume and Clean up (only what the run created, matched by UID;
+  storage volumes kept) are for whoever started it and for cluster-admins;
+  a cluster-admin's Resume runs with their own token and the starter stays
+  the owner. Every step writes only in the project, a cluster-admin's too.
+  Other members see the steps' states only, and a new run does not replace
+  another member's unfinished one. Run and Clean up ask for confirmation
+  first; Clean up says up front which parts it leaves unchanged and asks to
+  take the dashboard connection off workbenches that use it. The playground
+  step needs a chat model the playground can use. Run records keep no API
+  server text. No new ServiceAccount or user-token
+  permission (golden counts only).
+
 - **Dashboard Dev runs a dev dashboard-operator.** An "Operator build" choice
   next to the dashboard build: keep the installed operator (default), or run
   `quay.io/opendatahub/odh-dashboard-operator` of the same PR or main build,

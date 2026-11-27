@@ -15,6 +15,9 @@ type (
 	RecipeCheck = recipe.Check
 )
 
+// RecipeStepPlayground is recipe.StepPlayground.
+const RecipeStepPlayground = recipe.StepPlayground
+
 // RecipeCreatedKueueSetting is recipe.CreatedKueueSetting.
 const RecipeCreatedKueueSetting = recipe.CreatedKueueSetting
 
@@ -64,3 +67,22 @@ func ForgetGoneRecipeProjects(c *Client) ([]string, error) {
 
 // RecipeMaxRunningSteps is recipe.MaxRunningSteps.
 const RecipeMaxRunningSteps = recipe.MaxRunningSteps
+
+// ValidateProjectRecipe is recipe.ValidateProjectRecipe.
+func ValidateProjectRecipe(req types.ProjectRecipeRequest) (types.ProjectRecipe, []types.RecipeProblem) {
+	return recipe.ValidateProjectRecipe(req)
+}
+
+// ProjectRecipeSteps is recipe.ProjectSteps.
+func ProjectRecipeSteps(spec types.ProjectRecipe) []RecipeStep { return recipe.ProjectSteps(spec) }
+
+// ProjectRecipeStepCatalog is recipe.ProjectStepCatalog.
+func ProjectRecipeStepCatalog() []types.ProjectRecipeStep { return recipe.ProjectStepCatalog() }
+
+// ProjectRecipeCreatedSteps is recipe.ProjectCreatedSteps.
+func ProjectRecipeCreatedSteps(run *types.RecipeRun) []string { return recipe.ProjectCreatedSteps(run) }
+
+// ProjectRecipeCleanup is recipe.ProjectCleanup.
+func ProjectRecipeCleanup(run *types.RecipeRun) (types.ProjectRecipe, bool) {
+	return recipe.ProjectCleanup(run)
+}

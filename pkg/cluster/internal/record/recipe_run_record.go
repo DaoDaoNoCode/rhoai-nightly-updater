@@ -64,6 +64,11 @@ func SaveRecipeRun(c *kube.Client, run *types.RecipeRun, replace bool) error {
 // messages are shortened (to 1 KiB, then 256 bytes, then dropped) until it
 // fits.
 func encodeRecipeRun(run *types.RecipeRun) (string, error) {
+	return encodeRecipeRunWithin(run, MaxRecipeRunBytes)
+}
+
+// encodeRecipeRunWithin is encodeRecipeRun with a bound of limitBytes.
+func encodeRecipeRunWithin(run *types.RecipeRun, limitBytes int) (string, error) {
 	cp := *run
 	cp.Steps = append([]types.RecipeRunStep(nil), run.Steps...)
 	for _, limit := range []int{1 << 10, 256, 0} {
@@ -75,11 +80,11 @@ func encodeRecipeRun(run *types.RecipeRun) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if len(data) <= MaxRecipeRunBytes {
+		if len(data) <= limitBytes {
 			return string(data), nil
 		}
 	}
-	return "", fmt.Errorf("the recipe run record is larger than %d bytes", MaxRecipeRunBytes)
+	return "", fmt.Errorf("the recipe run record is larger than %d bytes", limitBytes)
 }
 
 // ReadRecipeRun returns the recorded run, nil when none is recorded. A

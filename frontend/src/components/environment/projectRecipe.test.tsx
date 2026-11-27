@@ -1,0 +1,236 @@
+import React from "react";
+import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+
+import { UserProjectView } from "./UserProjectView";
+import { projectRecipe, stubUserApi } from "../../test/userFixtures";
+import { jsonResponse } from "../../test/apiStub";
+import { contract } from "../../test/contract";
+import type { CatalogModel, ProjectCapabilities, RecipeRun } from "../../types";
+import { projectStatus } from "../../test/userFixtures";
+
+// Run a recipe in this project (B7): the user chooses project steps, each
+// disabled with the backend's reason when their role does not allow it;
+// the starter controls the run (Stop, Cancel, Resume, Clean up), anyone
+// else in the project only sees it.
+
+/** The capabilities of team-a, the playground refused. */
+function capabilities(url: string) {
+  const caps: ProjectCapabilities = contract.capabilitiesUser(new URL(url, "http://x").searchParams.get("project") ?? "team-a");
+  caps.actions["playground.setup"] = { ...caps.actions["playground.setup"], allowed: false, missing: [], blockedBy: [], reason: "Ask an admin of project team-a to give you the edit role there.", code: "missing_permissions" };
+  caps.actions["workbench.setup"] = { ...caps.actions["workbench.setup"], allowed: true, missing: [], blockedBy: [] };
+  caps.actions["project-s3.setup"] = { ...caps.actions["project-s3.setup"], allowed: true, missing: [], blockedBy: [] };
+  return jsonResponse(caps);
+}
+
+function recordedRun(state: RecipeRun["state"], overrides: Partial<RecipeRun> = {}): RecipeRun {
+  return {
+    id: "0123456789abcdef", operationId: "fedcba9876543210", bootId: "b", user: "dev-user", startedAt: "2026-11-26T10:00:00Z", state,
+    recipe: {} as RecipeRun["recipe"],
+    projectRecipe: { project: "team-a", projectUid: "u", steps: ["project-s3", "workbench"] },
+    steps: [
+      { id: "project-s3", title: "Project S3 storage", status: "success", typicalSeconds: 60, maxSeconds: 600 },
+      { id: "workbench", title: "Workbench", status: state === "running" ? "running" : "pending", typicalSeconds: 30, maxSeconds: 900 },
+    ],
+    ...overrides,
+  };
+}
+
+/** A Clean up request that only asks for its preview. */
+const isPreview = (init?: RequestInit): boolean => typeof init?.body === "string" && (JSON.parse(init.body) as { preview?: boolean }).preview === true;
+
+const card = () => screen.findByRole("region", { name: "Run a recipe in this project" });
+
+describe("a project recipe", () => {
+  it("offers the steps the user may run, disables the others with the reason, and runs the chosen ones in order", async () => {
+    const api = stubUserApi({
+      "/api/resources/projects/capabilities": capabilities,
+      "/api/recipes/project/run": (url: string) => jsonResponse(projectRecipe(new URL(url, "http://x").searchParams.get("project") ?? "team-a")),
+      "POST /api/recipes/project/run": () => jsonResponse({ runId: "0123456789abcdef" }, 202),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    const playground = await within(region).findByRole("checkbox", { name: "Playground" });
+    await waitFor(() => expect(playground).toBeDisabled());
+    expect(within(region).getByText("Ask an admin of project team-a to give you the edit role there.")).toBeInTheDocument();
+    const run = within(region).getByRole("button", { name: "Run recipe" });
+    expect(run).toHaveAttribute("aria-disabled", "true");
+    const workbench = within(region).getByRole("checkbox", { name: "Workbench" });
+    await waitFor(() => expect(workbench).not.toBeDisabled());
+    fireEvent.click(workbench);
+    fireEvent.click(within(region).getByRole("checkbox", { name: "Project S3 storage" }));
+    await waitFor(() => expect(run).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(run);
+    // Nothing starts before the confirmation, which lists the parts.
+    const dialog = await screen.findByRole("dialog");
+    expect(api.bodies["POST /api/recipes/project/run"]).toBeUndefined();
+    expect(within(dialog).getByText("This changes project team-a:")).toBeInTheDocument();
+    expect(within(dialog).getByText("Project S3 storage")).toBeInTheDocument();
+    expect(within(dialog).getByText("Workbench")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run recipe" }));
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/run"]).toEqual([{ project: "team-a", steps: ["project-s3", "workbench"] }]));
+  });
+
+  it("shows the starter a running run with Stop and Cancel, and someone else only its progress", async () => {
+    const api = stubUserApi({
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { running: true, canControl: true, run: recordedRun("running"), progress: { workbench: { step: "workbench", status: "running", message: "Creating the workbench" } } })),
+      "POST /api/recipes/project/stop": () => jsonResponse({ stopRequested: true }),
+      "POST /api/operation/cancel": () => jsonResponse({ cancelRequested: true }, 202),
+    });
+    const { unmount } = render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText("Creating the workbench")).toBeInTheDocument();
+    expect(within(region).queryByRole("button", { name: "Run recipe" })).toBeNull();
+    fireEvent.click(within(region).getByRole("button", { name: "Stop after this step" }));
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/stop"]).toEqual([{ project: "team-a" }]));
+    fireEvent.click(within(region).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(api.bodies["POST /api/operation/cancel"]).toEqual([{ id: "fedcba9876543210" }]));
+    unmount();
+
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { running: true, canControl: false, run: recordedRun("running", { user: "" }) })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const other = await card();
+    await within(other).findByText("Workbench");
+    expect(within(other).queryByRole("button", { name: "Stop after this step" })).toBeNull();
+    expect(within(other).queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(within(other).queryByText(/started by/)).toBeNull();
+  });
+
+  it("resumes a stopped run and cleans up what it created, after a confirmation", async () => {
+    const api = stubUserApi({
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: recordedRun("stopped", { stopReason: "Stopped after Project S3 storage, as asked. Resume continues with Workbench." }), cleanup: ["project-s3"] })),
+      "POST /api/recipes/project/resume": () => jsonResponse({ runId: "0123456789abcdef" }, 202),
+      "POST /api/recipes/project/cleanup": (_url: string, init?: RequestInit) => isPreview(init)
+        ? jsonResponse({ remove: ["project-s3"], unchanged: { workbench: "it is not the one the run created (it was made again since), so it is left unchanged." } })
+        : jsonResponse({ runId: "1123456789abcdef" }, 202),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText(/Resume continues with Workbench/)).toBeInTheDocument();
+    fireEvent.click(within(region).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/resume"]).toEqual([{ project: "team-a", runId: "0123456789abcdef" }]));
+    fireEvent.click(within(region).getByRole("button", { name: "Clean up" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Project S3 storage")).toBeInTheDocument();
+    // A part the run made that was re-made since is said up front, not listed for removal.
+    expect(within(dialog).getByText(/Left unchanged: Workbench \(it is not the one the run created/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]).toEqual([
+      { project: "team-a", runId: "0123456789abcdef", preview: true },
+      { project: "team-a", runId: "0123456789abcdef" },
+    ]));
+  });
+
+  it("defaults the model to one the user may deploy, and keeps the choice of model when the default is denied", async () => {
+    const catalog = [
+      { name: "qwen3-1-7b", displayName: "Qwen3 1.7B", default: true },
+      { name: "smollm2-135m-instruct", displayName: "SmolLM2 135M" },
+    ] as CatalogModel[];
+    const api = stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: catalog }),
+      "/api/resources/projects/capabilities": (url: string) => {
+        const caps: ProjectCapabilities = contract.capabilitiesUser(new URL(url, "http://x").searchParams.get("project") ?? "team-a");
+        caps.actions["models.setup"] = {
+          ...caps.actions["models.setup"], allowed: true,
+          targets: {
+            "qwen3-1-7b": { allowed: false, missing: [], reason: "Ask for room for this model.", code: "missing_permissions" },
+            "smollm2-135m-instruct": { allowed: true, missing: [] },
+          },
+        };
+        return jsonResponse(caps);
+      },
+      "POST /api/recipes/project/run": () => jsonResponse({ runId: "0123456789abcdef" }, 202),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    const model = await within(region).findByRole("checkbox", { name: "Model" });
+    await waitFor(() => expect(model).not.toBeDisabled());
+    fireEvent.click(model);
+    const select = await within(region).findByRole("combobox", { name: "Model" });
+    await waitFor(() => expect(select).toHaveValue("smollm2-135m-instruct"));
+    expect(within(select).getByRole("option", { name: /Qwen3 1.7B/ })).toBeDisabled();
+    const run = within(region).getByRole("button", { name: "Run recipe" });
+    await waitFor(() => expect(run).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(run);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Model SmolLM2 135M, reached only inside the cluster/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run recipe" }));
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/run"]).toEqual([{ project: "team-a", steps: ["model"], model: "smollm2-135m-instruct" }]));
+  });
+
+  it("warns, and does not offer a run, while another member's run is not finished", async () => {
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { run: recordedRun("stopped", { user: "" }), blockedByOtherRun: true })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText("Another member's recipe run is not finished")).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Run recipe" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(region).queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("asks to take the dashboard connection off its workbenches before Clean up removes the pipeline server", async () => {
+    const status = projectStatus("team-a");
+    const server = { ...(status.pipelineServers?.[0] ?? {}), name: "dspa", namespace: "team-a", managedByTool: true, projectStorage: true,
+      connectionWorkbenches: [{ name: "my-wb", uid: "11111111-2222-3333-4444-555555555555", running: true }] };
+    const api = stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...status, pipelineServers: [server] }),
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: recordedRun("failed"), cleanup: ["project-pipeline-server"] })),
+      "POST /api/recipes/project/cleanup": (_url: string, init?: RequestInit) => isPreview(init)
+        ? jsonResponse({ remove: ["project-pipeline-server"] })
+        : jsonResponse({ runId: "1123456789abcdef" }, 202),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    fireEvent.click(await within(region).findByRole("button", { name: "Clean up" }));
+    const dialog = await screen.findByRole("dialog");
+    const confirm = within(dialog).getByRole("button", { name: "Clean up" });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Take the dashboard connection off my-wb \(a running workbench restarts\)/ }));
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    fireEvent.click(confirm);
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]?.[1]).toEqual(
+      { project: "team-a", runId: "0123456789abcdef", confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
+  });
+
+  it("disables the playground step, with why, when no chat model of the project can be used by the playground (MaaS ones do not count)", async () => {
+    stubUserApi({
+      "/api/resources/playground": () => jsonResponse({ ...contract.playground("team-a"), project: "team-a",
+        // A Models as a Service model does not count: the Playground part's Set up does not offer it to users.
+        models: [{ name: "smol", source: "namespace", ready: true, chat: true, unusable: "KServe currently reports its address without the port." },
+          { name: "maas-chat", source: "maas", ready: true, chat: true }] }),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    const playground = await within(region).findByRole("checkbox", { name: "Playground" });
+    await waitFor(() => expect(within(region).getByText(/None of the project's chat models can be used by the playground/)).toBeInTheDocument());
+    expect(playground).toBeDisabled();
+  });
+
+  it("offers a Clean up that stopped as Clean up again, with its preview and confirmation, not a bare Resume", async () => {
+    const status = projectStatus("team-a");
+    const server = { ...(status.pipelineServers?.[0] ?? {}), name: "dspa", namespace: "team-a", managedByTool: true, projectStorage: true,
+      connectionWorkbenches: [{ name: "my-wb", uid: "11111111-2222-3333-4444-555555555555" }] };
+    const cleanupRun = recordedRun("failed", {
+      projectRecipe: { project: "team-a", projectUid: "u", steps: ["project-pipeline-server", "project-s3"], cleanup: true, cleanupOf: "0123456789abcdee" },
+      steps: [{ id: "project-pipeline-server", title: "Remove the pipeline server", status: "failed", typicalSeconds: 60, maxSeconds: 900 },
+        { id: "project-s3", title: "Remove the project S3 storage", status: "pending", typicalSeconds: 60, maxSeconds: 600 }],
+    });
+    const api = stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...status, pipelineServers: [server] }),
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: cleanupRun, cleanup: ["project-pipeline-server", "project-s3"] })),
+      "POST /api/recipes/project/cleanup": (_url: string, init?: RequestInit) => isPreview(init)
+        ? jsonResponse({ remove: ["project-pipeline-server", "project-s3"] })
+        : jsonResponse({ runId: "0123456789abcdef" }, 202),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByRole("button", { name: "Clean up" })).toBeInTheDocument();
+    expect(within(region).queryByRole("button", { name: "Resume" })).toBeNull();
+    fireEvent.click(within(region).getByRole("button", { name: "Clean up" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Take the dashboard connection off my-wb/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]?.[1]).toEqual(
+      { project: "team-a", runId: "0123456789abcdef", confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
+  });
+});
+
