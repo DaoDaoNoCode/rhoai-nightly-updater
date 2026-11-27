@@ -1,6 +1,7 @@
 package recipe
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/features"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/mlflow"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/storage"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/workbench"
@@ -176,6 +178,9 @@ func ProjectSteps(spec types.ProjectRecipe) []Step {
 			}
 		}
 		st.Check, st.Run = projectStepFuncs(id, spec)
+		if _, tracked := trackedObjects[id]; tracked && !spec.Cleanup {
+			st.Check, st.Prepare = claimingCheck(id, partObjects(spec.Project, spec.Model), st.Check), PlanCreateID(id)
+		}
 		if prev != "" {
 			st.After = []string{prev}
 		}
@@ -186,8 +191,9 @@ func ProjectSteps(spec types.ProjectRecipe) []Step {
 }
 
 // ProjectCreatedSteps are the steps whose parts a run recorded as its own
-// (its created parts), in run order; a Clean up run's steps that have not
-// ended well. Nil for a Clean up that succeeded.
+// (its created parts) or may have made (its pending parts), in run order;
+// a Clean up run's steps that have not ended well. Nil for a Clean up that
+// succeeded.
 func ProjectCreatedSteps(run *types.RecipeRun) []string {
 	if run == nil || run.ProjectRecipe == nil {
 		return nil
@@ -207,6 +213,12 @@ func ProjectCreatedSteps(run *types.RecipeRun) []string {
 		id, _, _ := strings.Cut(p.Part, ":")
 		if _, ok := projectStepDefs[id]; ok {
 			set[id] = true
+		}
+	}
+	// A part the run may have made (ResolvePendingParts tells at Clean up).
+	for _, p := range run.PendingParts {
+		if _, ok := trackedObjects[p.Part]; ok {
+			set[p.Part] = true
 		}
 	}
 	var out []string
@@ -281,6 +293,10 @@ var (
 	toolModel            = serving.ReadToolModel
 	modelsRecord         = serving.ReadModelsRecord
 	runProjectModel      = serving.RunProjectModel
+	projectS3Record      = storage.ReadProjectStorageRecord
+	workbenchRecord      = workbench.ReadRecord
+	projectS3Deployment  = storage.ReadProjectS3Deployment
+	notebookMeta         = workbench.ReadNotebookMeta
 )
 
 type (
@@ -375,9 +391,28 @@ func partProbes(project, model string) map[string]uidProbe {
 // tool owns now as the run's, with its object's UID: Check found it not
 // set up, so this run made it. The read outlives the step's context
 // (readWithin), so a step its deadline ended still records what it made.
+//
+// The create of the part's object (a tracked part: trackedObjects) uses
+// the create-id the run planned for the step and recorded before the step
+// started (PlanCreateID; record.WithCreateID): whatever happens after the
+// create (it is left pending, or the updater stops before this records
+// the part), the run's record names the create-id the object carries, and
+// a Resume (claimingCheck) or Clean up (ResolvePendingParts) tells the
+// object the run made by it. A UID is never guessed from the object.
 func recordAfter(id string, probe uidProbe, run func(*kube.Client, func(types.UpdateStepEvent)) (*types.OperationResponse, error)) runFunc {
 	return func(c *kube.Client, s *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-		res, err := run(c, emit)
+		ac := c
+		if want, ok := trackedObjects[id]; ok {
+			PlanCreateID(id)(s)
+			if nonces := plannedNonces(s, id); len(nonces) > 0 {
+				ctx := c.Context()
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				ac = c.WithContext(record.WithCreateID(ctx, want.part, want.kind, nonces[len(nonces)-1]))
+			}
+		}
+		res, err := run(ac, emit)
 		rc, cancel := readWithin(c)
 		defer cancel()
 		if uid, perr := probe(rc); perr == nil && uid != "" {
@@ -385,6 +420,170 @@ func recordAfter(id string, probe uidProbe, run func(*kube.Client, func(types.Up
 		}
 		return res, err
 	}
+}
+
+// PlanCreateID is the Prepare of tracked step id: it plans the create-id
+// of the step's create, once per run (every attempt of the step uses it),
+// so the runner records it before the step starts.
+func PlanCreateID(id string) func(*State) {
+	return func(s *State) {
+		if len(plannedNonces(s, id)) > 0 {
+			return
+		}
+		if nonce, err := record.NewCreateID(); err == nil {
+			s.AddPending(types.RecipePendingPart{Part: id, Nonce: nonce})
+		}
+	}
+}
+
+// plannedNonces are the create-ids s planned for step id, oldest first.
+func plannedNonces(s *State, id string) []string {
+	var out []string
+	for _, p := range s.Pending {
+		if p.Part == id && p.Nonce != "" {
+			out = append(out, p.Nonce)
+		}
+	}
+	return out
+}
+
+// carriesAny reports whether meta's create-id is one of nonces.
+func carriesAny(meta kube.ObjectMeta, nonces []string) bool {
+	return slices.ContainsFunc(nonces, func(n string) bool { return record.CarriesCreateID(meta, n) })
+}
+
+// claimingCheck is check of tracked setup step id, which claims the part
+// the run made in an attempt that did not record it (the updater stopped
+// after the create): when the object there carries a create-id the run
+// planned for the step, it is the run's. One the part's record holds
+// (check found it set up) is recorded as the run's part with its UID; one
+// it does not hold yet (its create still pending) is not skipped but
+// set up, whose start adopts it (record.ResolvePending), so the step
+// records it. Any other object, or a read that fails, leaves check's
+// answer as it is.
+func claimingCheck(id string, reads map[string]partObject, check checkFunc) checkFunc {
+	return func(c *kube.Client, s *State) (Check, error) {
+		chk, err := check(c, s)
+		nonces := plannedNonces(s, id)
+		if err != nil || len(nonces) == 0 || (!chk.Done && chk.Blocked == "") || reads[id] == nil {
+			return chk, err
+		}
+		meta, found, recorded, rerr := reads[id](c)
+		if rerr != nil || !found || meta.UID == "" || !carriesAny(meta, nonces) {
+			return chk, err
+		}
+		if chk.Done {
+			if recorded == meta.UID {
+				s.AddCreated(types.RecipeCreatedPart{Part: id, UID: meta.UID})
+			}
+			return chk, nil
+		}
+		if recorded != meta.UID {
+			return Check{}, nil
+		}
+		return chk, nil
+	}
+}
+
+// trackedObjects are the project steps whose part's object is created
+// through record.CreateTracked (its create may be left pending), with that
+// object's pending part and kind: the project S3 storage's Deployment,
+// the workbench's Notebook and the model's LLMInferenceService.
+var trackedObjects = map[string]struct{ part, kind string }{
+	StepProjectS3: {storage.ProjectS3PendingPart, storage.ProjectS3DeploymentKind},
+	StepWorkbench: {workbench.PendingPart, "Notebook"},
+	StepModel:     {serving.ModelsPendingPart, "LLMInferenceService"},
+}
+
+// partObject reads a part's object in the project as it is now, and the
+// UID the part's record holds for it ("" for none).
+type partObject func(*kube.Client) (meta kube.ObjectMeta, found bool, recorded string, err error)
+
+// partObjects are the tracked parts' reads in project (model: the catalog
+// model): the object, then the part's record afresh.
+func partObjects(project, model string) map[string]partObject {
+	withRecord := func(read func(*kube.Client) (kube.ObjectMeta, bool, error), recorded func(*kube.Client) (string, error)) partObject {
+		return func(c *kube.Client) (kube.ObjectMeta, bool, string, error) {
+			meta, found, err := read(c)
+			if err != nil || !found {
+				return meta, found, "", err
+			}
+			uid, err := recorded(c)
+			return meta, true, uid, err
+		}
+	}
+	return map[string]partObject{
+		StepProjectS3: withRecord(func(c *kube.Client) (kube.ObjectMeta, bool, error) { return projectS3Deployment(c, project) },
+			func(c *kube.Client) (string, error) {
+				rec, err := projectS3Record(c)
+				e, _ := rec.Get(project)
+				return e.DeploymentUID, err
+			}),
+		StepWorkbench: withRecord(func(c *kube.Client) (kube.ObjectMeta, bool, error) { return notebookMeta(c, project) },
+			func(c *kube.Client) (string, error) {
+				rec, err := workbenchRecord(c)
+				e, _ := rec.Get(project)
+				return e.UID, err
+			}),
+		StepModel: withRecord(func(c *kube.Client) (kube.ObjectMeta, bool, error) {
+			obj, found, err := toolModel(c, project, model)
+			return obj.Metadata, found, err
+		}, func(c *kube.Client) (string, error) {
+			rec, err := modelsRecord(c)
+			return rec[serving.ModelRecordKey(project, model)].UID, err
+		}),
+	}
+}
+
+// ResolvePendingParts settles, for spec, the Clean up of run (a run that
+// set up, not a Clean up), the creates of run's steps it did not record
+// (left pending, or the updater stopped first): a part counts as the
+// run's, with its object's UID, only when the object there now carries a
+// create-id the run planned for the step (the object is the one the
+// step's create made, record.CarriesCreateID) and the part's record holds
+// that object's UID (it is this tool's, adopted since or recorded).
+// That replaces a UID the run recorded for the part in an earlier attempt
+// (an object made again since by a later attempt). Anything else adds
+// nothing: the part stays one Clean up leaves unchanged. A read that
+// fails leaves a part the run did not record unresolved, with why (the
+// answer, by step): the caller must not clean up as if it were not there;
+// a part the run recorded keeps its UID.
+func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.ProjectRecipe) map[string]string {
+	if run == nil || run.ProjectRecipe == nil || run.ProjectRecipe.Cleanup || spec == nil || !spec.Cleanup {
+		return nil
+	}
+	nonces := map[string][]string{}
+	for _, p := range run.PendingParts {
+		if _, ok := trackedObjects[p.Part]; ok && slices.Contains(spec.Steps, p.Part) && p.Nonce != "" {
+			nonces[p.Part] = append(nonces[p.Part], p.Nonce)
+		}
+	}
+	var unresolved map[string]string
+	reads := partObjects(spec.Project, spec.Model)
+	for _, id := range projectStepOrder {
+		if len(nonces[id]) == 0 {
+			continue
+		}
+		meta, found, recorded, err := reads[id](c)
+		if err != nil {
+			kube.LogFactReadFailure("whether a project recipe run made a part cannot be read", "project recipe", err, "part", id)
+			if partUID(*spec, id) != "" {
+				continue // the part the run recorded stays; its removal reads again
+			}
+			if unresolved == nil {
+				unresolved = map[string]string{}
+			}
+			unresolved[id] = fmt.Sprintf("whether the run made it cannot be checked now (%s); try again", kube.FactReadProblem(err))
+			continue
+		}
+		if !found || meta.UID == "" || recorded != meta.UID || !carriesAny(meta, nonces[id]) {
+			continue
+		}
+		spec.Parts = slices.DeleteFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == id })
+		spec.Parts = append(spec.Parts, types.RecipeCreatedPart{Part: id, UID: meta.UID})
+	}
+	slices.SortFunc(spec.Parts, func(a, b types.RecipeCreatedPart) int { return byRunOrder(a.Part, b.Part) })
+	return unresolved
 }
 
 // presenceCheck is done when the tool's part is there.

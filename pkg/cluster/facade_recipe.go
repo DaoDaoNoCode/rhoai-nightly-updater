@@ -86,3 +86,8 @@ func ProjectRecipeCreatedSteps(run *types.RecipeRun) []string { return recipe.Pr
 func ProjectRecipeCleanup(run *types.RecipeRun) (types.ProjectRecipe, bool) {
 	return recipe.ProjectCleanup(run)
 }
+
+// ProjectRecipeResolvePending is recipe.ResolvePendingParts.
+func ProjectRecipeResolvePending(c *Client, run *types.RecipeRun, spec *types.ProjectRecipe) map[string]string {
+	return recipe.ResolvePendingParts(c, run, spec)
+}

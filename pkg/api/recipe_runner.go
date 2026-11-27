@@ -235,6 +235,7 @@ func copyRecipeRun(run *types.RecipeRun) *types.RecipeRun {
 	cp.Components = slices.Clone(run.Components)
 	cp.ComponentIDs = maps.Clone(run.ComponentIDs)
 	cp.CreatedParts = slices.Clone(run.CreatedParts)
+	cp.PendingParts = slices.Clone(run.PendingParts)
 	if run.Pinned != nil {
 		p := *run.Pinned
 		cp.Pinned = &p
@@ -741,6 +742,7 @@ func (x *recipeExec) recoverLoop(l *recipeLoop, results chan stepResult) {
 		run.Components = slices.Clone(x.state.Components)
 		run.ComponentIDs = maps.Clone(x.state.ComponentIDs)
 		run.CreatedParts = slices.Clone(x.state.Created)
+		run.PendingParts = slices.Clone(x.state.Pending)
 		run.Exposure, run.GatewayRef = x.state.Exposure, x.state.GatewayRef
 	})
 }
@@ -767,6 +769,14 @@ func (x *recipeExec) startSteps(l *recipeLoop, results chan<- stepResult) bool {
 		x.halt(l, halt)
 		return false
 	}
+	// What a step plans before it starts (a project step's create-id) is
+	// in the same write that marks it running: before its action runs.
+	for _, i := range batch {
+		if prepare := x.steps[i].Prepare; prepare != nil {
+			prepare(&x.state)
+		}
+	}
+	x.runner().update(func(run *types.RecipeRun) { run.PendingParts = slices.Clone(x.state.Pending) })
 	for _, i := range batch {
 		x.stepStarted(i)
 	}
@@ -1083,6 +1093,7 @@ func (x *recipeExec) stepEnded(i int, status, msg, code, ending string) {
 		run.Components = slices.Clone(x.state.Components)
 		run.ComponentIDs = maps.Clone(x.state.ComponentIDs)
 		run.CreatedParts = slices.Clone(x.state.Created)
+		run.PendingParts = slices.Clone(x.state.Pending)
 		run.Exposure, run.GatewayRef = x.state.Exposure, x.state.GatewayRef
 		return ending
 	})
@@ -1176,6 +1187,12 @@ func recipeRunStatus(c, u *cluster.Client) types.RecipeRunStatus {
 	}
 	if st.Run == nil {
 		return st
+	}
+	if len(st.Run.PendingParts) > 0 {
+		// The pending creates' nonces stay in the record: no answer carries them.
+		run := copyRecipeRun(st.Run)
+		run.PendingParts = nil
+		st.Run = run
 	}
 	created := map[string]bool{}
 	if !st.Running {

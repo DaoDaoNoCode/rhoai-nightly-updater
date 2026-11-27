@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,9 +85,10 @@ func creates(f *resourceFake, collection string) int {
 	return n
 }
 
-func annotationOf(obj map[string]any, key string) string {
+// createIDOf is obj's create-id annotation (record.CreateIDAnnotation).
+func createIDOf(obj map[string]any) string {
 	ann, _ := obj["metadata"].(map[string]any)["annotations"].(map[string]any)
-	s, _ := ann[key].(string)
+	s, _ := ann[record.CreateIDAnnotation].(string)
 	return s
 }
 
@@ -116,7 +118,7 @@ func TestPendingCreateKeptThenAdoptedBySetup(t *testing.T) {
 	for _, e = range pending {
 	}
 	pvc := f.get(wbPVC)
-	if pvc == nil || e.Kind != "PersistentVolumeClaim" || e.Part != workbench.PendingPart || e.By != "alice" || e.ActorRole != record.ActorRoleUser || len(e.Nonce) != 32 || annotationOf(pvc, record.CreateIDAnnotation) != e.Nonce {
+	if pvc == nil || e.Kind != "PersistentVolumeClaim" || e.Part != workbench.PendingPart || e.By != "alice" || e.ActorRole != record.ActorRoleUser || len(e.Nonce) != 32 || createIDOf(pvc) != e.Nonce {
 		t.Fatalf("entry %+v, storage %v", e, pvc)
 	}
 	if strings.Contains(res.Message+strings.Join(res.Logs, " "), e.Nonce) {
@@ -909,3 +911,164 @@ func TestPendingCreateStatusShowsPendingWithoutWriting(t *testing.T) {
 		t.Fatalf("the status resolved: %v", p)
 	}
 }
+
+// A project recipe's workbench step whose Notebook create is left pending
+// records that create's nonce, reported by CreateTracked through the real
+// action (never shown). Before the create is adopted, Clean up counts
+// nothing; once a Set up adopted it (the record holds its UID), Clean up
+// counts it as the run's by its create-id. A workbench a separate setup of
+// the same user made (another create-id) is never counted.
+func TestProjectRecipePendingWorkbenchResolvedByCreateID(t *testing.T) {
+	f, c := newResourceFake(t)
+	putWorkbenchCluster(t, f, true)
+	u := workbenchUser(f, c)
+	snapshot := snapshotPathForTest()
+	armed := true
+	armAfterCreate(f, wbNotebooks, func() {
+		if armed {
+			armed = false
+			f.fail["PATCH "+snapshot] = http.StatusInternalServerError
+			f.fail["DELETE "+wbNotebook] = http.StatusInternalServerError
+		}
+	})
+	steps := ProjectRecipeSteps(types.ProjectRecipe{Project: "proj", Steps: []string{recipeStepWorkbench}})
+	st := &RecipeState{}
+	res, err := steps[0].Run(u, st, func(UpdateStepEvent) {})
+	if err != nil || res.Success {
+		t.Fatalf("setup %+v %v", res, err)
+	}
+	var nonce string
+	for _, e := range pendingEntries(t, c) {
+		if e.Kind == "Notebook" {
+			nonce = e.Nonce
+		}
+	}
+	nb := f.get(wbNotebook)
+	if nonce == "" || nb == nil || createIDOf(nb) != nonce || len(st.Created) != 0 ||
+		!slices.Equal(st.Pending, []types.RecipePendingPart{{Part: recipeStepWorkbench, Nonce: nonce}}) {
+		t.Fatalf("pending %v, created %v, entry nonce %q", st.Pending, st.Created, nonce)
+	}
+	if strings.Contains(res.Message+strings.Join(res.Logs, " "), nonce) {
+		t.Fatal("the nonce is shown")
+	}
+	f.mu.Lock()
+	delete(f.fail, "PATCH "+snapshot)
+	delete(f.fail, "DELETE "+wbNotebook)
+	f.mu.Unlock()
+	run := &types.RecipeRun{ID: "r1", User: "alice", ProjectRecipe: &types.ProjectRecipe{Project: "proj", Steps: []string{recipeStepWorkbench}}, PendingParts: st.Pending}
+	resolve := func() []types.RecipeCreatedPart {
+		t.Helper()
+		spec, ok := ProjectRecipeCleanup(run)
+		if !ok {
+			t.Fatal("no clean up offered")
+		}
+		if unresolved := ProjectRecipeResolvePending(u, run, &spec); len(unresolved) != 0 {
+			t.Fatalf("unresolved %v", unresolved)
+		}
+		return spec.Parts
+	}
+	if parts := resolve(); len(parts) != 0 {
+		t.Fatalf("a create not adopted yet counted: %v", parts)
+	}
+	if res := wbSteps(t, u, types.WorkbenchRequest{Action: "setup", Project: "proj"}); !res.Success {
+		t.Fatalf("setup again: %+v", res)
+	}
+	uid := f.get(wbNotebook)["metadata"].(map[string]any)["uid"].(string)
+	if parts := resolve(); !slices.Equal(parts, []types.RecipeCreatedPart{{Part: recipeStepWorkbench, UID: uid}}) {
+		t.Fatalf("parts %v, want the adopted workbench %s", parts, uid)
+	}
+	// A separate Set up by the same user, right after: another workbench,
+	// another create-id, recorded as the tool's; not the run's.
+	if res := wbSteps(t, u, types.WorkbenchRequest{Action: "teardown", Project: "proj"}); !res.Success {
+		t.Fatalf("teardown: %+v", res)
+	}
+	if res := wbSteps(t, u, types.WorkbenchRequest{Action: "setup", Project: "proj"}); !res.Success {
+		t.Fatalf("separate setup: %+v", res)
+	}
+	if parts := resolve(); len(parts) != 0 {
+		t.Fatalf("a separate setup's workbench counted as the run's: %v", parts)
+	}
+}
+
+// The updater stops right after a project recipe step's create (the
+// process dies: only the run's record, written before the step started,
+// is left; its planned create-id). Whether the create was recorded as the
+// tool's or is still pending, Resume claims the workbench as the run's by
+// that create-id, and the run's Clean up removes it. A workbench of
+// someone else in its place (no create-id of the run) is not claimed.
+func TestProjectRecipeResumeClaimsWhatACrashedAttemptMade(t *testing.T) {
+	for _, recorded := range []bool{false, true} {
+		f, c := newResourceFake(t)
+		putWorkbenchCluster(t, f, true)
+		u := workbenchUser(f, c)
+		steps := ProjectRecipeSteps(types.ProjectRecipe{Project: "proj", Steps: []string{recipeStepWorkbench}})
+		saved := &RecipeState{}
+		steps[0].Prepare(saved) // the runner's record write before the step starts
+		snapshot := snapshotPathForTest()
+		if !recorded {
+			// The process dies after the create: nothing after it happens.
+			armed := true
+			armAfterCreate(f, wbNotebooks, func() {
+				if armed {
+					armed = false
+					f.fail["PATCH "+snapshot] = http.StatusInternalServerError
+					f.fail["DELETE "+wbNotebook] = http.StatusInternalServerError
+				}
+			})
+		}
+		dying := saved.Clone()
+		if _, err := steps[0].Run(u, &dying, func(UpdateStepEvent) {}); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		delete(f.fail, "PATCH "+snapshot)
+		delete(f.fail, "DELETE "+wbNotebook)
+		f.mu.Unlock()
+		nb := f.get(wbNotebook)
+		if nb == nil || createIDOf(nb) != saved.Pending[0].Nonce {
+			t.Fatalf("recorded %v: the workbench does not carry the planned create-id", recorded)
+		}
+		uid := nb["metadata"].(map[string]any)["uid"].(string)
+		// Resume: a new process, from the record (dying's State is lost).
+		resumed := saved.Clone()
+		steps = ProjectRecipeSteps(types.ProjectRecipe{Project: "proj", Steps: []string{recipeStepWorkbench}})
+		chk, err := steps[0].Check(u, &resumed)
+		switch {
+		case err != nil || chk.Blocked != "":
+			t.Fatalf("recorded %v: resume check %+v %v", recorded, chk, err)
+		case !chk.Done:
+			if res, err := steps[0].Run(u, &resumed, func(UpdateStepEvent) {}); err != nil || !res.Success {
+				t.Fatalf("recorded %v: resume %+v %v", recorded, res, err)
+			}
+		}
+		if !slices.Equal(resumed.Created, []types.RecipeCreatedPart{{Part: recipeStepWorkbench, UID: uid}}) || creates(f, wbNotebooks) != 1 {
+			t.Fatalf("recorded %v: claimed %v (%d creates)", recorded, resumed.Created, creates(f, wbNotebooks))
+		}
+		run := &types.RecipeRun{ID: "r1", User: "alice", ProjectRecipe: &types.ProjectRecipe{Project: "proj", Steps: []string{recipeStepWorkbench}}, CreatedParts: resumed.Created, PendingParts: resumed.Pending}
+		spec, ok := ProjectRecipeCleanup(run)
+		if !ok || len(ProjectRecipeResolvePending(u, run, &spec)) != 0 {
+			t.Fatalf("clean up %+v %v", spec, ok)
+		}
+		removal := ProjectRecipeSteps(spec)[0]
+		if chk, err := removal.Check(u, &RecipeState{}); err != nil || chk.Done {
+			t.Fatalf("recorded %v: removal check %+v %v", recorded, chk, err)
+		}
+		if res, err := removal.Run(u, &RecipeState{}, func(UpdateStepEvent) {}); err != nil || !res.Success || f.has(wbNotebook) {
+			t.Fatalf("recorded %v: clean up %+v %v", recorded, res, err)
+		}
+		// Someone else's workbench in its place: not the run's.
+		f.putJSON(wbNotebook, `{"metadata":{"name":"nightly-workbench","namespace":"proj","uid":"someone-else","creationTimestamp":"2026-11-27T10:00:00Z"}}`)
+		other := saved.Clone()
+		if chk, err := steps[0].Check(u, &other); err != nil || chk.Blocked == "" || len(other.Created) != 0 {
+			t.Fatalf("recorded %v: another workbench: %+v %v, claimed %v", recorded, chk, err, other.Created)
+		}
+		run.CreatedParts = nil
+		spec, _ = ProjectRecipeCleanup(run)
+		if ProjectRecipeResolvePending(u, run, &spec); len(spec.Parts) != 0 {
+			t.Fatalf("recorded %v: another workbench counted at Clean up: %v", recorded, spec.Parts)
+		}
+	}
+}
+
+// recipeStepWorkbench is the project recipe step of the workbench.
+const recipeStepWorkbench = "workbench"

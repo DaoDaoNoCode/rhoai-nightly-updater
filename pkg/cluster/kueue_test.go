@@ -1269,8 +1269,45 @@ func TestKueueStatusAfterProjectMadeAgain(t *testing.T) {
 	}
 	// Deleted and not made again: the status says the project is gone.
 	f.deleteObject(wbProjectNS)
-	if st, err = GetKueueStatus(u, u, "proj"); err != nil || st.ProjectGone != "Project proj is gone; clean up, or make it again and set up." || st.ProjectRemade {
+	if st, err = GetKueueStatus(u, u, "proj"); err != nil || st.ProjectGone != "Project proj no longer exists; clean up, or make it again and set up." || st.ProjectRemade {
 		t.Fatalf("gone: %q %v", st.ProjectGone, err)
+	}
+}
+
+// Seen live (recipe-dev deleted): once an action stored the record with
+// the gone project's entries forgotten (its UID cleared, its name kept),
+// the status still says plainly that the project no longer exists, its
+// LocalQueue is not shown as one to create, and the cluster-wide queues
+// stay the tool's for Clean up.
+func TestKueueStatusProjectGoneAfterRecordForgotIt(t *testing.T) {
+	f, u, _ := kqSetUpBoth(t)
+	// The namespace's deletion takes what is in it.
+	for _, p := range []string{wbProjectNS, kqLQ, kqRayCs + "/" + kueue.RayClusterName, kqRayJobs + "/" + kueue.RayJobName} {
+		f.deleteObject(p)
+	}
+	if res, _ := runKueueOp(t, u, types.KueueRequest{Action: "delete-sample", Sample: "rayjob"}); !res.Success {
+		t.Fatalf("delete-sample: %+v", res)
+	}
+	if rec := kueueRecord(t, u); rec.Project != "proj" || rec.ProjectUID != "" {
+		t.Fatalf("record %+v", rec)
+	}
+	st, err := GetKueueStatus(u, u, "")
+	if err != nil || st.Project != "proj" || st.ProjectGone != "Project proj no longer exists; clean up, or make it again and set up." || st.ProjectRemade {
+		t.Fatalf("status %+v %v", st, err)
+	}
+	if o := st.Objects[2]; o.Kind != "LocalQueue" || o.Present || o.ManagedByTool || o.Namespace != "proj" {
+		t.Fatalf("LocalQueue %+v", o)
+	}
+	for _, o := range st.Objects[:2] {
+		if !o.ManagedByTool {
+			t.Fatalf("%s is no longer the tool's: %+v", o.Kind, o)
+		}
+	}
+	// A project of that name made again since: the record cannot tell it
+	// apart (its UID is forgotten), so nothing is said about it.
+	kqRemakeProject(f, "")
+	if st, err = GetKueueStatus(u, u, ""); err != nil || st.ProjectGone != "" {
+		t.Fatalf("made again: %q %v", st.ProjectGone, err)
 	}
 }
 

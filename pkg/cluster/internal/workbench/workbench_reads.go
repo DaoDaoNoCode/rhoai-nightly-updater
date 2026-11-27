@@ -85,6 +85,13 @@ func storagePath(project string) string {
 }
 
 // readNotebook fetches the nightly-workbench Notebook in the given project.
+// ReadNotebookMeta reads the metadata of the workbench (Notebook Name) in
+// project with the user's client u (found false on a 404).
+func ReadNotebookMeta(u *kube.Client, project string) (kube.ObjectMeta, bool, error) {
+	nb, found, err := readNotebook(u, project)
+	return nb.Metadata, found, err
+}
+
 func readNotebook(c *kube.Client, project string) (Notebook, bool, error) {
 	if err := userOnly(c); err != nil {
 		return Notebook{}, false, err

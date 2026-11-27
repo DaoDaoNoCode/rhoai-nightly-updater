@@ -279,11 +279,12 @@ export const ProjectRecipeCard: React.FC<{
         {cleanupPreview && run && (() => {
           const needsConnection = cleanupPreview.remove.includes("project-pipeline-server") && connectionWorkbenches.length > 0;
           const unchanged = Object.entries(cleanupPreview.unchanged ?? {});
+          const unresolved = Object.entries(cleanupPreview.unresolved ?? {});
           return (
             <ConfirmActionModal isOpen title="Clean up what the recipe created?" confirmLabel="Clean up" confirmVariant="danger"
               changesIntro={`This removes from project ${project} what the last recipe run created, each part as its own Delete does (storage volumes are kept):`}
               changes={cleanupPreview.remove.map(titleOf)}
-              confirmDisabled={cleanupPreview.remove.length === 0 || (needsConnection && !connectionConfirmed)}
+              confirmDisabled={unresolved.length > 0 || cleanupPreview.remove.length === 0 || (needsConnection && !connectionConfirmed)}
               choice={needsConnection ? (
                 <Checkbox id="project-recipe-cleanup-connection" isChecked={connectionConfirmed} onChange={(_e, v) => setConnectionConfirmed(v)}
                   label={`Take the dashboard connection off ${connectionWorkbenches.map((w) => w.name).join(", ")}${connectionWorkbenches.some((w) => w.running) ? " (a running workbench restarts)" : ""}`} />
@@ -294,6 +295,11 @@ export const ProjectRecipeCard: React.FC<{
                 void act(() => cleanupProjectRecipe(project, run.id, confirm));
               }}
               onCancel={() => setCleanupPreview(null)}>
+              {unresolved.length > 0 && (
+                <Alert variant="warning" isInline component="p" title="Cannot check now whether the run made some parts">
+                  {unresolved.map(([id, why]) => `${titleOf(id)}: ${why.replace(/\.$/, "")}`).join("; ")}. Clean up waits until they can be checked: close this, then try again.
+                </Alert>
+              )}
               {unchanged.length > 0 && (
                 <Content component="p">Left unchanged: {unchanged.map(([id, why]) => `${titleOf(id)} (${why.replace(/\.$/, "")})`).join("; ")}.</Content>
               )}

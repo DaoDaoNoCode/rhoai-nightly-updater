@@ -571,6 +571,33 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **The Distributed workloads tab says plainly when its recorded project no
+  longer exists.** Live, after `recipe-dev` was deleted, the tab showed
+  "Incomplete in recipe-dev" and its LocalQueue as "Not created yet": an
+  action had already stored the record with the gone project's entries
+  forgotten (its UID cleared, its name kept), and the status named the
+  project gone only while the record still held its UID. A recorded project
+  that the namespace read answers 404 for is now "Project <name> no longer
+  exists; clean up, or make it again and set up.", its LocalQueue shows as
+  gone with the project, and Clean up stays offered for the cluster-wide
+  queue objects. The other admin tabs (pipelines, workbench, models,
+  playground) list what is in live projects only, so they name no project
+  that is gone.
+- **A project recipe run now knows the parts its steps made even when it
+  could not record them.** A step's create of the project S3 storage, the
+  workbench or the model could be left pending (neither recorded nor deleted
+  again, adopted later by a Set up, Delete or Clean up of that part), or the
+  updater could stop right after the create (seen live: a model made by an
+  attempt whose pod was killed was skipped by Resume and never became the
+  run's). Each such step now plans its create's create-id
+  (`rhoai-nightly-updater/create-id`) and writes it to the run's record
+  before its action runs. Resume claims a part already there as the run's,
+  and Clean up (and its preview) counts one, only when the object carries
+  that create-id and the part's record holds its UID; a separate setup, even
+  by the same user at the same moment, is never counted. When the object or
+  the record cannot be read, the preview says the part cannot be checked now
+  and Clean up refuses, keeping the run's record for a retry. No API answer
+  carries the create-id.
 - **A model's image pull that answers "manifest unknown" while a new image
   mirror has not reached the node is waited on, not failed at once.** Live on
   a fresh ROSA HCP cluster, a model's setup started two minutes after the

@@ -73,6 +73,10 @@ type State struct {
 	// platform, the model registry); the runner keeps them when Resume
 	// runs.
 	Created []types.RecipeCreatedPart
+	// Pending are the create-ids project steps planned for their parts'
+	// creates (types.RecipeRun.PendingParts); the runner keeps them when
+	// Resume runs.
+	Pending []types.RecipePendingPart
 	// KueueFirst is the run order the plan chose (KueueFirst): distributed
 	// workloads right after the project and what the features need, before
 	// the workbench and the model. Plan sets it from the cluster as it is
@@ -87,6 +91,27 @@ func (s *State) AddCreated(p types.RecipeCreatedPart) {
 	s.Created = append(s.Created, p)
 	slices.SortFunc(s.Created, func(a, b types.RecipeCreatedPart) int { return strings.Compare(a.Part, b.Part) })
 }
+
+// AddPending records the create-id a step plans for its part's create
+// (one per nonce), at most maxPendingPerPart per part, the newest.
+func (s *State) AddPending(p types.RecipePendingPart) {
+	if p.Nonce == "" || slices.Contains(s.Pending, p) {
+		return
+	}
+	s.Pending = append(s.Pending, p)
+	n := 0
+	for i := len(s.Pending) - 1; i >= 0; i-- {
+		if s.Pending[i].Part == p.Part {
+			if n++; n > maxPendingPerPart {
+				s.Pending = slices.Delete(s.Pending, i, i+1)
+			}
+		}
+	}
+}
+
+// maxPendingPerPart bounds the pending creates a run keeps per part (one
+// per attempt that left one).
+const maxPendingPerPart = 8
 
 // AddComponentID records the enablement ID of key a step turned on (""
 // none: a record written before IDs).
@@ -384,6 +409,10 @@ type Step struct {
 	SkipNote string
 	Check    func(c *kube.Client, s *State) (Check, error)
 	Run      func(c *kube.Client, s *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error)
+	// Prepare, when set, is what the runner adds to the run's State
+	// before the step starts, in the record write that marks it running
+	// (a project step's planned create-id: PlanCreateID).
+	Prepare func(s *State)
 }
 
 // Seconds exposes typical and maximum durations in whole seconds—the same

@@ -63,6 +63,10 @@ type ProjectRecipeRunRequest struct {
 type ProjectRecipeCleanupPreview struct {
 	Remove    []string          `json:"remove"`
 	Unchanged map[string]string `json:"unchanged,omitempty"`
+	// Unresolved are the steps whose part the run may have made (a create
+	// left pending) that cannot be checked now, with why: Clean up refuses
+	// until they can.
+	Unresolved map[string]string `json:"unresolved,omitempty"`
 }
 
 // ProjectRecipeStep is a step a project recipe offers: its ID, its title,

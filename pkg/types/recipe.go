@@ -438,6 +438,14 @@ type RecipeRun struct {
 	// attempts) created: they were not this tool's before its step. Its
 	// Clean up offers those still this tool's, never anything else.
 	CreatedParts []RecipeCreatedPart `json:"createdParts,omitempty"`
+	// PendingParts are the create-ids the project steps of this run planned
+	// for their parts' creates, written to the record before each step's
+	// action runs: a part the run could not record (its create left pending,
+	// or the updater stopped first) is the run's only when its object
+	// carries one of them and its part's record holds its UID (Resume and
+	// Clean up). Kept in the run's record only: every API answer leaves it
+	// out.
+	PendingParts []RecipePendingPart `json:"pendingParts,omitempty"`
 	// Components are the DataScienceCluster components this run (any of
 	// its attempts) turned on (the keys its prerequisite steps added to
 	// the prerequisites record). Its Clean up offers those still as the
@@ -473,6 +481,15 @@ const (
 type RecipeCreatedPart struct {
 	Part string `json:"part"`
 	UID  string `json:"uid,omitempty"`
+}
+
+// RecipePendingPart is the create-id a project recipe step planned for its
+// part's create: the step (Part) and the nonce (record.CreateTracked's, the
+// value of the object's rhoai-nightly-updater/create-id annotation). The
+// nonce is never logged nor returned by an API.
+type RecipePendingPart struct {
+	Part  string `json:"part"`
+	Nonce string `json:"nonce"`
 }
 
 // RecipeRunStep is one step of a run.
