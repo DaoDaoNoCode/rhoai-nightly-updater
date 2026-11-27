@@ -517,6 +517,20 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **A create that could be neither recorded nor deleted again is no longer
+  left as nobody's.** Workbenches and their storage, project S3 storage,
+  catalog models and the distributed workloads' queues, samples and hardware
+  profile are now created through a pending entry in the snapshot ConfigMap
+  with a random nonce, also set as the object's annotation
+  `rhoai-nightly-updater/create-id`. When the record write and the delete
+  again both fail, or a create fails after it made the object, the next Set
+  up, Delete or Clean up of that part records the object as the tool's if it
+  still carries the nonce, or forgets the entry once the object is gone or
+  is someone else's. Tabs show such an object as "not recorded yet
+  (pending)". Users' pending entries count in the records caps, so the
+  record write after a create is never refused as full. No RBAC change
+  (RUNBOOK §10 "Created but not recorded", SECURITY.md "Pending creates").
+
 - **Clean up everything stopped at distributed workloads right after
   deleting the tool's model** ("LocalQueue nightly-kueue is used by
   Workload pod-...", while the model's pod was still shutting down; a
