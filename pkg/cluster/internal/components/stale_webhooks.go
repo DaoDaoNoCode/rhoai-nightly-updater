@@ -406,6 +406,10 @@ type moduleState struct {
 	err    error
 }
 
+// RHOAIInstallInFlight is rhoaiInstallInFlight: while it names an install,
+// ScanStaleWebhooks evaluates nothing.
+func RHOAIInstallInFlight(c *kube.Client) (string, error) { return rhoaiInstallInFlight(c) }
+
 // rhoaiInstallInFlight reads the RHOAI CSVs; it returns the CSV and phase of
 // an install or upgrade in flight, or "".
 func rhoaiInstallInFlight(c *kube.Client) (string, error) {

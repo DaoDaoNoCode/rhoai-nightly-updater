@@ -61,8 +61,10 @@ func TestWebhookServices_GoneServiceWithFailIsCritical(t *testing.T) {
 	}
 	ev := strings.Join(p.Evidence, "\n")
 	for _, want := range []string{
-		"ValidatingWebhookConfiguration authorino.kuadrant.io, webhook hook0: Service openshift-operators/authorino-webhooks not found; its operator's CSV openshift-operators/authorino-operator.v1.4.3 no longer exists, so it is a leftover",
-		"MutatingWebhookConfiguration limitador.kuadrant.io, webhook hook0: Service openshift-operators/limitador-webhook-service not found; its operator's CSV openshift-operators/limitador-operator.v1.4.3 still exists (phase Failed)",
+		"ValidatingWebhookConfiguration authorino.kuadrant.io, webhook hook0: Service openshift-operators/authorino-webhooks not found; " +
+			"the CSV named in olm.owner, openshift-operators/authorino-operator.v1.4.3, is absent; if no newer CSV of that operator exists in openshift-operators, the configuration is a leftover",
+		"MutatingWebhookConfiguration limitador.kuadrant.io, webhook hook0: Service openshift-operators/limitador-webhook-service not found; " +
+			"the CSV named in olm.owner, openshift-operators/limitador-operator.v1.4.3, is present (phase Failed)",
 	} {
 		if !strings.Contains(ev, want) {
 			t.Errorf("evidence lacks %q:\n%s", want, ev)
@@ -75,6 +77,7 @@ func TestWebhookServices_GoneServiceWithFailIsCritical(t *testing.T) {
 		"oc get validatingwebhookconfiguration authorino.kuadrant.io -o yaml",
 		"oc get service authorino-webhooks -n openshift-operators",
 		"oc get mutatingwebhookconfiguration limitador.kuadrant.io -o yaml",
+		"oc get csv -n openshift-operators",
 	} {
 		if !strings.Contains(p.TechnicalCmd, want) {
 			t.Errorf("command lacks %q:\n%s", want, p.TechnicalCmd)
@@ -83,7 +86,7 @@ func TestWebhookServices_GoneServiceWithFailIsCritical(t *testing.T) {
 	if strings.Join(p.AffectedObjects, ",") != "ValidatingWebhookConfiguration authorino.kuadrant.io,MutatingWebhookConfiguration limitador.kuadrant.io" {
 		t.Errorf("affected = %q", p.AffectedObjects)
 	}
-	if !strings.Contains(p.Fix, "oc delete validatingwebhookconfiguration <name>") || strings.Contains(p.Fix, "`") {
+	if !strings.Contains(p.Fix, "oc delete validatingwebhookconfiguration <name>") || !strings.Contains(p.Fix, "oc get csv -n <namespace>") || strings.Contains(p.Fix, "`") {
 		t.Errorf("fix = %q", p.Fix)
 	}
 	if out.Check.Status != "fail" || !strings.HasPrefix(out.Check.Detail, "2 webhooks with failurePolicy Fail call a Service that does not exist") {
@@ -167,7 +170,7 @@ func TestWebhookServices_SkipsRHOAIAndURLHooks(t *testing.T) {
 	if n := len(f.requests("GET", svcPath("redhat-ods-operator", "gone-operator-service"))) + len(f.requests("GET", svcPath("redhat-ods-applications", "gone"))); n != 0 {
 		t.Errorf("RHOAI webhook Services read %d times", n)
 	}
-	want := "Every webhook with failurePolicy Fail in 2 webhook configurations outside RHOAI calls a Service that exists; 1 webhook called by URL not checked; RHOAI's own webhooks are checked by Stale webhooks"
+	want := "Checked 1 Service called by 1 webhook in 2 webhook configurations outside RHOAI: it exists; 1 webhook calls a URL, which cannot be checked; RHOAI's own webhooks are checked by Stale webhooks"
 	if out.Check.Status != "pass" || out.Check.Detail != want {
 		t.Errorf("check = %+v\nwant detail %q", out.Check, want)
 	}
@@ -184,7 +187,7 @@ func TestWebhookServices_UnreadableServiceIsNotGone(t *testing.T) {
 	if len(out.Problems) != 0 {
 		t.Fatalf("problems = %+v", out.Problems)
 	}
-	if out.Check.Status != "warn" || !strings.HasPrefix(out.Check.Detail, "No missing Service found for the webhooks with failurePolicy Fail in 1 webhook configuration outside RHOAI that could be read; could not verify: Service example/forbidden:") {
+	if out.Check.Status != "warn" || !strings.HasPrefix(out.Check.Detail, "No Service could be read; could not verify: Service example/forbidden:") {
 		t.Errorf("check = %+v", out.Check)
 	}
 }
@@ -205,8 +208,8 @@ func TestWebhookServices_ListFailureWarns(t *testing.T) {
 	}
 }
 
-// A CSV that cannot be read, or is being deleted, is said so; a
-// configuration without olm.owner gets no owner text.
+// A CSV that is terminating, or cannot be read, is said so; a
+// configuration without olm.owner gets no CSV text.
 func TestWebhookServices_OwnerStates(t *testing.T) {
 	f, c := newFakeAPI(t)
 	serveConfigs(f,
@@ -223,10 +226,10 @@ func TestWebhookServices_OwnerStates(t *testing.T) {
 	if p == nil || len(p.Evidence) != 3 {
 		t.Fatalf("problems = %+v", out.Problems)
 	}
-	if !strings.HasSuffix(p.Evidence[0], "its operator's CSV ops/deleting.v1 no longer exists, so it is a leftover") {
+	if !strings.HasSuffix(p.Evidence[0], "; the CSV named in olm.owner, ops/deleting.v1, is terminating (deletionTimestamp set)") {
 		t.Errorf("deleting CSV: %q", p.Evidence[0])
 	}
-	if !strings.Contains(p.Evidence[1], "its operator's CSV ops/unreadable.v1 could not be read:") {
+	if !strings.Contains(p.Evidence[1], "; the CSV named in olm.owner, ops/unreadable.v1, could not be read:") {
 		t.Errorf("unreadable CSV: %q", p.Evidence[1])
 	}
 	if p.Evidence[2] != "ValidatingWebhookConfiguration unowned.example.io, webhook hook0: Service ops/gone-c not found" {
@@ -245,5 +248,92 @@ func TestWebhookServices_InBothProfiles(t *testing.T) {
 	}
 	if !full || !gitops {
 		t.Errorf("in the full profile: %v, in the gitops profile: %v", full, gitops)
+	}
+}
+
+// While an RHOAI install is in flight, Stale webhooks evaluates nothing, so
+// this check covers RHOAI's configurations and says why.
+func TestWebhookServices_ChecksRHOAIWhileItInstalls(t *testing.T) {
+	f, c := newFakeAPI(t)
+	serveConfigs(f,
+		whFixture{name: "dscinitialization-v2-validator.opendatahub.io-x", labels: olmOwned("rhods-operator.3.7.0"), services: []string{"redhat-ods-operator/gone-operator-service"}},
+		whFixture{name: "healthy.example.io", services: []string{"cert-manager/cert-manager-webhook"}},
+	)
+	f.json("GET", svcPath("cert-manager", "cert-manager-webhook"), http.StatusOK, `{}`)
+	f.obj(csvBase, map[string]any{"items": []any{map[string]any{
+		"metadata": map[string]any{"name": "rhods-operator.3.7.0"}, "status": map[string]any{"phase": "Installing"},
+	}}})
+	f.json("GET", csvBase+"/rhods-operator.3.7.0", http.StatusOK, `{"metadata":{"name":"rhods-operator.3.7.0"},"status":{"phase":"Installing"}}`)
+
+	if stale := diagnostics.CheckStaleWebhooks(c); len(stale.Problems) != 0 {
+		t.Fatalf("Stale webhooks evaluated during the install: %+v", stale.Problems)
+	}
+	out := diagnostics.CheckWebhookServices(c)
+	assertWrites(t, f)
+	p := problemByID(out, "webhook-service-gone")
+	if p == nil || len(p.Evidence) != 1 {
+		t.Fatalf("problems = %+v", out.Problems)
+	}
+	want := "ValidatingWebhookConfiguration dscinitialization-v2-validator.opendatahub.io-x, webhook hook0: Service redhat-ods-operator/gone-operator-service not found; " +
+		"the CSV named in olm.owner, redhat-ods-operator/rhods-operator.3.7.0, is present (phase Installing); " +
+		"an RHOAI install is in progress (rhods-operator.3.7.0 is Installing), which may bring the Service back"
+	if p.Evidence[0] != want {
+		t.Errorf("evidence = %q\nwant       %q", p.Evidence[0], want)
+	}
+	if !strings.Contains(out.Check.Detail, "RHOAI's 1 webhook configuration is checked here because Stale webhooks skips them while an RHOAI install is in progress (rhods-operator.3.7.0 is Installing)") ||
+		!strings.HasPrefix(out.Check.Detail, "1 webhook with failurePolicy Fail calls a Service that does not exist") {
+		t.Errorf("detail = %q", out.Check.Detail)
+	}
+}
+
+// Only URL webhooks: nothing could be checked, and the pass says so.
+func TestWebhookServices_OnlyURLHooksSaysNothingChecked(t *testing.T) {
+	f, c := newFakeAPI(t)
+	serveConfigs(f, whFixture{name: "external.example.io", urls: []string{"https://webhook.example.invalid/validate"}})
+
+	out := diagnostics.CheckWebhookServices(c)
+	want := "No Service to check: no webhook in 1 webhook configuration outside RHOAI calls a Service; 1 webhook calls a URL, which cannot be checked"
+	if len(out.Problems) != 0 || out.Check.Status != "pass" || out.Check.Detail != want {
+		t.Errorf("out = %+v\nwant detail %q", out, want)
+	}
+}
+
+// The pass names how many Services, webhooks and configurations it checked.
+func TestWebhookServices_PassIsScopedToWhatWasChecked(t *testing.T) {
+	f, c := newFakeAPI(t)
+	serveConfigs(f,
+		whFixture{name: "a.example.io", services: []string{"ns/a", "ns/b"}},
+		whFixture{name: "b.example.io", kind: "m", services: []string{"ns/a"}},
+	)
+	f.json("GET", svcPath("ns", "a"), http.StatusOK, `{}`)
+	f.json("GET", svcPath("ns", "b"), http.StatusOK, `{}`)
+
+	out := diagnostics.CheckWebhookServices(c)
+	want := "Checked 2 Services called by 3 webhooks in 2 webhook configurations outside RHOAI: all exist"
+	if len(out.Problems) != 0 || out.Check.Status != "pass" || out.Check.Detail != want {
+		t.Errorf("out = %+v\nwant detail %q", out, want)
+	}
+}
+
+// Configurations of one operator share their CSV: it is read once.
+func TestWebhookServices_ReadsEachCSVOnce(t *testing.T) {
+	f, c := newFakeAPI(t)
+	labels := olmLabels("op.v1", "ops")
+	serveConfigs(f,
+		whFixture{name: "one.example.io", labels: labels, services: []string{"ops/gone-a"}},
+		whFixture{name: "two.example.io", kind: "m", labels: labels, services: []string{"ops/gone-b"}},
+	)
+	csvPath := "/apis/operators.coreos.com/v1alpha1/namespaces/ops/clusterserviceversions/op.v1"
+
+	out := diagnostics.CheckWebhookServices(c)
+	p := problemByID(out, "webhook-service-gone")
+	if p == nil || len(p.Evidence) != 2 {
+		t.Fatalf("problems = %+v", out.Problems)
+	}
+	if n := len(f.requests("GET", csvPath)); n != 1 {
+		t.Errorf("CSV read %d times", n)
+	}
+	if strings.Count(p.TechnicalCmd, "oc get csv -n ops") != 1 {
+		t.Errorf("command = %q", p.TechnicalCmd)
 	}
 }

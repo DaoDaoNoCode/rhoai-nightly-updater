@@ -83,7 +83,7 @@
     {
       "name": "Webhook Services",
       "status": "pass",
-      "detail": "Every webhook with failurePolicy Fail in 31 webhook configurations outside RHOAI calls a Service that exists; RHOAI's own webhooks are checked by Stale webhooks"
+      "detail": "Checked 24 Services called by 52 webhooks in 31 webhook configurations outside RHOAI: all exist; RHOAI's own webhooks are checked by Stale webhooks"
     },
     {
       "name": "API versions",
