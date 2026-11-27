@@ -366,6 +366,7 @@ var operationTypes = map[string][2]string{
 	"/api/resources/kueue/stream":                   {"kueue", "Distributed workloads"},
 	"/api/resources/observability/stream":           {"observability", "Usage logs and dashboards"},
 	"/api/resources/maas/stream":                    {"maas", "Models as a Service"},
+	"/api/resources/maas/keycloak/stream":           {"maas-keycloak", "MaaS test sign-in (Keycloak)"},
 	"/api/resources/prerequisites/stream":           {"prerequisites", "Set up a feature's prerequisites"},
 	"/api/resources/cleanup/stream":                 {"cleanup", "Clean up the environment"},
 	"/api/resources/samples/mlflow/stream":          {"mlflow-samples", "MLflow samples"},
