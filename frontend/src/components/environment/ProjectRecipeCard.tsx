@@ -16,8 +16,8 @@ import {
   StackItem,
   Title,
 } from "@patternfly/react-core";
-import type { CatalogModel, ProjectRecipeStatus, ProjectRecipeStep, RecipeRunStep } from "../../types";
-import { cancelOperation, cleanupProjectRecipe, getProjectRecipe, resumeProjectRecipe, runProjectRecipe, stopProjectRecipe, toApiError } from "../../services/api";
+import type { CatalogModel, ConnectionWorkbench, ProjectRecipeCleanupPreview, ProjectRecipeStatus, ProjectRecipeStep, RecipeRunStep } from "../../types";
+import { cancelOperation, cleanupProjectRecipe, getProjectRecipe, previewProjectRecipeCleanup, resumeProjectRecipe, runProjectRecipe, stopProjectRecipe, toApiError } from "../../services/api";
 import { useLatestRequest } from "../../hooks/useLatestRequest";
 import { useResourcePolling } from "./useResourceStatus";
 import { useCapabilityTargets, useProjectCapability, type CapabilityTarget } from "./projectActions";
@@ -51,9 +51,13 @@ const StepChoice: React.FC<{
   target?: CapabilityTarget;
   checked: boolean;
   disabled: boolean;
+  /** Why the step cannot succeed in the project as it is, after what RBAC says. */
+  blockedReason?: string | null;
   onChange: (checked: boolean) => void;
-}> = ({ project, step, target, checked, disabled, onChange }) => {
-  const { allowed, reason } = useProjectCapability(project, step.action, target);
+}> = ({ project, step, target, checked, disabled, blockedReason, onChange }) => {
+  const cap = useProjectCapability(project, step.action, target);
+  const allowed = cap.allowed && !blockedReason;
+  const reason = cap.reason ?? blockedReason ?? null;
   // A step the user may not run is never kept chosen: the run would be refused.
   useEffect(() => {
     if (!allowed && checked) onChange(false);
@@ -77,15 +81,21 @@ export const ProjectRecipeCard: React.FC<{
   catalog: CatalogModel[];
   /** Another action of this page runs in the project. */
   busy: boolean;
+  /** Why the playground step cannot succeed now (no chat model the playground can use), null when it can. */
+  playgroundBlocked: string | null;
+  /** The workbenches that use the project pipeline server's dashboard connection (its Delete confirms taking it off them). */
+  connectionWorkbenches: ConnectionWorkbench[];
   onRunning: (running: boolean) => void;
   onRunEnd: () => void;
-}> = ({ project, refreshKey, catalog, busy, onRunning, onRunEnd }) => {
+}> = ({ project, refreshKey, catalog, busy, playgroundBlocked, connectionWorkbenches, onRunning, onRunEnd }) => {
   const [state, setState] = useState<{ project: string; status: ProjectRecipeStatus | null; error: string | null }>({ project: "", status: null, error: null });
   const [chosen, setChosen] = useState<string[]>([]);
   const [model, setModel] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
-  const [confirmCleanup, setConfirmCleanup] = useState(false);
+  const [confirmRun, setConfirmRun] = useState(false);
+  const [cleanupPreview, setCleanupPreview] = useState<ProjectRecipeCleanupPreview | null>(null);
+  const [connectionConfirmed, setConnectionConfirmed] = useState(false);
   const latest = useLatestRequest();
   const fetchNow = useCallback(async () => {
     const ticket = latest.start();
@@ -158,6 +168,7 @@ export const ProjectRecipeCard: React.FC<{
                 {status.steps.map((step) => (
                   <StackItem key={step.id}>
                     <StepChoice project={project} step={step} target={step.id === "model" ? ANY_MODEL : undefined} checked={chosen.includes(step.id)} disabled={!!disabledWhy || acting}
+                      blockedReason={step.id === "playground" ? playgroundBlocked : null}
                       onChange={(on) => toggle(step.id, on)} />
                   </StackItem>
                 ))}
@@ -220,7 +231,7 @@ export const ProjectRecipeCard: React.FC<{
               {!running && (
                 <FlexItem>
                   <TooltipButton variant="primary" size="sm" disabledReason={disabledWhy ?? (status.blockedByOtherRun ? "Another member's recipe run is not finished." : null) ?? (ordered.length === 0 ? "Choose at least one part." : null) ?? (ordered.includes("model") && !permitted(chosenModel) ? "Choose a model you may deploy." : null)} isLoading={acting}
-                    onClick={() => void act(() => runProjectRecipe(project, ordered, ordered.includes("model") ? chosenModel : undefined))}>
+                    onClick={() => setConfirmRun(true)}>
                     Run recipe
                   </TooltipButton>
                 </FlexItem>
@@ -246,19 +257,46 @@ export const ProjectRecipeCard: React.FC<{
               )}
               {!running && status.canControl && run && (status.cleanup?.length ?? 0) > 0 && (
                 <FlexItem>
-                  <TooltipButton size="sm" variant="danger" disabledReason={disabledWhy} onClick={() => setConfirmCleanup(true)}>Clean up</TooltipButton>
+                  <TooltipButton size="sm" variant="danger" disabledReason={disabledWhy} isLoading={acting}
+                    onClick={() => void act(async () => { setConnectionConfirmed(false); setCleanupPreview(await previewProjectRecipeCleanup(project, run.id)); })}>Clean up</TooltipButton>
                 </FlexItem>
               )}
             </Flex>
           </StackItem>
         </Stack>
-        {confirmCleanup && run && (
-          <ConfirmActionModal isOpen title="Clean up what the recipe created?" confirmLabel="Clean up" confirmVariant="danger"
-            changesIntro={`This removes from project ${project} what the last recipe run created, each part as its own Delete does (storage volumes are kept):`}
-            changes={(status.cleanup ?? []).map(titleOf)}
-            onConfirm={() => { setConfirmCleanup(false); void act(() => cleanupProjectRecipe(project, run.id)); }}
-            onCancel={() => setConfirmCleanup(false)} />
+        {confirmRun && (
+          <ConfirmActionModal isOpen title={`Run the recipe in ${project}?`} confirmLabel="Run recipe" confirmVariant="primary"
+            changesIntro={`This changes project ${project}:`}
+            changes={ordered.map((id) => id === "model" ? `${titleOf(id)} ${catalog.find((m) => m.name === chosenModel)?.displayName ?? chosenModel}, reached only inside the cluster` : titleOf(id))}
+            onConfirm={() => { setConfirmRun(false); void act(() => runProjectRecipe(project, ordered, ordered.includes("model") ? chosenModel : undefined)); }}
+            onCancel={() => setConfirmRun(false)}>
+            <Content component="p">The parts are set up one after the other, with your own permissions.</Content>
+          </ConfirmActionModal>
         )}
+        {cleanupPreview && run && (() => {
+          const needsConnection = cleanupPreview.remove.includes("project-pipeline-server") && connectionWorkbenches.length > 0;
+          const unchanged = Object.entries(cleanupPreview.unchanged ?? {});
+          return (
+            <ConfirmActionModal isOpen title="Clean up what the recipe created?" confirmLabel="Clean up" confirmVariant="danger"
+              changesIntro={`This removes from project ${project} what the last recipe run created, each part as its own Delete does (storage volumes are kept):`}
+              changes={cleanupPreview.remove.map(titleOf)}
+              confirmDisabled={cleanupPreview.remove.length === 0 || (needsConnection && !connectionConfirmed)}
+              choice={needsConnection ? (
+                <Checkbox id="project-recipe-cleanup-connection" isChecked={connectionConfirmed} onChange={(_e, v) => setConnectionConfirmed(v)}
+                  label={`Take the dashboard connection off ${connectionWorkbenches.map((w) => w.name).join(", ")}${connectionWorkbenches.some((w) => w.running) ? " (a running workbench restarts)" : ""}`} />
+              ) : undefined}
+              onConfirm={() => {
+                setCleanupPreview(null);
+                const confirm = needsConnection ? Object.fromEntries(connectionWorkbenches.map((w) => [w.name, w.uid])) : undefined;
+                void act(() => cleanupProjectRecipe(project, run.id, confirm));
+              }}
+              onCancel={() => setCleanupPreview(null)}>
+              {unchanged.length > 0 && (
+                <Content component="p">Left unchanged: {unchanged.map(([id, why]) => `${titleOf(id)} (${why.replace(/\.$/, "")})`).join("; ")}.</Content>
+              )}
+            </ConfirmActionModal>
+          );
+        })()}
       </CardBody>
     </Card>
   );

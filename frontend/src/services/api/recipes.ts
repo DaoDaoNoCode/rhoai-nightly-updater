@@ -1,6 +1,6 @@
 /** Environment recipes: plan, run, resume, stop and the last run (cluster-admins only; not in the gitops profile). */
 
-import type { EnvironmentRecipe, ProjectRecipeStatus, RecipePlan, RecipeRunAccepted, RecipeRunStatus } from '../../types';
+import type { EnvironmentRecipe, ProjectRecipeCleanupPreview, ProjectRecipeStatus, RecipePlan, RecipeRunAccepted, RecipeRunStatus } from '../../types';
 import { request } from './client';
 
 /** The last recipe run, and whether it runs now. */
@@ -46,9 +46,14 @@ export function resumeProjectRecipe(project: string, runId: string): Promise<Rec
   return request('/api/recipes/project/resume', { method: 'POST', body: JSON.stringify({ project, runId }) });
 }
 
-/** Removes what the project's recorded run created, each part with its own removal. */
-export function cleanupProjectRecipe(project: string, runId: string): Promise<RecipeRunAccepted> {
-  return request('/api/recipes/project/cleanup', { method: 'POST', body: JSON.stringify({ project, runId }) });
+/** Removes what the project's recorded run created, each part with its own removal; confirmWorkbenches as the pipeline server's Delete. */
+export function cleanupProjectRecipe(project: string, runId: string, confirmWorkbenches?: Record<string, string>): Promise<RecipeRunAccepted> {
+  return request('/api/recipes/project/cleanup', { method: 'POST', body: JSON.stringify(confirmWorkbenches ? { project, runId, confirmWorkbenches } : { project, runId }) });
+}
+
+/** What Clean up would remove and leave unchanged now; changes nothing. */
+export function previewProjectRecipeCleanup(project: string, runId: string): Promise<ProjectRecipeCleanupPreview> {
+  return request('/api/recipes/project/cleanup', { method: 'POST', body: JSON.stringify({ project, runId, preview: true }) });
 }
 
 /** Stop after this step; 409 not_running when no run of the user's runs there in this updater pod. */

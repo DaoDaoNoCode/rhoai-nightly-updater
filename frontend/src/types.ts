@@ -2493,6 +2493,12 @@ export interface ProjectRecipe {
   parts?: { part: string; uid?: string }[];
 }
 
+/** POST /api/recipes/project/cleanup with preview: what Clean up removes, and what it leaves unchanged with why. */
+export interface ProjectRecipeCleanupPreview {
+  remove: string[];
+  unchanged?: Record<string, string>;
+}
+
 /** A step a project recipe offers (pkg/types ProjectRecipeStep): action is the project action, its capability. */
 export interface ProjectRecipeStep {
   id: string;

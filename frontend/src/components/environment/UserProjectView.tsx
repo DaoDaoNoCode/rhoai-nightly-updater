@@ -448,6 +448,18 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
   return <Part title="Models" id="user-env-models">{body}</Part>;
 };
 
+/**
+ * Why a recipe's playground step cannot succeed now: none of the project's
+ * chat models can be used by the playground (a model the recipe sets up is
+ * reached only inside the cluster), and no Models as a Service one; null
+ * when one can. pkg/api playgroundModelsFor decides the same.
+ */
+function recipePlaygroundBlocked(pg: PlaygroundStatus | null, project: string): string | null {
+  if (!pg || pg.project !== project) return "Checking which models the playground can use.";
+  const usable = (pg.models ?? []).some((m) => m.ready && m.chat && !m.unusable && (m.source === "namespace" || m.source === "maas"));
+  return usable ? null : `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL} A model this recipe sets up is reached only inside the cluster, so the playground cannot use it.`;
+}
+
 const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundStatus>; busy: boolean; start: StartAction }> = ({ project, read, busy, start }) => {
   const item = read.data ? playgroundIn(read.data, project) : undefined;
   // The project's own ready models, chat and embedding, as the admin's Set up chooses them; those the playground cannot use are left out.
@@ -738,6 +750,8 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
       <StackItem><SamplesPart project={project} read={samples} busy={busy} start={start} /></StackItem>
       <StackItem>
         <ProjectRecipeCard project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
+          playgroundBlocked={recipePlaygroundBlocked(playground.data, project)}
+          connectionWorkbenches={projectServer(status.data, project)?.connectionWorkbenches ?? []}
           onRunning={setRecipeRunning} onRunEnd={onRunEnd} />
       </StackItem>
       {/* Last: the long how-to would push the project's state below the fold. */}

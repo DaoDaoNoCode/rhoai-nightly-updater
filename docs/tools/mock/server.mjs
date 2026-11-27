@@ -764,7 +764,7 @@ async function projectRecipeRoute(req, res, key, u) {
     if (entry?.run?.state === "running" && !world.gated) advanceProjectRecipe(entry);
     return json(res, 200, F.projectRecipe(project, entry?.run ?? null, entry?.canControl ?? true));
   }
-  const { project = "", steps = [], runId = "" } = await body(req);
+  const { project = "", steps = [], runId = "", preview = false } = await body(req);
   if (!mine(project)) return json(res, 403, { error: `Project ${project} is not one of your data science projects. Nothing was changed.`, errorCode: "forbidden_for_user" });
   const entry = recipes[project];
   if (key === "POST /api/recipes/project/stop") {
@@ -782,6 +782,9 @@ async function projectRecipeRoute(req, res, key, u) {
     const done = entry.run.steps.filter((s) => s.status === "success").length;
     recipes[project] = { run: { ...F.projectRecipeRun(project, entry.run.projectRecipe.steps, "running", done), id: entry.run.id } };
     return json(res, 202, { runId: entry.run.id });
+  }
+  if (key === "POST /api/recipes/project/cleanup" && preview) {
+    return json(res, 200, { remove: (entry.run.createdParts ?? []).map((p) => p.part).reverse() });
   }
   if (key === "POST /api/recipes/project/cleanup") {
     const parts = (entry.run.createdParts ?? []).map((p) => p.part).reverse();
