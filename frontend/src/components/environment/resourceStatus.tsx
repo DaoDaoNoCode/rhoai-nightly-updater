@@ -1,7 +1,9 @@
 import React from "react";
 import { Spinner } from "@patternfly/react-core";
+import BanIcon from "@patternfly/react-icons/dist/esm/icons/ban-icon";
 import LockIcon from "@patternfly/react-icons/dist/esm/icons/lock-icon";
-import type { ResourceState } from "../../types";
+import PendingIcon from "@patternfly/react-icons/dist/esm/icons/pending-icon";
+import type { RecipeRunState, RecipeStepStatus, ResourceState } from "../../types";
 import { StatusLabel, TagLabel } from "../StatusLabel";
 import { isTerminating, terminalReason } from "./resourceRow";
 
@@ -91,3 +93,97 @@ export const NotManagedLabel: React.FC = () => <TagLabel icon={<LockIcon />}>Not
 export function usable(state: ResourceState | undefined): boolean {
   return !!state?.ready && !isTerminating(state);
 }
+
+/**
+ * The run vocabulary: one word, colour and icon per state of a run or of
+ * one of its steps, meant for every view of a run. The admin Recipes page
+ * uses it (its run label and its steps); other run views adopt it as they
+ * change. A resource's health uses EnvStatus instead: a step is "Done",
+ * the part it set up is "Ready".
+ * - waiting (grey, pending icon): not started yet; it will run.
+ * - running (blue, spinner): running now.
+ * - stopping (blue, spinner): running, and the run ends after it.
+ * - done (green): finished, and set up what it should.
+ * - already-set-up (green): found what it sets up already there.
+ * - failed (red): ended with an error.
+ * - stopped (orange): ended before its end, and needs the user (Resume or Clean up).
+ * - interrupted (orange): the updater stopped while it ran.
+ * - cancelled (grey, ban icon): the user cancelled it.
+ * - not-run (grey): never started, and will not (the run ended first).
+ */
+export type RunStatus = "waiting" | "running" | "stopping" | "done" | "already-set-up" | "failed" | "stopped" | "interrupted" | "cancelled" | "not-run";
+
+const RUN_TEXT: Record<RunStatus, string> = {
+  waiting: "Waiting",
+  running: "Running",
+  stopping: "Stopping",
+  done: "Done",
+  "already-set-up": "Already set up",
+  failed: "Failed",
+  stopped: "Stopped",
+  interrupted: "Interrupted",
+  cancelled: "Cancelled",
+  "not-run": "Not run",
+};
+
+export const runStatusText = (status: RunStatus) => RUN_TEXT[status];
+
+/**
+ * A step's status from its record: a step that never started reads "Not
+ * run" once its run has ended (it will not run), "Waiting" while the run
+ * goes on.
+ */
+export function runStepStatus(status: RecipeStepStatus, runEnded: boolean): RunStatus {
+  switch (status) {
+    case "pending":
+      return runEnded ? "not-run" : "waiting";
+    case "running":
+      return runEnded ? "interrupted" : "running";
+    case "success":
+      return "done";
+    case "skipped":
+      return "already-set-up";
+    case "failed":
+      return "failed";
+  }
+}
+
+/** A whole run's status from its recorded state ("cancelled" where the backend records one). */
+export function runStateStatus(state: RecipeRunState | "cancelled"): RunStatus {
+  switch (state) {
+    case "running":
+      return "running";
+    case "succeeded":
+      return "done";
+    case "failed":
+      return "failed";
+    case "stopped":
+      return "stopped";
+    case "cancelled":
+      return "cancelled";
+  }
+}
+
+/** The one label of a run or a run step; text replaces the status word ("Stopped: sign in again"). */
+export const RunStatusLabel: React.FC<{ status: RunStatus; text?: string }> = ({ status, text }) => {
+  const words = text ?? RUN_TEXT[status];
+  switch (status) {
+    case "waiting":
+      return <StatusLabel status="neutral" icon={<PendingIcon />}>{words}</StatusLabel>;
+    case "running":
+    case "stopping":
+      return <StatusLabel status="progress" icon={<Spinner isInline aria-hidden />}>{words}</StatusLabel>;
+    case "done":
+    case "already-set-up":
+      return <StatusLabel status="success">{words}</StatusLabel>;
+    case "failed":
+      return <StatusLabel status="danger">{words}</StatusLabel>;
+    case "stopped":
+    case "interrupted":
+      return <StatusLabel status="warning">{words}</StatusLabel>;
+    case "cancelled":
+      return <StatusLabel status="neutral" icon={<BanIcon />}>{words}</StatusLabel>;
+    case "not-run":
+      return <StatusLabel status="neutral">{words}</StatusLabel>;
+  }
+};

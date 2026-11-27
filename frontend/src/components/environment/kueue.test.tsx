@@ -165,6 +165,27 @@ describe("Distributed workloads tab", () => {
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
   });
 
+  it("Turn back is a link that says what it sets the component back to", async () => {
+    stubApi({
+      "/api/resources/status": status, "/api/resources/projects": { projects: ["dev"] },
+      "/api/resources/kueue": notSetUp({ queues: [] }), "/api/resources/prerequisites": turnedOn,
+    });
+    renderAt("/test-resources?tab=kueue&project=dev");
+    const button = await screen.findByRole("button", { name: "Turn back" });
+    expect(button.className).toContain("pf-m-link");
+    expect(screen.getByText("Turn back sets the component back to Removed, as before this tool's setup.")).toBeInTheDocument();
+  });
+
+  it("no project chosen: an empty state says to choose one instead of parts with no action", async () => {
+    stubApi({
+      "/api/resources/status": status, "/api/resources/projects": { projects: ["dev"] },
+      "/api/resources/kueue": notSetUp({ project: undefined }), "/api/resources/prerequisites": prereq(true),
+    });
+    renderAt("/test-resources?tab=kueue");
+    expect(await screen.findByRole("heading", { name: "Choose a project for the queues" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "RayCluster sample" })).toBeNull();
+  });
+
   it("Turn back is off with the queues that use Kueue", async () => {
     stubApi({
       "/api/resources/status": status, "/api/resources/projects": { projects: ["dev"] },

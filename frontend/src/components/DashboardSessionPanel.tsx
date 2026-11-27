@@ -17,6 +17,8 @@ import {
   DescriptionListTerm,
   Flex,
   FlexItem,
+  HelperText,
+  HelperTextItem,
   List,
   ListItem,
   Stack,
@@ -92,6 +94,8 @@ interface DashboardSessionPanelProps {
   revertDisabledReason: string | null;
   reverting: boolean;
   onRevert: () => void;
+  /** Alerts about the session's builds (a newer build of the same PR), each with its action. */
+  notices?: React.ReactNode[];
 }
 
 /**
@@ -99,7 +103,7 @@ interface DashboardSessionPanelProps {
  * when, the build flavor, per-component sources, every warning, and a
  * prominent Revert.
  */
-export const DashboardSessionPanel: React.FC<DashboardSessionPanelProps> = ({ override: o, dashboardURL, revertDisabledReason, reverting, onRevert }) => {
+export const DashboardSessionPanel: React.FC<DashboardSessionPanelProps> = ({ override: o, dashboardURL, revertDisabledReason, reverting, onRevert, notices = [] }) => {
   const components = o.components ?? [];
   const fromBuild = components.filter((c) => c.source === "pr" || c.source === "main").length;
   const alerts = overrideAlerts(o);
@@ -133,6 +137,7 @@ export const DashboardSessionPanel: React.FC<DashboardSessionPanelProps> = ({ ov
               </Alert>
             </StackItem>
           ))}
+          {notices.map((n, i) => <StackItem key={i}>{n}</StackItem>)}
           <StackItem>
             <DescriptionList isCompact isHorizontal columnModifier={{ default: "1Col", lg: "2Col" }}>
               <DescriptionListGroup>
@@ -203,6 +208,8 @@ export const DashboardSessionPanel: React.FC<DashboardSessionPanelProps> = ({ ov
             )}
           </ActionListGroup>
         </ActionList>
+        {/* Why Revert is off, visible and not only on hover. */}
+        {revertDisabledReason && <HelperText className="pf-v6-u-mt-sm"><HelperTextItem>{revertDisabledReason}</HelperTextItem></HelperText>}
       </CardFooter>
     </Card>
   );

@@ -1,5 +1,5 @@
 import React from "react";
-import { Alert, Content, Stack, StackItem, Title } from "@patternfly/react-core";
+import { Alert, Content, HelperText, HelperTextItem, Stack, StackItem, Title } from "@patternfly/react-core";
 import { Table, Tbody, Td, Th, Thead, Tr } from "@patternfly/react-table";
 import type { RecipeOwnedProject } from "../../types";
 import { RelativeTime } from "../RelativeTime";
@@ -65,6 +65,10 @@ export const RecipeProjects: React.FC<{
               </Tbody>
             </Table>
           </StackItem>
+        )}
+        {/* Why Delete is off, visible and not only on hover. */}
+        {projects.length > 0 && blocker && (
+          <StackItem><HelperText><HelperTextItem>{blocker}</HelperTextItem></HelperText></StackItem>
         )}
       </Stack>
     </section>

@@ -11,6 +11,7 @@ import {
   DescriptionListDescription,
   DescriptionListGroup,
   DescriptionListTerm,
+  Divider,
   Flex,
   FlexItem,
   Label,
@@ -457,18 +458,13 @@ export const MaaSTab: React.FC<MaaSTabProps> = (props) => {
         </StackItem>
       )}
       {(maas || !maasError) && <StackItem><PublishedModels {...props} /></StackItem>}
-      {!readOnly && keycloakVisible(tenantReady, props.keycloak ?? null) && (
-        <StackItem>
-          <KeycloakSection keycloak={props.keycloak ?? null} keycloakError={props.keycloakError ?? null} onRetry={() => props.onKeycloakRetry?.()} baseReason={baseReason} readOnly={readOnly} setPending={setPending} />
-        </StackItem>
-      )}
       {showUse && <StackItem><UseMaaS maas={maas} readOnly={readOnly} reason={partReason} setPending={setPending} /></StackItem>}
       {/* Without Use it (the platform not ready, or nothing published), the warning still shows. */}
       {maas && !showUse && maas.subscriptionPriority?.fix && (
         <StackItem><SubscriptionPriorityWarning priority={maas.subscriptionPriority} readOnly={readOnly} reason={partReason} setPending={setPending} /></StackItem>
       )}
       <StackItem>
-        <FeatureSection title="What this creates">
+        <FeatureSection title="What MaaS set up creates">
           <CreatesList items={[
             <>Only what is missing, as the MaaS docs install it: Red Hat Connectivity Link from <code>redhat-operators</code> in <code>kuadrant-system</code>, set to deny traffic when rate limiting fails (the docs&apos; recommendation), and its Kuadrant instance; and Authorino TLS (the docs&apos; <code>setup-authorino-tls.sh</code>). These stay after Clean up: other RHOAI features use them</>,
             <>The AI gateway&apos;s namespace (<code>{maas?.platform.namespace ?? "redhat-ai-gateway-infra"}</code>) when it does not exist yet; Remove deletes it when nothing else is in it</>,
@@ -483,6 +479,17 @@ export const MaaSTab: React.FC<MaaSTabProps> = (props) => {
         <StackItem>
           <CleanupSection id="maas-cleanup" label="Clean up MaaS" onClick={() => setPending({ kind: "teardown-maas" })} reason={baseReason}
             text="Unpublishes this tool's models, puts the DataScienceCluster back as it was before, then deletes the gateway, the database and the namespace this tool created. A PostgreSQL of your own is never touched. Connectivity Link, Kuadrant, Authorino TLS and CloudNativePG stay, also if this tool installed them: other RHOAI features use them." />
+        </StackItem>
+      )}
+      {/* The test sign-in is an add-on to a Ready MaaS: its own section after MaaS's, so MaaS's Clean up never reads as its. */}
+      {!readOnly && keycloakVisible(tenantReady, props.keycloak ?? null) && (
+        <StackItem>
+          <Divider />
+        </StackItem>
+      )}
+      {!readOnly && keycloakVisible(tenantReady, props.keycloak ?? null) && (
+        <StackItem>
+          <KeycloakSection keycloak={props.keycloak ?? null} keycloakError={props.keycloakError ?? null} onRetry={() => props.onKeycloakRetry?.()} baseReason={baseReason} readOnly={readOnly} setPending={setPending} />
         </StackItem>
       )}
     </Stack>

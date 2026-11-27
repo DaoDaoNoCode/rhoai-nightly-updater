@@ -38,9 +38,14 @@ type KeycloakStatus struct {
 	// gateway may not reach its keys (RHOAIENG-103684).
 	Warning string `json:"warning,omitempty"`
 	// SetupBlockedReason says why Set up cannot run now ("" when it can).
-	SetupBlockedReason string   `json:"setupBlockedReason,omitempty"`
-	SetupPlan          []string `json:"setupPlan"`
-	CleanupPlan        []string `json:"cleanupPlan"`
+	SetupBlockedReason string `json:"setupBlockedReason,omitempty"`
+	// SetupWaits: Set up waits for something to end first (a Clean up that
+	// has not finished, or the MaaS gateway still accepting the realm),
+	// so none is offered; SetupBlockedReason says what. Set up refuses then
+	// too (cleanup_unfinished).
+	SetupWaits  bool     `json:"setupWaits,omitempty"`
+	SetupPlan   []string `json:"setupPlan"`
+	CleanupPlan []string `json:"cleanupPlan"`
 	// CleanupKept names what Clean up leaves, with the commands that
 	// remove it by hand.
 	CleanupKept     []string `json:"cleanupKept"`

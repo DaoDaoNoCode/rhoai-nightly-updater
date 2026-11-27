@@ -330,6 +330,8 @@ export interface ConfirmSpec {
   summary?: React.ReactNode;
   /** Exactly what changes on the cluster, one item per object: under "Details". */
   changes: React.ReactNode[];
+  /** The words before the changes, when "This changes the shared cluster:" does not fit ("This removes:"). */
+  changesIntro?: React.ReactNode;
   dataLoss?: React.ReactNode;
   /** A choice that changes what is deleted, shown above the data-loss alert it changes. */
   choice?: React.ReactNode;

@@ -354,6 +354,31 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   addresses are copyable, the S3 storage card's long text and the sample
   pipeline how-to fold away, the cluster-admin note is an expandable alert
   under the project picker, and the banners say "has been running since".
+- **Admin pages follow PatternFly more closely.** The MaaS tab's test sign-in
+  leads with what needs the admin, is an empty state with one action when not
+  set up, and a summary (issuer, client, namespace) once connected, its parts
+  behind a toggle; Check results and passwords open in the test user's own
+  table row (passing claims collapsed, results read Meets, Missing or Doesn't
+  match), and the organization caveat links the runbook. The test sign-in
+  section follows MaaS's own Clean up, and each "What ... creates" toggle
+  names its feature. Confirmations that list their changes show them right
+  after the summary, before the data-loss alert; Keycloak's Clean up moves
+  what stays into a collapsed section. Environment tabs that do not fit go
+  into a "More" menu that names the selected tab. Distributed workloads
+  without a chosen project shows an empty state that says to choose one, and
+  Turn back (the Kueue component) is a link that says what it restores.
+  Recipes: a run that ended shows its outcome, Resume and Clean up above the
+  steps, collapses the steps done before a failure, and each failed step says
+  why; run labels use one vocabulary (Running, Done, Failed, Stopped...) with
+  an icon each; and why Review and run, Stop, Resume, Clean up or Delete are
+  off shows under them, not only on hover. Dashboard Dev: one choice of what
+  to deploy (a pull request or the latest main build) and one Deploy button
+  that checks the PR number when clicked; a newer build of the running PR or
+  main is an alert in the session card with "Deploy PR #N again", which deploys
+  the session's PR, flavor and operator build (Cancel leaves the form as it
+  was); the Deploy
+  card's label reads "Deployed: PR #N" in blue, not as a warning; and why
+  Deploy or Revert is off shows under the buttons.
 
 - **Dashboard Dev no longer pauses the dashboard operator.** Deploy opts
   `dashboard-operator` out of Platform management (`opendatahub.io/managed:
@@ -643,6 +668,16 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   catalog now carries each step's description, its usual and longest time
   and the steps it needs first; two step titles read "Pipeline server (on the
   project's S3 storage)" and "MLflow sample data".
+- **Test sign-in (Keycloak): no "Finish setting up" during an unfinished clean-up.**
+  After a Clean up that could not verify the test users' MaaS API keys (for
+  example with Keycloak stopped), while Clean up still waits for the MaaS
+  gateway to drop the realm, or while the gateway still accepts the realm
+  after someone removed `spec.oidc` (also when the gateway cannot be read),
+  Set up refuses before it changes anything (`cleanup_unfinished`) and the
+  status plans none and says why. The MaaS tab shows that reason and offers
+  only "I revoked them, finish clean-up" and "Try to revoke them again", in
+  the warning at the top of the section; a revealed test-user password
+  leaves the page when a change starts or the realm is disconnected.
 
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed

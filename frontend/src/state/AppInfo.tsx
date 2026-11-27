@@ -93,6 +93,11 @@ export function useVersion(): VersionInfo | null {
   return useAppInfo().version;
 }
 
+/** The running version where the app's providers are present, else null (a part rendered on its own). */
+export function useVersionIfKnown(): VersionInfo | null {
+  return useContext(AppInfoContext)?.version ?? null;
+}
+
 /**
  * The backend's profile, null while unknown. Calls that the gitops profile
  * refuses wait for "full".

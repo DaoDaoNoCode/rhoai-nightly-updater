@@ -250,6 +250,8 @@ describe("Recipes page", () => {
     await settle();
     expect(screen.getByText(/Running on updater pod pod-2 for/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop after this step" })).toHaveAttribute("aria-disabled", "true");
+    // Why Stop is off shows under it, not only on hover.
+    expect(document.querySelector(".pf-v6-c-helper-text")).toHaveTextContent("No other step starts: the run stops once the running steps finish.");
     expect(screen.getByText(/Started by alice/)).toHaveTextContent("Project recipe-dev, created by the recipe");
     await settleApps();
   });
@@ -383,17 +385,22 @@ describe("Recipes page", () => {
     expect(screen.getByText("Stopping after the running steps", { selector: ".pf-v6-c-label__text" })).toBeInTheDocument();
   });
 
-  it("several failed steps: the alert names each, with the backend's reason", async () => {
+  it("several failed steps: the alert names each above the steps, and each failed step says why", async () => {
     const why = "Step 5 of 8 (S3 storage) failed: SeaweedFS did not start. Also failed: step 8 of 8 (MLflow).";
     const failedSteps = steps(4, "failed", "SeaweedFS did not start.").map((s) => (s.id === "mlflow" ? { ...s, status: "failed" as const, message: "MLflow did not start." } : s));
     stubApi({ ...editorReads, "GET /api/recipes/run": runStatus({ state: "failed", errorCode: "timeout", finishedAt: new Date().toISOString(), stopReason: why, steps: failedSteps }) });
     renderPage(<RecipesPage />, "/recipes");
     await settleApps();
     await settle();
-    expect(screen.getByText("2 steps failed: S3 storage and MLflow")).toBeInTheDocument();
-    expect(screen.getByText(why)).toBeInTheDocument();
+    const title = screen.getByText("2 steps failed: S3 storage and MLflow");
+    expect(screen.getByText("Each failed step below says why.")).toBeInTheDocument();
     const list = screen.getByRole("list", { name: "Recipe dev: steps" });
+    expect(title.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list).toHaveTextContent("S3 storageSeaweedFS did not start.");
     expect(list).toHaveTextContent("MLflowMLflow did not start.");
+    // The four steps done before the failure collapse to one line.
+    expect(screen.getByRole("button", { name: "4 steps done" })).toHaveAttribute("aria-expanded", "false");
+    expect(list).not.toHaveTextContent(failedSteps[0].title);
   });
 
   it("failed: the step's message and Resume, which continues where it stopped", async () => {
@@ -426,6 +433,18 @@ describe("Recipes page", () => {
     expect(api.bodies["POST /api/recipes/resume"]).toEqual([{ runId: "run1" }]);
   });
 
+  it("a step found set up without a message still reads Already set up; running steps wait", async () => {
+    const run = steps(1, "running").map((st) => (st.id === "rhoai" ? { ...st, message: undefined } : st));
+    stubApi({ ...editorReads, "GET /api/recipes/run": runStatus({ state: "failed", finishedAt: new Date().toISOString(), steps: run.map((st) => (st.status === "running" ? { ...st, status: "failed" as const, message: "It broke." } : st)) }) });
+    renderPage(<RecipesPage />, "/recipes");
+    await settleApps();
+    await settle();
+    const list = screen.getByRole("list", { name: "Recipe dev: steps" });
+    expect(within(list).getByText("Already set up")).toBeInTheDocument();
+    expect(within(list).getAllByText("Not run").length).toBeGreaterThan(0);
+    expect(within(list).queryByText(/^Usually/)).toBeNull();
+  });
+
   it("interrupted: the record says running but its updater pod is gone; Resume", async () => {
     stubApi({ ...editorReads, "GET /api/recipes/run": runStatus({ pod: "pod-old", steps: steps(4, "running") }, { interrupted: true }) });
     renderPage(<RecipesPage />, "/recipes");
@@ -434,7 +453,13 @@ describe("Recipes page", () => {
     expect(screen.getByText("The run was interrupted")).toBeInTheDocument();
     expect(screen.getByText(/The updater pod pod-old stopped during step 5 of 8, S3 storage/)).toHaveTextContent("Nothing resumes by itself.");
     expect(screen.getByText("Interrupted", { selector: ".pf-v6-c-label__text" })).toBeInTheDocument();
-    expect(within(screen.getByRole("list", { name: "Recipe dev: steps" })).getByText("Was running when the updater stopped.")).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "Recipe dev: steps" });
+    // The run vocabulary on the steps: the one that was running is Interrupted, the ones after it Not run.
+    expect(within(list).getByText("Interrupted: it was running when the updater stopped.")).toBeInTheDocument();
+    expect(within(list).getAllByText("Not run")).toHaveLength(3);
+    // The steps done first are collapsed; the one found set up says Already set up (once).
+    fireEvent.click(screen.getByRole("button", { name: "4 steps done" }));
+    expect(within(screen.getByRole("list", { name: "Recipe dev: steps done" })).getByText("Already set up: RHOAI 3.6.0 is installed.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
     await settleApps();
   });

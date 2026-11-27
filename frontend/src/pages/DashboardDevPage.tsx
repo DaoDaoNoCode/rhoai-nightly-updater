@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { linkTo } from "../components/NavigationActions";
 import {
+  ActionGroup,
   Alert,
   Button,
   Card,
@@ -13,14 +14,10 @@ import {
   EmptyStateBody,
   EmptyStateFooter,
   EmptyStateVariant,
-  Flex,
   Form,
   FormGroup,
-  FormHelperText,
   HelperText,
   HelperTextItem,
-  InputGroup,
-  InputGroupItem,
   List,
   ListItem,
   PageSection,
@@ -90,28 +87,52 @@ export function isNotDeployed(err: ApiError | null): boolean {
   return !!err && (err.errorCode === "dashboard_not_deployed" || (err.status === 404 && err.errorCode === "not_found"));
 }
 
+/** A build whose floating tag moved on: what to say, and the deploy that picks it up. */
+export interface NewerBuildNotice {
+  /** Stable and unique among the notices (a React key). */
+  key: string;
+  text: string;
+  /** The action link's words ("Deploy PR #222 again"). */
+  action: string;
+  /** The build's own values; with a recorded session the page deploys the session's instead. */
+  target: { kind: "pr" | "main"; pr?: number; flavor?: string };
+}
+
+/** One deploy: what, which flavor and which operator build. */
+export interface DeployRequest {
+  kind: "pr" | "main";
+  pr: number;
+  flavor: string;
+  operatorBuild: "installed" | "build";
+}
+
 /**
- * One sentence per build whose floating tag moved on: "A newer RHOAI main
- * build exists for 2 containers. Deploy latest main again to switch." The
- * existing deploy actions pick the latest digest up; no new button.
+ * One notice per build whose floating tag moved on ("A newer RHOAI main
+ * build exists for 2 containers."), with the deploy that picks the latest
+ * digest up. With a session (sessionFlavor given) the notices group by
+ * what runs (the PR or main) and name the session's flavor: a container
+ * that fell back to the other flavor's tag does not offer to switch the
+ * session's flavor. Without one, they group by the build's flavor too.
  */
-export function newerBuildNotices(builds: DashboardContainerBuild[], images: DashboardDevImage[] = []): string[] {
+export function newerBuildNotices(builds: DashboardContainerBuild[], images: DashboardDevImage[] = [], sessionFlavor?: string | null): NewerBuildNotice[] {
   // Only builds that describe an image still running: after a deploy, the
   // previous image's details stay until the next fetch.
   const running = new Set(images.map((i) => `${i.deployment}/${i.container}@${i.currentImage}`));
   const groups = new Map<string, { build: DashboardContainerBuild; count: number }>();
   for (const b of builds) {
     if (!b.newer || (images.length > 0 && !running.has(`${b.deployment}/${b.container}@${b.image}`))) continue;
-    const key = `${b.running}:${b.pr ?? 0}:${b.flavor ?? ""}`;
+    const key = sessionFlavor !== undefined ? `${b.running}:${b.pr ?? 0}` : `${b.running}:${b.pr ?? 0}:${b.flavor ?? ""}`;
     const g = groups.get(key);
     if (g) g.count += 1;
     else groups.set(key, { build: b, count: 1 });
   }
-  return [...groups.values()].map(({ build, count }) => {
+  return [...groups.entries()].map(([key, { build, count }]) => {
     const containers = `${count} container${count === 1 ? "" : "s"}`;
-    if (build.running === "pr") return `PR #${build.pr} has a newer build for ${containers}. Deploy PR #${build.pr} again to switch.`;
-    const flavor = build.flavor === "odh" ? "ODH" : "RHOAI";
-    return `A newer ${flavor} main build exists for ${containers}. Deploy latest main again to switch.`;
+    if (build.running === "pr") {
+      return { key, text: `PR #${build.pr} has a newer build for ${containers}.`, action: `Deploy PR #${build.pr} again`, target: { kind: "pr", pr: build.pr, flavor: build.flavor } };
+    }
+    const flavor = (sessionFlavor || build.flavor) === "odh" ? "ODH" : "RHOAI";
+    return { key, text: `A newer ${flavor} main build exists for ${containers}.`, action: "Deploy latest main again", target: { kind: "main", flavor: build.flavor } };
   });
 }
 
@@ -130,10 +151,17 @@ export const DashboardDevPage: React.FC = () => {
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
 
   const [prNumber, setPrNumber] = useState("");
+  // What to deploy: one choice and one Deploy button (the PR number is checked on Deploy).
+  const [target, setTarget] = useState<"pr" | "main">("pr");
+  const [prChecked, setPrChecked] = useState(false);
   const [flavor, setFlavor] = useState<string | null>(null);
   const [operatorBuild, setOperatorBuild] = useState<"installed" | "build">("installed");
   const [running, setRunning] = useState<Action | null>(null);
   const [confirm, setConfirm] = useState<Action | null>(null);
+  // A "Deploy ... again" from a newer-build notice, staged apart from the form: Cancel leaves the form's draft as it was.
+  const [staged, setStaged] = useState<DeployRequest | null>(null);
+  // The PR a deploy waits for (the form may change meanwhile).
+  const [waitingPR, setWaitingPR] = useState<number | null>(null);
   const [waitingFor, setWaitingFor] = useState<"main" | "pr" | "revert" | null>(null);
   const [result, setResult] = useState<OperationResponse | null>(null);
   const stateRequest = useLatestRequest();
@@ -183,7 +211,6 @@ export const DashboardDevPage: React.FC = () => {
   // The commit of each PR/main build and its distance from main: a slower
   // read (registry, GitHub) kept out of the polled state; never an error here.
   const buildDetails = useDashboardBuilds(dashState);
-  const newerNotices = newerBuildNotices(buildDetails.builds, dashState?.devImages ?? []);
 
   // Finish waiting when the server shows the requested state. A stuck
   // rollout is reported by the server (ProgressDeadlineExceeded), so there
@@ -200,7 +227,7 @@ export const DashboardDevPage: React.FC = () => {
     const ready = dashState.operatorAvailable ? dashState.allDevImagesReady : dashState.podReady && !dashState.rolloutPending;
     if (!ready) return;
     const matches = !dashState.operatorAvailable || dashState.devImagesMatchTarget !== false;
-    if (waitingFor === "pr" && matches && dashState.isCustomPR && dashState.prNumber === parsedPR) {
+    if (waitingFor === "pr" && matches && dashState.isCustomPR && dashState.prNumber === waitingPR) {
       setWaitingFor(null);
       setResult((prev) => ({ success: true, message: `PR #${dashState.prNumber} is running and every dashboard container is ready. Revert after testing.`, logs: prev?.logs ?? [] }));
     } else if (waitingFor === "main" && matches && dashState.devMode === "main" && !dashState.managed) {
@@ -211,7 +238,7 @@ export const DashboardDevPage: React.FC = () => {
       setPrNumber("");
       setResult((prev) => ({ success: true, message: "The dashboard runs the installed release again, and the Platform manages the dashboard operator.", logs: prev?.logs ?? [] }));
     }
-  }, [waitingFor, dashState, running, parsedPR]);
+  }, [waitingFor, dashState, running, waitingPR]);
 
   // The app-wide override (global banner, the Update dialog's "Revert
   // Dashboard Dev and update") follows each change here at once (N2).
@@ -241,20 +268,25 @@ export const DashboardDevPage: React.FC = () => {
   /** operatorLabel at the start of a sentence. */
   const OperatorLabel = operatorLabel.charAt(0).toUpperCase() + operatorLabel.slice(1);
   const operatorRef = operatorName ? `${dashState?.operatorNamespace ?? override?.operatorNamespace ?? nsLabel}/${operatorName}` : operatorLabel;
+  /** The operator's Deployment in a sentence: its name as code when known, else the words. */
+  const operatorDeployment = operatorName ? <>Deployment <code>{operatorRef}</code></> : <>{OperatorLabel}&apos;s Deployment</>;
+  const operatorTarget = operatorName ? <code>{operatorRef}</code> : <>{operatorLabel}</>;
 
-  const run = async (action: Action) => {
+  const run = async (action: Action, req: DeployRequest | null = null) => {
     setConfirm(null);
+    setStaged(null);
     setRunning(action);
     setResult(null);
     setWaitingFor(null);
     let res: OperationResponse;
     try {
-      if (action === "pr") {
+      if (action === "pr" && req) {
         trackFeature("deploy_pr");
-        res = await deployDashboardPR(parsedPR, flavors.length > 1 ? chosenFlavor : undefined, legacy ? undefined : operatorBuild);
-      } else if (action === "main") {
+        setWaitingPR(req.pr);
+        res = await deployDashboardPR(req.pr, flavors.length > 1 ? req.flavor : undefined, legacy ? undefined : req.operatorBuild);
+      } else if (action === "main" && req) {
         trackFeature("deploy_dashboard_main");
-        res = await deployDashboardLatestMain(flavors.length > 1 ? chosenFlavor : undefined, operatorBuild);
+        res = await deployDashboardLatestMain(flavors.length > 1 ? req.flavor : undefined, req.operatorBuild);
       } else if (action === "revert") {
         trackFeature("revert_dashboard");
         res = await revertDashboard();
@@ -271,6 +303,8 @@ export const DashboardDevPage: React.FC = () => {
     if (!mounted.current) return;
     setResult(res);
     if (res.success && action !== "assist") setWaitingFor(action);
+    // A new deploy or a revert starts the form's check over.
+    if (res.success) setPrChecked(false);
     setRunning(null);
     void fetchState(true);
   };
@@ -285,37 +319,75 @@ export const DashboardDevPage: React.FC = () => {
   };
 
   const sessionOwner = override?.startedBy ? `${override.startedBy}'s session (${override.startedAt ? formatRelativeTime(override.startedAt) : "start unknown"})` : "the active session";
-  const tagsFor = (kind: "pr" | "main") => {
-    const n = kind === "pr" ? `${parsedPR}` : "";
-    if (legacy) return kind === "pr" ? `pr-${n}` : "main";
-    if (chosenFlavor === "odh") return kind === "pr" ? `pr-${n}` : "main";
-    return kind === "pr" ? `odh-pr-${n} (or pr-${n} where no Konflux build exists)` : "odh-stable (or main where no Konflux build exists)";
+  // The image tags of a build, as code; the words around them are not.
+  const tagsFor = ({ kind, pr, flavor: f }: DeployRequest): React.ReactNode => {
+    const n = kind === "pr" ? `${pr}` : "";
+    if (legacy || f === "odh") return <code>{kind === "pr" ? `pr-${n}` : "main"}</code>;
+    return kind === "pr"
+      ? <><code>odh-pr-{n}</code> (or <code>pr-{n}</code> where no Konflux build exists)</>
+      : <><code>odh-stable</code> (or <code>main</code> where no Konflux build exists)</>;
   };
 
-  const deployChanges = (kind: "pr" | "main"): React.ReactNode[] => legacy ? [
-    <>Deployment <code>{nsLabel}/rhods-dashboard</code> runs the <code>{tagsFor(kind)}</code> image and is marked <code>opendatahub.io/managed: &quot;false&quot;</code> so the operator leaves it alone until you revert.</>,
+  const deployChanges = (req: DeployRequest): React.ReactNode[] => legacy ? [
+    <>Deployment <code>{nsLabel}/rhods-dashboard</code> runs the {tagsFor(req)} image and is marked <code>opendatahub.io/managed: &quot;false&quot;</code> so the operator leaves it alone until you revert.</>,
   ] : [
-    <>Deployment <code>{operatorRef}</code> is opted out of Platform management (<code>opendatahub.io/managed: &quot;false&quot;</code>); the Platform then leaves it alone until you revert.</>,
-    <>Its image variables for all {containers || "the"} dashboard containers are set: those with a <code>{tagsFor(kind)}</code> build get it (pinned by digest); the others keep their release image. {OperatorLabel} then rolls the dashboard out itself.</>,
-    operatorBuild === "build"
-      ? <>{OperatorLabel} itself runs the <code>odh-dashboard-operator</code> build of <code>{tagsFor(kind)}</code> (pinned by digest), with the installed release&apos;s CRDs and RBAC.</>
+    <>{operatorDeployment} is opted out of Platform management (<code>opendatahub.io/managed: &quot;false&quot;</code>); the Platform then leaves it alone until you revert.</>,
+    <>Its image variables for all {containers || "the"} dashboard containers are set: those with a {tagsFor(req)} build get it (pinned by digest); the others keep their release image. {OperatorLabel} then rolls the dashboard out itself.</>,
+    req.operatorBuild === "build"
+      ? <>{OperatorLabel} itself runs the <code>odh-dashboard-operator</code> build of {tagsFor(req)} (pinned by digest), with the installed release&apos;s CRDs and RBAC.</>
       : <>{OperatorLabel} keeps the installed operator image.</>,
-    ...(operatorBuild === "build" ? [
-      <><strong>That image runs with the installed operator&apos;s cluster permissions</strong> (its ServiceAccount and ClusterRole){kind === "pr" ? <>: the pull request&apos;s author decides what code runs with them on this cluster. Deploy it only from a pull request you trust.</> : "."}</>,
-    ] : []),
     ...(sessionActive ? [<>This replaces {sessionOwner}.</>] : []),
   ];
 
+  // What the dashboard runs now: a build in a session is information (blue), not a warning.
   const status = (() => {
     if (!dashState) return null;
     if (running && running !== "assist") return <StatusLabel status="progress">Applying</StatusLabel>;
     if (dashState.operatorError) return <StatusLabel status="warning">Status unavailable</StatusLabel>;
     if (dashState.rolloutStuck) return <StatusLabel status="danger">Rollout stuck</StatusLabel>;
     if (dashState.rolloutPending || (dashState.operatorAvailable && !dashState.allDevImagesReady)) return <StatusLabel status="progress">Rolling out</StatusLabel>;
-    if (sessionActive && override) return <StatusLabel status="warning">{sessionTitle(override)}</StatusLabel>;
-    if (sessionActive) return <StatusLabel status="warning">{dashState.devMode === "main" ? "Latest main" : dashState.prNumber ? `PR #${dashState.prNumber}` : "Custom images"}</StatusLabel>;
+    if (sessionActive && override) return <StatusLabel status="info">Deployed: {sessionTitle(override)}</StatusLabel>;
+    if (sessionActive) return <StatusLabel status="info">Deployed: {dashState.devMode === "main" ? "Latest main" : dashState.prNumber ? `PR #${dashState.prNumber}` : "Custom images"}</StatusLabel>;
     return <StatusLabel status="success">Installed release</StatusLabel>;
   })();
+
+  const mainReason = dashState && !dashState.operatorAvailable
+    ? `Latest main needs the dashboard module's operator (RHOAI 3.5 or later); this cluster has none${dashState.noOperatorReason ? ` (${dashState.noOperatorReason})` : ""}.`
+    : null;
+  const chosen = mainReason ? "pr" : target;
+  const deployReason = mutateReason(true);
+  const revertReason = blocker ?? (running ? "Another Dashboard Dev action is running." : null);
+  const prError = !validPR && (prNumber !== "" || prChecked) ? (prNumber === "" ? "Enter a pull request number." : "Enter a positive whole number.") : null;
+  const chooseTarget = (t: "pr" | "main") => {
+    setTarget(t);
+    setPrChecked(false);
+  };
+  const deploy = () => {
+    if (chosen === "pr" && !validPR) {
+      setPrChecked(true);
+      return;
+    }
+    setStaged(null);
+    setConfirm(chosen);
+  };
+  // A recorded session is what "again" deploys: its mode, PR, flavor and operator build.
+  const session: DeployRequest | null = override?.active && override.sessionRecorded && (override.mode === "main" || (override.mode === "pr" && !!override.prNumber))
+    ? { kind: override.mode === "pr" ? "pr" : "main", pr: override.prNumber ?? 0, flavor: override.flavor || dashState?.defaultFlavor || "rhoai", operatorBuild: override.operatorBuild === "build" ? "build" : "installed" }
+    : null;
+  const newerNotices = newerBuildNotices(buildDetails.builds, dashState?.devImages ?? [], session ? session.flavor : undefined);
+  // A notice's action: the same deploy again, staged apart from the form; the build's values only without a session.
+  const redeploy = (t: NewerBuildNotice["target"]) => {
+    setStaged(session ?? { kind: t.kind, pr: t.pr ?? 0, flavor: t.flavor || dashState?.defaultFlavor || "rhoai", operatorBuild: "installed" });
+    setConfirm(session?.kind ?? t.kind);
+  };
+  // What the open deploy dialog deploys: the staged one, else the form's.
+  const pendingDeploy: DeployRequest | null = confirm === "pr" || confirm === "main"
+    ? staged ?? { kind: confirm, pr: parsedPR, flavor: chosenFlavor, operatorBuild }
+    : null;
+  const noticeAlerts = newerNotices.map((n) => (
+    <Alert key={n.key} variant="info" isInline component="p" title={n.text}
+      actionLinks={<TooltipButton variant="link" isInline disabledReason={deployReason} onClick={() => redeploy(n.target)}>{session ? (session.kind === "pr" ? `Deploy PR #${session.pr} again` : "Deploy latest main again") : n.action}</TooltipButton>} />
+  ));
 
   return (
     <>
@@ -344,6 +416,7 @@ export const DashboardDevPage: React.FC = () => {
             revertDisabledReason={blocker ?? (running ? "Another Dashboard Dev action is running." : null)}
             reverting={running === "revert"}
             onRevert={() => setConfirm("revert")}
+            notices={noticeAlerts}
           />
         </PageSection>
       )}
@@ -424,6 +497,31 @@ export const DashboardDevPage: React.FC = () => {
                     )}
                     <StackItem>
                       <Form onSubmit={(e) => { e.preventDefault(); }}>
+                        <FormGroup role="radiogroup" fieldId="dashboard-target" label="What to deploy" isStack>
+                          <Radio id="target-pr" name="dashboard-target" label="A pull request" isChecked={chosen === "pr"} onChange={() => chooseTarget("pr")}
+                            description="The images an opendatahub-io/odh-dashboard pull request published."
+                            body={chosen === "pr" && (
+                              <Stack>
+                                <StackItem style={{ maxWidth: "20rem" }}>
+                                  <TextInput id="dashboard-pr" aria-label="Pull request number" type="text" inputMode="numeric" value={prNumber} onChange={(_e, val) => setPrNumber(val.trim())} placeholder="Pull request number, e.g. 10085"
+                                    validated={prError ? "error" : "default"} aria-describedby="dashboard-pr-help" />
+                                </StackItem>
+                                <StackItem>
+                                  <HelperText id="dashboard-pr-help">
+                                    <HelperTextItem variant={prError ? "error" : "default"}>
+                                      {prError ?? (validPR ? (
+                                        <a href={`https://github.com/opendatahub-io/odh-dashboard/pull/${parsedPR}`} target="_blank" rel="noopener noreferrer">
+                                          PR #{parsedPR} on GitHub <ExternalLinkAltIcon />
+                                        </a>
+                                      ) : "The number of the pull request.")}
+                                    </HelperTextItem>
+                                  </HelperText>
+                                </StackItem>
+                              </Stack>
+                            )} />
+                          <Radio id="target-main" name="dashboard-target" label="The latest main build" isChecked={chosen === "main"} onChange={() => chooseTarget("main")}
+                            isDisabled={!!mainReason} description={mainReason ?? "The newest build of the odh-dashboard main branch."} />
+                        </FormGroup>
                         {flavors.length > 1 && (
                           <FormGroup role="radiogroup" fieldId="dashboard-flavor" label="Build" isStack>
                             <Radio id="flavor-rhoai" name="dashboard-flavor" label="RHOAI build (Konflux)" isChecked={chosenFlavor === "rhoai"} onChange={() => setFlavor("rhoai")}
@@ -440,44 +538,21 @@ export const DashboardDevPage: React.FC = () => {
                               description={<>Runs <code>quay.io/opendatahub/odh-dashboard-operator</code> from the same PR or main build. It runs with the installed release&apos;s CRDs and RBAC; the tool never changes either, so a build that needs new fields or permissions fails.</>} />
                           </FormGroup>
                         )}
-                        <FormGroup label="Pull request number" fieldId="dashboard-pr">
-                          <InputGroup>
-                            <InputGroupItem>
-                              <TextInput id="dashboard-pr" type="text" inputMode="numeric" value={prNumber} onChange={(_e, val) => setPrNumber(val.trim())} placeholder="e.g. 10085"
-                                validated={prNumber && !validPR ? "error" : "default"} aria-describedby="dashboard-pr-help" />
-                            </InputGroupItem>
-                            <InputGroupItem>
-                              <TooltipButton variant="control" onClick={() => setConfirm("pr")} isLoading={running === "pr"}
-                                disabledReason={mutateReason(true) ?? (!validPR ? "Enter a PR number first." : null)}>
-                                Deploy PR
-                              </TooltipButton>
-                            </InputGroupItem>
-                          </InputGroup>
-                          <FormHelperText>
-                            <HelperText id="dashboard-pr-help">
-                              <HelperTextItem variant={prNumber && !validPR ? "error" : "default"}>
-                                {prNumber && !validPR ? "Enter a positive whole number." : validPR ? (
-                                  <>An opendatahub-io/odh-dashboard pull request:{" "}
-                                    <a href={`https://github.com/opendatahub-io/odh-dashboard/pull/${parsedPR}`} target="_blank" rel="noopener noreferrer">
-                                      PR #{parsedPR} on GitHub <ExternalLinkAltIcon />
-                                    </a>
-                                  </>
-                                ) : "An opendatahub-io/odh-dashboard pull request."}
-                              </HelperTextItem>
-                            </HelperText>
-                          </FormHelperText>
-                        </FormGroup>
-                        <Flex gap={{ default: "gapSm" }} flexWrap={{ default: "wrap" }}>
-                          <TooltipButton variant="secondary" onClick={() => setConfirm("main")} isLoading={running === "main"}
-                            disabledReason={mutateReason(true) ?? (!dashState.operatorAvailable ? `Latest main needs the dashboard module's operator (RHOAI 3.5 or later); this cluster has none${dashState.noOperatorReason ? ` (${dashState.noOperatorReason})` : ""}.` : null)}>
-                            Deploy latest main
+                        <ActionGroup>
+                          <TooltipButton variant="primary" onClick={deploy} isLoading={running === chosen} disabledReason={deployReason}
+                            aria-describedby={deployReason ? "dashboard-deploy-blocked" : undefined}>
+                            {chosen === "pr" ? "Deploy PR" : "Deploy latest main"}
                           </TooltipButton>
                           {sessionActive && !override?.active && (
-                            <TooltipButton variant="secondary" onClick={() => setConfirm("revert")} isLoading={running === "revert"} disabledReason={blocker ?? (running ? "Another Dashboard Dev action is running." : null)}>
+                            <TooltipButton variant="secondary" onClick={() => setConfirm("revert")} isLoading={running === "revert"} disabledReason={revertReason}>
                               Revert to default
                             </TooltipButton>
                           )}
-                        </Flex>
+                        </ActionGroup>
+                        {/* Why Deploy is off, visible and not only on hover. */}
+                        {(deployReason || (sessionActive && !override?.active && revertReason)) && (
+                          <HelperText id="dashboard-deploy-blocked"><HelperTextItem>{deployReason ?? revertReason}</HelperTextItem></HelperText>
+                        )}
                       </Form>
                     </StackItem>
 
@@ -518,13 +593,8 @@ export const DashboardDevPage: React.FC = () => {
               </Card>
             </StackItem>
 
-            {newerNotices.length > 0 && (
-              <StackItem>
-                <Alert variant="info" isInline component="p" title={newerNotices.length === 1 ? newerNotices[0] : "Newer dashboard builds exist"}>
-                  {newerNotices.length > 1 && <List>{newerNotices.map((n) => <ListItem key={n}>{n}</ListItem>)}</List>}
-                </Alert>
-              </StackItem>
-            )}
+            {/* Without a session card (an older session), the newer builds show above the containers. */}
+            {!override?.active && noticeAlerts.map((a) => <StackItem key={a.key ?? undefined}>{a}</StackItem>)}
 
             {(dashState.devImages?.length ?? 0) > 0 && (
               <StackItem><DashboardImages images={dashState.devImages!} defaultExpanded={sessionActive} buildDetails={buildDetails} /></StackItem>
@@ -533,28 +603,45 @@ export const DashboardDevPage: React.FC = () => {
         </PageSection>
       )}
 
-      <ConfirmActionModal
-        isOpen={confirm === "pr" || confirm === "main"}
-        title={confirm === "pr" ? `Deploy PR #${parsedPR}?` : "Deploy the latest main build?"}
-        changes={confirm === "pr" || confirm === "main" ? deployChanges(confirm) : []}
-        confirmLabel={confirm === "pr" ? `Deploy PR #${parsedPR}` : "Deploy latest main"}
-        isLoading={running === "pr" || running === "main"}
-        onConfirm={() => { if (confirm) void run(confirm); }}
-        onCancel={() => setConfirm(null)}
-      >
-        {flavors.length > 1 && !legacy && <Content component="p">Build: <strong>{flavorName(chosenFlavor)}</strong>.</Content>}
-        {!legacy && <Content component="p">Operator: <strong>{operatorBuild === "build" ? "the operator of the same build" : "the installed operator"}</strong>.</Content>}
-        <Content component="p">The dashboard restarts and may be unavailable briefly. RHOAI updates do not reach the dashboard until you revert.</Content>
-      </ConfirmActionModal>
+      {pendingDeploy && (
+        <ConfirmActionModal
+          isOpen
+          title={pendingDeploy.kind === "pr" ? `Deploy PR #${pendingDeploy.pr}?` : "Deploy the latest main build?"}
+          // What is deployed, what it means and the operator build's risk first, then every change.
+          summary={
+            <Stack hasGutter>
+              {flavors.length > 1 && !legacy && <StackItem><Content component="p">Build: <strong>{flavorName(pendingDeploy.flavor)}</strong>.</Content></StackItem>}
+              {!legacy && <StackItem><Content component="p">Operator: <strong>{pendingDeploy.operatorBuild === "build" ? "the operator of the same build" : "the installed operator"}</strong>.</Content></StackItem>}
+              <StackItem><Content component="p">The dashboard restarts and may be unavailable briefly. RHOAI updates do not reach the dashboard until you revert.</Content></StackItem>
+              {!legacy && pendingDeploy.operatorBuild === "build" && (
+                <StackItem>
+                  <Alert variant="warning" isInline component="p" title="That image runs with the installed operator's cluster permissions">
+                    Its ServiceAccount and ClusterRole{pendingDeploy.kind === "pr" ? <>: the pull request&apos;s author decides what code runs with them on this cluster. Deploy it only from a pull request you trust.</> : "."}
+                  </Alert>
+                </StackItem>
+              )}
+            </Stack>
+          }
+          changesOpen
+          changes={deployChanges(pendingDeploy)}
+          confirmLabel={pendingDeploy.kind === "pr" ? `Deploy PR #${pendingDeploy.pr}` : "Deploy latest main"}
+          titleIconVariant={!legacy && pendingDeploy.operatorBuild === "build" ? "warning" : undefined}
+          isLoading={running === "pr" || running === "main"}
+          onConfirm={() => void run(pendingDeploy.kind, pendingDeploy)}
+          onCancel={() => { setConfirm(null); setStaged(null); }}
+        />
+      )}
 
       <ConfirmActionModal
         isOpen={confirm === "revert"}
         title="Revert the dashboard to the installed release?"
+        summary={<Content component="p">The dashboard restarts and may be unavailable briefly. Reverting twice is safe. Objects a dev operator created are left in place.</Content>}
+        changesOpen
         changes={legacy ? [
           <>Deployment <code>{nsLabel}/rhods-dashboard</code>: the operator takes it back and restores the release image.</>,
         ] : [
-          ...(override?.operatorPaused ? [<>Deployment <code>{operatorRef}</code> is scaled back up from 0 replicas, left by an older Dashboard Dev (to its saved count, or 1).</>] : []),
-          <>The opt-out is removed from <code>{operatorRef}</code>, and {override?.platform ? <>Platform <code>{override.platform}</code></> : "its Platform"} is asked to reconcile once (annotation <code>rhoai-nightly-updater/reconcile-requested</code>, removed again afterwards).</>,
+          ...(override?.operatorPaused ? [<>{operatorDeployment} is scaled back up from 0 replicas, left by an older Dashboard Dev (to its saved count, or 1).</>] : []),
+          <>The opt-out is removed from {operatorTarget}, and {override?.platform ? <>Platform <code>{override.platform}</code></> : "its Platform"} is asked to reconcile once (annotation <code>rhoai-nightly-updater/reconcile-requested</code>, removed again afterwards).</>,
           <>The Platform puts the release image and variables back on {operatorLabel} and owns it again, and it then puts the release images back on all {containers || "the"} dashboard containers.</>,
           <>The saved session on {operatorLabel} is removed once that is observed{override?.startedBy ? `, ending ${sessionOwner}` : ""}.</>,
         ]}
@@ -562,9 +649,7 @@ export const DashboardDevPage: React.FC = () => {
         isLoading={running === "revert"}
         onConfirm={() => void run("revert")}
         onCancel={() => setConfirm(null)}
-      >
-        <Content component="p">The dashboard restarts and may be unavailable briefly. Reverting twice is safe. Objects a dev operator created are left in place.</Content>
-      </ConfirmActionModal>
+      />
 
       <ConfirmActionModal
         isOpen={confirm === "assist"}

@@ -10,8 +10,11 @@ import {
   CardTitle,
   Checkbox,
   Content,
+  ExpandableSection,
   Flex,
   FlexItem,
+  HelperText,
+  HelperTextItem,
   Stack,
   StackItem,
   Title,
@@ -22,7 +25,7 @@ import type { RecipeRun, RecipeRunStatus, RecipeRunStep } from "../../types";
 import { ConfirmActionModal } from "../ConfirmActionModal";
 import { OutcomeAlert } from "../OutcomeAlert";
 import { RelativeTime } from "../RelativeTime";
-import { StatusLabel, type StatusKind } from "../StatusLabel";
+import { RunStatusLabel, runStatusText, runStepStatus, type RunStatus } from "../environment/resourceStatus";
 import { TooltipButton } from "../TooltipButton";
 import { StepProgress, type StepState } from "../environment/StepProgress";
 import { shortDigest } from "../../build";
@@ -56,14 +59,15 @@ export function runPhase(status: RecipeRunStatus, run: RecipeRun): RunPhase {
   return SIGN_IN_CODES.has(run.errorCode ?? "") ? "sign-in" : "stopped";
 }
 
-const LABELS: Record<RunPhase, [StatusKind, string]> = {
-  running: ["progress", "Running"],
-  stopping: ["progress", "Stopping after this step"],
-  interrupted: ["warning", "Interrupted"],
-  succeeded: ["success", "Set up"],
-  failed: ["danger", "Failed"],
-  stopped: ["warning", "Stopped"],
-  "sign-in": ["warning", "Stopped: sign in again"],
+/** Each phase in the app's run vocabulary (RunStatusLabel), with its longer text where it has one. */
+const LABELS: Record<RunPhase, [RunStatus, string?]> = {
+  running: ["running"],
+  stopping: ["stopping", "Stopping after this step"],
+  interrupted: ["interrupted"],
+  succeeded: ["done"],
+  failed: ["failed"],
+  stopped: ["stopped"],
+  "sign-in": ["stopped", "Stopped: sign in again"],
 };
 
 /** "4 of 8" for a step. */
@@ -104,6 +108,7 @@ export const RecipeRunCard: React.FC<{
   const [resuming, setResuming] = useState(false);
   const [resumeError, setResumeError] = useState<ApiError | null>(null);
   const [reresolve, setReresolve] = useState(false);
+  const [doneOpen, setDoneOpen] = useState(false);
 
   // Steps that do not depend on each other run at the same time (up to three).
   const runningSteps = run.steps.filter((s) => s.status === "running");
@@ -118,7 +123,13 @@ export const RecipeRunCard: React.FC<{
 
   const states: Record<string, StepState> = {};
   for (const s of run.steps) {
-    if (s.status === "pending") continue;
+    // The run vocabulary (runStepStatus): once the run ended, a step that never started is "Not run", a step still marked running "Interrupted".
+    const rs = runStepStatus(s.status, !live);
+    if (rs === "waiting") continue;
+    if (rs === "not-run") {
+      states[s.id] = { status: "skipped", message: runStatusText(rs) };
+      continue;
+    }
     let message = s.message ?? "";
     if (s.status === "running" && live) {
       const started = s.startedAt ? Date.parse(s.startedAt) : NaN;
@@ -137,10 +148,11 @@ export const RecipeRunCard: React.FC<{
         : `${phaseText} ${usuallySentence(s.typicalSeconds, s.maxSeconds)}`;
     } else if (s.status === "running") {
       // An interrupted run's record: the step that was running when its updater pod stopped.
-      message = "Was running when the updater stopped.";
+      message = `${runStatusText("interrupted")}: it was running when the updater stopped.`;
     }
-    // A step found already set up is set up: drawn as done, its message says so.
-    states[s.id] = { status: s.status === "running" && !live ? "failed" : s.status === "skipped" ? "success" : s.status, message };
+    // A step found already set up is drawn as done and says so.
+    if (rs === "already-set-up" && !message.startsWith(runStatusText(rs))) message = message ? `${runStatusText(rs)}: ${message}` : runStatusText(rs);
+    states[s.id] = { status: rs === "failed" || rs === "interrupted" ? "failed" : rs === "running" ? "running" : "success", message };
   }
 
   const stop = async () => {
@@ -175,8 +187,8 @@ export const RecipeRunCard: React.FC<{
 
   // The run starts no other step and ends once the running ones finished (pkg/types RecipeRunStatus ending).
   const ending = live ? status.ending ?? "" : "";
-  const [phaseKind, phaseLabel] = LABELS[phase];
-  const labelKind: StatusKind = ending === "failed" ? "warning" : phaseKind;
+  const [phaseStatus, phaseLabel] = LABELS[phase];
+  const labelStatus: RunStatus = ending === "failed" ? "stopping" : phaseStatus;
   const labelText = ending === "failed" ? "Stopping: a step failed" : phase === "stopping" && several ? "Stopping after the running steps" : phaseLabel;
   const runStarted = Date.parse(run.resumedAt || run.startedAt);
   const stopReason = ending ? `No other step starts: the run stops ${runningSteps.length > 0 ? "once the running steps finish" : "now"}.` : phase === "stopping" ? `Stop was asked for: the run stops after ${several ? "the running steps" : "the current step"}.` : status.remote
@@ -190,6 +202,13 @@ export const RecipeRunCard: React.FC<{
   // Resume runs every step that is not set up (the steps of independent lanes side by side).
   const notSetUp = listText(run.steps.filter((s) => s.status !== "success" && s.status !== "skipped").map((s) => s.title));
   const continuesAt = next ? `Resume runs the steps that are not set up: ${notSetUp}; what is set up stays.` : "";
+
+  const stepRows = run.steps.map((s) => ({ id: s.id, title: s.title, pending: usuallySentence(s.typicalSeconds, s.maxSeconds) }));
+  // A run that ended before its end: the steps done first collapse to one line, so the failed or next step is in view.
+  const firstOpen = run.steps.findIndex((s) => s.status !== "success" && s.status !== "skipped");
+  const doneFirst = !live && phase !== "succeeded" && firstOpen > 0 ? firstOpen : 0;
+  // While a run ends after a failure, its alert says the failed step's message; once ended, each failed step says its own.
+  const shownElsewhere = live && ending === "failed" && failedSteps.length === 1 ? failed?.message : undefined;
 
   let outcome: React.ReactNode = null;
   switch (phase) {
@@ -209,7 +228,7 @@ export const RecipeRunCard: React.FC<{
     case "failed":
       // The failed step's own message: the title already names the step.
       outcome = (
-        <OutcomeAlert result={{ success: false, message: (failedSteps.length > 1 ? run.stopReason : failed?.message) || run.stopReason || "The run failed.", errorCode: run.errorCode, logs: null }}
+        <OutcomeAlert result={{ success: false, message: failedSteps.length > 0 && failedSteps.every((f) => !!f.message) ? (failedSteps.length > 1 ? "Each failed step below says why." : "The failed step below says why.") : run.stopReason || "The run failed.", errorCode: run.errorCode, logs: null }}
           failedTitle={failedSteps.length > 1 ? `${failedSteps.length} steps failed: ${listText(failedSteps.map((s) => s.title))}`
             : failed ? `Step ${stepNumber(run, failed)} failed: ${failed.title}` : "The run failed"} />
       );
@@ -280,7 +299,7 @@ export const RecipeRunCard: React.FC<{
       <CardHeader>
         <Flex gap={{ default: "gapMd" }} alignItems={{ default: "alignItemsCenter" }}>
           <FlexItem><CardTitle><Title headingLevel="h2" size="xl">{live ? "Recipe" : "Last run of recipe"} {name}</Title></CardTitle></FlexItem>
-          <FlexItem><StatusLabel status={labelKind}>{labelText}</StatusLabel></FlexItem>
+          <FlexItem><RunStatusLabel status={labelStatus} text={labelText} /></FlexItem>
         </Flex>
       </CardHeader>
       <CardBody>
@@ -304,14 +323,8 @@ export const RecipeRunCard: React.FC<{
               </Content>
             </StackItem>
           )}
-          {/* While the run ends, why no other step starts comes first, above the steps. */}
-          {live && outcome && <StackItem>{outcome}</StackItem>}
-          <StackItem>
-            <StepProgress idPrefix="recipe-run" aria-label={`Recipe ${name}: steps`} states={states} running={live}
-              steps={run.steps.map((s) => ({ id: s.id, title: s.title, pending: usuallySentence(s.typicalSeconds, s.maxSeconds) }))}
-              shownElsewhere={phase === "failed" ? failed?.message || run.stopReason : ending === "failed" && failedSteps.length === 1 ? failed?.message : undefined} />
-          </StackItem>
-          {!live && outcome && <StackItem>{outcome}</StackItem>}
+          {/* The outcome and what to do next come first, above the steps: on a long run a failure is not at the bottom. */}
+          {outcome && <StackItem>{outcome}</StackItem>}
           {!live && next && phase !== "succeeded" && <StackItem><Content component="p">{continuesAt}</Content></StackItem>}
           {(live || resumeButton || onCleanup) && (
             <StackItem>
@@ -332,6 +345,31 @@ export const RecipeRunCard: React.FC<{
                   </ActionListItem>
                 )}
               </ActionList>
+            </StackItem>
+          )}
+          {/* Why the buttons are off, visible and not only on hover. */}
+          {(live ? stopReason : (resumeButton || onCleanup) ? blocker : null) && (
+            <StackItem>
+              <HelperText><HelperTextItem>{live ? stopReason : blocker}</HelperTextItem></HelperText>
+            </StackItem>
+          )}
+          {doneFirst > 1 ? (
+            <>
+              <StackItem>
+                <ExpandableSection toggleText={`${doneFirst} steps done`} isExpanded={doneOpen} onToggle={(_e, v) => setDoneOpen(v)} isIndented>
+                  <StepProgress idPrefix="recipe-run" aria-label={`Recipe ${name}: steps done`} states={states} running={live}
+                    steps={stepRows.slice(0, doneFirst)} />
+                </ExpandableSection>
+              </StackItem>
+              <StackItem>
+                <StepProgress idPrefix="recipe-run" aria-label={`Recipe ${name}: steps`} states={states} running={live}
+                  steps={stepRows.slice(doneFirst)} shownElsewhere={shownElsewhere} />
+              </StackItem>
+            </>
+          ) : (
+            <StackItem>
+              <StepProgress idPrefix="recipe-run" aria-label={`Recipe ${name}: steps`} states={states} running={live}
+                steps={stepRows} shownElsewhere={shownElsewhere} />
             </StackItem>
           )}
         </Stack>

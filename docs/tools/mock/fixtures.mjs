@@ -2333,12 +2333,20 @@ export function keycloakCheck(user) {
   return { user, ok: true, claims, modelsStatus: 200, modelsMessage: "MaaS accepted the token and lists 1 model for this user" };
 }
 
-/** After a Clean up that could not verify the test users' keys: the realm is gone, the keys are reported with the commands. */
+/**
+ * After a Clean up that could not verify the test users' keys (Keycloak was stopped): the realm is gone, the operator
+ * stays, the keys are reported with the commands, and no Set up is planned until the clean-up is finished.
+ */
 export function keycloakUnverified() {
   const k = keycloakWorld("none");
   const users = ["rnu-kc-org-member"];
+  const [operator, ...rest] = k.parts;
   return {
     ...k, recorded: true, keysUnverified: users, setupPlan: [],
+    issuer: `https://keycloak-ingress-${KC_NS}.apps.docs-mock.example.com/realms/rnu-maas-test`,
+    setupWaits: true,
+    setupBlockedReason: "Clean up is not finished: the MaaS API keys of rnu-kc-org-member are not verified as revoked. Finish it before you set up the test sign-in again.",
+    parts: [{ ...operator, state: "ready", message: `rhbk-operator.v26.6.9-opr.2 in ${KC_NS}` }, ...rest],
     cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc-org-member (each with its own token), or forget them once you revoked them by hand"],
     keysCommands: [
       "# Without the MaaS gateway: a port-forward to maas-api, which takes the caller from these headers (no token is sent)",

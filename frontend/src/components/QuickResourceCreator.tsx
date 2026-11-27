@@ -7,9 +7,6 @@ import {
   PageSection,
   Stack,
   StackItem,
-  Tab,
-  Tabs,
-  TabTitleText,
 } from "@patternfly/react-core";
 import type { OperationResponse } from "../types";
 import { ConfirmActionModal } from "./ConfirmActionModal";
@@ -60,7 +57,8 @@ import {
 import { FeatureLoading, LoadFailed } from "./environment/Loading";
 import { PrerequisitesSection, RECOMMENDED_EXPOSURE, headerWithPrerequisites, prerequisitesConfirm, prerequisitesReason, usePrerequisites } from "./environment/Prerequisites";
 import type { ModelExposureKind, PrerequisiteFeature } from "../types";
-import { BUSY_REASON, PROJECT_TABS, TAB_PARTS, TAB_TITLES, ENVIRONMENT_TABS, type EnvironmentTab } from "./environment/environmentTabs";
+import { EnvironmentTabBar, ENVIRONMENT_TAB_PANEL } from "./environment/EnvironmentTabBar";
+import { BUSY_REASON, PROJECT_TABS, TAB_PARTS, TAB_TITLES, type EnvironmentTab } from "./environment/environmentTabs";
 import { useEnvironmentLocation } from "./environment/useEnvironmentLocation";
 import { useResourcePolling, useResourceStatus } from "./environment/useResourceStatus";
 import { environmentActions } from "./environment/environmentRuns";
@@ -280,9 +278,10 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
     <PrerequisitesSection feature={feature} prereq={prereq?.features?.[feature]} error={prereqRead.error} onRetry={() => void prereqRead.reload()}
       exposure={exposure ?? undefined} stale={feature === "models" && prereqRead.stale} readOnly={readOnly} baseReason={baseReason} setPending={setPending}
       partActions={feature === "kueue" && kueueBack ? {
-        "dsc-kueue": <ActionListItem><TooltipButton variant="secondary" disabledReason={kueueBack.reason} onClick={() => setPending({ kind: "turn-back-kueue", previous: kueueBack.restorable.previous })}>Turn back</TooltipButton></ActionListItem>,
+        // A rarely used revert: a link, with what it does (or why it is off) under the part.
+        "dsc-kueue": <ActionListItem><TooltipButton variant="link" disabledReason={kueueBack.reason} onClick={() => setPending({ kind: "turn-back-kueue", previous: kueueBack.restorable.previous })}>Turn back</TooltipButton></ActionListItem>,
       } : undefined}
-      partNotes={feature === "kueue" && kueueBack?.reason ? { "dsc-kueue": kueueBack.reason } : undefined} />
+      partNotes={feature === "kueue" && kueueBack ? { "dsc-kueue": kueueBack.reason ?? `Turn back sets the component back to ${kueueBack.restorable.previous || "what it was"}, as before this tool's setup.` } : undefined} />
   );
   const onModelsExposure = useCallback((e: ModelExposureKind | null) => setModelsExposure(e), []);
 
@@ -306,18 +305,15 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
     <>
       {renderHeader?.({ loading: statusLoading, lastRefreshed, onRefresh: checkAgain })}
       <PageSection type="tabs">
-        <Tabs activeKey={tab} onSelect={(_e, k) => navigate({ tab: k as EnvironmentTab })} usePageInsets aria-label="Environment features">
-          {ENVIRONMENT_TABS.map((key) => (
-            <Tab key={key} eventKey={key} id={`environment-tab-${key}`} title={<TabTitleText>{TAB_TITLES[key]}</TabTitleText>} tabContentId="environment-tab-content" />
-          ))}
-        </Tabs>
+        <EnvironmentTabBar tab={tab} onSelect={(k) => navigate({ tab: k })} />
       </PageSection>
       {/*
         Mount only the selected tab so on-demand fetches drop when you leave (e.g. storage keys).
         Before data arrives, show skeleton layout—not blank or "not set up". Unreadable status
         surfaces an error with Retry instead.
       */}
-      <PageSection isFilled id="environment-tab-content" role="tabpanel" aria-labelledby={`environment-tab-${tab}`}>
+      {/* Named by its tab's title: the selected tab may sit in the "More" menu, where no element carries the tab's id. */}
+      <PageSection isFilled id={ENVIRONMENT_TAB_PANEL} role="tabpanel" aria-label={TAB_TITLES[tab]}>
         <Stack hasGutter>
           {resError && resStatus && tab !== "maas" && tab !== "observability" && (
             <StackItem>
@@ -434,6 +430,7 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
           title={modal.title}
           summary={modal.summary}
           changes={modal.changes}
+          changesIntro={modal.changesIntro}
           dataLoss={modal.dataLoss}
           choice={modal.choice}
           confirmLabel={modal.confirm}

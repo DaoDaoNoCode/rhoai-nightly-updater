@@ -1,16 +1,41 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { ActionList, ActionListItem, Alert, AlertActionLink, Button, Content, Label, Stack, StackItem } from "@patternfly/react-core";
-import { Table, Tbody, Td, Th, Thead, Tr } from "@patternfly/react-table";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Alert,
+  AlertActionLink,
+  Button,
+  ClipboardCopy,
+  Content,
+  DescriptionList,
+  DescriptionListDescription,
+  DescriptionListGroup,
+  DescriptionListTerm,
+  EmptyState,
+  EmptyStateBody,
+  EmptyStateFooter,
+  EmptyStateVariant,
+  ExpandableSection,
+  Flex,
+  FlexItem,
+  HelperText,
+  HelperTextItem,
+  Stack,
+  StackItem,
+  Title,
+} from "@patternfly/react-core";
+import { ExpandableRowContent, Table, Tbody, Td, Th, Thead, Tr } from "@patternfly/react-table";
 import type { KeycloakCheck, KeycloakPart, KeycloakPassword, KeycloakStatus } from "../../types";
 import { checkKeycloakUser, getKeycloak, getKeycloakPassword, toApiError } from "../../services/api";
 import { usePolling } from "../../hooks/usePolling";
 import { useLatestRequest } from "../../hooks/useLatestRequest";
 import { IDLE_REFRESH_MS, RESOURCE_SETTLE_MAX_MS } from "../../constants";
 import { type ConfirmSpec, type KeycloakPending, type Pending, WarningAlert } from "./resourceRow";
-import { CreatesList, FeatureSection, PartItem, PartList, PrimaryAction, TabSection } from "./FeatureLayout";
+import { CreatesList, FeatureSection, PartItem, PartList, PrimaryAction } from "./FeatureLayout";
 import { CopyableCode } from "./UseIt";
 import { LoadFailed, PartsSkeleton } from "./Loading";
 import type { EnvStatus } from "./resourceStatus";
+import { StatusLabel } from "../StatusLabel";
+import { TooltipButton } from "../TooltipButton";
+import { DocLink } from "../DocLink";
 
 /** How often the test sign-in is read again while a part settles. */
 export const KEYCLOAK_POLL_MS = 5_000;
@@ -20,7 +45,10 @@ export const KEYCLOAK_LABEL = "Test identity provider, not a supported productio
 
 /** What the keys a test user makes bind to (no test organization subscriptions in this version). */
 export const KEYCLOAK_ORG_GAP =
-  "MaaS API keys a test user makes bind to the catch-all subscription with organization null, also for the organization's users: this tool sets up no MaaSSubscription or MaaSAuthPolicy for the test organization. RUNBOOK.md, \"Test sign-in (Keycloak)\", has the manual steps.";
+  "MaaS API keys a test user makes bind to the catch-all subscription with organization null, also for the organization's users: this tool sets up no MaaSSubscription or MaaSAuthPolicy for the test organization.";
+
+/** The RUNBOOK section with the manual steps for test organization subscriptions. */
+export const KEYCLOAK_RUNBOOK_ANCHOR = "1041-test-sign-in-keycloak";
 
 export function keycloakSettling(k: KeycloakStatus | null): boolean {
   return !!k && (k.parts.some((p) => p.state === "waiting") || !!k.gatewayNamesRealm);
@@ -89,41 +117,94 @@ const partStatus = (p: KeycloakPart): EnvStatus => {
   }
 };
 
-/** One test user's check result: each claim next to what MaaS requires, then the models call. */
-const CheckResult: React.FC<{ c: KeycloakCheck }> = ({ c }) => (
-  <Stack hasGutter>
-    {c.tokenProblem ? (
-      <Alert variant="danger" isInline component="p" title={`No token for ${c.user}`}>{c.tokenProblem}</Alert>
-    ) : (
-      <Alert variant={c.ok ? "success" : "warning"} isInline component="p" title={c.ok ? `${c.user} can sign in to MaaS` : `${c.user}: something MaaS needs is missing`}>
-        {c.modelsMessage ?? ""}{c.modelsStatus ? ` (HTTP ${c.modelsStatus})` : ""}
-      </Alert>
-    )}
-    {c.claims.length > 0 && (
-      <Table aria-label={`Token claims of ${c.user}`} variant="compact">
-        <Thead><Tr><Th>Claim</Th><Th>In the token</Th><Th>MaaS needs</Th><Th modifier="nowrap">Result</Th></Tr></Thead>
-        <Tbody>
-          {c.claims.map((cl) => (
-            <Tr key={cl.name}>
-              <Td dataLabel="Claim"><code>{cl.name}</code></Td>
-              <Td dataLabel="In the token">{cl.value}</Td>
-              <Td dataLabel="MaaS needs">{cl.want}</Td>
-              <Td dataLabel="Result">{cl.ok ? <Label color="green" isCompact>Meets it</Label> : <Label color="red" isCompact>Does not</Label>}</Td>
-            </Tr>
-          ))}
-        </Tbody>
-      </Table>
-    )}
-  </Stack>
-);
+/** A claim's result: it meets MaaS's need, is missing from the token, or holds another value. */
+const ClaimResult: React.FC<{ value: string; ok: boolean }> = ({ value, ok }) => {
+  if (ok) return <StatusLabel status="success">Meets</StatusLabel>;
+  return <StatusLabel status="danger">{value === "" || value === "(absent)" ? "Missing" : "Doesn't match"}</StatusLabel>;
+};
 
-/** The realm's test users, each with Check and Show password (fetched only on request, gone when hidden). */
-const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
+/** A test user's check in the users table: whether MaaS accepts the user's token. */
+const checkLabel = (c: KeycloakCheck | undefined) => {
+  if (!c) return <StatusLabel status="neutral">Not checked</StatusLabel>;
+  if (c.tokenProblem) return <StatusLabel status="danger">No token</StatusLabel>;
+  return c.ok ? <StatusLabel status="success">Can sign in</StatusLabel> : <StatusLabel status="warning">Something is missing</StatusLabel>;
+};
+
+/**
+ * One test user's check result, in the user's expanded row: the outcome,
+ * then each claim next to what MaaS requires. Claims that all meet MaaS's
+ * needs stay collapsed; a failing one opens them.
+ */
+const CheckResult: React.FC<{ c: KeycloakCheck }> = ({ c }) => {
+  const passing = c.claims.length > 0 && c.claims.every((cl) => cl.ok);
+  const [claimsOpen, setClaimsOpen] = useState(!passing);
+  const claims = (
+    <Table aria-label={`Token claims of ${c.user}`} variant="compact">
+      <Thead><Tr><Th>Claim</Th><Th>In the token</Th><Th>MaaS needs</Th><Th modifier="nowrap">Result</Th></Tr></Thead>
+      <Tbody>
+        {c.claims.map((cl) => (
+          <Tr key={cl.name}>
+            <Td dataLabel="Claim"><code>{cl.name}</code></Td>
+            <Td dataLabel="In the token" modifier="breakWord">{cl.value}</Td>
+            <Td dataLabel="MaaS needs" modifier="breakWord">{cl.want}</Td>
+            <Td dataLabel="Result"><ClaimResult value={cl.value} ok={cl.ok} /></Td>
+          </Tr>
+        ))}
+      </Tbody>
+    </Table>
+  );
+  return (
+    <Stack hasGutter>
+      <StackItem>
+        {c.tokenProblem ? (
+          <Alert variant="danger" isInline isPlain component="p" title={`Keycloak gave ${c.user} no token`}>{c.tokenProblem}</Alert>
+        ) : (
+          <Alert variant={c.ok ? "success" : "warning"} isInline isPlain component="p" title={c.ok ? `${c.user} can sign in to MaaS` : `${c.user}: something MaaS needs is missing`}>
+            {c.modelsMessage ?? ""}{c.modelsStatus ? ` (HTTP ${c.modelsStatus})` : ""}
+          </Alert>
+        )}
+      </StackItem>
+      {c.claims.length > 0 && (
+        <StackItem>
+          {passing ? (
+            <ExpandableSection toggleText={`All ${c.claims.length} token claims meet MaaS's needs`} isExpanded={claimsOpen} onToggle={(_e, v) => setClaimsOpen(v)} isIndented>
+              {claims}
+            </ExpandableSection>
+          ) : claims}
+        </StackItem>
+      )}
+    </Stack>
+  );
+};
+
+/**
+ * The realm's test users: each row has its password (read only on request,
+ * gone when hidden) and Check, whose result opens under the row.
+ */
+const TestUsers: React.FC<{ k: KeycloakStatus; revealAllowed: boolean }> = ({ k, revealAllowed }) => {
   const [checks, setChecks] = useState<Record<string, KeycloakCheck>>({});
   const [passwords, setPasswords] = useState<Record<string, KeycloakPassword>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const ready = k.connected;
+  const ready = k.connected && revealAllowed;
+  // Shown passwords leave the page as soon as revealing is no longer right (a
+  // clean-up or another change starts, the status is stale or the realm is
+  // gone); an answer that arrives after that is dropped (the epoch moved on).
+  const epoch = useRef(0);
+  useEffect(() => {
+    if (ready) return;
+    epoch.current += 1;
+    setPasswords({});
+  }, [ready]);
+  useEffect(() => () => { epoch.current += 1; }, []);
+  const reveal = (user: string) => {
+    const asked = epoch.current;
+    return run(`pw-${user}`, async () => {
+      const pw = await getKeycloakPassword(user);
+      if (epoch.current === asked) setPasswords((m) => ({ ...m, [user]: pw }));
+    });
+  };
   const run = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
     setError(null);
@@ -137,51 +218,115 @@ const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
   };
   return (
     <Stack hasGutter>
-      <Table aria-label="Test users" variant="compact">
-        <Thead><Tr><Th>User</Th><Th>In the realm</Th><Th screenReaderText="Actions" /></Tr></Thead>
-        <Tbody>
-          {k.users.map((u) => (
-            <Tr key={u.username}>
-              <Td dataLabel="User"><code>{u.username}</code></Td>
-              <Td dataLabel="In the realm">{u.description}</Td>
-              <Td dataLabel="Actions" isActionCell>
-                <ActionList isIconList={false}>
-                  <ActionListItem>
-                    <Button variant="secondary" size="sm" isDisabled={!ready || busy !== null} isLoading={busy === `check-${u.username}`}
-                      onClick={() => void run(`check-${u.username}`, async () => { const c = await checkKeycloakUser(u.username); setChecks((m) => ({ ...m, [u.username]: c })); })}>
-                      Check
-                    </Button>
-                  </ActionListItem>
-                  <ActionListItem>
-                    {passwords[u.username] ? (
-                      <Button variant="link" size="sm" onClick={() => setPasswords(({ [u.username]: _gone, ...rest }) => rest)}>Hide password</Button>
+      <StackItem>
+        <Title headingLevel="h4" size="md">Test users</Title>
+      </StackItem>
+      <StackItem>
+        <Table aria-label="Test users" variant="compact">
+          <Thead>
+            <Tr>
+              <Th screenReaderText="Check result" />
+              <Th>User</Th>
+              <Th>In the realm</Th>
+              <Th width={25}>Password</Th>
+              <Th modifier="nowrap">MaaS sign-in</Th>
+              <Th screenReaderText="Actions" />
+            </Tr>
+          </Thead>
+          {k.users.map((u, rowIndex) => {
+            const c = checks[u.username];
+            const p = passwords[u.username];
+            const open = !!c && !!expanded[u.username];
+            return (
+              <Tbody key={u.username} isExpanded={open}>
+                <Tr>
+                  <Td expand={c ? { rowIndex, isExpanded: open, expandId: `keycloak-user-${u.username}`, onToggle: () => setExpanded((m) => ({ ...m, [u.username]: !m[u.username] })) } : undefined} />
+                  <Td dataLabel="User" modifier="nowrap"><code>{u.username}</code></Td>
+                  <Td dataLabel="In the realm">{u.description}</Td>
+                  <Td dataLabel="Password" modifier="nowrap">
+                    {p ? (
+                      <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }} flexWrap={{ default: "nowrap" }}>
+                        {/* A generated password is long: shortened in the middle here; Copy takes all of it. */}
+                        <FlexItem flex={{ default: "flexNone" }}>
+                          <ClipboardCopy isReadOnly isCode truncation={{ maxCharsDisplayed: 20, position: "middle", tooltipProps: { trigger: "manual", isVisible: false } }} hoverTip={`Copy the password of ${u.username}`} clickTip="Copied" variant="inline-compact">{p.password}</ClipboardCopy>
+                        </FlexItem>
+                        <FlexItem>
+                          <Button variant="link" isInline aria-label={`Hide the password of ${u.username}`} onClick={() => setPasswords(({ [u.username]: _gone, ...rest }) => rest)}>Hide</Button>
+                        </FlexItem>
+                      </Flex>
                     ) : (
-                      <Button variant="link" size="sm" isDisabled={!ready || busy !== null} isLoading={busy === `pw-${u.username}`}
-                        onClick={() => void run(`pw-${u.username}`, async () => { const p = await getKeycloakPassword(u.username); setPasswords((m) => ({ ...m, [u.username]: p })); })}>
-                        Show password
+                      <Button variant="link" isInline aria-label={`Show the password of ${u.username}`} isDisabled={!ready || busy !== null} isLoading={busy === `pw-${u.username}`}
+                        onClick={() => void reveal(u.username)}>
+                        Show
                       </Button>
                     )}
-                  </ActionListItem>
-                </ActionList>
-              </Td>
-            </Tr>
-          ))}
-        </Tbody>
-      </Table>
-      {error && <Alert variant="danger" isInline component="p" title="The request failed">{error}</Alert>}
-      {Object.values(passwords).map((p) => (
-        <Stack key={p.user}>
-          <Content component="p">Password of <code>{p.user}</code> (Hide password drops it from the page):</Content>
-          <CopyableCode id={`keycloak-password-${p.user}`} label={`the password of ${p.user}`} code={p.password} />
-        </Stack>
-      ))}
-      {Object.values(checks).map((c) => <CheckResult key={c.user} c={c} />)}
-      <FeatureSection title="Read a password from the CLI instead">
-        <CopyableCode id="keycloak-password-command" label="the commands" code={k.users.map((u) => `# ${u.username}\n${u.passwordCommand}`).join("\n")} />
-      </FeatureSection>
+                  </Td>
+                  <Td dataLabel="MaaS sign-in">{checkLabel(c)}</Td>
+                  <Td isActionCell>
+                    <Button variant="secondary" size="sm" aria-label={`Check ${u.username}`} isDisabled={!ready || busy !== null} isLoading={busy === `check-${u.username}`}
+                      onClick={() => void run(`check-${u.username}`, async () => {
+                        const res = await checkKeycloakUser(u.username);
+                        setChecks((m) => ({ ...m, [u.username]: res }));
+                        setExpanded((m) => ({ ...m, [u.username]: true }));
+                      })}>
+                      Check
+                    </Button>
+                  </Td>
+                </Tr>
+                {c && (
+                  <Tr isExpanded={open}>
+                    <Td colSpan={6}>
+                      <ExpandableRowContent><CheckResult key={`${c.user}-${c.ok}`} c={c} /></ExpandableRowContent>
+                    </Td>
+                  </Tr>
+                )}
+              </Tbody>
+            );
+          })}
+        </Table>
+      </StackItem>
+      <StackItem>
+        <HelperText>
+          <HelperTextItem>Check signs the user in to Keycloak and calls MaaS&apos;s model list with that token. A shown password is read when you ask for it and leaves the page when you hide it.</HelperTextItem>
+        </HelperText>
+      </StackItem>
+      {error && <StackItem><Alert variant="danger" isInline component="p" title="The request failed">{error}</Alert></StackItem>}
+      <StackItem>
+        <FeatureSection title="Read a password from the CLI instead">
+          <CopyableCode id="keycloak-password-command" label="the commands" code={k.users.map((u) => `# ${u.username}\n${u.passwordCommand}`).join("\n")} />
+        </FeatureSection>
+      </StackItem>
     </Stack>
   );
 };
+
+/** The test sign-in once it is connected: where it signs in, and its parts below. */
+const ConnectedSummary: React.FC<{ k: KeycloakStatus }> = ({ k }) => (
+  <DescriptionList isHorizontal isCompact aria-label="The test sign-in">
+    {k.issuer && (
+      <DescriptionListGroup>
+        <DescriptionListTerm>Issuer</DescriptionListTerm>
+        <DescriptionListDescription>
+          <ClipboardCopy isReadOnly hoverTip="Copy the issuer URL" clickTip="Copied" variant="inline-compact">{k.issuer}</ClipboardCopy>
+        </DescriptionListDescription>
+      </DescriptionListGroup>
+    )}
+    {k.clientId && (
+      <DescriptionListGroup>
+        <DescriptionListTerm>Client</DescriptionListTerm>
+        <DescriptionListDescription><code>{k.clientId}</code></DescriptionListDescription>
+      </DescriptionListGroup>
+    )}
+    <DescriptionListGroup>
+      <DescriptionListTerm>Namespace</DescriptionListTerm>
+      <DescriptionListDescription><code>{k.namespace}</code></DescriptionListDescription>
+    </DescriptionListGroup>
+    <DescriptionListGroup>
+      <DescriptionListTerm>Test users</DescriptionListTerm>
+      <DescriptionListDescription>{k.users.length}</DescriptionListDescription>
+    </DescriptionListGroup>
+  </DescriptionList>
+);
 
 export interface KeycloakSectionProps {
   keycloak: KeycloakStatus | null;
@@ -195,75 +340,161 @@ export interface KeycloakSectionProps {
 /**
  * The MaaS tab's "Test sign-in (Keycloak)", for cluster-admins once MaaS's
  * tenant is Ready: a Red Hat build of Keycloak as a test identity provider
- * for MaaS's external OIDC sign-in (a MaaS Tech Preview).
+ * for MaaS's external OIDC sign-in (a MaaS Tech Preview). What needs the
+ * admin now (keys a Clean up could not verify) comes first; a sign-in that
+ * is not set up is an empty state with its one action; a connected one is
+ * a summary, its users and its parts.
  */
 export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, keycloakError, onRetry, baseReason, readOnly, setPending }) => {
+  const [partsOpen, setPartsOpen] = useState(false);
   if (readOnly) return null;
+  const unverified = k?.keysUnverified ?? [];
+  // What Set up waits for comes from the backend (setupWaits), which refuses Set up then too.
+  const waits = !!k?.setupWaits;
+  const parts = k?.parts ?? [];
+  const readyParts = parts.filter((p) => p.state === "ready").length;
+  const troubled = parts.some((p) => p.state === "problem" || p.state === "waiting" || p.state === "unknown");
+  // Not set up: nothing recorded, nothing connected, no part in trouble (the operator may stay after a Clean up).
+  const notSetUp = !!k && !k.recorded && !k.connected && !troubled && !k.pending && !k.staleMark;
+  // A half-done Set up or a part in trouble shows its parts open; otherwise they wait behind a toggle.
+  const showPartsOpen = !!k && (troubled || (k.recorded && !k.connected && !waits));
+  const offerSetup = !!k && k.tenantReady && k.setupPlan.length > 0 && !waits;
+  const setupReason = baseReason ?? k?.setupBlockedReason ?? null;
+  const partList = k && (
+    <PartList aria-label="What the test sign-in needs">
+      {parts.map((p) => (
+        <PartItem key={p.id} id={`keycloak-${p.id}`} headingLevel="h4" title={p.title} scope={p.id === "tenant" ? "Shared by every MaaS user" : `In ${k.namespace}`} unmanaged={false} status={partStatus(p)}>
+          {p.message && <Content component="p">{p.message}</Content>}
+        </PartItem>
+      ))}
+    </PartList>
+  );
   return (
-    <TabSection title="Test sign-in (Keycloak)" id="maas-keycloak">
-      <Content component="p">
-        <Label color="orange" isCompact>{KEYCLOAK_LABEL}</Label>{" "}
-        A Red Hat build of Keycloak with three test users, connected to MaaS&apos;s external OIDC sign-in (a Tech Preview of MaaS).
-        It changes sign-in for the whole tenant: every MaaS user can then also sign in with these test users. OpenShift sign-in and API keys keep working.
-      </Content>
-      {k && keycloakError && (
-        <Alert variant="warning" isInline component="p" title="The test sign-in may be out of date" actionLinks={<AlertActionLink onClick={onRetry}>Try again</AlertActionLink>}>
-          The parts below are from the last successful read. {keycloakError}
-        </Alert>
-      )}
-      {k?.warning && <WarningAlert text={k.warning} />}
-      {k?.readProblem && <Alert variant="warning" isInline component="p" title="Some parts could not be read">{k.readProblem}</Alert>}
-      {k?.pending && (
-        <Content component="p">
-          {k.pending}{" "}
-          <Button variant="link" isInline isDisabled={!!baseReason} onClick={() => setPending({ kind: "setup-keycloak" })}>Set up to record it</Button>
-        </Content>
-      )}
-      {k ? (
-        <PartList aria-label="What the test sign-in needs">
-          {k.parts.map((p) => (
-            <PartItem key={p.id} id={`keycloak-${p.id}`} title={p.title} scope={p.id === "tenant" ? "Shared by every MaaS user" : `In ${k.namespace}`} unmanaged={false} status={partStatus(p)}>
-              {p.message && <Content component="p">{p.message}</Content>}
-            </PartItem>
-          ))}
-        </PartList>
-      ) : keycloakError ? <LoadFailed title="Cannot read the test sign-in" error={keycloakError} onRetry={onRetry} />
-        : <PartsSkeleton aria-label="What the test sign-in needs" what="what the test sign-in needs" count={5} />}
-      {k?.gatewayNamesRealm && (
-        <Alert variant="info" isInline component="p" title="The MaaS gateway still accepts the realm">
-          The tenant no longer names the realm, but maas-controller has not updated the gateway&apos;s AuthPolicy yet. Clean up waits for it before it deletes Keycloak.
-        </Alert>
-      )}
-      {k && (k.keysUnverified ?? []).length > 0 && (
-        <Alert variant="warning" isInline component="div" title="Test users' MaaS API keys may still work">
+    <section aria-labelledby="maas-keycloak">
+      <Stack hasGutter>
+        <StackItem>
+          <Flex gap={{ default: "gapMd" }} alignItems={{ default: "alignItemsCenter" }}>
+            <FlexItem><Title headingLevel="h3" size="lg" id="maas-keycloak" tabIndex={-1}>Test sign-in (Keycloak)</Title></FlexItem>
+            <FlexItem><StatusLabel status="warning">{KEYCLOAK_LABEL}</StatusLabel></FlexItem>
+          </Flex>
+        </StackItem>
+        <StackItem>
           <Content component="p">
-            Clean up could not verify that the keys of {(k.keysUnverified ?? []).join(", ")} are revoked, and keys outlive the realm. Revoke them with these commands:
-            they reach maas-api through a port-forward, never through the MaaS gateway, and send no token.
+            A Red Hat build of Keycloak with three test users, connected to MaaS&apos;s external OIDC sign-in (a Tech Preview of MaaS).
+            It changes sign-in for the whole tenant: every MaaS user can then also sign in with these test users. OpenShift sign-in and API keys keep working.
           </Content>
-          {k.keysCommands && <CopyableCode id="keycloak-keys-commands" label="the commands" code={k.keysCommands} />}
-          {!readOnly && (
-            <Button variant="link" isInline isDisabled={!!baseReason} onClick={() => setPending({ kind: "teardown-keycloak", confirmKeysRevoked: true })}>I revoked them: forget them and clean up</Button>
-          )}
-        </Alert>
-      )}
-      {k && k.tenantReady && k.setupPlan.length > 0 && (
-        <PrimaryAction label={k.recorded ? "Finish setting up the test sign-in" : "Set up the test sign-in"} variant="secondary" onClick={() => setPending({ kind: "setup-keycloak" })}
-          reason={baseReason ?? k.setupBlockedReason ?? null} />
-      )}
-      {/* The users, Check and Show password only while the realm is connected. */}
-      {k && k.connected && <TestUsers k={k} />}
-      {k && k.connected && <Content component="p">{KEYCLOAK_ORG_GAP}</Content>}
-      <FeatureSection title="What this creates">
-        <CreatesList items={[
-          <>Namespace <code>{k?.namespace ?? "rhoai-nightly-updater-keycloak"}</code> with the Red Hat build of Keycloak operator from <code>redhat-operators</code> (the catalog&apos;s default channel). Both stay after Clean up, like this tool&apos;s other prerequisite operators</>,
-          <>PostgreSQL 16 (RHOAI&apos;s own image) as a StatefulSet with a 2Gi volume, Keycloak with a host name the operator picks under the apps domain, and realm <code>rnu-maas-test</code> with client <code>{k?.clientId ?? "rnu-maas-test"}</code> and the three test users. Passwords and the client secret are generated into a Secret; nothing shows them until you ask</>,
-          <>A copy of the client secret in the tenant namespace, and the tenant&apos;s <code>spec.oidc</code> with this tool&apos;s mark (one merge patch). Set up refuses when someone else set <code>spec.oidc</code></>,
-        ]} />
-      </FeatureSection>
-      {keycloakOwes(k) && (
-        <PrimaryAction label="Clean up the test sign-in" variant="secondary" isDanger onClick={() => setPending({ kind: "teardown-keycloak" })} reason={baseReason} />
-      )}
-    </TabSection>
+        </StackItem>
+        {/* What needs the admin now comes first: keys a Clean up could not verify as revoked. */}
+        {k && unverified.length > 0 && (
+          <StackItem>
+            <Alert variant="warning" isInline component="div" title="Test users' MaaS API keys may still work"
+              actionLinks={
+                <>
+                  <TooltipButton variant="link" isInline disabledReason={baseReason} onClick={() => setPending({ kind: "teardown-keycloak", confirmKeysRevoked: true })}>I revoked them, finish clean-up</TooltipButton>
+                  <TooltipButton variant="link" isInline disabledReason={baseReason} onClick={() => setPending({ kind: "teardown-keycloak" })}>Try to revoke them again</TooltipButton>
+                </>
+              }>
+              <Stack hasGutter>
+                <StackItem>
+                  <Content component="p">
+                    Clean up could not verify that the keys of {unverified.join(", ")} are revoked, and keys outlive the realm. Revoke them with these commands:
+                    they reach maas-api through a port-forward, never through the MaaS gateway, and send no token. Then finish the clean-up.
+                  </Content>
+                </StackItem>
+                {k.keysCommands && <StackItem><CopyableCode id="keycloak-keys-commands" label="the commands" code={k.keysCommands} /></StackItem>}
+                {baseReason && <StackItem><HelperText><HelperTextItem>{baseReason}</HelperTextItem></HelperText></StackItem>}
+              </Stack>
+            </Alert>
+          </StackItem>
+        )}
+        {/* Why Set up is not offered: the backend's own words (a Clean up to finish, the gateway, a read it could not make). */}
+        {k?.setupWaits && k.setupBlockedReason && (
+          <StackItem>
+            <HelperText><HelperTextItem>{k.setupBlockedReason}</HelperTextItem></HelperText>
+          </StackItem>
+        )}
+        {k?.gatewayNamesRealm && (
+          <StackItem>
+            <Alert variant="info" isInline component="p" title="The MaaS gateway still accepts the realm">
+              The tenant no longer names the realm, but maas-controller has not updated the gateway&apos;s AuthPolicy yet. Clean up waits for it before it deletes Keycloak.
+            </Alert>
+          </StackItem>
+        )}
+        {k && keycloakError && (
+          <StackItem>
+            <Alert variant="warning" isInline component="p" title="The test sign-in may be out of date" actionLinks={<AlertActionLink onClick={onRetry}>Try again</AlertActionLink>}>
+              The parts below are from the last successful read. {keycloakError}
+            </Alert>
+          </StackItem>
+        )}
+        {k?.warning && <StackItem><WarningAlert text={k.warning} /></StackItem>}
+        {k?.readProblem && <StackItem><Alert variant="warning" isInline component="p" title="Some parts could not be read">{k.readProblem}</Alert></StackItem>}
+        {k?.pending && (
+          <StackItem>
+            <Content component="p">
+              {k.pending}{" "}
+              <TooltipButton variant="link" isInline disabledReason={baseReason ?? k.setupBlockedReason ?? null} onClick={() => setPending({ kind: "setup-keycloak" })}>Set up to record it</TooltipButton>
+            </Content>
+          </StackItem>
+        )}
+        {!k && (
+          <StackItem>
+            {keycloakError ? <LoadFailed title="Cannot read the test sign-in" error={keycloakError} onRetry={onRetry} />
+              : <PartsSkeleton aria-label="What the test sign-in needs" what="what the test sign-in needs" count={5} />}
+          </StackItem>
+        )}
+        {k && notSetUp && (
+          <StackItem>
+            <EmptyState headingLevel="h4" titleText="Test sign-in isn't set up" variant={EmptyStateVariant.sm}>
+              <EmptyStateBody>Set up adds Keycloak with three test users and connects it to MaaS&apos;s sign-in. It takes a few minutes.</EmptyStateBody>
+              {offerSetup && (
+                <EmptyStateFooter>
+                  <PrimaryAction label="Set up the test sign-in" variant="secondary" onClick={() => setPending({ kind: "setup-keycloak" })} reason={setupReason} />
+                </EmptyStateFooter>
+              )}
+            </EmptyState>
+          </StackItem>
+        )}
+        {k?.connected && <StackItem><ConnectedSummary k={k} /></StackItem>}
+        {k && (showPartsOpen ? <StackItem>{partList}</StackItem> : (
+          <StackItem>
+            <ExpandableSection toggleText={`Parts: ${readyParts} of ${parts.length} ready`} isExpanded={partsOpen} onToggle={(_e, v) => setPartsOpen(v)}>
+              {partList}
+            </ExpandableSection>
+          </StackItem>
+        ))}
+        {k && !notSetUp && offerSetup && (
+          <StackItem>
+            {/* "Finish" only when a Set up is half done: a Clean up that is not finished offers no Set up. */}
+            <PrimaryAction label={k.recorded ? "Finish setting up the test sign-in" : "Set up the test sign-in"} variant="secondary" onClick={() => setPending({ kind: "setup-keycloak" })}
+              reason={setupReason} />
+          </StackItem>
+        )}
+        {k?.connected && <StackItem><TestUsers k={k} revealAllowed={!keycloakError && !baseReason} /></StackItem>}
+        {k?.connected && (
+          <StackItem>
+            <Alert variant="info" isInline isPlain component="p" title="Test organization keys use the catch-all subscription">
+              {KEYCLOAK_ORG_GAP} <DocLink path="RUNBOOK.md" anchor={KEYCLOAK_RUNBOOK_ANCHOR}>The runbook has the manual steps</DocLink>.
+            </Alert>
+          </StackItem>
+        )}
+        <StackItem>
+          <FeatureSection title="What the test sign-in creates">
+            <CreatesList items={[
+              <>Namespace <code>{k?.namespace ?? "rhoai-nightly-updater-keycloak"}</code> with the Red Hat build of Keycloak operator from <code>redhat-operators</code> (the catalog&apos;s default channel). Both stay after Clean up, like this tool&apos;s other prerequisite operators</>,
+              <>PostgreSQL 16 (RHOAI&apos;s own image) as a StatefulSet with a 2Gi volume, Keycloak with a host name the operator picks under the apps domain, and realm <code>rnu-maas-test</code> with client <code>{k?.clientId ?? "rnu-maas-test"}</code> and the three test users. Passwords and the client secret are generated into a Secret; nothing shows them until you ask</>,
+              <>A copy of the client secret in the tenant namespace, and the tenant&apos;s <code>spec.oidc</code> with this tool&apos;s mark (one merge patch). Set up refuses when someone else set <code>spec.oidc</code></>,
+            ]} />
+          </FeatureSection>
+        </StackItem>
+        {/* Keys not verified: their alert above holds the way to finish. */}
+        {keycloakOwes(k) && unverified.length === 0 && (
+          <StackItem>
+            <PrimaryAction label="Clean up the test sign-in" variant="secondary" isDanger onClick={() => setPending({ kind: "teardown-keycloak" })} reason={baseReason} />
+          </StackItem>
+        )}
+      </Stack>
+    </section>
   );
 };
 
@@ -289,16 +520,31 @@ export function keycloakSteps(p: KeycloakPending): { id: string; title: string }
   ];
 }
 
+/** What Clean up leaves, and the commands that remove it by hand: after what it removes, collapsed. */
+const KeptByCleanup: React.FC<{ k: KeycloakStatus | null }> = ({ k }) => {
+  const [open, setOpen] = useState(false);
+  return (
+    <ExpandableSection toggleText="What stays, and how to remove it by hand" isExpanded={open} onToggle={(_e, v) => setOpen(v)}>
+      <Stack hasGutter>
+        <StackItem><Content component="p">Kept: {(k?.cleanupKept ?? []).join(". ")}.</Content></StackItem>
+        {k?.cleanupCommands && <StackItem><CopyableCode id="keycloak-cleanup-commands" label="the commands that remove them by hand" code={k.cleanupCommands} /></StackItem>}
+      </Stack>
+    </ExpandableSection>
+  );
+};
+
 /** The confirmation of a test sign-in change. */
 export function keycloakConfirm(p: Pending, k: KeycloakStatus | null): ConfirmSpec | null {
   if (p.kind === "teardown-keycloak" && p.confirmKeysRevoked) {
     return {
-      title: "Forget the unverified keys and clean up?",
-      confirm: "Forget and clean up",
+      title: "Finish the clean-up without checking the keys?",
+      confirm: "Finish clean-up",
       danger: true,
       titleIcon: "warning",
-      summary: <>Only after you revoked the MaaS API keys of {(k?.keysUnverified ?? []).join(", ")} with the commands shown: this tool then stops reporting them, and Clean up removes what is left.</>,
-      changes: (k?.cleanupPlan ?? []).map((line) => <>{line}</>),
+      summary: <>Do this only after you revoked the MaaS API keys of {(k?.keysUnverified ?? []).join(", ")} with the commands shown. This tool then stops reporting them, and Clean up removes what is left.</>,
+      changesIntro: "Clean up then does this, in order:",
+      // The backend's first line offers to retry or forget the keys: this is the forget.
+      changes: (k?.cleanupPlan ?? []).slice((k?.keysUnverified ?? []).length > 0 ? 1 : 0).map((line) => <>{line}</>),
       changesOpen: true,
       runTitle: "Clean up the test sign-in",
     };
@@ -311,6 +557,8 @@ export function keycloakConfirm(p: Pending, k: KeycloakStatus | null): ConfirmSp
       summary: <>{KEYCLOAK_LABEL}. Changes sign-in for the whole MaaS tenant: every MaaS user can then also sign in with the realm&apos;s test users. OpenShift sign-in and API keys keep working.</>,
       changes: (k?.setupPlan ?? []).map((line) => <>{line}</>),
       changesOpen: true,
+      // The status says Set up cannot run (or has nothing to do): the dialog cannot start it either. A pending create is recorded by Set up even with no plan.
+      confirmDisabled: !k || !!k.setupBlockedReason || (k.setupPlan.length === 0 && !k.pending),
       runTitle: "Set up the test sign-in",
     };
   }
@@ -321,15 +569,14 @@ export function keycloakConfirm(p: Pending, k: KeycloakStatus | null): ConfirmSp
       danger: true,
       titleIcon: "danger",
       summary: <>Revokes the test users&apos; MaaS API keys with their own tokens first (keys keep working after the realm is gone), then removes the realm from the tenant and deletes what Set up created.</>,
+      changesIntro: "Clean up does this, in order:",
       changes: (k?.cleanupPlan ?? []).map((line) => <>{line}</>),
       changesOpen: true,
-      dataLoss: <>Deletes the realm, its users and the database volume. They cannot be brought back.</>,
-      extra: (
-        <Stack hasGutter>
-          <StackItem><Content component="p">Kept: {(k?.cleanupKept ?? []).join(". ")}.</Content></StackItem>
-          {k?.cleanupCommands && <StackItem><CopyableCode id="keycloak-cleanup-commands" label="the commands that remove them by hand" code={k.cleanupCommands} /></StackItem>}
-        </Stack>
-      ),
+      // Only while Keycloak, its realm or its database is still on the cluster (a retry after them has nothing to lose).
+      dataLoss: !k || k.parts.some((part) => ["database", "keycloak", "realm"].includes(part.id) && part.state !== "missing")
+        ? <>Deletes the realm, its users and the database volume. They cannot be brought back.</>
+        : undefined,
+      extra: <KeptByCleanup k={k} />,
       runTitle: "Clean up the test sign-in",
     };
   }
