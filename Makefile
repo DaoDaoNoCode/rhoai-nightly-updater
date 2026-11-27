@@ -158,8 +158,8 @@ frontend-lock:  ## Update frontend/package-lock.json with CI's pinned node image
 # The script tests run at the same time (each in its own temporary
 # directory); the summary names anything skipped (test-node-pull-secret.sh
 # without jq, unless REQUIRE_JQ=1).
-test-scripts:  ## Test the release, install, node pull secret, test-go and docs staleness scripts (offline, in parallel; the summary names anything skipped)
-	sh scripts/run-parallel.sh 'sh scripts/test-release.sh' 'bash scripts/test-install.sh' 'bash scripts/test-node-pull-secret.sh' 'sh scripts/test-test-go.sh' 'sh docs/tools/test-stale-images.sh'
+test-scripts:  ## Test the release, install, node pull secret, test-go, Go cache trim and docs staleness scripts (offline, in parallel; the summary names anything skipped)
+	sh scripts/run-parallel.sh 'sh scripts/test-release.sh' 'bash scripts/test-install.sh' 'bash scripts/test-node-pull-secret.sh' 'sh scripts/test-test-go.sh' 'sh scripts/test-ci-trim-go-cache.sh' 'sh docs/tools/test-stale-images.sh'
 
 # Not part of make test or CI: it needs Podman and pulls the pinned
 # SeaweedFS image (SECURITY.md, "S3 storage keys").
