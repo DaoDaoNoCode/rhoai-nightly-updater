@@ -250,6 +250,15 @@ One streamed operation, `POST /api/resources/maas/stream` (`setup`, `teardown`, 
 
 Kept by Clean up MaaS, also when this tool installed or created them (shared platform pieces: RHOAI's inference gateway authentication is Kuadrant's): Connectivity Link (its Namespace, OperatorGroup and Subscription), the Kuadrant CR, Authorino's TLS settings, the CloudNativePG Subscription. Also kept: GatewayClass `openshift-default`, the namespaces RHOAI's operator generated (`ai-tenants`, `models-as-a-service`, and `<infra>` when the operator made it) and what the operator made in them (`Config/default`, the AITenant, MaasTenantConfig, maas-api), and every MaaS object someone else made.
 
+### MaaS test sign-in: Keycloak (cluster, 5.0.0)
+
+All with your token (`POST /api/resources/maas/keycloak/stream`), after one confirmation that lists each change; only what is missing. Each object Set up creates is recorded by UID in the snapshot ConfigMap (key `keycloak`), and Clean up deletes only objects with the recorded UID.
+
+| Action | What changes |
+|---|---|
+| Set up | Namespace `rhoai-nightly-updater-keycloak` (tool label), an OwnNamespace OperatorGroup and Subscription `rhbk-operator` (`redhat-operators`, the PackageManifest's default channel); Secrets `keycloak-db-secret` and `keycloak-realm-secrets` (generated database login, client secret, three test-user passwords); StatefulSet `keycloak-db` (RHOAI's `postgresql_16_image`, a 2Gi volume with `persistentVolumeClaimRetentionPolicy.whenDeleted: Delete`) and ClusterIP Service `keycloak-db`; Keycloak `keycloak` at the newest version the CRD serves, no hostname, ingress class `openshift-default` (the operator makes the Ingress, OpenShift an edge Route); KeycloakRealmImport `rnu-maas-test` with `spec.placeholders` from the Secret, deleted once Done; Secret `rhoai-nightly-updater-keycloak-client` in the tenant namespace (`AITenant.status.tenantNamespace`); `AITenant ai-tenants/models-as-a-service`: `spec.oidc` and annotation `rhoai-nightly-updater/keycloak-issuer` in one merge patch at the read `resourceVersion`. Refused before any change when `spec.oidc` (or the legacy `Tenant.spec.externalOIDC`) is set without the mark |
+| Clean up | The test users' MaaS API keys revoked (`POST /maas-api/v1/api-keys/search`, `DELETE /maas-api/v1/api-keys/<id>`, each with that user's own Keycloak token; a failure is reported with the admin's commands and Clean up goes on); `spec.oidc` and the mark removed only while the mark and the live `issuerUrl` are this tool's issuer, then a wait until the gateway's AuthPolicy drops the issuer; the tenant Secret; the Keycloak CR (and any realm import left), then the StatefulSet (its volume goes with it), the Service and the two Secrets. Kept: the namespace with the operator, its Subscription and CSV, and the Keycloak CRDs and OLM's ClusterRoles |
+
 ### Observability: usage logs and dashboards (cluster)
 
 All with your token, after one confirmation that lists each change; only what is missing.
