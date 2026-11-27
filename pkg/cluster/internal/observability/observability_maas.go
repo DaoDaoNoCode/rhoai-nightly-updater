@@ -30,9 +30,9 @@ import (
 const (
 	captureUserAnnotation = "rhoai-nightly-updater/capture-user-previous"
 	captureUserManager    = "rhoai-nightly-updater-capture-user"
-	portalAnnotation      = "rhoai-nightly-updater/maas-portal-previous"
-	portalManager         = "rhoai-nightly-updater-maas-portal"
-	unsetValue            = "unset"
+	portalAnnotation      = serving.MaaSPortalAnnotation
+	portalManager         = serving.MaaSPortalManager
+	unsetValue            = serving.MaaSPortalUnset
 	componentsGroup       = "components.platform.opendatahub.io"
 )
 
@@ -80,7 +80,7 @@ func portalKey(read rhoai.DSCRead) (key, state string, found bool) {
 	spec, _ := read.Object["spec"].(map[string]any)
 	comps, _ := spec["components"].(map[string]any)
 	dash, _ := comps["dashboard"].(map[string]any)
-	for _, k := range []string{"maasPortal", "maasConsumerPortal"} {
+	for _, k := range serving.MaaSPortalKeys {
 		if p, ok := dash[k].(map[string]any); ok {
 			state, _ = p["managementState"].(string)
 			return k, state, true

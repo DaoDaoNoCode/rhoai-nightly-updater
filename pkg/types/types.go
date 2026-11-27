@@ -658,6 +658,46 @@ type DSCHardResetRecord struct {
 	// each once its module CR is gone, and the new DSC is created only
 	// after that.
 	ModuleOperators []string `json:"moduleOperators,omitempty"`
+	// FieldOwners are the fields the new DSC keeps from the old one that a
+	// field manager of this tool owned there: the reset makes each manager
+	// an owner again once the new DSC exists, so the tool still knows the
+	// value as its own. A record from before they were kept has none.
+	FieldOwners []DSCFieldOwner `json:"fieldOwners,omitempty"`
+	// AnnotationMarks are this tool's annotations on the old DSC that mark
+	// a field the new DSC keeps (with the same value) as this tool's: the
+	// reset sets each on the new DSC once it exists. One for a field it
+	// does not keep is dropped.
+	AnnotationMarks []DSCAnnotationMark `json:"annotationMarks,omitempty"`
+	// Phase is "" until the new DSC exists, then DSCHardResetRestoring
+	// while the reset puts back FieldOwners and AnnotationMarks on it
+	// (NewUID): a stop then leaves the record, so Finish the hard reset puts
+	// back what is left on that DSC. The record is cleared once that is done.
+	Phase  string `json:"phase,omitempty"`
+	NewUID string `json:"newUID,omitempty"`
+}
+
+// DSCHardResetRestoring is DSCHardResetRecord.Phase once the new DSC exists
+// and the reset puts back this tool's marks on it.
+const DSCHardResetRestoring = "restoring-marks"
+
+// DSCAnnotationMark is an annotation this tool keeps on a
+// DataScienceCluster as its mark on a field.
+type DSCAnnotationMark struct {
+	Annotation string `json:"annotation"`
+	Value      string `json:"value"`
+	// Manager is the field manager that writes the annotation.
+	Manager string `json:"manager"`
+	// Path is the field it marks, as DSCFieldOwner.Path.
+	Path []string `json:"path"`
+}
+
+// DSCFieldOwner is one field of a DataScienceCluster and a field manager
+// of this tool that owns it.
+type DSCFieldOwner struct {
+	Manager string `json:"manager"`
+	// Path is the field's path in the object, for example
+	// ["spec","components","kueue","managementState"].
+	Path []string `json:"path"`
 }
 
 // DSCPendingHardReset is a recorded hard reset that can be finished.
@@ -670,6 +710,9 @@ type DSCPendingHardReset struct {
 	StartedAt       string `json:"startedAt"`
 	// Token binds "Finish the hard reset" to this object.
 	Token string `json:"token"`
+	// Phase is DSCHardResetRestoring when the DataScienceCluster exists (the
+	// one the reset created) and only this tool's marks are left to put back.
+	Phase string `json:"phase,omitempty"`
 }
 
 // DSCFinishRequest is the body of POST /api/components/dsc/hard-reset/finish.

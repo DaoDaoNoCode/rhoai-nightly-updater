@@ -23,7 +23,7 @@ import { OutcomeAlert } from "../OutcomeAlert";
 import { PlanAlerts, changeText } from "./planText";
 import { ComponentTree } from "./ComponentTree";
 import { ComparisonSummary } from "./ComparisonSummary";
-import { FinishHardReset, ResetModal } from "./ResetModal";
+import { FinishHardReset, RESTORING_MARKS, ResetModal } from "./ResetModal";
 
 /** A change waiting for confirmation: a toggle or a fix. */
 interface PendingChange {
@@ -117,7 +117,10 @@ export const DSCManagerSection: React.FC<{
 
   const plan = pending?.plan;
   const planBlocked = !plan || !!plan.refusal || (plan.blocked?.length ?? 0) > 0;
+  const restoring = manager.pendingHardReset?.phase === RESTORING_MARKS ? manager.pendingHardReset : undefined;
   return (
+    <>
+    {restoring && <FinishHardReset pending={restoring} disabledReason={mutateReason} onDone={changed} />}
     <PageSection>
       <Card>
         <CardHeader actions={{
@@ -210,5 +213,6 @@ export const DSCManagerSection: React.FC<{
         <ResetModal name={manager.name} disabledReason={disabledReason} onClose={() => setResetOpen(false)} onDone={changed} />
       )}
     </PageSection>
+    </>
   );
 };

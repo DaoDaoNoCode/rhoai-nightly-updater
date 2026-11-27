@@ -320,13 +320,20 @@ func Manager(c *kube.Client) (*types.DSCManager, error) {
 	}
 	m := v.model()
 	// A hard reset that deleted the DSC and did not create its
-	// replacement is offered to finish while no DSC exists.
-	if v.state == rhoai.DSCStateNoDSC {
-		pending, err := PendingHardReset(c)
+	// replacement is offered to finish while no DSC exists; one that
+	// created it and stopped before it put back this tool's marks, while
+	// that DSC exists.
+	switch v.state {
+	case rhoai.DSCStateNoDSC:
+		pending, err := PendingHardReset(c, "")
 		if err != nil {
 			m.PendingHardResetError = "Cannot read the recorded hard reset: " + err.Error()
 		}
 		m.PendingHardReset = pending
+	case rhoai.DSCStatePresent:
+		if pending, err := PendingHardReset(c, v.uid); err == nil {
+			m.PendingHardReset = pending
+		}
 	}
 	return m, nil
 }

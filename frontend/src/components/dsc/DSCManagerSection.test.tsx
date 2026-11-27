@@ -455,6 +455,26 @@ describe("DSCManagerSection", () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
+  it("offers to put back the marks of a hard reset that stopped after its create", async () => {
+    const pending = { name: "default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", operatorVersion: "3.6.0", user: "admin", startedAt: "2026-11-27T10:00:00Z", token: "bbbbbbbbbbbbbbbbbbbbbbbb", phase: "restoring-marks" };
+    const api = stubApi({
+      "GET /api/components/dsc": { ...manager, pendingHardReset: pending },
+      "POST /api/components/dsc/hard-reset/finish": { success: true, message: "Put back this tool's marks on the fields DataScienceCluster default-dsc kept: the hard reset is finished.", logs: [] },
+    });
+    const onChanged = renderSection();
+    expect(await screen.findByText("A hard reset did not put back this tool's marks")).toBeInTheDocument();
+    expect(screen.getByText(/stopped before it marked the fields it kept/)).toBeInTheDocument();
+    // The component tree is still there, and nothing offers to create a DataScienceCluster.
+    expect(await screen.findByRole("treegrid")).toBeInTheDocument();
+    expect(screen.queryByText("The DataScienceCluster it creates")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Finish the hard reset" }));
+    const dialog = await screen.findByRole("dialog", { name: "Finish the hard reset?" });
+    expect(within(dialog).getByText(/No value changes/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Put the marks back" }));
+    await waitFor(() => expect(api.bodies["POST /api/components/dsc/hard-reset/finish"]).toEqual([{ name: "default-dsc", token: pending.token }]));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
+
   it("shows nothing without a DataScienceCluster or a hard reset to finish", async () => {
     const api = stubApi({ "GET /api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [] } });
     const { container } = render(<DSCManagerSection refreshKey={1} mutateReason={null} onResult={() => {}} onChanged={() => {}} />);

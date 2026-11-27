@@ -30,6 +30,20 @@ type FeatureComponent struct {
 	On string
 }
 
+// DSCComponentManagerPrefix starts the field manager of each component's
+// managementState that the Environment features set (DSCComponentManager).
+const DSCComponentManagerPrefix = "rhoai-nightly-updater-dsc-"
+
+// DSCComponentManager is the field manager of component key's
+// managementState that the Environment features set: the API server then
+// tells whether the value is still the tool's (features.DSCComponentOwned).
+// One per component, so turning one back never touches the ownership of
+// another. A hard reset that keeps the field makes it its owner again
+// (dsc.restoreFieldOwners).
+func DSCComponentManager(key string) string {
+	return DSCComponentManagerPrefix + key
+}
+
 // OnState is the managementState that turns the component on.
 func (fc FeatureComponent) OnState() string {
 	if fc.On != "" {

@@ -369,7 +369,7 @@ func patchModelsAsAService(c *kube.Client, state string) error {
 		return err
 	}
 	patch := fmt.Sprintf(`{"spec":{"components":{"aigateway":{"modelsAsAService":{"managementState":%q}}}}}`, state)
-	_, _, err = c.Do(http.MethodPatch, path, "application/merge-patch+json", []byte(patch), url.Values{"fieldManager": {maasDSCManager}})
+	_, _, err = c.Do(http.MethodPatch, path, "application/merge-patch+json", []byte(patch), url.Values{"fieldManager": {MaaSDSCManager}})
 	return err
 }
 
@@ -380,7 +380,7 @@ func dscMaaSOwned(d maasDSC) bool {
 	raw, _ := json.Marshal(d.read.Object["metadata"])
 	var meta kube.ObjectMeta
 	_ = json.Unmarshal(raw, &meta)
-	return meta.OwnsFieldPath([]string{maasDSCManager}, "f:spec", "f:components", "f:aigateway", "f:modelsAsAService", "f:managementState")
+	return meta.OwnsFieldPath([]string{MaaSDSCManager}, "f:spec", "f:components", "f:aigateway", "f:modelsAsAService", "f:managementState")
 }
 
 // ForeignMaaSObjects names the MaaSModelRefs (cluster-wide), and the
@@ -575,7 +575,7 @@ func (m *Run) teardownCheck(t *maasTeardown) (*types.OperationResponse, error) {
 		return m.Fail("check", "MaaS was turned on in the DataScienceCluster by someone else, and it uses the gateway and database this tool created: removing them would break it. Turn MaaS off first (aigateway.modelsAsAService Removed), then remove. Nothing was deleted.", "in_use", "maas on, not by tool")
 	}
 	if rec.DSCChanged && dsc.maas == "Managed" && !dscMaaSOwned(dsc) {
-		return m.Fail("check", fmt.Sprintf("aigateway.modelsAsAService in DataScienceCluster %[1]s was set after this tool's setup, by someone else or by an earlier version of this tool that did not mark its change, so this tool does not change it back, and the gateway and database MaaS uses stay. To remove the platform: if nobody else uses MaaS, set it to Removed yourself (oc patch datasciencecluster %[1]s --type=merge -p '{\"spec\":{\"components\":{\"aigateway\":{\"modelsAsAService\":{\"managementState\":\"Removed\"}}}}}'), wait until maas-api is gone, then Remove again: it deletes the gateway and database this tool created. Nothing was deleted.", dsc.name), "in_use", "dsc changed since setup")
+		return m.Fail("check", fmt.Sprintf("aigateway.modelsAsAService in DataScienceCluster %[1]s was set after this tool's setup (by someone else, or by an earlier version of this tool that did not mark its change), or a hard reset of this tool recreated the DataScienceCluster, so this tool does not change it back, and the gateway and database MaaS uses stay. To remove the platform: if nobody else uses MaaS, set it to Removed yourself (oc patch datasciencecluster %[1]s --type=merge -p '{\"spec\":{\"components\":{\"aigateway\":{\"modelsAsAService\":{\"managementState\":\"Removed\"}}}}}'), wait until maas-api is gone, then Remove again: it deletes the gateway and database this tool created. Nothing was deleted.", dsc.name), "in_use", "dsc changed since setup")
 	}
 	// Others' use of MaaS: their model references, subscriptions and access
 	// policies stop working without the platform (and turning MaaS off
@@ -659,8 +659,8 @@ func (m *Run) teardownDSC(t *maasTeardown) (*types.OperationResponse, error) {
 		case dsc.aigateway != "Managed":
 			m.Logs = append(m.Logs, "aigateway is "+kube.FirstNonEmpty(dsc.aigateway, "not set")+" already")
 		case !dscAIGatewayOwned(dsc):
-			m.Logs = append(m.Logs, "Kept aigateway Managed: it was set after this tool's setup, by someone else")
-			m.Step("dsc", "running", "aigateway stays Managed: someone set it after this tool's setup.")
+			m.Logs = append(m.Logs, "Kept aigateway Managed: it was set after this tool's setup by someone else, or a hard reset of this tool recreated the DataScienceCluster")
+			m.Step("dsc", "running", "aigateway stays Managed: someone set it after this tool's setup, or a hard reset of this tool recreated the DataScienceCluster.")
 		default:
 			if err := patchMaaSDSC(c, prev, "", false); err != nil {
 				return m.Fail("dsc", fmt.Sprintf("Failed to restore aigateway: %v. Nothing else was deleted.", err), kube.ErrorCodeFromK8sErr(err), "dsc patch failed")
