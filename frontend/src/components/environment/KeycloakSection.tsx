@@ -220,7 +220,7 @@ const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
               <Th screenReaderText="Check result" />
               <Th>User</Th>
               <Th>In the realm</Th>
-              <Th>Password</Th>
+              <Th width={25}>Password</Th>
               <Th modifier="nowrap">MaaS sign-in</Th>
               <Th screenReaderText="Actions" />
             </Tr>
@@ -239,7 +239,7 @@ const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
                     {p ? (
                       <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }} flexWrap={{ default: "nowrap" }}>
                         {/* A generated password is long: shortened in the middle here; Copy takes all of it. */}
-                        <FlexItem>
+                        <FlexItem flex={{ default: "flexNone" }}>
                           <ClipboardCopy isReadOnly isCode truncation={{ maxCharsDisplayed: 20, position: "middle" }} hoverTip={`Copy the password of ${u.username}`} clickTip="Copied" variant="inline-compact">{p.password}</ClipboardCopy>
                         </FlexItem>
                         <FlexItem>
