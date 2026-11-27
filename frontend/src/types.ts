@@ -2649,6 +2649,8 @@ export interface KeycloakStatus {
   cleanupKept: string[];
   cleanupCommands: string;
   readProblem?: string;
+  /** A create that could not be recorded yet (pkg/cluster record.PendingNote); Set up or Clean up records or forgets it. */
+  pending?: string;
 }
 
 export interface KeycloakPart {

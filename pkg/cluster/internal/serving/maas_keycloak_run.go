@@ -52,7 +52,7 @@ func keycloakCode(err error) string {
 	if errors.As(err, &foreign) {
 		return "not_managed"
 	}
-	return kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
+	return record.ErrorCode(err)
 }
 
 // RunKeycloak sets up (action "setup") or cleans up ("teardown") the test
@@ -103,22 +103,58 @@ func keycloakCreate(c *kube.Client, collection string, obj map[string]any) (kube
 	return kube.ParseObjectMeta(body)
 }
 
-// keycloakEnsure keeps an object Set up recorded (same UID), creates a
-// missing one, and refuses one of that name someone else made. It returns
-// the object's UID.
-func keycloakEnsure(desc string, cur kube.ObjectMeta, found bool, recorded string, create func() (kube.ObjectMeta, error)) (string, error) {
+// keycloakEnsure keeps an object Set up recorded (same UID), refuses one of
+// that name someone else made, and creates a missing one through
+// record.CreateTracked (kind, in namespace project, name; its manifest from
+// obj, sent to collection, deleted again at path by UID when it cannot be
+// recorded). It returns the object's UID.
+func keycloakEnsure(c *kube.Client, desc string, cur kube.ObjectMeta, found bool, recorded string, kind record.PendingKind, project, name, collection, path string, obj func() (map[string]any, error)) (string, error) {
 	if found {
 		if recorded != "" && cur.UID == recorded {
 			return recorded, nil
 		}
 		return "", &envkit.ForeignObjectError{Desc: desc}
 	}
-	meta, err := create()
+	manifest, err := obj()
 	if err != nil {
-		return "", fmt.Errorf("create %s: %w", desc, err)
+		return "", err
 	}
-	return meta.UID, nil
+	res := record.CreateTracked(c, record.TrackedCreate{Kind: kind, Project: project, Name: name, Entry: KeycloakRecordKey, Object: manifest,
+		Create: func(o map[string]any) (kube.ObjectMeta, bool, error) {
+			meta, err := keycloakCreate(c, collection, o)
+			return meta, err == nil, err
+		},
+		Undo: func(uid string) error {
+			_, err := kube.DeleteWithUID(c, path, uid)
+			return err
+		},
+	})
+	switch res.Outcome {
+	case record.TrackedRecorded, record.TrackedChanged:
+		return res.Meta.UID, nil
+	case record.TrackedNotStarted:
+		return "", &keycloakCreateError{"cannot create " + desc + ": " + record.ErrorSentence(c, res.Err), res.Err}
+	case record.TrackedCreateFailed:
+		msg := fmt.Sprintf("create %s: %v.", desc, res.Err)
+		if res.Kept {
+			msg += record.PendingKeptNote
+		}
+		return "", &keycloakCreateError{msg, res.Err}
+	case record.TrackedKept:
+		return "", &keycloakCreateError{record.NotRecordedNorUndone(desc, res.Err, res.UndoErr), res.Err}
+	}
+	return "", &keycloakCreateError{fmt.Sprintf("%s was created, but this tool could not record it as its own (%v), so it was deleted again", desc, res.Err), res.Err}
 }
+
+// keycloakCreateError is a tracked create's outcome in words, with the
+// error it came from (for its code).
+type keycloakCreateError struct {
+	msg string
+	err error
+}
+
+func (e *keycloakCreateError) Error() string { return e.msg }
+func (e *keycloakCreateError) Unwrap() error { return e.err }
 
 // keycloakOperatorProgress is one read of Subscription rhbk-operator.
 type keycloakOperatorProgress struct {
@@ -189,6 +225,9 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	c := m.Client
 	const next = "What was made so far is recorded: Set up again goes on, Clean up removes it."
 	m.Step("keycloak-check", "running", "Checking MaaS's tenant and what this tool set up before")
+	// Under the cluster lock: a create that could not be recorded is
+	// adopted (or forgotten) before the record is read.
+	resolveKeycloakPending(c)
 	rec, err := ReadKeycloakRecord(c)
 	if err != nil {
 		return m.Fail("keycloak-check", err.Error()+" Nothing was changed.", keycloakCode(err), "record read failed")
@@ -304,31 +343,32 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 		}
 	}
 	for _, s := range []struct {
-		name string
-		keys []string
-		uid  *string
+		name, path string
+		keys       []string
+		uid        *string
 	}{
-		{keycloakDBSecret, []string{"password"}, &rec.DBSecretUID},
-		{keycloakRealmSecret, []string{keycloakClientSecretKey, keycloakUsers[0].Key, keycloakUsers[1].Key, keycloakUsers[2].Key}, &rec.RealmSecretUID},
+		{keycloakDBSecret, rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, keycloakDBSecret), []string{"password"}, &rec.DBSecretUID},
+		{keycloakRealmSecret, rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, keycloakRealmSecret), []string{keycloakClientSecretKey, keycloakUsers[0].Key, keycloakUsers[1].Key, keycloakUsers[2].Key}, &rec.RealmSecretUID},
 	} {
 		meta, _, found, err := readKeycloakSecret(c, s.name)
 		if err != nil {
 			return m.Fail("keycloak-secrets", fmt.Sprintf("Cannot read Secret %s/%s: %v. %s", KeycloakNamespace, s.name, err, next), keycloakCode(err), "secret read failed")
 		}
-		uid, err := keycloakEnsure("Secret "+KeycloakNamespace+"/"+s.name, meta, found, *s.uid, func() (kube.ObjectMeta, error) {
-			data := map[string]string{}
-			if s.name == keycloakDBSecret {
-				data["username"] = keycloakDBUser
-			}
-			for _, k := range s.keys {
-				v, err := newKeycloakSecret()
-				if err != nil {
-					return kube.ObjectMeta{}, err
+		uid, err := keycloakEnsure(c, "Secret "+KeycloakNamespace+"/"+s.name, meta, found, *s.uid, keycloakSecretPending(s.name), KeycloakNamespace, s.name,
+			rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, ""), s.path, func() (map[string]any, error) {
+				data := map[string]string{}
+				if s.name == keycloakDBSecret {
+					data["username"] = keycloakDBUser
 				}
-				data[k] = v
-			}
-			return keycloakCreate(c, rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, ""), keycloakSecretObject(KeycloakNamespace, s.name, data))
-		})
+				for _, k := range s.keys {
+					v, err := newKeycloakSecret()
+					if err != nil {
+						return nil, err
+					}
+					data[k] = v
+				}
+				return keycloakSecretObject(KeycloakNamespace, s.name, data), nil
+			})
 		if err != nil {
 			return m.Fail("keycloak-secrets", err.Error()+". "+next, keycloakCode(err), "secret")
 		}
@@ -349,9 +389,9 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	if err != nil {
 		return m.Fail("keycloak-database", fmt.Sprintf("Cannot read StatefulSet %s/%s: %v. %s", KeycloakNamespace, keycloakDBName, err, next), keycloakCode(err), "db read failed")
 	}
-	if rec.DBUID, err = keycloakEnsure("StatefulSet "+KeycloakNamespace+"/"+keycloakDBName, db.Metadata, found, rec.DBUID, func() (kube.ObjectMeta, error) {
-		return keycloakCreate(c, rhoai.NamespacedPath("apps/v1", "statefulsets", KeycloakNamespace, ""), keycloakDBObject(image))
-	}); err != nil {
+	if rec.DBUID, err = keycloakEnsure(c, "StatefulSet "+KeycloakNamespace+"/"+keycloakDBName, db.Metadata, found, rec.DBUID, keycloakDBPending(), KeycloakNamespace, keycloakDBName,
+		rhoai.NamespacedPath("apps/v1", "statefulsets", KeycloakNamespace, ""), rhoai.NamespacedPath("apps/v1", "statefulsets", KeycloakNamespace, keycloakDBName),
+		func() (map[string]any, error) { return keycloakDBObject(image), nil }); err != nil {
 		return m.Fail("keycloak-database", err.Error()+". "+next, keycloakCode(err), "db")
 	}
 	if err := writeKeycloakRecord(c, rec); err != nil {
@@ -361,9 +401,9 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	if err != nil {
 		return m.Fail("keycloak-database", fmt.Sprintf("Cannot read Service %s/%s: %v. %s", KeycloakNamespace, keycloakDBName, err, next), keycloakCode(err), "db service read failed")
 	}
-	if rec.DBServiceUID, err = keycloakEnsure("Service "+KeycloakNamespace+"/"+keycloakDBName, svc, found, rec.DBServiceUID, func() (kube.ObjectMeta, error) {
-		return keycloakCreate(c, rhoai.NamespacedPath("v1", "services", KeycloakNamespace, ""), keycloakDBServiceObject())
-	}); err != nil {
+	if rec.DBServiceUID, err = keycloakEnsure(c, "Service "+KeycloakNamespace+"/"+keycloakDBName, svc, found, rec.DBServiceUID, keycloakDBServicePending(), KeycloakNamespace, keycloakDBName,
+		rhoai.NamespacedPath("v1", "services", KeycloakNamespace, ""), rhoai.NamespacedPath("v1", "services", KeycloakNamespace, keycloakDBName),
+		func() (map[string]any, error) { return keycloakDBServiceObject(), nil }); err != nil {
 		return m.Fail("keycloak-database", err.Error()+". "+next, keycloakCode(err), "db service")
 	}
 	if err := writeKeycloakRecord(c, rec); err != nil {
@@ -387,9 +427,9 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	if err != nil {
 		return m.Fail("keycloak-server", fmt.Sprintf("Cannot read Keycloak %s/%s: %v. %s", KeycloakNamespace, keycloakCRName, err, next), keycloakCode(err), "keycloak read failed")
 	}
-	if rec.KeycloakUID, err = keycloakEnsure("Keycloak "+KeycloakNamespace+"/"+keycloakCRName, kc.Metadata, found, rec.KeycloakUID, func() (kube.ObjectMeta, error) {
-		return keycloakCreate(c, rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloaks", KeycloakNamespace, ""), keycloakObject(api))
-	}); err != nil {
+	if rec.KeycloakUID, err = keycloakEnsure(c, "Keycloak "+KeycloakNamespace+"/"+keycloakCRName, kc.Metadata, found, rec.KeycloakUID, keycloakCRPending(), KeycloakNamespace, keycloakCRName,
+		rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloaks", KeycloakNamespace, ""), rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloaks", KeycloakNamespace, keycloakCRName),
+		func() (map[string]any, error) { return keycloakObject(api), nil }); err != nil {
 		return m.Fail("keycloak-server", err.Error()+". "+next, keycloakCode(err), "keycloak")
 	}
 	rec.KeycloakAPI = api
@@ -444,9 +484,9 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 		if err != nil {
 			return m.Fail("keycloak-realm", fmt.Sprintf("Cannot read KeycloakRealmImport %s/%s: %v. %s", KeycloakNamespace, keycloakImportCR, err, next), keycloakCode(err), "import read failed")
 		}
-		if rec.RealmImportUID, err = keycloakEnsure("KeycloakRealmImport "+KeycloakNamespace+"/"+keycloakImportCR, imp.Metadata, found, rec.RealmImportUID, func() (kube.ObjectMeta, error) {
-			return keycloakCreate(c, rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, ""), keycloakRealmImportObject(api, host, rec.OrgID))
-		}); err != nil {
+		if rec.RealmImportUID, err = keycloakEnsure(c, "KeycloakRealmImport "+KeycloakNamespace+"/"+keycloakImportCR, imp.Metadata, found, rec.RealmImportUID, keycloakImportPending(), KeycloakNamespace, keycloakImportCR,
+			rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, ""), rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, keycloakImportCR),
+			func() (map[string]any, error) { return keycloakRealmImportObject(api, host, rec.OrgID), nil }); err != nil {
 			return m.Fail("keycloak-realm", err.Error()+". "+next, keycloakCode(err), "import")
 		}
 		if err := writeKeycloakRecord(c, rec); err != nil {
@@ -544,16 +584,17 @@ func keycloakConnectTenant(m *Run, rec *KeycloakRecord, issuer, next string) *ty
 		res, _ := m.Fail("keycloak-tenant", fmt.Sprintf("Cannot read Secret %s/%s: %v. %s", tns, keycloakTenantSecret, err, next), keycloakCode(err), "tenant secret read failed")
 		return res
 	}
-	uid, err := keycloakEnsure("Secret "+tns+"/"+keycloakTenantSecret, meta, found, rec.TenantSecretUID, func() (kube.ObjectMeta, error) {
-		_, data, ok, err := readKeycloakSecret(c, keycloakRealmSecret)
-		if err != nil {
-			return kube.ObjectMeta{}, err
-		}
-		if !ok || data[keycloakClientSecretKey] == "" {
-			return kube.ObjectMeta{}, errors.New("secret " + KeycloakNamespace + "/" + keycloakRealmSecret + " has no client secret")
-		}
-		return keycloakCreate(c, rhoai.NamespacedPath("v1", "secrets", tns, ""), keycloakSecretObject(tns, keycloakTenantSecret, map[string]string{keycloakClientSecretKey: data[keycloakClientSecretKey]}))
-	})
+	uid, err := keycloakEnsure(c, "Secret "+tns+"/"+keycloakTenantSecret, meta, found, rec.TenantSecretUID, keycloakTenantSecretPending(), tns, keycloakTenantSecret,
+		rhoai.NamespacedPath("v1", "secrets", tns, ""), rhoai.NamespacedPath("v1", "secrets", tns, keycloakTenantSecret), func() (map[string]any, error) {
+			_, data, ok, err := readKeycloakSecret(c, keycloakRealmSecret)
+			if err != nil {
+				return nil, err
+			}
+			if !ok || data[keycloakClientSecretKey] == "" {
+				return nil, errors.New("secret " + KeycloakNamespace + "/" + keycloakRealmSecret + " has no client secret")
+			}
+			return keycloakSecretObject(tns, keycloakTenantSecret, map[string]string{keycloakClientSecretKey: data[keycloakClientSecretKey]}), nil
+		})
 	if err != nil {
 		res, _ := m.Fail("keycloak-tenant", err.Error()+". "+next, keycloakCode(err), "tenant secret")
 		return res
@@ -604,6 +645,7 @@ func keycloakTeardown(m *Run) (*types.OperationResponse, error) {
 	c := m.Client
 	const next = "What is left stays recorded: Clean up again goes on."
 	m.Step("keycloak-check", "running", "Checking what this tool's Set up created")
+	resolveKeycloakPending(c)
 	rec, err := ReadKeycloakRecord(c)
 	if err != nil {
 		return m.Fail("keycloak-check", err.Error()+" Nothing was changed.", keycloakCode(err), "record read failed")

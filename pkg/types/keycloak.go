@@ -47,6 +47,10 @@ type KeycloakStatus struct {
 	CleanupCommands string   `json:"cleanupCommands"`
 	// ReadProblem names a read that failed (the parts it fed say unknown).
 	ReadProblem string `json:"readProblem,omitempty"`
+	// Pending is one neutral line when a create of the test sign-in could
+	// not be recorded yet (record.PendingNote); the next Set up or Clean
+	// up records or forgets it.
+	Pending string `json:"pending,omitempty"`
 }
 
 // KeycloakPart is one piece of the test sign-in, as read.

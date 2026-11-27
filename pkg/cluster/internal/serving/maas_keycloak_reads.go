@@ -590,6 +590,7 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 		st.CleanupPlan = append(st.CleanupPlan, "Keycloak "+keycloakCRName+" (the operator deletes its pods, Service, Ingress and Route) and any realm import left, then StatefulSet "+keycloakDBName+" with its volume, Service "+keycloakDBName+" and Secrets "+keycloakDBSecret+" and "+keycloakRealmSecret+": each only with the UID this tool recorded")
 	}
 	st.ReadProblem = strings.Join(problems, "; ")
+	st.Pending = KeycloakPendingNote(c)
 	return st, nil
 }
 

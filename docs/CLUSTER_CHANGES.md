@@ -252,7 +252,7 @@ Kept by Clean up MaaS, also when this tool installed or created them (shared pla
 
 ### MaaS test sign-in: Keycloak (cluster, 5.0.0)
 
-All with your token (`POST /api/resources/maas/keycloak/stream`), after one confirmation that lists each change; only what is missing. Each object Set up creates is recorded by UID in the snapshot ConfigMap (key `keycloak`), and Clean up deletes only objects with the recorded UID.
+All with your token (`POST /api/resources/maas/keycloak/stream`), after one confirmation that lists each change; only what is missing. Each object Set up creates is recorded by UID in the snapshot ConfigMap (key `keycloak`) through the pending-create step (annotation `rhoai-nightly-updater/create-id`), and Clean up deletes only objects with the recorded UID.
 
 | Action | What changes |
 |---|---|

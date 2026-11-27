@@ -200,6 +200,12 @@ export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, k
       )}
       {k?.warning && <WarningAlert text={k.warning} />}
       {k?.readProblem && <Alert variant="warning" isInline component="p" title="Some parts could not be read">{k.readProblem}</Alert>}
+      {k?.pending && (
+        <Content component="p">
+          {k.pending}{" "}
+          <Button variant="link" isInline isDisabled={!!baseReason} onClick={() => setPending({ kind: "setup-keycloak" })}>Set up to record it</Button>
+        </Content>
+      )}
       {k ? (
         <PartList aria-label="What the test sign-in needs">
           {k.parts.map((p) => (

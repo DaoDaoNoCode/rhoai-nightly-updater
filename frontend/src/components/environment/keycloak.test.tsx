@@ -78,6 +78,13 @@ describe("MaaS test sign-in (Keycloak)", () => {
     expect(screen.queryByText("s3cret-value")).toBeNull();
   });
 
+  it("a pending create says so and offers Set up to record it", () => {
+    const { setPending } = renderSection({ ...connected, pending: "1 object this tool created is not recorded yet (pending)." });
+    expect(screen.getByText(/not recorded yet \(pending\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Set up to record it" }));
+    expect(setPending).toHaveBeenCalledWith({ kind: "setup-keycloak" });
+  });
+
   it("Clean up is offered once something is recorded", () => {
     const { setPending } = renderSection(connected);
     fireEvent.click(screen.getByRole("button", { name: "Clean up the test sign-in" }));

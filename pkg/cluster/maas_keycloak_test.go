@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/authz"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
@@ -642,4 +643,41 @@ func TestKeycloakStatus(t *testing.T) {
 		t.Fatalf("not ready: %+v", st)
 	}
 	k.assertOnlyTheUsersToken(t)
+}
+
+// The Keycloak CR created but neither recorded nor deleted again stays as a
+// pending create (the status says so), and the next Set up adopts it by its
+// create-id: nothing is created twice and the run goes on.
+func TestKeycloakPendingCreateKeptThenAdopted(t *testing.T) {
+	k := newKCCluster(t)
+	armAfterCreate(k.f, kcAPI+"/keycloaks", func() {
+		k.f.fail["PATCH "+snapshotPathForTest()] = http.StatusInternalServerError
+		k.f.fail["DELETE "+kcCR] = http.StatusInternalServerError
+	})
+	res, _ := k.run(t, "setup")
+	if res.Success || !strings.Contains(res.Message, "remembered as a pending create") {
+		t.Fatalf("%+v", res)
+	}
+	clearFailures(k.f)
+	k.f.beforeRequest = nil
+	crUID := k.f.get(kcCR)["metadata"].(map[string]any)["uid"]
+	if annotationOf(k.f.get(kcCR), record.CreateIDAnnotation) == "" {
+		t.Fatal("the Keycloak CR has no create-id")
+	}
+	if st, err := GetKeycloakStatus(k.u); err != nil || !strings.Contains(st.Pending, "not recorded yet") {
+		t.Fatalf("status: %+v %v", st, err)
+	}
+	k.setUp(t)
+	if got := k.record(t).KeycloakUID; got != crUID {
+		t.Fatalf("Keycloak %v recorded %q", crUID, got)
+	}
+	if n := creates(k.f, kcAPI+"/keycloaks"); n != 1 {
+		t.Fatalf("Keycloak created %d times", n)
+	}
+	if p := pendingEntries(t, k.u); len(p) != 0 {
+		t.Fatalf("pending left %+v", p)
+	}
+	if st, _ := GetKeycloakStatus(k.u); st.Pending != "" {
+		t.Fatalf("pending line: %q", st.Pending)
+	}
 }
