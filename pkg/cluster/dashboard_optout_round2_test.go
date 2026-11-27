@@ -125,6 +125,75 @@ func TestDashboardRevertObservesTheOldPauseToTheEnd(t *testing.T) {
 	}
 }
 
+// The pause of earlier versions (up to 5.0.0-alpha.3) ends only once the
+// release is seen: its session stays through the scale-up, so a Revert
+// after a failed check, or after the updater restarted between the
+// scale-up and the check, checks again instead of reporting success.
+func TestDashboardRevertOfTheOldPauseKeepsTheSessionUntilTheRelease(t *testing.T) {
+	const pause = `{"operatorUID":"operator-uid","replicas":2,"mode":"main"}`
+	setup := func(t *testing.T) (*dashboardDevFixture, *Client, func()) {
+		f, c := newDashboardDevFixture(t)
+		zero := 0
+		f.operator.Spec.Replicas = &zero
+		f.operator.Status.Replicas, f.operator.Status.ReadyReplicas, f.operator.Status.UpdatedReplicas = 0, 0, 0
+		f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = pause
+		for name := range f.renders {
+			d := f.workloads[name]
+			d.Spec.Template.Spec.Containers[0].Image = "quay.io/opendatahub/dev-" + name + ":main@sha256:" + strings.Repeat("d", 64)
+			f.workloads[name] = d
+		}
+		// The resumed operator is Ready but has not put the release
+		// images back yet; resume is it doing so.
+		renders := f.renders
+		f.renders = map[string]string{}
+		return f, c, func() {
+			f.renders = renders
+			f.render()
+		}
+	}
+	revertWaits := func(t *testing.T, f *dashboardDevFixture, c *Client) {
+		t.Helper()
+		for attempt := 1; attempt <= 2; attempt++ {
+			result, err := RevertDashboardImage(c)
+			if err != nil || result.Success || result.ErrorCode != "not_ready" || !strings.Contains(result.Message, "Revert to default again waits once more") {
+				t.Fatalf("revert %d: %+v %v", attempt, result, err)
+			}
+			if *f.operator.Spec.Replicas != 2 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != pause {
+				t.Fatalf("revert %d: replicas=%d session=%q", attempt, *f.operator.Spec.Replicas, f.operator.Metadata.Annotations[dashdev.SessionAnnotation])
+			}
+			if active, err := dashdev.Active(c); err != nil || !active {
+				t.Fatalf("revert %d: active=%v err=%v", attempt, active, err)
+			}
+		}
+	}
+	revertEnds := func(t *testing.T, f *dashboardDevFixture, c *Client) {
+		t.Helper()
+		if result, err := RevertDashboardImage(c); err != nil || !result.Success {
+			t.Fatalf("revert: %+v %v", result, err)
+		}
+		assertRelease(t, f)
+		if _, ok := f.operator.Metadata.Annotations[dashdev.SessionAnnotation]; ok || *f.operator.Spec.Replicas != 2 || len(f.platformPatches) != 0 {
+			t.Fatalf("session=%v replicas=%d platform patches=%v", ok, *f.operator.Spec.Replicas, f.platformPatches)
+		}
+	}
+	t.Run("the first check fails", func(t *testing.T) {
+		f, c, resume := setup(t)
+		revertWaits(t, f, c)
+		resume()
+		revertEnds(t, f, c)
+	})
+	t.Run("the updater restarted between the scale-up and the check", func(t *testing.T) {
+		f, c, resume := setup(t)
+		// What the scale-up patch leaves: the replicas back, the session kept.
+		two := 2
+		f.operator.Spec.Replicas = &two
+		f.rollout()
+		revertWaits(t, f, c)
+		resume()
+		revertEnds(t, f, c)
+	})
+}
+
 // Back to the installed operator after a failed patch: the session saved the
 // wanted image first, so a retry sets it and the readiness check compares it.
 func TestDashboardRetryBackToTheInstalledOperator(t *testing.T) {

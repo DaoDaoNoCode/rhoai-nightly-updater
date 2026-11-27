@@ -65,7 +65,11 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		}
 	}
 
-	// 1. The pause of an older version: scale the operator back up.
+	// 1. The pause of an older version: scale the operator back up. Its
+	// session stays until step 3, after the release was observed: a retry
+	// after a failed or interrupted observation (the updater restarted) finds
+	// the operator scaled up but the session still there, and observes again.
+	scaledUp := false
 	if dashboardOperatorReplicas(operator) == 0 {
 		replicas := OperatorDefaultReplicas
 		if session != nil && session.legacyPause() {
@@ -77,8 +81,8 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 			}
 			logs = append(logs, fmt.Sprintf("Original replica count unknown (%s); scaling up to the chart default of %d.", reason, replicas))
 		}
-		var keep any // a pause session ends here; a newer one stays for step 2
-		if session != nil && !session.legacyPause() {
+		var keep any // a corrupt annotation goes; a session stays for step 2 or 3
+		if session != nil {
 			keep = operator.Metadata.Annotations[SessionAnnotation]
 		}
 		var err error
@@ -103,19 +107,25 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 			return failed
 		}
 		session, _ = SessionOf(operator)
-		if session != nil && session.legacyPause() {
-			session = nil
-		}
+		scaledUp = true
+	}
+	if scaledUp || (session != nil && session.legacyPause()) {
+		pause := session != nil && session.legacyPause()
 		// Only Platform-owned here (otherwise step 2 runs): the resumed
 		// operator puts the release images back by itself, and that is
 		// observed before reporting it, as below.
-		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() && !optedOut(operator) && session == nil {
+		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() && !optedOut(operator) && (session == nil || pause) {
 			if err := observe(c, name+" restoring the release images", func(c *kube.Client) (bool, string, error) {
 				return restoredCheck(c, ns, name, owner.UID, nil)
 			}); err != nil {
 				return fail("Scaled "+name+" back up, but "+err.Error()+". Revert to default again waits once more.", "not_ready")
 			}
 			logs = append(logs, name+" and the dashboard run the release images and are ready.")
+		}
+		if pause {
+			// Step 2 runs for an opted-out or detached operator and
+			// observes the release itself; step 3 removes the session.
+			session = nil
 		}
 	}
 

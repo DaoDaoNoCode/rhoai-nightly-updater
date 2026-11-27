@@ -396,7 +396,9 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   session. Diagnostics no longer flags the tool's own opt-out during a live
   session, and flags a dashboard operator Dashboard Dev left detached.
   Every Revert, a migration from the pause included, reports success only
-  once the release is observed. A redeploy within a session reads the
+  once the release is observed; the pause's session stays on the operator
+  until then, so a Revert repeated after a failed check, or after the
+  updater restarted between the scale-up and the check, checks again. A redeploy within a session reads the
   release from the DataScienceCluster and refuses when it cannot. The
   DataScienceCluster hard reset ends a Dashboard Dev session first.
 
