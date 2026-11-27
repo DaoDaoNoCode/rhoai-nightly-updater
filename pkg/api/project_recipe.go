@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -125,6 +126,60 @@ func (t *projectRunnerTable) retire(uid string, rr *recipeRunner) {
 // projectRecipeEnded is told each project run that ended and retired;
 // tests replace it.
 var projectRecipeEnded = func(string) {}
+
+// API server text a project run's record and status never keep (a step's
+// message can quote an error of an action): a K8sError's server message
+// (its status stays), and any user or ServiceAccount name.
+var (
+	k8sErrorText = regexp.MustCompile(`k8s API error (\d{3}) \([^)]*\)(: [^;]*)?`)
+	userNameText = regexp.MustCompile(`(?i)\buser "[^"]*"`)
+	saNameText   = regexp.MustCompile(`system:serviceaccount:[^\s"';,]+`)
+)
+
+// sanitizeRunText is s without API server text: an API error by its HTTP
+// status only, no user or ServiceAccount name.
+func sanitizeRunText(s string) string {
+	s = k8sErrorText.ReplaceAllString(s, "HTTP $1")
+	s = userNameText.ReplaceAllString(s, "a user")
+	return saNameText.ReplaceAllString(s, "a ServiceAccount")
+}
+
+// playgroundNeedsModelMessage refuses the playground step without a chat
+// model the playground can use: the playground action's own reason, and
+// why the recipe's own model does not count.
+const playgroundNeedsModelMessage = "None of the project's chat models can be used by the playground. Ask a cluster-admin to expose a model through the inference gateway. A model this recipe sets up is reached only inside the cluster, so the playground cannot use it."
+
+// projectPlaygroundModels reads the models the playground can use in the
+// project as its status does, with the run's ServiceAccount client and the
+// user's; tests replace it.
+var projectPlaygroundModels = func(sa, u *cluster.Client, project string) ([]types.PlaygroundModel, error) {
+	st, err := getPlaygroundStatus(sa, u, project)
+	if err != nil {
+		return nil, err
+	}
+	return st.Models, nil
+}
+
+// playgroundModelsFor are the models the playground step uses, chosen
+// before the run: none (the project's own usable chat models, the page's
+// default) when the project has one; else a Models as a Service chat
+// model the user's subscriptions include. A model the run sets up is not
+// there yet, and is reached only inside the cluster anyway. ok is false
+// when there is none.
+func playgroundModelsFor(models []types.PlaygroundModel) ([]types.PlaygroundModelRef, bool) {
+	usable := func(m types.PlaygroundModel) bool { return m.Ready && m.Chat && m.Unusable == "" }
+	for _, m := range models {
+		if m.Source == "namespace" && usable(m) {
+			return nil, true
+		}
+	}
+	for _, m := range models {
+		if m.Source == "maas" && usable(m) {
+			return []types.PlaygroundModelRef{{Name: m.Name, Source: "maas"}}, true
+		}
+	}
+	return nil, false
+}
 
 // uidPattern is the form of a Kubernetes object UID.
 var uidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -449,6 +504,26 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		writeRecipeRefusal(w, status, code, fmt.Sprintf("The project recipe has steps you cannot run in %s now. Nothing was changed.", st.project), problems, nil)
 		return
 	}
+	if slices.Contains(spec.Steps, cluster.RecipeStepPlayground) && !spec.Cleanup && (prior == nil || !endedWellBefore(prior, cluster.RecipeStepPlayground)) {
+		ctx, cancel := context.WithTimeout(st.runCtx, recipeRecordTimeout)
+		models, err := projectPlaygroundModels(st.scope.bookkeeper(ctx), st.caller.u.WithContext(ctx), st.project)
+		cancel()
+		refs, ok := playgroundModelsFor(models)
+		switch {
+		case err != nil:
+			st.abandon()
+			writeError(w, fmt.Sprintf("Cannot read the models the playground can use in %s. Nothing was changed; try again.", st.project), http.StatusServiceUnavailable, "prerequisites_unknown")
+			return
+		case !ok:
+			st.abandon()
+			writeRecipeRefusal(w, http.StatusConflict, "prerequisites", "The project recipe has steps that cannot run in "+st.project+" now. Nothing was changed.",
+				[]types.RecipeProblem{{Field: "steps", Message: "Playground: " + playgroundNeedsModelMessage}}, nil)
+			return
+		}
+		if prior == nil {
+			spec.PlaygroundModels = refs
+		}
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	run := &types.RecipeRun{
 		ID: newOperationID(), OperationID: st.op.ID, BootID: bootID, Pod: os.Getenv("HOSTNAME"), User: owner,
@@ -537,7 +612,11 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 // project's recorded run, and checks the project's name.
 func decodeProjectRecipeRun(w http.ResponseWriter, r *http.Request, needRunID bool) (types.ProjectRecipeRunRequest, bool) {
 	var req types.ProjectRecipeRunRequest
-	if !decodeBody(w, r, 1024, &req, false) {
+	if !decodeBody(w, r, pipelineServerBodyLimit, &req, false) {
+		return req, false
+	}
+	if !validConfirmWorkbenches(req.ConfirmWorkbenches) {
+		writeError(w, fmt.Sprintf("confirmWorkbenches maps at most %d workbench names to their UIDs", maxConfirmWorkbenches), http.StatusBadRequest, "validation")
 		return req, false
 	}
 	if !namespaceRegex.MatchString(req.Project) {
@@ -626,6 +705,18 @@ func priorProjectRun(w http.ResponseWriter, st *projectRecipeStart, runID, what 
 // request's: the record is not trusted more than a client.
 func recordedSpec(rec types.ProjectRecipe) (types.ProjectRecipe, []types.RecipeProblem) {
 	spec, problems := cluster.ValidateProjectRecipe(types.ProjectRecipeRequest{Project: rec.Project, Steps: rec.Steps, Model: rec.Model})
+	if len(rec.PlaygroundModels) > 0 {
+		if problem := cluster.ValidatePlaygroundRequest(types.PlaygroundRequest{Action: "setup", Project: rec.Project, Models: rec.PlaygroundModels}); problem != "" {
+			problems = append(problems, types.RecipeProblem{Field: "playgroundModels", Message: problem})
+		}
+		spec.PlaygroundModels = slices.Clone(rec.PlaygroundModels)
+	}
+	if len(rec.ConfirmWorkbenches) > 0 {
+		if !validConfirmWorkbenches(rec.ConfirmWorkbenches) {
+			problems = append(problems, types.RecipeProblem{Field: "confirmWorkbenches", Message: "The recorded workbench confirmations are not valid."})
+		}
+		spec.ConfirmWorkbenches = maps.Clone(rec.ConfirmWorkbenches)
+	}
 	if rec.Cleanup {
 		spec.Cleanup, spec.CleanupOf = true, rec.CleanupOf
 		for _, p := range rec.Parts {
@@ -689,6 +780,10 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 	if !ok {
 		return
 	}
+	if req.Preview {
+		projectRecipeCleanupPreview(w, r, username, req)
+		return
+	}
 	caller, ok := projectRecipeGate(w, r, username, req.Project)
 	if !ok {
 		return
@@ -704,6 +799,9 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 		return
 	}
 	cleanup, found := cluster.ProjectRecipeCleanup(prior)
+	if found && len(req.ConfirmWorkbenches) > 0 {
+		cleanup.ConfirmWorkbenches = req.ConfirmWorkbenches
+	}
 	if !found {
 		writeError(w, fmt.Sprintf("The last project recipe run in %s recorded nothing it created that Clean up removes. Nothing was changed.", req.Project), http.StatusConflict, "nothing_to_clean")
 		return
@@ -720,6 +818,60 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 	slog.Info("mutation", "op", "project-recipe-cleanup", "project", req.Project, "of", prior.ID, "steps", spec.Steps)
 	beginProjectRecipe(w, st, spec, resumed, prior.User)
 })
+
+// projectRecipeCleanupPreview answers what Clean up of the project's
+// recorded run would remove and leave unchanged now: the same checks as
+// its steps, with the caller's client as a step's, under the same gate
+// (the starter or a cluster-admin); it takes no lock and changes nothing.
+func projectRecipeCleanupPreview(w http.ResponseWriter, r *http.Request, username string, req types.ProjectRecipeRunRequest) {
+	caller, ok := projectRecipeCheck(w, r, username, req.Project)
+	if !ok {
+		return
+	}
+	uid, status, code, reason := projectStartProblem(caller.u, req.Project, caller.admin)
+	if reason != "" {
+		writeError(w, reason+" Nothing was read.", status, code)
+		return
+	}
+	scope := &projectScope{project: req.Project, uid: uid, user: caller.user, token: caller.token, saToken: caller.saToken, starterAdmin: caller.admin}
+	ctx, cancel := context.WithTimeout(r.Context(), recipeRecordTimeout)
+	defer cancel()
+	run, err := readProjectRecipeRun(scope.bookkeeper(ctx), uid)
+	switch {
+	case err != nil:
+		writeError(w, "Cannot read the recorded project recipe run. Nothing was read.", http.StatusServiceUnavailable, "record_unavailable")
+		return
+	case run == nil || run.ProjectRecipe == nil || run.ID != req.RunID:
+		writeError(w, "The recorded run of this project is another one, or none. Reload, then try again.", http.StatusConflict, "conflict")
+		return
+	case !caller.admin && run.User != username:
+		writeError(w, "Only who started this run, or a cluster-admin, can clean it up.", http.StatusForbidden, cluster.ErrorCodeForbiddenForUser)
+		return
+	}
+	c := scope.userClient(r.Context())
+	sa := scope.bookkeeper(r.Context())
+	c.SetBookkeeping(sa)
+	c.SetFacts(sa)
+	c.SetProjectScope()
+	if !caller.admin {
+		c.SetProjectUser(uid)
+	}
+	out := types.ProjectRecipeCleanupPreview{Remove: []string{}}
+	if spec, found := cluster.ProjectRecipeCleanup(run); found {
+		for _, s := range projectRecipeSteps(spec) {
+			chk, err := s.Check(c, &cluster.RecipeState{})
+			if err != nil || !chk.Done {
+				out.Remove = append(out.Remove, s.ID)
+				continue
+			}
+			if out.Unchanged == nil {
+				out.Unchanged = map[string]string{}
+			}
+			out.Unchanged[s.ID] = sanitizeRunText(chk.Reason)
+		}
+	}
+	writeJSON(w, out, "project-recipe-cleanup-preview")
+}
 
 // HandleProjectRecipeStop asks the project's running run, in this updater
 // pod, to stop after its step: for whoever started it and for

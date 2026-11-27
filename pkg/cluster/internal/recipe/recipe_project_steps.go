@@ -302,8 +302,10 @@ func projectStepFuncs(id string, spec types.ProjectRecipe) (checkFunc, runFunc) 
 			StepProjectS3: func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 				return runProjectStorage(c, types.ProjectStorageRequest{Project: p, Action: "delete"}, emit)
 			},
+			// The workbenches the user confirmed taking the dashboard
+			// connection off (the Delete dialog's confirmation).
 			StepProjectPipelineServer: func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-				return runProjectPipeline(c, types.ProjectPipelineServerRequest{Project: p, Action: "teardown"}, emit)
+				return runProjectPipeline(c, types.ProjectPipelineServerRequest{Project: p, Action: "teardown", ConfirmWorkbenches: spec.ConfirmWorkbenches}, emit)
 			},
 			// Its storage is kept, as the page's Delete keeps it.
 			StepWorkbench: func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
@@ -345,7 +347,7 @@ func projectStepFuncs(id string, spec types.ProjectRecipe) (checkFunc, runFunc) 
 		})
 	case StepPlayground:
 		return presenceCheck(probe, "The playground is set up in "+p+"."), recordAfter(id, probe, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-			return runPlayground(c, types.PlaygroundRequest{Action: "setup", Project: p}, emit)
+			return runPlayground(c, types.PlaygroundRequest{Action: "setup", Project: p, Models: spec.PlaygroundModels}, emit)
 		})
 	case StepMLflowSamples:
 		return checkProjectSamples(p), runAddSamples(p)

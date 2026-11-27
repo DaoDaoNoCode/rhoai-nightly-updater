@@ -382,6 +382,10 @@ func (r *projectModelRun) ready(p *modelPlan) (*types.OperationResponse, error) 
 	switch {
 	case res.cancel != nil:
 		return r.cancelled("model-ready", res.cancel, "The model stays set up, recorded as this tool's: Delete removes it.")
+	case res.err != nil && c.ProjectUser():
+		// A user gets the read's status or category, never the API
+		// server's words (which can name users).
+		return r.fail("model-ready", fmt.Sprintf("Stopped waiting for the model (%s).%s", kube.FactReadProblem(res.err), deleteIt), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(res.err), "cancelled"), "model wait failed")
 	case res.err != nil:
 		return r.fail("model-ready", fmt.Sprintf("Stopped waiting for the model: %v.%s", res.err, deleteIt), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(res.err), "cancelled"), "model wait failed")
 	case res.imageMissing:

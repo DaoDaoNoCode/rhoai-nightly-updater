@@ -251,7 +251,7 @@ func TestProjectRecipe_RequestBodies(t *testing.T) {
 	}
 	f.requests = nil
 	f.samplesIn = map[string]bool{"training": true}
-	cleanup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen3-1-7b", Cleanup: true, Samples: []string{"training"}})
+	cleanup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen3-1-7b", Cleanup: true, Samples: []string{"training"}, ConfirmWorkbenches: map[string]string{"wb": "wb-uid"}})
 	for _, s := range cleanup {
 		if _, err := s.Run(c, &State{}, func(types.UpdateStepEvent) {}); err != nil {
 			t.Fatal(err)
@@ -280,7 +280,7 @@ func TestProjectRecipe_RequestBodies(t *testing.T) {
 				t.Errorf("playground removal %+v", r)
 			}
 		case types.ProjectPipelineServerRequest:
-			if r.Action != "teardown" || len(r.ConfirmWorkbenches) != 0 {
+			if r.Action != "teardown" || r.ConfirmWorkbenches["wb"] != "wb-uid" {
 				t.Errorf("pipeline server removal %+v", r)
 			}
 		}

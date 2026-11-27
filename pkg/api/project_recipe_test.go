@@ -45,6 +45,8 @@ type projectRecipeFake struct {
 	holdSave, saving chan struct{}
 	ended            chan string
 	revoked          atomic.Bool
+	// playground are the models the playground can use (its status).
+	playground []types.PlaygroundModel
 }
 
 // newProjectRecipeFake: users alice and bob are editors of team-a and
@@ -77,6 +79,17 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 		return out, nil
 	}
 	origSteps, origSave, origRead, origRunners, origEnded := projectRecipeSteps, saveProjectRecipeRun, readProjectRecipeRun, projectRunners, projectRecipeEnded
+	origPlayground := projectPlaygroundModels
+	t.Cleanup(func() { projectPlaygroundModels = origPlayground })
+	f.playground = []types.PlaygroundModel{{Name: "gw-model", Source: "namespace", Ready: true, Chat: true}}
+	projectPlaygroundModels = func(_, u *cluster.Client, _ string) ([]types.PlaygroundModel, error) {
+		if u.BearerToken() == "" {
+			t.Error("the playground's models were not read with the user's client")
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return slices.Clone(f.playground), nil
+	}
 	projectRunners = &projectRunnerTable{}
 	projectRecipeEnded = func(uid string) { f.ended <- uid }
 	t.Cleanup(func() {
@@ -784,5 +797,98 @@ func TestProjectRecipeRunnerRetires(t *testing.T) {
 	f.mu.Unlock()
 	if _, st, _ := statusAs(t, "user:alice"); st.Run != nil {
 		t.Fatalf("a run is shown after its record was pruned: %+v", st.Run)
+	}
+}
+
+// The playground step needs a chat model the playground can use now: the
+// project's own usable one (the page's default), else a Models as a
+// Service one, which the step then asks for. A model only reached inside
+// the cluster (as the recipe's own) does not count: refused before the
+// run starts.
+func TestProjectRecipePlaygroundNeedsAUsableModel(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	f.playground = []types.PlaygroundModel{{Name: "in-cluster", Source: "namespace", Ready: true, Chat: true, Unusable: "KServe currently reports its address without the port."}}
+	w := projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", "user:alice", `{"project":"team-a","steps":["model","playground"]}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "None of the project's chat models can be used by the playground") {
+		t.Fatalf("no usable model: %d %s", w.Code, w.Body.String())
+	}
+	if len(f.ranSteps()) != 0 || len(f.saved) != 0 || locks.projectOp("uid-team-a") != "" {
+		t.Fatal("a refused run ran, was recorded or kept its lock")
+	}
+	f.playground = append(f.playground, types.PlaygroundModel{Name: "maas-chat", Source: "maas", Ready: true, Chat: true})
+	startProjectRecipe(t, "playground")
+	f.wait(t)
+	if run := f.record(t); run.State != types.RecipeRunSucceeded || len(run.ProjectRecipe.PlaygroundModels) != 1 || run.ProjectRecipe.PlaygroundModels[0] != (types.PlaygroundModelRef{Name: "maas-chat", Source: "maas"}) {
+		t.Fatalf("with a MaaS model: %s %+v", run.State, run.ProjectRecipe)
+	}
+	f.playground = []types.PlaygroundModel{{Name: "gw-model", Source: "namespace", Ready: true, Chat: true}}
+	startProjectRecipe(t, "playground")
+	f.wait(t)
+	if run := f.record(t); len(run.ProjectRecipe.PlaygroundModels) != 0 {
+		t.Fatalf("a project's own usable model is the default, not named: %+v", run.ProjectRecipe.PlaygroundModels)
+	}
+}
+
+// A project run keeps no API server text: a step that failed with a 403
+// naming a user is recorded, shown and reported with its status only.
+func TestProjectRecipeRecordKeepsNoServerText(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	f.result["workbench"] = &types.OperationResponse{Success: false, ErrorCode: "forbidden",
+		Message: `Stopped waiting for the model: k8s API error 403 (Forbidden): llminferenceservices.serving.kserve.io "qwen3-1-7b" is forbidden: User "rhoai-user1" cannot get resource "llminferenceservices" in API group "serving.kserve.io" in the namespace "team-a"; your OpenShift account is not allowed to do this.`}
+	startProjectRecipe(t, "workbench")
+	f.wait(t)
+	run := f.record(t)
+	for _, text := range []string{run.Steps[0].Message, run.StopReason} {
+		if strings.Contains(text, "rhoai-user1") || strings.Contains(text, "cannot get resource") || !strings.Contains(text, "HTTP 403") {
+			t.Fatalf("the record keeps %q", text)
+		}
+	}
+	for _, raw := range f.saved {
+		if strings.Contains(raw, "rhoai-user1") {
+			t.Fatalf("a record write kept the name: %s", raw)
+		}
+	}
+	if got := sanitizeRunText(`denied for user "bob" by system:serviceaccount:ns:sa`); strings.Contains(got, "bob") || strings.Contains(got, "ns:sa") {
+		t.Fatalf("sanitized %q", got)
+	}
+}
+
+// Clean up's preview: what it removes and what it leaves unchanged (its
+// steps' own checks), for the starter; it takes no lock and changes
+// nothing. The confirmed workbenches reach the Clean up's record.
+func TestProjectRecipeCleanupPreviewAndConfirmations(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	startProjectRecipe(t, "project-s3", "project-pipeline-server", "workbench")
+	f.wait(t)
+	run := f.record(t)
+	f.mu.Lock()
+	f.done["workbench"] = true
+	saves := len(f.saved)
+	f.mu.Unlock()
+	preview := `{"project":"team-a","runId":"` + run.ID + `","preview":true}`
+	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:bob", preview); w.Code != http.StatusForbidden {
+		t.Fatalf("bob's preview: %d %s", w.Code, w.Body.String())
+	}
+	w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", preview)
+	var p types.ProjectRecipeCleanupPreview
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &p) != nil {
+		t.Fatalf("preview: %d %s", w.Code, w.Body.String())
+	}
+	if !slices.Equal(p.Remove, []string{"project-pipeline-server", "project-s3"}) || p.Unchanged["workbench"] == "" {
+		t.Fatalf("preview %+v", p)
+	}
+	f.mu.Lock()
+	wrote := len(f.saved) - saves
+	f.mu.Unlock()
+	if wrote != 0 || locks.projectOp("uid-team-a") != "" {
+		t.Fatal("the preview wrote a record or took the lock")
+	}
+	body := `{"project":"team-a","runId":"` + run.ID + `","confirmWorkbenches":{"wb":"00000000-0000-0000-0000-000000000001"}}`
+	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", body); w.Code != http.StatusAccepted {
+		t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
+	}
+	f.wait(t)
+	if cw := f.record(t).ProjectRecipe.ConfirmWorkbenches; cw["wb"] != "00000000-0000-0000-0000-000000000001" {
+		t.Fatalf("confirmations %v", cw)
 	}
 }

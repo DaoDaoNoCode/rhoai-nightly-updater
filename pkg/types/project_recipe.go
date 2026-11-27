@@ -32,6 +32,15 @@ type ProjectRecipe struct {
 	// with the UID of the object it made: a part is removed only while
 	// that very object is there.
 	Parts []RecipeCreatedPart `json:"parts,omitempty"`
+	// PlaygroundModels are the models the playground step sets the
+	// playground up with, chosen when the run started: none for the
+	// project's own usable chat models (the page's default), or a Models
+	// as a Service model when the project has none.
+	PlaygroundModels []PlaygroundModelRef `json:"playgroundModels,omitempty"`
+	// ConfirmWorkbenches, for a Clean up, are the workbenches (name to the
+	// UID reviewed) the user confirmed taking the pipeline server's
+	// dashboard connection off, as the pipeline server's Delete asks.
+	ConfirmWorkbenches map[string]string `json:"confirmWorkbenches,omitempty"`
 }
 
 // ProjectRecipeRequest is the body of POST /api/recipes/project/run.
@@ -46,6 +55,19 @@ type ProjectRecipeRequest struct {
 type ProjectRecipeRunRequest struct {
 	Project string `json:"project"`
 	RunID   string `json:"runId,omitempty"`
+	// ConfirmWorkbenches (Clean up): as ProjectRecipe.ConfirmWorkbenches.
+	ConfirmWorkbenches map[string]string `json:"confirmWorkbenches,omitempty"`
+	// Preview (Clean up): change nothing, answer what Clean up would
+	// leave unchanged (ProjectRecipeCleanupPreview).
+	Preview bool `json:"preview,omitempty"`
+}
+
+// ProjectRecipeCleanupPreview answers a Clean up's preview: the parts it
+// removes (step IDs), and those it leaves unchanged with why (gone, or
+// not the object the run created).
+type ProjectRecipeCleanupPreview struct {
+	Remove    []string          `json:"remove"`
+	Unchanged map[string]string `json:"unchanged,omitempty"`
 }
 
 // ProjectRecipeStep is a step a project recipe offers: its ID, its title,

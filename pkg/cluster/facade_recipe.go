@@ -15,6 +15,9 @@ type (
 	RecipeCheck = recipe.Check
 )
 
+// RecipeStepPlayground is recipe.StepPlayground.
+const RecipeStepPlayground = recipe.StepPlayground
+
 // RecipeCreatedKueueSetting is recipe.CreatedKueueSetting.
 const RecipeCreatedKueueSetting = recipe.CreatedKueueSetting
 

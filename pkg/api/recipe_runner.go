@@ -813,6 +813,10 @@ func (x *recipeExec) work(i int, base cluster.RecipeState, results chan<- stepRe
 		r.status, r.msg, r.code = types.RecipeStepFailed, operationPanicMessage, "internal"
 	})
 	r.status, r.msg, r.code, r.halt = x.runStep(x.steps[i], &r.state)
+	if x.project != nil {
+		// A project run's record and status keep no API server text.
+		r.msg = sanitizeRunText(r.msg)
+	}
 }
 
 // halt makes the loop start no other step, and shows why before the
@@ -938,6 +942,9 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 	c.SetBookkeeping(sa)
 	c.SetFacts(sa)
 	emit := func(e cluster.UpdateStepEvent) {
+		if x.project != nil {
+			e.Message, e.Detail = sanitizeRunText(e.Message), sanitizeRunText(e.Detail)
+		}
 		x.runner().progress(x.opID, step.ID, e)
 		inflight.recordStep(x.opID, UpdateStep{Step: e.Step, Status: e.Status, Message: e.Message, Detail: e.Detail, ErrorCode: e.ErrorCode})
 	}
