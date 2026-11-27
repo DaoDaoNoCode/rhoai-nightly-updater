@@ -499,6 +499,8 @@ export interface ProjectStatus {
   modelCatalog?: CatalogModel[];
   modelsProblem?: string;
   modelsProblemCode?: ProjectProblemCode;
+  /** One neutral line while a model's create in the project could not be recorded yet (a pending create). */
+  modelsPending?: string;
   inferenceServices: ProjectInferenceService[] | null;
   inferenceServicesProblem?: string;
   inferenceServicesProblemCode?: ProjectProblemCode;
