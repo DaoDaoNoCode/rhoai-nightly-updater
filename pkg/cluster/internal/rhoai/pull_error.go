@@ -1,6 +1,7 @@
 package rhoai
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -22,6 +23,8 @@ import (
 func PullErrorKind(message string) string {
 	m := strings.ToLower(message)
 	switch {
+	case strings.Contains(m, "signature validation failed"):
+		return "signature validation failed"
 	case strings.Contains(m, "manifest unknown"):
 		return "manifest unknown"
 	case strings.Contains(m, "unauthorized"), strings.Contains(m, "authentication required"):
@@ -36,16 +39,29 @@ func PullErrorKind(message string) string {
 		return "timeout"
 	case strings.Contains(m, "no such host"), strings.Contains(m, "connection refused"):
 		return "registry not reachable"
+	case strings.Contains(m, "registry is unavailable"):
+		return "registry unavailable"
 	default:
 		return "pull error"
 	}
 }
 
 // IsImagePullReason reports a kubelet waiting reason of an image that
-// cannot be pulled.
+// cannot be pulled or inspected: the kubelet's image errors
+// (kubernetes pkg/kubelet/images/types.go, v1.32 to v1.35: ImagePullBackOff,
+// ImageInspectError, ErrImagePull, ErrImageNeverPull, InvalidImageName;
+// on master since bfbc15c609 also the OCI security profile pulls:
+// ErrSecurityProfilePull, SecurityProfileRejected and
+// SecurityProfilePullBackOff, pkg/kubelet/container/sync_result.go), and
+// the CRI's pull errors the kubelet passes on as the reason with the
+// runtime's detail in the message (k8s.io/cri-api/pkg/errors:
+// RegistryUnavailable, SignatureValidationFailed; image_manager.go
+// evalCRIPullErr).
 func IsImagePullReason(reason string) bool {
 	switch reason {
-	case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull":
+	case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull", "ImageInspectError",
+		"RegistryUnavailable", "SignatureValidationFailed",
+		"ErrSecurityProfilePull", "SecurityProfileRejected", "SecurityProfilePullBackOff":
 		return true
 	}
 	return false
@@ -115,21 +131,40 @@ func PullFailureNote(reason, message, image, pod, namespace string) string {
 	if image != "" && !strings.Contains(s, image) {
 		s += " (image " + image + ")"
 	}
+	// The detail is cut, never the command.
+	s = kube.TruncateText(s, 300)
 	if cmd := PodDescribeCommand(pod, namespace); cmd != "" {
 		s += "; the full answer: " + cmd
 	}
 	return s
 }
 
-// EventDetail is what may be shown of an event's message: for a kubelet
-// event of a failed pull (reason Failed, or a pull waiting reason, with a
-// message that speaks of a pull), which quotes the registry's answer, its
-// kind (PullErrorKind); otherwise the message.
-func EventDetail(reason, message string) string {
-	if strings.Contains(strings.ToLower(message), "pull") && (reason == "Failed" || IsImagePullReason(reason)) {
-		return PullErrorKind(message)
+// sandboxPullWording is what a FailedCreatePodSandBox event says when the
+// runtime could not pull the pod sandbox (pause) image: its message then
+// quotes the registry's answer.
+var sandboxPullWording = regexp.MustCompile(`(?i)pull|manifest|unauthori[sz]ed|authenticat|registry|docker://|https?://`)
+
+// EventDetail is what may be shown of an event's message. A kubelet event
+// of a failed pull (reason Failed, or a pull waiting reason, with a
+// message that speaks of a pull) and a FailedCreatePodSandBox event that
+// speaks of a pull, a manifest, a registry or its authentication quote
+// the registry's answer: they give its kind (PullErrorKind) and, when pod
+// and namespace are known, the command that shows the full answer.
+// Otherwise it is the message.
+func EventDetail(reason, message, pod, namespace string) string {
+	kind := ""
+	switch {
+	case strings.Contains(strings.ToLower(message), "pull") && (reason == "Failed" || IsImagePullReason(reason)):
+		kind = PullErrorKind(message)
+	case reason == "FailedCreatePodSandBox" && sandboxPullWording.MatchString(message):
+		kind = "the pod sandbox image cannot be pulled (" + PullErrorKind(message) + ")"
+	default:
+		return message
 	}
-	return message
+	if cmd := PodDescribeCommand(pod, namespace); cmd != "" {
+		kind += "; the full answer: " + cmd
+	}
+	return kind
 }
 
 // PodDescribeCommand shows a pod's full status and events, where the

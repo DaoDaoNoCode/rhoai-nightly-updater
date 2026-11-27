@@ -381,13 +381,6 @@ func (w *PullFailureWatch) Check(c *kube.Client, source, image string) error {
 	return nil
 }
 
-var imagePullFailureReasons = map[string]bool{
-	"ErrImagePull":      true,
-	"ImagePullBackOff":  true,
-	"InvalidImageName":  true,
-	"ErrImageNeverPull": true,
-}
-
 // PodPull is a container of a catalog pod that cannot pull its image.
 type PodPull struct {
 	// Pod is the pod's name ("" when the list did not carry it).
@@ -439,7 +432,7 @@ func PodPullFailure(c *kube.Client, source string) (PodPull, bool) {
 	}
 	for _, pod := range items {
 		for _, cs := range append(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses...) {
-			if waiting := cs.State.Waiting; waiting != nil && imagePullFailureReasons[waiting.Reason] {
+			if waiting := cs.State.Waiting; waiting != nil && rhoai.IsImagePullReason(waiting.Reason) {
 				return PodPull{Pod: pod.Metadata.Name, Reason: waiting.Reason, Message: waiting.Message}, true
 			}
 		}

@@ -805,7 +805,8 @@ func projectS3WaitReason(c *kube.Client, project string) string {
 			if w := cs.State.Waiting; w != nil && w.Reason != "" && w.Reason != "ContainerCreating" {
 				// A failed pull gives its kind, never the kubelet's message.
 				issue := envkit.PodIssue{Reason: w.Reason, Message: strings.TrimSpace(w.Message), Image: cs.Image, Pod: p.Metadata.Name, Namespace: kube.NonEmpty(p.Metadata.Namespace, project)}
-				return kube.TruncateText(issue.Words(), 300)
+				// Words cuts the detail, never the describe command.
+				return issue.Words()
 			}
 		}
 	}

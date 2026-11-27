@@ -48,7 +48,9 @@ var signedBlobURL = "https" + "://cdn01.quay.io/quayio-production-s3/sha256/2f/"
 	"?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" + syntheticKeyID + "%2F20261127%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261127T172200Z&X-Amz-Expires=600&X-Amz-SignedHeaders=host&X-Amz-Signature=0123456789abcdef"
 
 // signedURLParts are what must never reach a response, a log or an event.
-var signedURLParts = []string{"cdn01.quay.io", "X-Amz", syntheticKeyID, "0123456789abcdef", "Signature"}
+// "Signature=", not "Signature": SignatureValidationFailed is a reason that
+// may be shown.
+var signedURLParts = []string{"cdn01.quay.io", "X-Amz", syntheticKeyID, "0123456789abcdef", "Signature="}
 
 // catalogPodsWaiting is a catalog pod list whose container waits with
 // ErrImagePull and message; pod names the pod (none when absent).

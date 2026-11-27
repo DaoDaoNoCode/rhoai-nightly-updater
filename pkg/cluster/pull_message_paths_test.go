@@ -7,10 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/diagnostics"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/storage"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/workbench"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
 // signedPullError is a registry's answer as a kubelet quotes it, with a
@@ -52,6 +56,10 @@ func TestPullFailure_SignedURLNeverSurfacesInTheS3Setup(t *testing.T) {
 		{"ImagePullBackOff", signedBackOff(image), "SeaweedFS was deployed but its pod cannot start (ImagePullBackOff: Back-off pulling image \"" + image + "\": unauthorized; the full answer: oc describe pod seaweedfs-1 -n " + storage.S3Namespace + ")."},
 		// ErrImagePull is not terminal: the setup waits, then says so.
 		{"ErrImagePull", signedPullError(image), "(ErrImagePull: unauthorized (image " + image + "); the full answer: oc describe pod seaweedfs-1 -n " + storage.S3Namespace + ")"},
+		// The CRI's reasons the kubelet passes on (image_manager.go
+		// evalCRIPullErr), with the runtime's detail in the message.
+		{"RegistryUnavailable", "image pull failed for " + image + " because the registry is unavailable: " + signedPullError(image), "(RegistryUnavailable: unauthorized (image " + image + "); the full answer: oc describe pod seaweedfs-1 -n " + storage.S3Namespace + ")"},
+		{"SignatureValidationFailed", "image pull failed for " + image + " because the signature validation failed: Get \"" + signedBlobURL + "\"", "(SignatureValidationFailed: signature validation failed (image " + image + "); the full answer: oc describe pod seaweedfs-1 -n " + storage.S3Namespace + ")"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			fastS3Timings(t)
@@ -98,7 +106,8 @@ func TestPullFailure_SignedURLNeverSurfacesInTheCopyJob(t *testing.T) {
 	}
 	ok, msg, _, steps := runMigrate(t, c, MigrateOptions{})
 	assertNoSignedURL(t, "the copy", append([]string{msg}, stepTexts(steps)...)...)
-	if ok || !strings.Contains(msg, "The copy Job's pod cannot start (ImagePullBackOff: Back-off pulling image \""+image+"\": unauthorized; the full answer: oc describe pod seaweedfs-migrate-x7k2p -n "+storage.S3Namespace+").") {
+	// The Job and its pod are deleted: no command that would show the pod.
+	if ok || !strings.Contains(msg, "The copy Job's pod cannot start (ImagePullBackOff: Back-off pulling image \""+image+"\": unauthorized).") || strings.Contains(msg, "oc describe pod") {
 		t.Fatalf("migrate: %v %s", ok, msg)
 	}
 }
@@ -142,5 +151,93 @@ func TestPullFailure_SignedURLNeverSurfacesInAStuckPodsEvent(t *testing.T) {
 	assertNoSignedURL(t, "the problem", string(raw))
 	if len(out.Problems) != 1 || !strings.Contains(string(raw), "Failed: unauthorized") {
 		t.Fatalf("out %s", raw)
+	}
+}
+
+// The Dashboard Dev page's image rows and a deploy's response and logs:
+// a pull's reason, its kind and the describe command, for every pull
+// reason the kubelet sets.
+func TestPullFailure_SignedURLNeverSurfacesInDashboardDev(t *testing.T) {
+	image := "quay.io/opendatahub/odh-mod-arch-notebooks:odh-pr-9@" + observedDigest
+	for _, tc := range []struct{ reason, message, want string }{
+		{"ImagePullBackOff", signedBackOff(image), "Back-off pulling image \"" + image + "\": unauthorized"},
+		{"ErrImagePull", signedPullError(image), "unauthorized"},
+		{"RegistryUnavailable", "image pull failed for " + image + " because the registry is unavailable: " + signedPullError(image), "unauthorized"},
+		{"SignatureValidationFailed", "image pull failed for " + image + " because the signature validation failed: Get \"" + signedBlobURL + "\"", "signature validation failed"},
+		{"ImageInspectError", "Failed to inspect image \"" + image + "\": " + signedPullError(image), "unauthorized"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			f, c := newDashboardDevFixture(t)
+			mockDashboardTags(t, allFixtureTags("odh-pr-9")...)
+			mustDeploy(t, c, "pr", 9, "")
+			d := f.workloads["notebooks-ui"]
+			d.Spec.Selector.MatchLabels = map[string]string{"app": "notebooks"}
+			d.Status.ReadyReplicas = 0
+			f.workloads["notebooks-ui"] = d
+			f.pods = []map[string]any{dashboardTestPod("notebooks-new", image, false, map[string]any{"state": map[string]any{"waiting": map[string]string{"reason": tc.reason, "message": tc.message}}})}
+			var state types.DashboardState
+			populateDashboardDevState(c, &state)
+			raw, _ := json.Marshal(state)
+			assertNoSignedURL(t, "the state", string(raw))
+			if got := devImage(t, state, "notebooks-ui").WaitingMessage; got != tc.want+"; the full answer: oc describe pod notebooks-new -n "+fixtureAppsNS {
+				t.Fatalf("waiting message %q", got)
+			}
+			// A redeploy that does not become ready: its response and logs.
+			result, err := dashdev.DeployBuild(c, "pr", 9, "")
+			if err != nil || result.Success {
+				t.Fatalf("redeploy %+v %v", result, err)
+			}
+			assertNoSignedURL(t, "the deploy", append([]string{result.Message}, result.Logs...)...)
+		})
+	}
+}
+
+// A FailedCreatePodSandBox event of a sandbox image the runtime could not
+// pull quotes the registry's answer: Diagnostics and a model's progress
+// give its kind and the describe command.
+func TestPullFailure_SignedURLNeverSurfacesInASandboxEvent(t *testing.T) {
+	pause := "quay.io/openshift-release-dev/ocp-v4.0-art-dev@" + observedDigest
+	message := "Failed to create pod sandbox: rpc error: code = Unknown desc = error creating pod sandbox with name \"k8s_x\": initializing source docker://" + pause + ": reading manifest: Get \"" + signedBlobURL + "\": unauthorized"
+	t.Run("Diagnostics", func(t *testing.T) {
+		f, c := newFakeAPI(t)
+		pod := makePod(rhoai.SubNS, "rhods-operator", "75bd6cd964", "abcde", time.Hour, phase("Pending"), waiting("manager", "ContainerCreating", "", 0))
+		pod["metadata"].(map[string]any)["creationTimestamp"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		f.obj("/api/v1/namespaces/"+rhoai.SubNS+"/pods", map[string]any{"items": []any{pod}})
+		event := map[string]any{"items": []any{map[string]any{"type": "Warning", "reason": "FailedCreatePodSandBox", "lastTimestamp": "2026-11-27T10:00:00Z", "message": message}}}
+		f.handle("GET", "/api/v1/namespaces/"+rhoai.SubNS+"/events", func(*http.Request, []byte) (int, string) {
+			raw, _ := json.Marshal(event)
+			return http.StatusOK, string(raw)
+		})
+		out := diagnostics.CheckOperatorPods(c)
+		raw, _ := json.Marshal(out)
+		assertNoSignedURL(t, "the problem", string(raw))
+		if !strings.Contains(string(raw), "FailedCreatePodSandBox: the pod sandbox image cannot be pulled (unauthorized); the full answer: oc describe pod rhods-operator-75bd6cd964-abcde -n "+rhoai.SubNS) {
+			t.Fatalf("out %s", raw)
+		}
+	})
+	t.Run("model progress", func(t *testing.T) {
+		event := &serving.ModelEvent{Reason: "FailedCreatePodSandBox", Message: message}
+		event.InvolvedObject.Kind, event.InvolvedObject.Name, event.InvolvedObject.Namespace = "Pod", "qwen-kserve-abc", "proj"
+		got := serving.DescribeModelPods(nil, event)
+		assertNoSignedURL(t, "the model's progress", got.Message, got.Problem, got.PullFailure)
+		if got.Message != "Waiting for KServe to create the model's pod (FailedCreatePodSandBox: the pod sandbox image cannot be pulled (unauthorized); the full answer: oc describe pod qwen-kserve-abc -n proj)" {
+			t.Fatalf("message %q", got.Message)
+		}
+	})
+	t.Run("a sandbox event that is not a pull", func(t *testing.T) {
+		const other = "Failed to create pod sandbox: rpc error: code = Unknown desc = failed to setup network for sandbox: plugin type=\"multus\" failed"
+		if got := rhoai.EventDetail("FailedCreatePodSandBox", other, "p", "ns"); got != other {
+			t.Fatalf("detail %q", got)
+		}
+	})
+}
+
+// A long image reference cuts the detail, never the describe command.
+func TestPullFailureNoteKeepsTheCommand(t *testing.T) {
+	image := "mirror.example.com/" + strings.Repeat("a", 400) + "@" + observedDigest
+	got := envkit.PodIssue{Reason: "ErrImagePull", Message: signedPullError(image), Image: image, Pod: "nightly-s3-abc", Namespace: "proj"}.Words()
+	assertNoSignedURL(t, "the words", got)
+	if !strings.HasPrefix(got, "ErrImagePull: unauthorized (image mirror.example.com/") || !strings.HasSuffix(got, "; the full answer: oc describe pod nightly-s3-abc -n proj") {
+		t.Fatalf("words %q", got)
 	}
 }
