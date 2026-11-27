@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeycloakStatus } from "../../types";
@@ -124,6 +124,44 @@ describe("MaaS test sign-in (Keycloak)", () => {
     expect(screen.queryByText("s3cret-value")).toBeNull();
   });
 
+  it("a shown password leaves the page when a change starts, the status turns stale or the realm is disconnected", async () => {
+    vi.spyOn(api, "getKeycloakPassword").mockResolvedValue({ user: "rnu-kc-org-admin", password: "s3cret-value", command: "oc get secret" });
+    const props = { keycloakError: null as string | null, onRetry: () => {}, baseReason: null as string | null, readOnly: false, setPending: vi.fn() };
+    const view = render(<MemoryRouter><KeycloakSection keycloak={connected} {...props} /></MemoryRouter>);
+    const show = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Show the password of rnu-kc-org-admin" }));
+      await waitFor(() => expect(screen.getByText("s3cret-value")).toBeInTheDocument());
+    };
+    await show();
+    // A clean-up (any change) starts: the page-wide reason is set.
+    view.rerender(<MemoryRouter><KeycloakSection keycloak={connected} {...props} baseReason="Another operation is in progress" /></MemoryRouter>);
+    expect(screen.queryByText("s3cret-value")).toBeNull();
+    view.rerender(<MemoryRouter><KeycloakSection keycloak={connected} {...props} /></MemoryRouter>);
+    await show();
+    // The status turns stale.
+    view.rerender(<MemoryRouter><KeycloakSection keycloak={connected} {...props} keycloakError="Cannot read the test sign-in" /></MemoryRouter>);
+    expect(screen.queryByText("s3cret-value")).toBeNull();
+    view.rerender(<MemoryRouter><KeycloakSection keycloak={connected} {...props} /></MemoryRouter>);
+    await show();
+    // The realm is disconnected, then connected again: nothing comes back by itself.
+    view.rerender(<MemoryRouter><KeycloakSection keycloak={{ ...connected, connected: false }} {...props} /></MemoryRouter>);
+    expect(screen.queryByText("s3cret-value")).toBeNull();
+    view.rerender(<MemoryRouter><KeycloakSection keycloak={connected} {...props} /></MemoryRouter>);
+    expect(screen.queryByText("s3cret-value")).toBeNull();
+  });
+
+  it("a password that answers after a change started is dropped", async () => {
+    let answer: (p: { user: string; password: string; command: string }) => void = () => {};
+    vi.spyOn(api, "getKeycloakPassword").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const props = { keycloakError: null, onRetry: () => {}, readOnly: false, setPending: vi.fn() };
+    const view = render(<MemoryRouter><KeycloakSection keycloak={connected} {...props} baseReason={null} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { name: "Show the password of rnu-kc-org-admin" }));
+    view.rerender(<MemoryRouter><KeycloakSection keycloak={connected} {...props} baseReason="Another operation is in progress" /></MemoryRouter>);
+    view.rerender(<MemoryRouter><KeycloakSection keycloak={connected} {...props} baseReason={null} /></MemoryRouter>);
+    await act(async () => { answer({ user: "rnu-kc-org-admin", password: "late-value", command: "oc get secret" }); });
+    expect(screen.queryByText("late-value")).toBeNull();
+  });
+
   it("a pending create says so and offers Set up to record it", () => {
     const { setPending } = renderSection({ ...connected, pending: "1 object this tool created is not recorded yet (pending)." });
     expect(screen.getByText(/not recorded yet \(pending\)/)).toBeInTheDocument();
@@ -143,7 +181,8 @@ describe("MaaS test sign-in (Keycloak)", () => {
     // As the backend reports it after a Clean up with Keycloak stopped: recorded, the parts missing, no Set up planned.
     const unverified: KeycloakStatus = {
       ...fresh, recorded: true, keysUnverified: ["rnu-kc-org-member"], keysCommands: "oc port-forward -n redhat-ai-gateway-infra svc/maas-api 18443:8443",
-      setupPlan: [], setupBlockedReason: "Clean up is not finished. Finish it before you set up the test sign-in again.", cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc-org-member"],
+      setupPlan: [], setupWaits: true, setupBlockedReason: "Clean up is not finished: the MaaS API keys of rnu-kc-org-member are not verified as revoked. Finish it before you set up the test sign-in again.",
+      cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc-org-member"],
     };
     const { setPending } = renderSection(unverified);
     const alert = screen.getByText("Test users' MaaS API keys may still work");
@@ -161,9 +200,35 @@ describe("MaaS test sign-in (Keycloak)", () => {
     expect(forget?.changes).toHaveLength(1);
   });
 
-  it("never offers to finish setting up while a Clean up is not finished, even if a Set up plan comes", () => {
-    renderSection({ ...fresh, recorded: true, keysUnverified: ["rnu-kc-org-member"] });
+  it("takes what Set up waits for from the backend, and says it in the backend's words", () => {
+    // The gateway still names the realm, which only the backend can tell: no keys to verify here.
+    const why = "Clean up is not finished: it waits for the MaaS gateway to stop accepting the realm. Run Clean up again to finish it before you set up the test sign-in again.";
+    renderSection({ ...fresh, recorded: true, setupWaits: true, setupBlockedReason: why });
     expect(screen.queryByRole("button", { name: "Finish setting up the test sign-in" })).toBeNull();
+    expect(screen.getByText(why)).toBeInTheDocument();
+  });
+
+  it("the Set up dialog cannot start what the status says waits or has no plan", () => {
+    expect(keycloakConfirm({ kind: "setup-keycloak" }, fresh)?.confirmDisabled).toBe(false);
+    expect(keycloakConfirm({ kind: "setup-keycloak" }, { ...fresh, setupWaits: true, setupBlockedReason: "Clean up is not finished.", setupPlan: [] })?.confirmDisabled).toBe(true);
+    expect(keycloakConfirm({ kind: "setup-keycloak" }, { ...fresh, setupBlockedReason: "MaaS's tenant is not Ready" })?.confirmDisabled).toBe(true);
+    expect(keycloakConfirm({ kind: "setup-keycloak" }, { ...fresh, setupPlan: [] })?.confirmDisabled).toBe(true);
+    // A pending create is recorded by Set up even with nothing else to do.
+    expect(keycloakConfirm({ kind: "setup-keycloak" }, { ...connected, pending: "1 object" })?.confirmDisabled).toBe(false);
+  });
+
+  it("Set up to record a pending create is off with the reason while Set up waits", () => {
+    const { setPending } = renderSection({ ...connected, pending: "1 object this tool created is not recorded yet (pending).", setupWaits: true, setupBlockedReason: "Clean up is not finished." });
+    const link = screen.getByRole("button", { name: "Set up to record it" });
+    expect(link).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(link);
+    expect(setPending).not.toHaveBeenCalled();
+  });
+
+  it("a retry after Keycloak and its database are gone warns of no data loss", () => {
+    const gone = { ...connected, connected: false, parts: [{ id: "operator", title: "Operator", state: "ready" as const }, { id: "database", title: "Database", state: "missing" as const }, { id: "keycloak", title: "Keycloak", state: "missing" as const }] };
+    expect(keycloakConfirm({ kind: "teardown-keycloak" }, gone)?.dataLoss).toBeUndefined();
+    expect(keycloakConfirm({ kind: "teardown-keycloak" }, { ...gone, parts: [...gone.parts.slice(0, 2), { id: "keycloak", title: "Keycloak", state: "ready" as const }] })?.dataLoss).toBeDefined();
   });
 
   it("shows with Clean up while something is owed, also when the tenant is not Ready; Set up only when it is", () => {

@@ -597,10 +597,14 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 - **Test sign-in (Keycloak): no "Finish setting up" during an unfinished clean-up.**
   After a Clean up that could not verify the test users' MaaS API keys (for
-  example with Keycloak stopped), the status plans no Set up and says the
-  clean-up comes first; the MaaS tab offers only "I revoked them, finish
-  clean-up" and "Try to revoke them again", in the warning at the top of the
-  section.
+  example with Keycloak stopped), while Clean up still waits for the MaaS
+  gateway to drop the realm, or while the gateway still accepts the realm
+  after someone removed `spec.oidc` (also when the gateway cannot be read),
+  Set up refuses before it changes anything (`cleanup_unfinished`) and the
+  status plans none and says why. The MaaS tab shows that reason and offers
+  only "I revoked them, finish clean-up" and "Try to revoke them again", in
+  the warning at the top of the section; a revealed test-user password
+  leaves the page when a change starts or the realm is disconnected.
 
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed

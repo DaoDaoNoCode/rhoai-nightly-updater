@@ -246,9 +246,6 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	c := m.Client
 	const next = "What was made so far is recorded: Set up again goes on, Clean up removes it."
 	m.Step("keycloak-check", "running", "Checking MaaS's tenant and what this tool set up before")
-	// Under the cluster lock: a create that could not be recorded is
-	// adopted (or forgotten) before the record is read.
-	resolveKeycloakPending(c)
 	rec, err := ReadKeycloakRecord(c)
 	if err != nil {
 		return m.Fail("keycloak-check", err.Error()+" Nothing was changed.", keycloakCode(err), "record read failed")
@@ -259,6 +256,24 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 		return m.Fail("keycloak-check", fmt.Sprintf("Cannot read AITenant %s/%s: %v. Nothing was changed.", maasAITenantNamespace, keycloakAITenant, err), keycloakCode(err), "tenant read failed")
 	case !found:
 		return m.Fail("keycloak-check", "MaaS has no tenant (AITenant "+maasAITenantNamespace+"/"+keycloakAITenant+"). Set up MaaS first. Nothing was changed.", "prerequisites", "no tenant")
+	}
+	// Set up never undoes a Clean up: what it waits for is checked before
+	// anything is written, also before a pending create is adopted (a
+	// second tab, a dialog left open, a direct request).
+	connected := rec.Issuer != "" && ten.oidcOwner(rec.Issuer) == "ours"
+	var gatewayNames bool
+	var gatewayErr error
+	if !connected && rec.Issuer != "" && len(rec.KeysUnverified) == 0 && rec.AuthIssuerPending == "" {
+		gatewayNames, gatewayErr = readKeycloakGatewayAuth(c, rec.Issuer)
+	}
+	if why := keycloakSetupWait(rec, connected, gatewayNames, gatewayErr); why != "" {
+		return m.Fail("keycloak-check", why+" Nothing was changed.", "cleanup_unfinished", "setup waits for clean-up")
+	}
+	// Under the cluster lock: a create that could not be recorded is
+	// adopted (or forgotten) before the record is read again.
+	resolveKeycloakPending(c)
+	if rec, err = ReadKeycloakRecord(c); err != nil {
+		return m.Fail("keycloak-check", err.Error()+" Nothing was changed.", keycloakCode(err), "record read failed")
 	}
 	if ok, msg := ten.ready(); !ok {
 		return m.Fail("keycloak-check", "MaaS's tenant is not Ready ("+kube.TruncateText(msg, 300)+"). Nothing was changed.", "prerequisites", "tenant not ready")

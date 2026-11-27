@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   AlertActionLink,
@@ -52,15 +52,6 @@ export const KEYCLOAK_RUNBOOK_ANCHOR = "1041-test-sign-in-keycloak";
 
 export function keycloakSettling(k: KeycloakStatus | null): boolean {
   return !!k && (k.parts.some((p) => p.state === "waiting") || !!k.gatewayNamesRealm);
-}
-
-/**
- * A Clean up that has not ended: keys it could not verify as revoked, or
- * the MaaS gateway still to drop the realm. Only finishing it is offered
- * then (the backend plans no Set up meanwhile).
- */
-export function keycloakCleanupUnfinished(k: KeycloakStatus | null): boolean {
-  return !!k && ((k.keysUnverified ?? []).length > 0 || !!k.gatewayNamesRealm);
 }
 
 /** What Clean up still owes: something recorded, pending, a stale mark, or keys not verified. */
@@ -190,13 +181,30 @@ const CheckResult: React.FC<{ c: KeycloakCheck }> = ({ c }) => {
  * The realm's test users: each row has its password (read only on request,
  * gone when hidden) and Check, whose result opens under the row.
  */
-const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
+const TestUsers: React.FC<{ k: KeycloakStatus; revealAllowed: boolean }> = ({ k, revealAllowed }) => {
   const [checks, setChecks] = useState<Record<string, KeycloakCheck>>({});
   const [passwords, setPasswords] = useState<Record<string, KeycloakPassword>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const ready = k.connected;
+  const ready = k.connected && revealAllowed;
+  // Shown passwords leave the page as soon as revealing is no longer right (a
+  // clean-up or another change starts, the status is stale or the realm is
+  // gone); an answer that arrives after that is dropped (the epoch moved on).
+  const epoch = useRef(0);
+  useEffect(() => {
+    if (ready) return;
+    epoch.current += 1;
+    setPasswords({});
+  }, [ready]);
+  useEffect(() => () => { epoch.current += 1; }, []);
+  const reveal = (user: string) => {
+    const asked = epoch.current;
+    return run(`pw-${user}`, async () => {
+      const pw = await getKeycloakPassword(user);
+      if (epoch.current === asked) setPasswords((m) => ({ ...m, [user]: pw }));
+    });
+  };
   const run = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
     setError(null);
@@ -240,7 +248,7 @@ const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
                       <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }} flexWrap={{ default: "nowrap" }}>
                         {/* A generated password is long: shortened in the middle here; Copy takes all of it. */}
                         <FlexItem flex={{ default: "flexNone" }}>
-                          <ClipboardCopy isReadOnly isCode truncation={{ maxCharsDisplayed: 20, position: "middle" }} hoverTip={`Copy the password of ${u.username}`} clickTip="Copied" variant="inline-compact">{p.password}</ClipboardCopy>
+                          <ClipboardCopy isReadOnly isCode truncation={{ maxCharsDisplayed: 20, position: "middle", tooltipProps: { trigger: "manual", isVisible: false } }} hoverTip={`Copy the password of ${u.username}`} clickTip="Copied" variant="inline-compact">{p.password}</ClipboardCopy>
                         </FlexItem>
                         <FlexItem>
                           <Button variant="link" isInline aria-label={`Hide the password of ${u.username}`} onClick={() => setPasswords(({ [u.username]: _gone, ...rest }) => rest)}>Hide</Button>
@@ -248,7 +256,7 @@ const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
                       </Flex>
                     ) : (
                       <Button variant="link" isInline aria-label={`Show the password of ${u.username}`} isDisabled={!ready || busy !== null} isLoading={busy === `pw-${u.username}`}
-                        onClick={() => void run(`pw-${u.username}`, async () => { const pw = await getKeycloakPassword(u.username); setPasswords((m) => ({ ...m, [u.username]: pw })); })}>
+                        onClick={() => void reveal(u.username)}>
                         Show
                       </Button>
                     )}
@@ -341,15 +349,16 @@ export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, k
   const [partsOpen, setPartsOpen] = useState(false);
   if (readOnly) return null;
   const unverified = k?.keysUnverified ?? [];
-  const cleanupUnfinished = keycloakCleanupUnfinished(k);
+  // What Set up waits for comes from the backend (setupWaits), which refuses Set up then too.
+  const waits = !!k?.setupWaits;
   const parts = k?.parts ?? [];
   const readyParts = parts.filter((p) => p.state === "ready").length;
   const troubled = parts.some((p) => p.state === "problem" || p.state === "waiting" || p.state === "unknown");
   // Not set up: nothing recorded, nothing connected, no part in trouble (the operator may stay after a Clean up).
   const notSetUp = !!k && !k.recorded && !k.connected && !troubled && !k.pending && !k.staleMark;
   // A half-done Set up or a part in trouble shows its parts open; otherwise they wait behind a toggle.
-  const showPartsOpen = !!k && (troubled || (k.recorded && !k.connected && !cleanupUnfinished));
-  const offerSetup = !!k && k.tenantReady && k.setupPlan.length > 0 && !cleanupUnfinished;
+  const showPartsOpen = !!k && (troubled || (k.recorded && !k.connected && !waits));
+  const offerSetup = !!k && k.tenantReady && k.setupPlan.length > 0 && !waits;
   const setupReason = baseReason ?? k?.setupBlockedReason ?? null;
   const partList = k && (
     <PartList aria-label="What the test sign-in needs">
@@ -398,6 +407,12 @@ export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, k
             </Alert>
           </StackItem>
         )}
+        {/* Why Set up is not offered: the backend's own words (a Clean up to finish, the gateway, a read it could not make). */}
+        {k?.setupWaits && k.setupBlockedReason && (
+          <StackItem>
+            <HelperText><HelperTextItem>{k.setupBlockedReason}</HelperTextItem></HelperText>
+          </StackItem>
+        )}
         {k?.gatewayNamesRealm && (
           <StackItem>
             <Alert variant="info" isInline component="p" title="The MaaS gateway still accepts the realm">
@@ -418,7 +433,7 @@ export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, k
           <StackItem>
             <Content component="p">
               {k.pending}{" "}
-              <Button variant="link" isInline isDisabled={!!baseReason} onClick={() => setPending({ kind: "setup-keycloak" })}>Set up to record it</Button>
+              <TooltipButton variant="link" isInline disabledReason={baseReason ?? k.setupBlockedReason ?? null} onClick={() => setPending({ kind: "setup-keycloak" })}>Set up to record it</TooltipButton>
             </Content>
           </StackItem>
         )}
@@ -455,7 +470,7 @@ export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, k
               reason={setupReason} />
           </StackItem>
         )}
-        {k?.connected && <StackItem><TestUsers k={k} /></StackItem>}
+        {k?.connected && <StackItem><TestUsers k={k} revealAllowed={!keycloakError && !baseReason} /></StackItem>}
         {k?.connected && (
           <StackItem>
             <Alert variant="info" isInline isPlain component="p" title="Test organization keys use the catch-all subscription">
@@ -542,6 +557,8 @@ export function keycloakConfirm(p: Pending, k: KeycloakStatus | null): ConfirmSp
       summary: <>{KEYCLOAK_LABEL}. Changes sign-in for the whole MaaS tenant: every MaaS user can then also sign in with the realm&apos;s test users. OpenShift sign-in and API keys keep working.</>,
       changes: (k?.setupPlan ?? []).map((line) => <>{line}</>),
       changesOpen: true,
+      // The status says Set up cannot run (or has nothing to do): the dialog cannot start it either. A pending create is recorded by Set up even with no plan.
+      confirmDisabled: !k || !!k.setupBlockedReason || (k.setupPlan.length === 0 && !k.pending),
       runTitle: "Set up the test sign-in",
     };
   }
@@ -555,7 +572,10 @@ export function keycloakConfirm(p: Pending, k: KeycloakStatus | null): ConfirmSp
       changesIntro: "Clean up does this, in order:",
       changes: (k?.cleanupPlan ?? []).map((line) => <>{line}</>),
       changesOpen: true,
-      dataLoss: <>Deletes the realm, its users and the database volume. They cannot be brought back.</>,
+      // Only while Keycloak, its realm or its database is still on the cluster (a retry after them has nothing to lose).
+      dataLoss: !k || k.parts.some((part) => ["database", "keycloak", "realm"].includes(part.id) && part.state !== "missing")
+        ? <>Deletes the realm, its users and the database volume. They cannot be brought back.</>
+        : undefined,
       extra: <KeptByCleanup k={k} />,
       runTitle: "Clean up the test sign-in",
     };

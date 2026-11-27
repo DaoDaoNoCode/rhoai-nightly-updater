@@ -1198,6 +1198,79 @@ func TestKeycloakCleanupEmptyListNeedsAnAcceptedToken(t *testing.T) {
 	}
 }
 
+// setupWrites runs Set up and returns the writes it sent, apart from this
+// tool's own records (ConfigMaps): a refused Set up sends none.
+func (k *kcCluster) setupWrites(t *testing.T) (*types.OperationResponse, []string) {
+	t.Helper()
+	var writes []string
+	prev := k.f.beforeServe
+	k.f.beforeServe = func(method, path string) {
+		prev(method, path)
+		if method != http.MethodGet && !strings.Contains(path, "/configmaps/") {
+			writes = append(writes, method+" "+path)
+		}
+	}
+	defer func() { k.f.beforeServe = prev }()
+	res, _ := k.run(t, "setup")
+	return res, writes
+}
+
+// assertSetupWaits: the status offers no Set up and says why, and Set up
+// itself refuses before it writes anything.
+func (k *kcCluster) assertSetupWaits(t *testing.T, why string) {
+	t.Helper()
+	st, err := GetKeycloakStatus(k.u)
+	if err != nil || !st.SetupWaits || len(st.SetupPlan) != 0 || !strings.Contains(st.SetupBlockedReason, why) {
+		t.Fatalf("status: %+v %v", st, err)
+	}
+	res, writes := k.setupWrites(t)
+	if res.Success || res.ErrorCode != "cleanup_unfinished" || !strings.Contains(res.Message, why) || !strings.Contains(res.Message, "Nothing was changed.") || len(writes) != 0 {
+		t.Fatalf("setup: %+v writes %v", res, writes)
+	}
+}
+
+// Keys a Clean up could not verify as revoked: Set up waits for the clean-up.
+func TestKeycloakSetupWaitsForUnverifiedKeys(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.idp.configStatus = http.StatusUnauthorized
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" {
+		t.Fatalf("teardown: %+v", res)
+	}
+	k.assertSetupWaits(t, "are not verified as revoked")
+}
+
+// A Clean up still waiting for the gateway to drop the realm: Set up waits.
+func TestKeycloakSetupWaitsForTheAuthPolicyDrop(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.authKeeps = "https://" + k.idp.host + "/realms/rnu-maas-test"
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "timeout" || k.record(t).AuthIssuerPending == "" {
+		t.Fatalf("teardown: %+v", res)
+	}
+	k.assertSetupWaits(t, "it waits for the MaaS gateway to stop accepting the realm")
+}
+
+// Someone removed spec.oidc outside this tool while the gateway still
+// accepts the realm (no Clean up recorded): Set up waits, and says so.
+func TestKeycloakSetupWaitsWhileTheGatewayAcceptsTheRealm(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.authKeeps = "https://" + k.idp.host + "/realms/rnu-maas-test"
+	k.f.putJSON(kcTenant, `{"metadata":{"name":"models-as-a-service","resourceVersion":"9"},"spec":{},"status":{"tenantNamespace":"models-as-a-service","conditions":[{"type":"Ready","status":"True"}]}}`)
+	k.assertSetupWaits(t, "someone removed spec.oidc outside this tool")
+}
+
+// The gateway's AuthPolicy cannot be read while the tenant does not name
+// the recorded realm: Set up cannot tell, so it waits (fail closed).
+func TestKeycloakSetupWaitsWhenTheGatewayCannotBeRead(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.f.putJSON(kcTenant, `{"metadata":{"name":"models-as-a-service","resourceVersion":"9"},"spec":{},"status":{"tenantNamespace":"models-as-a-service","conditions":[{"type":"Ready","status":"True"}]}}`)
+	k.f.fail["GET /apis/kuadrant.io/v1/namespaces/openshift-ingress/authpolicies"] = http.StatusInternalServerError
+	k.assertSetupWaits(t, "Cannot tell whether the MaaS gateway still accepts the realm")
+}
+
 // A clean-up that is not finished (keys not verified as revoked) offers no
 // Set up: the status plans none and says why, so the page does not show
 // "Finish setting up" for what the admin just removed. Once the admin

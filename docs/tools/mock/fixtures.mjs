@@ -2344,7 +2344,8 @@ export function keycloakUnverified() {
   return {
     ...k, recorded: true, keysUnverified: users, setupPlan: [],
     issuer: `https://keycloak-ingress-${KC_NS}.apps.docs-mock.example.com/realms/rnu-maas-test`,
-    setupBlockedReason: "Clean up is not finished. Finish it before you set up the test sign-in again.",
+    setupWaits: true,
+    setupBlockedReason: "Clean up is not finished: the MaaS API keys of rnu-kc-org-member are not verified as revoked. Finish it before you set up the test sign-in again.",
     parts: [{ ...operator, state: "ready", message: `rhbk-operator.v26.6.9-opr.2 in ${KC_NS}` }, ...rest],
     cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc-org-member (each with its own token), or forget them once you revoked them by hand"],
     keysCommands: [

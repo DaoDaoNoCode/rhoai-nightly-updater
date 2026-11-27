@@ -2646,6 +2646,8 @@ export interface KeycloakStatus {
   users: KeycloakUser[];
   warning?: string;
   setupBlockedReason?: string;
+  /** Set up waits for something to end first (an unfinished Clean up, the gateway still accepting the realm); setupBlockedReason says what. */
+  setupWaits?: boolean;
   setupPlan: string[];
   cleanupPlan: string[];
   cleanupKept: string[];

@@ -594,6 +594,8 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	// What Clean up still owes: a stale mark, the gateway's reconciliation,
 	// and keys whose revocation is not verified.
 	st.StaleMark = tenErr == nil && tenFound && len(ten.Spec.OIDC) == 0 && ten.mark() != ""
+	var gatewayNamesIssuer bool
+	var gatewayErr error
 	if !st.Connected {
 		for _, i := range []string{rec.AuthIssuerPending, rec.Issuer} {
 			if i == "" {
@@ -602,9 +604,13 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 			has, err := readKeycloakGatewayAuth(c, i)
 			if err != nil {
 				problem("the MaaS gateway's AuthPolicy", err)
+				gatewayErr = err
 				break
 			}
 			st.GatewayNamesRealm = st.GatewayNamesRealm || has
+			if i == rec.Issuer {
+				gatewayNamesIssuer = has
+			}
 		}
 	}
 	if st.GatewayNamesRealm {
@@ -621,17 +627,40 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	if st.StaleMark && !st.Recorded {
 		st.CleanupPlan = append(st.CleanupPlan, "AITenant "+maasAITenantNamespace+"/"+keycloakAITenant+": this tool's mark "+KeycloakIssuerAnnotation+", left without spec.oidc, removed")
 	}
-	// A clean-up that has not ended (keys not verified as revoked, or the
-	// gateway still to drop the realm) is finished first: Set up is not
-	// offered meanwhile, so the page never offers to finish setting up what
-	// the admin is removing.
-	if len(rec.KeysUnverified) > 0 || st.GatewayNamesRealm || rec.AuthIssuerPending != "" {
+	// What Set up waits for (keycloakSetupWait, which Set up checks again):
+	// none is offered meanwhile, so the page never offers to finish setting
+	// up what the admin is removing.
+	if why := keycloakSetupWait(rec, st.Connected, gatewayNamesIssuer, gatewayErr); why != "" {
 		st.SetupPlan = []string{}
-		st.SetupBlockedReason = "Clean up is not finished. Finish it before you set up the test sign-in again."
+		st.SetupBlockedReason = why
+		st.SetupWaits = true
 	}
 	st.ReadProblem = strings.Join(problems, "; ")
 	st.Pending = KeycloakPendingNote(c)
 	return st, nil
+}
+
+// keycloakSetupWait says why Set up waits ("" when it need not): a Clean up
+// that has not ended (keys not verified as revoked, or the gateway's
+// AuthPolicy still to drop the realm), or the MaaS gateway still accepting
+// this tool's realm while the tenant no longer names it. gatewayNames and
+// gatewayErr are the AuthPolicy read for rec.Issuer, used only while the
+// tenant is not connected to it. A read error waits too (fail closed): Set
+// up cannot tell that it would not undo a Clean up.
+func keycloakSetupWait(rec KeycloakRecord, connected, gatewayNames bool, gatewayErr error) string {
+	switch {
+	case len(rec.KeysUnverified) > 0:
+		return "Clean up is not finished: the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " are not verified as revoked. Finish it before you set up the test sign-in again."
+	case rec.AuthIssuerPending != "":
+		return "Clean up is not finished: it waits for the MaaS gateway to stop accepting the realm. Run Clean up again to finish it before you set up the test sign-in again."
+	case connected || rec.Issuer == "":
+		return ""
+	case gatewayErr != nil:
+		return "Cannot tell whether the MaaS gateway still accepts the realm (" + kube.FactReadProblem(gatewayErr) + "), so Set up waits."
+	case gatewayNames:
+		return "The tenant no longer names the realm, but the MaaS gateway still accepts it: someone removed spec.oidc outside this tool. Set up waits until maas-controller updates the gateway."
+	}
+	return ""
 }
 
 func keycloakUserNames() []string {
