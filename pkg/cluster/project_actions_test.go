@@ -116,14 +116,26 @@ func TestReviewProjectActionsDedupesAndListsMissing(t *testing.T) {
 	}
 }
 
-// Fail closed: one review that fails, an action without the applications
-// namespace it needs, an action users may not run, a client that is not
-// the user's: an error, nothing allowed.
+// Fail closed: one review that fails makes the actions that send its
+// request not told (Unchecked), and only those; an action without the
+// applications namespace it needs, an action users may not run, a client
+// that is not the user's: an error, nothing allowed.
 func TestReviewProjectActionsFailsClosed(t *testing.T) {
-	f := &ssarFake{allow: func(AccessRequest) bool { return true }, fail: func(r AccessRequest) bool { return r.Resource == "pods" }}
+	f := &ssarFake{allow: func(r AccessRequest) bool { return r.Verb != "patch" }, fail: func(r AccessRequest) bool { return r.Resource == "pods" }}
 	u := newSSARClient(t, f)
-	if m, err := ReviewProjectActions(u, []string{"workbench.teardown"}, "team-a", "apps-ns"); err == nil || m != nil {
-		t.Fatalf("a failed review allowed: %v %v", m, err)
+	r, err := ReviewProjectActions(u, []string{"workbench.teardown", "workbench.stop"}, "team-a", "apps-ns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The teardown lists the project's pods: not told.
+	td := r["workbench.teardown"]
+	if len(td.Unchecked) != 1 || td.Unchecked[0].Request.Resource != "pods" || !errors.Is(td.ReviewErr, authz.ErrAccessReviewFailed) || !strings.Contains(td.ReviewErr.Error(), "HTTP 500") || len(td.Missing) != 0 || td.Err != nil {
+		t.Fatalf("the teardown: %+v", td)
+	}
+	// The stop sends no pods request: its verdict stands (patch denied).
+	st := r["workbench.stop"]
+	if len(st.Unchecked) != 0 || st.ReviewErr != nil || len(st.Missing) != 1 || st.Missing[0].Request.Verb != "patch" {
+		t.Fatalf("the stop: %+v", st)
 	}
 	// Without the applications namespace only the action that reads there
 	// cannot be told; the others are reviewed.
@@ -341,7 +353,7 @@ func TestWorkbenchPreflightReviewsLocalQueuesOnlyWhereRead(t *testing.T) {
 
 // The review's decision is status.allowed, whatever evaluationError says
 // beside it; a review without a decision or one the API server refuses
-// fails the call with a fixed text: never the authorizer's or the API
+// fails its request with a fixed text: never the authorizer's or the API
 // server's words.
 func TestAccessReviewDecisionAndErrorText(t *testing.T) {
 	const secret = "role reader-of-team-b not found in namespace team-b"
@@ -350,22 +362,22 @@ func TestAccessReviewDecisionAndErrorText(t *testing.T) {
 		return fmt.Sprintf(`{"status":{"allowed":%v,"evaluationError":%q}}`, allowed, secret)
 	}}
 	u := newSSARClient(t, f)
-	denied, err := authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}, {Verb: "delete", Resource: "pods", Namespace: "p"}})
-	if err != nil || len(denied) != 1 || denied[0].Verb != "delete" {
-		t.Fatalf("denied %v err %v", denied, err)
+	got, err := authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}, {Verb: "delete", Resource: "pods", Namespace: "p"}})
+	if err != nil || len(got.Denied) != 1 || got.Denied[0].Verb != "delete" || len(got.Failed) != 0 || got.Problem != nil {
+		t.Fatalf("%+v err %v", got, err)
 	}
 	for name, body := range map[string]string{"no decision": `{"status":{"evaluationError":"` + secret + `"}}`, "not JSON": secret} {
 		f.body = func(AccessRequest) string { return body }
-		_, err := authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}})
-		if !errors.Is(err, authz.ErrAccessReviewFailed) || strings.Contains(err.Error(), "team-b") {
-			t.Fatalf("%s: %v", name, err)
+		got, err := authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}})
+		if err != nil || len(got.Failed) != 1 || len(got.Denied) != 0 || !errors.Is(got.Problem, authz.ErrAccessReviewFailed) || strings.Contains(got.Problem.Error(), "team-b") {
+			t.Fatalf("%s: %+v %v", name, got, err)
 		}
 	}
 	f.body = nil
 	f.fail = func(AccessRequest) bool { return true }
-	_, err = authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}})
-	if !errors.Is(err, authz.ErrAccessReviewFailed) || !strings.Contains(err.Error(), "HTTP 500") || strings.Contains(err.Error(), "Failure") {
-		t.Fatalf("a refused review: %v", err)
+	got, err = authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}})
+	if err != nil || len(got.Failed) != 1 || !errors.Is(got.Problem, authz.ErrAccessReviewFailed) || !strings.Contains(got.Problem.Error(), "HTTP 500") || strings.Contains(got.Problem.Error(), "Failure") {
+		t.Fatalf("a refused review: %+v %v", got, err)
 	}
 }
 

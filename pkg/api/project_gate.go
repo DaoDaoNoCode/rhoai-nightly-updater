@@ -221,6 +221,9 @@ type actionVerdict struct {
 // concerns: an applications namespace that cannot be read refuses only
 // the actions that read there. Texts never carry an API server's,
 // authorizer's or ServiceAccount's words, only an HTTP status or category.
+// An access review that fails refuses only the actions, and the targets,
+// whose runs need its request ("authorization_unavailable"); the others
+// keep their verdicts.
 //
 // target is the object a request's body chooses ("" for the capabilities):
 // a missing request that names another one does not count, and the
@@ -298,14 +301,14 @@ func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project,
 		case rv.Err != nil:
 			out[id] = actionVerdict{status: http.StatusConflict, code: "prerequisites_unknown", reason: fmt.Sprintf("Cannot check %s in %s: %v.", a.Label, project, rv.Err)}
 		default:
-			v := reviewedVerdict(a.Label, rv.Missing, target, project)
+			v := reviewedVerdict(a.Label, rv, target, project)
 			if target == "" {
 				for _, t := range cluster.ProjectActionTargets(id) {
 					if v.targets == nil {
 						v.targets = map[string]actionVerdict{}
 					}
 					// Worded as the gate's refusal of a request naming t.
-					v.targets[t] = reviewedVerdict(a.Label, rv.Missing, t, project)
+					v.targets[t] = reviewedVerdict(a.Label, rv, t, project)
 				}
 			}
 			out[id] = v
@@ -317,10 +320,14 @@ func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project,
 	return out
 }
 
-// reviewedVerdict is an action's verdict from its answered access reviews
-// for target ("" for any): refused with what it misses, or allowed.
-func reviewedVerdict(label string, all []cluster.MissingPermission, target, project string) actionVerdict {
-	missing := cluster.MissingFor(all, target, project)
+// reviewedVerdict is an action's verdict from its access reviews for
+// target ("" for any): not told when a review it needs failed (fail
+// closed), else refused with what it misses, or allowed.
+func reviewedVerdict(label string, rv cluster.ActionReview, target, project string) actionVerdict {
+	if len(cluster.MissingFor(rv.Unchecked, target, project)) > 0 {
+		return actionVerdict{status: http.StatusServiceUnavailable, code: "authorization_unavailable", reason: fmt.Sprintf("Cannot check your permissions for %s in %s (%v); try again.", label, project, rv.ReviewErr)}
+	}
+	missing := cluster.MissingFor(rv.Missing, target, project)
 	if len(missing) == 0 {
 		return actionVerdict{}
 	}

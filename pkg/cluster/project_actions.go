@@ -433,9 +433,15 @@ type MissingPermission struct {
 // ActionReview is the preflight's answer for one action: what the user's
 // RBAC does not allow (none: allowed), or Err when it could not be told
 // (fail closed: the action is not allowed).
+//
+// Unchecked are its requests whose access review failed, with ReviewErr
+// saying how: a run that needs one cannot be told (fail closed), a run
+// that needs none of them (another target's) is answered by Missing.
 type ActionReview struct {
-	Missing []MissingPermission
-	Err     error
+	Missing   []MissingPermission
+	Unchecked []MissingPermission
+	ReviewErr error
+	Err       error
 }
 
 // ReviewProjectActions reviews the requests of the actions ids in project
@@ -445,8 +451,11 @@ type ActionReview struct {
 // conditional request (When) only where the action makes it. An action
 // whose requests cannot be resolved (it needs the applications namespace,
 // or its condition cannot be read) gets its own Err, the others are still
-// reviewed. It fails closed: an action users may not run, or a review that
-// fails, is an error for the whole call.
+// reviewed. A review that fails concerns only the actions that send its
+// request (ActionReview.Unchecked); the others keep their answers. It
+// fails closed: an action users may not run, a client that is not the
+// user's, or a token the API server does not accept (401) is an error for
+// the whole call.
 func ReviewProjectActions(u *Client, ids []string, project, apps string) (map[string]ActionReview, error) {
 	type key = AccessRequest
 	out := map[string]ActionReview{}
@@ -524,21 +533,33 @@ actions:
 			}
 		}
 	}
-	denied, err := authz.ReviewUserAccess(u, distinct)
+	reviews, err := authz.ReviewUserAccess(u, distinct)
 	if err != nil {
 		return nil, err
 	}
-	no := map[key]bool{}
-	for _, d := range denied {
+	no, failed := map[key]bool{}, map[key]bool{}
+	for _, d := range reviews.Denied {
 		no[d] = true
+	}
+	for _, f := range reviews.Failed {
+		failed[f] = true
 	}
 	for id, reqs := range per {
 		r := ActionReview{}
 		for _, req := range reqs {
-			if no[req] {
-				src := sources[id][req]
-				r.Missing = append(r.Missing, MissingPermission{Request: req, Text: missingText(req, src, project), Source: src, Target: targets[id][req]})
+			if !no[req] && !failed[req] {
+				continue
 			}
+			src := sources[id][req]
+			m := MissingPermission{Request: req, Text: missingText(req, src, project), Source: src, Target: targets[id][req]}
+			if failed[req] {
+				r.Unchecked = append(r.Unchecked, m)
+			} else {
+				r.Missing = append(r.Missing, m)
+			}
+		}
+		if len(r.Unchecked) > 0 {
+			r.ReviewErr = fmt.Errorf("%w; %d of the %d requests it needs not checked", reviews.Problem, len(r.Unchecked), len(reqs))
 		}
 		out[id] = r
 	}

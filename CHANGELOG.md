@@ -598,6 +598,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   the record cannot be read, the preview says the part cannot be checked now
   and Clean up refuses, keeping the run's record for a retry. No API answer
   carries the create-id.
+- **A failed access review refuses only what needs it.** On a project's
+  page (users who are not cluster-admins), one SelfSubjectAccessReview
+  that fails no longer makes every action unknown: only the actions, and
+  the choices, whose runs need its request say they cannot be checked
+  (fail closed); the others keep their answer.
+
 - **A model's image pull that answers "manifest unknown" while a new image
   mirror has not reached the node is waited on, not failed at once.** Live on
   a fresh ROSA HCP cluster, a model's setup started two minutes after the
