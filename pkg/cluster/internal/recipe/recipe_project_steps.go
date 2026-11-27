@@ -347,7 +347,7 @@ func projectStepFuncs(id string, spec types.ProjectRecipe) (checkFunc, runFunc) 
 		})
 	case StepPlayground:
 		return presenceCheck(probe, "The playground is set up in "+p+"."), recordAfter(id, probe, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-			return runPlayground(c, types.PlaygroundRequest{Action: "setup", Project: p, Models: spec.PlaygroundModels}, emit)
+			return runPlayground(c, types.PlaygroundRequest{Action: "setup", Project: p}, emit)
 		})
 	case StepMLflowSamples:
 		return checkProjectSamples(p), runAddSamples(p)

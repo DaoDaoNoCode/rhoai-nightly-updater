@@ -191,10 +191,12 @@ describe("a project recipe", () => {
       { project: "team-a", runId: "0123456789abcdef", confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
   });
 
-  it("disables the playground step, with why, when no chat model of the project can be used by the playground", async () => {
+  it("disables the playground step, with why, when no chat model of the project can be used by the playground (MaaS ones do not count)", async () => {
     stubUserApi({
       "/api/resources/playground": () => jsonResponse({ ...contract.playground("team-a"), project: "team-a",
-        models: [{ name: "smol", source: "namespace", ready: true, chat: true, unusable: "KServe currently reports its address without the port." }] }),
+        // A Models as a Service model does not count: the Playground part's Set up does not offer it to users.
+        models: [{ name: "smol", source: "namespace", ready: true, chat: true, unusable: "KServe currently reports its address without the port." },
+          { name: "maas-chat", source: "maas", ready: true, chat: true }] }),
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const region = await card();

@@ -451,12 +451,13 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
 /**
  * Why a recipe's playground step cannot succeed now: none of the project's
  * chat models can be used by the playground (a model the recipe sets up is
- * reached only inside the cluster), and no Models as a Service one; null
- * when one can. pkg/api playgroundModelsFor decides the same.
+ * reached only inside the cluster); null when one can. The Playground
+ * part's Set up has the same rule (Models as a Service models are not
+ * offered to users), and pkg/api playgroundUsable decides the same.
  */
 function recipePlaygroundBlocked(pg: PlaygroundStatus | null, project: string): string | null {
   if (!pg || pg.project !== project) return "Checking which models the playground can use.";
-  const usable = (pg.models ?? []).some((m) => m.ready && m.chat && !m.unusable && (m.source === "namespace" || m.source === "maas"));
+  const usable = (pg.models ?? []).some((m) => m.source === "namespace" && m.ready && m.chat && !m.unusable);
   return usable ? null : `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL} A model this recipe sets up is reached only inside the cluster, so the playground cannot use it.`;
 }
 

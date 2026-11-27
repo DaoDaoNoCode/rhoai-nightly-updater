@@ -800,32 +800,34 @@ func TestProjectRecipeRunnerRetires(t *testing.T) {
 	}
 }
 
-// The playground step needs a chat model the playground can use now: the
-// project's own usable one (the page's default), else a Models as a
-// Service one, which the step then asks for. A model only reached inside
-// the cluster (as the recipe's own) does not count: refused before the
-// run starts.
+// The playground step needs a chat model of the project the playground
+// can use now, as the Playground part's Set up: a model only reached
+// inside the cluster (as the recipe's own) does not count, nor a Models as
+// a Service one (not offered to users there). Refused before the run.
 func TestProjectRecipePlaygroundNeedsAUsableModel(t *testing.T) {
 	f := newProjectRecipeFake(t)
-	f.playground = []types.PlaygroundModel{{Name: "in-cluster", Source: "namespace", Ready: true, Chat: true, Unusable: "KServe currently reports its address without the port."}}
-	w := projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", "user:alice", `{"project":"team-a","steps":["model","playground"]}`)
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "None of the project's chat models can be used by the playground") {
-		t.Fatalf("no usable model: %d %s", w.Code, w.Body.String())
+	for _, models := range [][]types.PlaygroundModel{
+		{{Name: "in-cluster", Source: "namespace", Ready: true, Chat: true, Unusable: "KServe currently reports its address without the port."}},
+		{{Name: "maas-chat", Source: "maas", Ready: true, Chat: true}},
+	} {
+		f.mu.Lock()
+		f.playground = models
+		f.mu.Unlock()
+		w := projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", "user:alice", `{"project":"team-a","steps":["model","playground"]}`)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "None of the project's chat models can be used by the playground") {
+			t.Fatalf("%v: %d %s", models, w.Code, w.Body.String())
+		}
 	}
 	if len(f.ranSteps()) != 0 || len(f.saved) != 0 || locks.projectOp("uid-team-a") != "" {
 		t.Fatal("a refused run ran, was recorded or kept its lock")
 	}
-	f.playground = append(f.playground, types.PlaygroundModel{Name: "maas-chat", Source: "maas", Ready: true, Chat: true})
-	startProjectRecipe(t, "playground")
-	f.wait(t)
-	if run := f.record(t); run.State != types.RecipeRunSucceeded || len(run.ProjectRecipe.PlaygroundModels) != 1 || run.ProjectRecipe.PlaygroundModels[0] != (types.PlaygroundModelRef{Name: "maas-chat", Source: "maas"}) {
-		t.Fatalf("with a MaaS model: %s %+v", run.State, run.ProjectRecipe)
-	}
+	f.mu.Lock()
 	f.playground = []types.PlaygroundModel{{Name: "gw-model", Source: "namespace", Ready: true, Chat: true}}
+	f.mu.Unlock()
 	startProjectRecipe(t, "playground")
 	f.wait(t)
-	if run := f.record(t); len(run.ProjectRecipe.PlaygroundModels) != 0 {
-		t.Fatalf("a project's own usable model is the default, not named: %+v", run.ProjectRecipe.PlaygroundModels)
+	if run := f.record(t); run.State != types.RecipeRunSucceeded {
+		t.Fatalf("with a usable model of the project: %s", run.State)
 	}
 }
 

@@ -32,11 +32,6 @@ type ProjectRecipe struct {
 	// with the UID of the object it made: a part is removed only while
 	// that very object is there.
 	Parts []RecipeCreatedPart `json:"parts,omitempty"`
-	// PlaygroundModels are the models the playground step sets the
-	// playground up with, chosen when the run started: none for the
-	// project's own usable chat models (the page's default), or a Models
-	// as a Service model when the project has none.
-	PlaygroundModels []PlaygroundModelRef `json:"playgroundModels,omitempty"`
 	// ConfirmWorkbenches, for a Clean up, are the workbenches (name to the
 	// UID reviewed) the user confirmed taking the pipeline server's
 	// dashboard connection off, as the pipeline server's Delete asks.

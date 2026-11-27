@@ -160,25 +160,15 @@ var projectPlaygroundModels = func(sa, u *cluster.Client, project string) ([]typ
 	return st.Models, nil
 }
 
-// playgroundModelsFor are the models the playground step uses, chosen
-// before the run: none (the project's own usable chat models, the page's
-// default) when the project has one; else a Models as a Service chat
-// model the user's subscriptions include. A model the run sets up is not
-// there yet, and is reached only inside the cluster anyway. ok is false
-// when there is none.
-func playgroundModelsFor(models []types.PlaygroundModel) ([]types.PlaygroundModelRef, bool) {
-	usable := func(m types.PlaygroundModel) bool { return m.Ready && m.Chat && m.Unusable == "" }
-	for _, m := range models {
-		if m.Source == "namespace" && usable(m) {
-			return nil, true
-		}
-	}
-	for _, m := range models {
-		if m.Source == "maas" && usable(m) {
-			return []types.PlaygroundModelRef{{Name: m.Name, Source: "maas"}}, true
-		}
-	}
-	return nil, false
+// playgroundUsable: the project has a chat model the playground can use
+// now, as the playground's Set up on the page requires (its own default:
+// the project's ready chat models, Models as a Service ones left out for
+// users). A model the run sets up is not there yet, and is reached only
+// inside the cluster anyway.
+func playgroundUsable(models []types.PlaygroundModel) bool {
+	return slices.ContainsFunc(models, func(m types.PlaygroundModel) bool {
+		return m.Source == "namespace" && m.Ready && m.Chat && m.Unusable == ""
+	})
 }
 
 // uidPattern is the form of a Kubernetes object UID.
@@ -508,20 +498,16 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		ctx, cancel := context.WithTimeout(st.runCtx, recipeRecordTimeout)
 		models, err := projectPlaygroundModels(st.scope.bookkeeper(ctx), st.caller.u.WithContext(ctx), st.project)
 		cancel()
-		refs, ok := playgroundModelsFor(models)
 		switch {
 		case err != nil:
 			st.abandon()
 			writeError(w, fmt.Sprintf("Cannot read the models the playground can use in %s. Nothing was changed; try again.", st.project), http.StatusServiceUnavailable, "prerequisites_unknown")
 			return
-		case !ok:
+		case !playgroundUsable(models):
 			st.abandon()
 			writeRecipeRefusal(w, http.StatusConflict, "prerequisites", "The project recipe has steps that cannot run in "+st.project+" now. Nothing was changed.",
 				[]types.RecipeProblem{{Field: "steps", Message: "Playground: " + playgroundNeedsModelMessage}}, nil)
 			return
-		}
-		if prior == nil {
-			spec.PlaygroundModels = refs
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -705,12 +691,6 @@ func priorProjectRun(w http.ResponseWriter, st *projectRecipeStart, runID, what 
 // request's: the record is not trusted more than a client.
 func recordedSpec(rec types.ProjectRecipe) (types.ProjectRecipe, []types.RecipeProblem) {
 	spec, problems := cluster.ValidateProjectRecipe(types.ProjectRecipeRequest{Project: rec.Project, Steps: rec.Steps, Model: rec.Model})
-	if len(rec.PlaygroundModels) > 0 {
-		if problem := cluster.ValidatePlaygroundRequest(types.PlaygroundRequest{Action: "setup", Project: rec.Project, Models: rec.PlaygroundModels}); problem != "" {
-			problems = append(problems, types.RecipeProblem{Field: "playgroundModels", Message: problem})
-		}
-		spec.PlaygroundModels = slices.Clone(rec.PlaygroundModels)
-	}
 	if len(rec.ConfirmWorkbenches) > 0 {
 		if !validConfirmWorkbenches(rec.ConfirmWorkbenches) {
 			problems = append(problems, types.RecipeProblem{Field: "confirmWorkbenches", Message: "The recorded workbench confirmations are not valid."})
