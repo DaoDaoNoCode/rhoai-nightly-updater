@@ -1,0 +1,602 @@
+package serving
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/authz"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
+)
+
+// The test sign-in's reads. Each refuses a client that does not act with
+// the signed-in user's own token (authz.ErrNotUserClient), so the API
+// server checks them against the admin's RBAC and the ServiceAccount is
+// granted none of them (pkg/cluster rbac_coverage_test.go,
+// rbacUserTokenReads). Only this tool's record is read with the
+// ServiceAccount (c.Bookkeeping()).
+
+func keycloakUserOnly(c *kube.Client) error {
+	if !c.ActsAsUser() {
+		return authz.ErrNotUserClient
+	}
+	return nil
+}
+
+// keycloakServedVersion is the newest version of k8s.keycloak.org (only
+// the version, "v2beta1") the API server serves (the CRD's preferred one; RHBK 26.6 serves v2beta1 and
+// v2alpha1, 26.4 v2alpha1 only), "" when the group is not served (the
+// operator is not installed yet). Any other failure is an error.
+func keycloakServedVersion(c *kube.Client) (string, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return "", err
+	}
+	body, found, err := c.GetOptional("/apis/" + keycloakGroup)
+	if err != nil {
+		return "", fmt.Errorf("read the API group %s: %w", keycloakGroup, err)
+	}
+	if !found {
+		return "", nil
+	}
+	var doc rhoai.APIGroupDoc
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return "", fmt.Errorf("parse the API group %s: %w", keycloakGroup, err)
+	}
+	if v := doc.OrderedVersions(); len(v) > 0 {
+		return v[0], nil
+	}
+	return "", nil
+}
+
+func keycloakNamespacePath() string { return "/api/v1/namespaces/" + KeycloakNamespace }
+
+// readKeycloakNamespace reads the tool's namespace.
+func readKeycloakNamespace(c *kube.Client) (kube.ObjectMeta, bool, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return kube.ObjectMeta{}, false, err
+	}
+	var obj keycloakMetaOnly
+	found, err := c.GetIntoOptional(keycloakNamespacePath(), &obj)
+	return obj.Metadata, found, err
+}
+
+// keycloakMetaOnly is an object read for its metadata only.
+type keycloakMetaOnly struct {
+	Metadata kube.ObjectMeta `json:"metadata"`
+}
+
+// keycloakSubscription is Subscription rhbk-operator as read.
+type keycloakSubscription struct {
+	Metadata kube.ObjectMeta `json:"metadata"`
+	Status   struct {
+		InstalledCSV string           `json:"installedCSV"`
+		CurrentCSV   string           `json:"currentCSV"`
+		State        string           `json:"state"`
+		Conditions   []kube.Condition `json:"conditions"`
+	} `json:"status"`
+}
+
+func readKeycloakSubscription(c *kube.Client) (keycloakSubscription, bool, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return keycloakSubscription{}, false, err
+	}
+	var sub keycloakSubscription
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", KeycloakNamespace, keycloakSubName), &sub)
+	return sub, found, err
+}
+
+// readKeycloakCSVPhase is the phase of the operator's installed CSV.
+func readKeycloakCSVPhase(c *kube.Client, csv string) (string, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return "", err
+	}
+	var obj struct {
+		Status struct {
+			Phase string `json:"phase"`
+		} `json:"status"`
+	}
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", KeycloakNamespace, csv), &obj)
+	if err != nil || !found {
+		return "", err
+	}
+	return obj.Status.Phase, nil
+}
+
+// readKeycloakSecret reads one of the tool's Secrets in its namespace: the
+// database login or the realm's secrets. Only with the user's token: the
+// ServiceAccount never reads them.
+func readKeycloakSecret(c *kube.Client, name string) (kube.ObjectMeta, map[string]string, bool, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return kube.ObjectMeta{}, nil, false, err
+	}
+	var path string
+	switch name {
+	case keycloakDBSecret:
+		path = rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, keycloakDBSecret)
+	case keycloakRealmSecret:
+		path = rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, keycloakRealmSecret)
+	default:
+		return kube.ObjectMeta{}, nil, false, fmt.Errorf("not a Secret of the test sign-in: %s", name)
+	}
+	var obj struct {
+		Metadata kube.ObjectMeta   `json:"metadata"`
+		Data     map[string]string `json:"data"`
+	}
+	found, err := c.GetIntoOptional(path, &obj)
+	if err != nil || !found {
+		return kube.ObjectMeta{}, nil, found, err
+	}
+	data := map[string]string{}
+	for k, v := range obj.Data {
+		b, err := base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			return obj.Metadata, nil, true, fmt.Errorf("secret %s/%s key %s is not base64", KeycloakNamespace, name, k)
+		}
+		data[k] = string(b)
+	}
+	return obj.Metadata, data, true, nil
+}
+
+// readKeycloakTenantSecret reads the metadata of the client secret's copy
+// in the tenant namespace (never its value).
+func readKeycloakTenantSecret(c *kube.Client, ns string) (kube.ObjectMeta, bool, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return kube.ObjectMeta{}, false, err
+	}
+	var obj keycloakMetaOnly
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath("v1", "secrets", ns, keycloakTenantSecret), &obj)
+	return obj.Metadata, found, err
+}
+
+// keycloakDB is the database's StatefulSet as read.
+type keycloakDB struct {
+	Metadata kube.ObjectMeta `json:"metadata"`
+	Status   struct {
+		ReadyReplicas int `json:"readyReplicas"`
+	} `json:"status"`
+}
+
+func readKeycloakDB(c *kube.Client) (keycloakDB, bool, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return keycloakDB{}, false, err
+	}
+	var db keycloakDB
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath("apps/v1", "statefulsets", KeycloakNamespace, keycloakDBName), &db)
+	return db, found, err
+}
+
+func readKeycloakDBService(c *kube.Client) (kube.ObjectMeta, bool, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return kube.ObjectMeta{}, false, err
+	}
+	var obj keycloakMetaOnly
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath("v1", "services", KeycloakNamespace, keycloakDBName), &obj)
+	return obj.Metadata, found, err
+}
+
+// keycloakCR is the Keycloak CR or the realm import as read: the operator
+// reports Ready (the server) or Done (the import), and HasErrors.
+type keycloakCR struct {
+	Metadata kube.ObjectMeta `json:"metadata"`
+	Spec     struct {
+		Hostname struct {
+			Hostname string `json:"hostname"`
+		} `json:"hostname"`
+	} `json:"spec"`
+	Status struct {
+		Conditions []kube.Condition `json:"conditions"`
+	} `json:"status"`
+}
+
+func (k keycloakCR) condition(typ string) (string, string) {
+	if cond, ok := kube.FindCondition(k.Status.Conditions, typ); ok {
+		return cond.Status, kube.FirstNonEmpty(cond.Message, cond.Reason)
+	}
+	return "", ""
+}
+
+// errorText is the operator's HasErrors message, "" without errors.
+func (k keycloakCR) errorText() string {
+	if s, msg := k.condition("HasErrors"); s == "True" {
+		return kube.FirstNonEmpty(msg, "the operator reports errors")
+	}
+	return ""
+}
+
+// readKeycloakCR reads the Keycloak CR at version api of k8s.keycloak.org.
+func readKeycloakCR(c *kube.Client, api string) (keycloakCR, bool, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return keycloakCR{}, false, err
+	}
+	var k keycloakCR
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloaks", KeycloakNamespace, keycloakCRName), &k)
+	return k, found, err
+}
+
+func readKeycloakRealmImport(c *kube.Client, api string) (keycloakCR, bool, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return keycloakCR{}, false, err
+	}
+	var k keycloakCR
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, keycloakImportCR), &k)
+	return k, found, err
+}
+
+// keycloakTenant is AITenant ai-tenants/models-as-a-service as read.
+type keycloakTenant struct {
+	Metadata kube.ObjectMeta `json:"metadata"`
+	Spec     struct {
+		OIDC map[string]any `json:"oidc"`
+	} `json:"spec"`
+	Status struct {
+		TenantNamespace string           `json:"tenantNamespace"`
+		Conditions      []kube.Condition `json:"conditions"`
+	} `json:"status"`
+}
+
+func (t keycloakTenant) issuer() string {
+	s, _ := t.Spec.OIDC["issuerUrl"].(string)
+	return s
+}
+
+func (t keycloakTenant) mark() string { return t.Metadata.Annotations[KeycloakIssuerAnnotation] }
+
+// ready: the tenant's Ready condition, and its message.
+func (t keycloakTenant) ready() (bool, string) {
+	cond, ok := kube.FindCondition(t.Status.Conditions, "Ready")
+	if !ok {
+		return false, "MaaS has not reported the tenant Ready yet"
+	}
+	return cond.Status == "True", kube.FirstNonEmpty(cond.Message, cond.Reason)
+}
+
+// oidcOwner classifies the tenant's spec.oidc for issuer (this tool's,
+// "" when unknown): "none" (unset), "ours" (set, with this tool's mark,
+// naming the marked issuer, which is issuer when known), "drifted" (marked,
+// but naming another issuer) or "foreign" (set without the mark).
+func (t keycloakTenant) oidcOwner(issuer string) string {
+	switch {
+	case len(t.Spec.OIDC) == 0:
+		return "none"
+	case t.mark() == "":
+		return "foreign"
+	case t.issuer() != t.mark() || (issuer != "" && t.issuer() != issuer):
+		return "drifted"
+	}
+	return "ours"
+}
+
+func readKeycloakTenant(c *kube.Client) (keycloakTenant, bool, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return keycloakTenant{}, false, err
+	}
+	var t keycloakTenant
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath(MaaSAPI(c), "aitenants", maasAITenantNamespace, keycloakAITenant), &t)
+	return t, found, err
+}
+
+// readLegacyTenantOIDC says whether the legacy Tenant
+// models-as-a-service/default-tenant has spec.externalOIDC (MaaS migrates
+// it to the AITenant, external-oidc.md "legacy unmanaged tenants"). This
+// tool never writes it, so one that is set is someone else's. A Tenant
+// API that is not served reads as not set.
+func readLegacyTenantOIDC(c *kube.Client) (bool, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return false, err
+	}
+	var t struct {
+		Spec struct {
+			ExternalOIDC map[string]any `json:"externalOIDC"`
+		} `json:"spec"`
+	}
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath(MaaSAPI(c), "tenants", MaaSTenantNamespace, "default-tenant"), &t)
+	if err != nil {
+		return false, err
+	}
+	return found && len(t.Spec.ExternalOIDC) > 0, nil
+}
+
+// readKeycloakGatewayAuth reads maas-controller's AuthPolicy on the MaaS
+// gateway (found by its target and maas-controller's label, as
+// MaaSGatewayAuth does) and says whether one of its authentication methods
+// is a JWT method for issuer (maas-controller's oidc-identities,
+// maasauthpolicy_controller.go: jwt.issuerUrl), in spec.rules,
+// spec.defaults.rules or spec.overrides.rules.
+func readKeycloakGatewayAuth(c *kube.Client, issuer string) (hasIssuer bool, err error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return false, err
+	}
+	version := rhoai.ServedVersions(c, KuadrantGroup, []string{"v1"}).Versions[0]
+	type rules struct {
+		Authentication map[string]struct {
+			JWT *struct {
+				IssuerURL string `json:"issuerUrl"`
+			} `json:"jwt"`
+		} `json:"authentication"`
+	}
+	var list struct {
+		Items []struct {
+			Metadata kube.ObjectMeta `json:"metadata"`
+			Spec     struct {
+				TargetRef struct {
+					Kind string `json:"kind"`
+					Name string `json:"name"`
+				} `json:"targetRef"`
+				Rules    *rules `json:"rules"`
+				Defaults *struct {
+					Rules *rules `json:"rules"`
+				} `json:"defaults"`
+				Overrides *struct {
+					Rules *rules `json:"rules"`
+				} `json:"overrides"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := c.GetInto("/apis/"+KuadrantGroup+"/"+version+"/namespaces/"+inferenceGatewayNamespace+"/authpolicies", &list); err != nil {
+		return false, fmt.Errorf("list the AuthPolicies in %s: %w", inferenceGatewayNamespace, err)
+	}
+	for _, it := range list.Items {
+		if it.Spec.TargetRef.Kind != "Gateway" || it.Spec.TargetRef.Name != MaaSGatewayName || it.Metadata.Labels[kube.ManagedByLabelKey] != maasControllerLabel {
+			continue
+		}
+		all := []*rules{it.Spec.Rules}
+		if it.Spec.Defaults != nil {
+			all = append(all, it.Spec.Defaults.Rules)
+		}
+		if it.Spec.Overrides != nil {
+			all = append(all, it.Spec.Overrides.Rules)
+		}
+		for _, r := range all {
+			if r == nil {
+				continue
+			}
+			for _, m := range r.Authentication {
+				if m.JWT != nil && m.JWT.IssuerURL == issuer {
+					hasIssuer = true
+				}
+			}
+		}
+	}
+	return hasIssuer, nil
+}
+
+// keycloakGatewayHost is the MaaS gateway's host name (its listener's), the
+// client's redirect host and where the models call goes.
+func keycloakGatewayHost(c *kube.Client) (string, error) {
+	gw, err := readMaaSGateway(c)
+	if err != nil {
+		return "", err
+	}
+	if !gw.found {
+		return "", nil
+	}
+	for _, l := range gw.gw.Spec.Listeners {
+		if l.Hostname != "" && !strings.HasPrefix(l.Hostname, "*") {
+			return l.Hostname, nil
+		}
+	}
+	return "", nil
+}
+
+// --- status ----------------------------------------------------------------------
+
+// KeycloakCleanupCommands removes by hand what Clean up keeps: the
+// namespace (OLM then removes the operator, its Subscription and CSV). The
+// CRDs and OLM's aggregated ClusterRoles stay, as OLM always leaves them.
+func KeycloakCleanupCommands() string {
+	return "# After Clean up: the namespace with the RHBK operator, its Subscription and CSV\n" +
+		"oc delete namespace " + KeycloakNamespace + "\n" +
+		"# The CRDs stay (OLM never deletes them). Only when no other Keycloak uses them:\n" +
+		"# oc delete crd keycloaks." + keycloakGroup + " keycloakrealmimports." + keycloakGroup
+}
+
+// GetKeycloakStatus reads the test sign-in, every part with c, the signed-in
+// admin's own client (a client that is not is refused).
+func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return nil, err
+	}
+	rec, err := ReadKeycloakRecord(c)
+	if err != nil {
+		return nil, err
+	}
+	st := &types.KeycloakStatus{
+		Namespace: KeycloakNamespace, ClientID: KeycloakClientID, Users: KeycloakUsers(),
+		Recorded: !rec.Empty(), Issuer: rec.Issuer, Warning: rec.TrustWarning,
+		SetupPlan: []string{}, CleanupPlan: []string{}, CleanupCommands: KeycloakCleanupCommands(),
+		CleanupKept: []string{
+			"Namespace " + KeycloakNamespace + " with the RHBK operator (Subscription " + keycloakSubName + "), like this tool's other prerequisite operators",
+			"The CRDs " + "keycloaks." + keycloakGroup + " and keycloakrealmimports." + keycloakGroup + " and OLM's ClusterRoles for them, which OLM always leaves",
+		},
+	}
+	var problems []string
+	problem := func(what string, err error) {
+		problems = append(problems, what+": "+err.Error())
+	}
+
+	// The tenant.
+	ten, tenFound, tenErr := readKeycloakTenant(c)
+	tenantPart := types.KeycloakPart{ID: "tenant", Title: "MaaS tenant sign-in (spec.oidc)"}
+	switch {
+	case tenErr != nil:
+		problem("AITenant "+maasAITenantNamespace+"/"+keycloakAITenant, tenErr)
+		st.TenantMessage = "Cannot read the MaaS tenant"
+		tenantPart.State, tenantPart.Message = "unknown", "Cannot read AITenant "+maasAITenantNamespace+"/"+keycloakAITenant
+	case !tenFound:
+		st.TenantMessage = "MaaS has no tenant yet (AITenant " + maasAITenantNamespace + "/" + keycloakAITenant + "): set up MaaS first"
+		tenantPart.State, tenantPart.Message = "missing", st.TenantMessage
+	default:
+		st.TenantReady, st.TenantMessage = ten.ready()
+		st.TenantNamespace = ten.Status.TenantNamespace
+		switch ten.oidcOwner(rec.Issuer) {
+		case "none":
+			tenantPart.State, tenantPart.Message = "missing", "The tenant has no external OIDC sign-in. Set up sets spec.oidc, which changes sign-in for the whole tenant: every MaaS user can then also sign in with this realm's users."
+		case "ours":
+			st.Connected = rec.Issuer != ""
+			tenantPart.State, tenantPart.Message = "ready", "spec.oidc names this realm ("+ten.issuer()+"); OpenShift sign-in keeps working next to it."
+		case "drifted":
+			st.Drifted = "The tenant's spec.oidc carries this tool's mark but names issuer " + ten.issuer() + ", not " + kube.FirstNonEmpty(rec.Issuer, ten.mark()) + ": someone changed it. This tool leaves it as it is."
+			tenantPart.State, tenantPart.Message = "problem", st.Drifted
+		default:
+			st.ForeignOIDC = "The tenant's spec.oidc was set by someone else (issuer " + ten.issuer() + "). This tool does not change another sign-in setup."
+			tenantPart.State, tenantPart.Message = "problem", st.ForeignOIDC
+		}
+		if st.ForeignOIDC == "" && !st.Connected {
+			legacy, err := readLegacyTenantOIDC(c)
+			switch {
+			case err != nil:
+				problem("Tenant "+MaaSTenantNamespace+"/default-tenant", err)
+			case legacy:
+				st.ForeignOIDC = "The legacy Tenant " + MaaSTenantNamespace + "/default-tenant has spec.externalOIDC, which MaaS migrates to the AITenant. This tool does not change another sign-in setup."
+				tenantPart.State, tenantPart.Message = "problem", st.ForeignOIDC
+			}
+		}
+	}
+	if host, err := keycloakGatewayHost(c); err != nil {
+		problem("Gateway "+inferenceGatewayNamespace+"/"+MaaSGatewayName, err)
+	} else {
+		st.GatewayHost = host
+	}
+
+	// The operator.
+	opPart := types.KeycloakPart{ID: "operator", Title: "Red Hat build of Keycloak operator (rhbk-operator)"}
+	ns, nsFound, nsErr := readKeycloakNamespace(c)
+	sub, subFound, subErr := keycloakSubscription{}, false, error(nil)
+	if nsErr == nil && nsFound {
+		sub, subFound, subErr = readKeycloakSubscription(c)
+	}
+	switch {
+	case nsErr != nil:
+		problem("Namespace "+KeycloakNamespace, nsErr)
+		opPart.State, opPart.Message = "unknown", "Cannot read namespace "+KeycloakNamespace
+	case nsFound && !ns.HasToolLabel():
+		opPart.State, opPart.Message = "problem", "Namespace "+KeycloakNamespace+" exists and was not created by this tool. Set up does not use it."
+		st.SetupBlockedReason = opPart.Message
+	case subErr != nil:
+		problem("Subscription "+KeycloakNamespace+"/"+keycloakSubName, subErr)
+		opPart.State, opPart.Message = "unknown", "Cannot read Subscription "+keycloakSubName
+	case !subFound:
+		opPart.State, opPart.Message = "missing", "Set up installs it from "+keycloakSource+" (the catalog's default channel) in "+KeycloakNamespace+", for that namespace only"
+		st.SetupPlan = append(st.SetupPlan, "Namespace "+KeycloakNamespace+", an OperatorGroup for it and Subscription "+keycloakSubName+" ("+keycloakSource+", default channel)")
+	case sub.Status.InstalledCSV == "":
+		opPart.State, opPart.Message = "waiting", "OLM is installing it ("+kube.FirstNonEmpty(sub.Status.State, "no state yet")+")"
+	default:
+		phase, err := readKeycloakCSVPhase(c, sub.Status.InstalledCSV)
+		switch {
+		case err != nil:
+			problem("CSV "+sub.Status.InstalledCSV, err)
+			opPart.State, opPart.Message = "unknown", "Cannot read CSV "+sub.Status.InstalledCSV
+		case phase == "Succeeded":
+			opPart.State, opPart.Message = "ready", sub.Status.InstalledCSV+" in "+KeycloakNamespace
+		default:
+			opPart.State, opPart.Message = "waiting", sub.Status.InstalledCSV+": "+kube.FirstNonEmpty(phase, "being created")
+		}
+	}
+
+	// The database, Keycloak and the realm (only once the namespace is the tool's).
+	dbPart := types.KeycloakPart{ID: "database", Title: "PostgreSQL for Keycloak (StatefulSet " + keycloakDBName + ", " + keycloakDBStorage + ")"}
+	kcPart := types.KeycloakPart{ID: "keycloak", Title: "Keycloak server (Keycloak " + keycloakCRName + ")"}
+	realmPart := types.KeycloakPart{ID: "realm", Title: "Realm " + keycloakRealm + " with client " + KeycloakClientID + " and three test users"}
+	dbPart.State, kcPart.State, realmPart.State = "missing", "missing", "missing"
+	if nsFound && ns.HasToolLabel() {
+		db, found, err := readKeycloakDB(c)
+		switch {
+		case err != nil:
+			problem("StatefulSet "+keycloakDBName, err)
+			dbPart.State = "unknown"
+		case !found:
+		case db.Metadata.UID != rec.DBUID:
+			dbPart.State, dbPart.Message = "problem", "StatefulSet "+keycloakDBName+" was not created by this tool's Set up"
+		case db.Status.ReadyReplicas > 0:
+			dbPart.State, dbPart.Message = "ready", "Running, with a "+keycloakDBStorage+" volume that Clean up deletes"
+		default:
+			dbPart.State, dbPart.Message = "waiting", "Starting"
+		}
+		api, err := keycloakServedVersion(c)
+		if err != nil {
+			problem("API group "+keycloakGroup, err)
+		}
+		if api != "" {
+			kc, found, err := readKeycloakCR(c, api)
+			switch {
+			case err != nil:
+				problem("Keycloak "+keycloakCRName, err)
+				kcPart.State = "unknown"
+			case !found:
+			case kc.Metadata.UID != rec.KeycloakUID:
+				kcPart.State, kcPart.Message = "problem", "Keycloak "+keycloakCRName+" was not created by this tool's Set up"
+			case kc.errorText() != "":
+				kcPart.State, kcPart.Message = "problem", kube.TruncateText(kc.errorText(), 300)
+			default:
+				if s, msg := kc.condition("Ready"); s == "True" {
+					kcPart.State, kcPart.Message = "ready", "Serving https://"+kc.Spec.Hostname.Hostname
+				} else {
+					kcPart.State, kcPart.Message = "waiting", kube.FirstNonEmpty(msg, "Starting")
+				}
+			}
+			imp, found, err := readKeycloakRealmImport(c, api)
+			switch {
+			case err != nil:
+				problem("KeycloakRealmImport "+keycloakImportCR, err)
+			case found && imp.errorText() != "":
+				realmPart.State, realmPart.Message = "problem", kube.TruncateText(imp.errorText(), 300)
+			case found:
+				realmPart.State, realmPart.Message = "waiting", "Importing"
+			}
+		}
+		if rec.RealmDone && realmPart.State == "missing" {
+			realmPart.State, realmPart.Message = "ready", "Imported (issuer "+rec.Issuer+")"
+		}
+	}
+	if dbPart.State == "missing" {
+		dbPart.Message = "Set up runs PostgreSQL 16 (RHOAI's own image) with a " + keycloakDBStorage + " volume and a ClusterIP Service"
+		st.SetupPlan = append(st.SetupPlan, "Secrets "+keycloakDBSecret+" and "+keycloakRealmSecret+" with generated passwords and the client secret", "StatefulSet and Service "+keycloakDBName+" (PostgreSQL 16, "+keycloakDBStorage+" volume)")
+	}
+	if kcPart.State == "missing" {
+		kcPart.Message = "Set up creates it with no host name, so the operator names one under the cluster's apps domain (an edge Route on the router's certificate)"
+		st.SetupPlan = append(st.SetupPlan, "Keycloak "+keycloakCRName+" (one instance)")
+	}
+	if realmPart.State == "missing" {
+		realmPart.Message = "Set up imports it once, then deletes the import"
+		st.SetupPlan = append(st.SetupPlan, "KeycloakRealmImport "+keycloakImportCR+": realm "+keycloakRealm+", client "+KeycloakClientID+" (redirect https://"+kube.FirstNonEmpty(st.GatewayHost, "<MaaS gateway host>")+"/oauth2/callback) and users "+strings.Join(keycloakUserNames(), ", ")+"; deleted once imported")
+	}
+	if tenantPart.State == "missing" && tenErr == nil && tenFound {
+		st.SetupPlan = append(st.SetupPlan, "Secret "+keycloakTenantSecret+" in "+kube.FirstNonEmpty(st.TenantNamespace, "the tenant namespace")+" (a copy of the client secret), then AITenant "+maasAITenantNamespace+"/"+keycloakAITenant+": spec.oidc and annotation "+KeycloakIssuerAnnotation+" in one merge patch")
+	}
+	st.Parts = []types.KeycloakPart{opPart, dbPart, kcPart, realmPart, tenantPart}
+
+	switch {
+	case st.SetupBlockedReason != "":
+	case !st.TenantReady:
+		st.SetupBlockedReason = "MaaS's tenant is not Ready: " + kube.FirstNonEmpty(st.TenantMessage, "not reported")
+	case st.ForeignOIDC != "":
+		st.SetupBlockedReason = st.ForeignOIDC
+	case st.Drifted != "":
+		st.SetupBlockedReason = st.Drifted
+	case st.GatewayHost == "":
+		st.SetupBlockedReason = "The MaaS gateway has no host name yet, which the client's redirect needs"
+	}
+	if st.Recorded {
+		if st.Connected {
+			st.CleanupPlan = append(st.CleanupPlan, "Revoke the MaaS API keys of the three test users, each with its own Keycloak token (never your OpenShift token)",
+				"AITenant "+maasAITenantNamespace+"/"+keycloakAITenant+": spec.oidc and this tool's mark removed (one merge patch, only while they are this tool's), then wait for the gateway's AuthPolicy to drop the realm")
+		}
+		if rec.TenantSecretUID != "" {
+			st.CleanupPlan = append(st.CleanupPlan, "Secret "+keycloakTenantSecret+" in "+rec.TenantNamespace)
+		}
+		st.CleanupPlan = append(st.CleanupPlan, "Keycloak "+keycloakCRName+" (the operator deletes its pods, Service, Ingress and Route) and any realm import left, then StatefulSet "+keycloakDBName+" with its volume, Service "+keycloakDBName+" and Secrets "+keycloakDBSecret+" and "+keycloakRealmSecret+": each only with the UID this tool recorded")
+	}
+	st.ReadProblem = strings.Join(problems, "; ")
+	return st, nil
+}
+
+func keycloakUserNames() []string {
+	var out []string
+	for _, u := range keycloakUsers {
+		out = append(out, u.Username)
+	}
+	return out
+}

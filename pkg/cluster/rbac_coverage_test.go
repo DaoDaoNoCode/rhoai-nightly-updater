@@ -149,6 +149,23 @@ var rbacUserTokenReads = map[string]string{
 	"kueue_reads.go:readNamespace":       "a project's namespace, for its labels",
 	"kueue_reads.go:readDashboardConfig": "the dashboard's OdhDashboardConfig, for disableKueue",
 	"kueue_reads.go:readProfile":         "hardware profile nightly-kueue-cpu",
+	// The MaaS test sign-in (GET /api/resources/maas/keycloak, its check
+	// and its password read) and its Set up and Clean up read with the
+	// admin's own token (serving keycloakUserOnly); the ServiceAccount
+	// never reads its Secrets.
+	"maas_keycloak_reads.go:keycloakServedVersion":    "API discovery of k8s.keycloak.org (a read that fails is not \"absent\")",
+	"maas_keycloak_reads.go:readKeycloakNamespace":    "namespace rhoai-nightly-updater-keycloak",
+	"maas_keycloak_reads.go:readKeycloakSubscription": "Subscription rhoai-nightly-updater-keycloak/rhbk-operator",
+	"maas_keycloak_reads.go:readKeycloakCSVPhase":     "the RHBK operator's CSV in rhoai-nightly-updater-keycloak",
+	"maas_keycloak_reads.go:readKeycloakSecret":       "Secrets keycloak-db-secret and keycloak-realm-secrets (the test users' passwords and the client secret)",
+	"maas_keycloak_reads.go:readKeycloakTenantSecret": "Secret rhoai-nightly-updater-keycloak-client in the tenant namespace (its metadata)",
+	"maas_keycloak_reads.go:readKeycloakDB":           "StatefulSet rhoai-nightly-updater-keycloak/keycloak-db",
+	"maas_keycloak_reads.go:readKeycloakDBService":    "Service rhoai-nightly-updater-keycloak/keycloak-db",
+	"maas_keycloak_reads.go:readKeycloakCR":           "Keycloak rhoai-nightly-updater-keycloak/keycloak",
+	"maas_keycloak_reads.go:readKeycloakRealmImport":  "KeycloakRealmImport rhoai-nightly-updater-keycloak/rnu-maas-test",
+	"maas_keycloak_reads.go:readKeycloakTenant":       "AITenant ai-tenants/models-as-a-service (spec.oidc and this tool's mark)",
+	"maas_keycloak_reads.go:readLegacyTenantOIDC":     "the legacy Tenant models-as-a-service/default-tenant (spec.externalOIDC)",
+	"maas_keycloak_reads.go:readKeycloakGatewayAuth":  "the AuthPolicies in openshift-ingress, for the realm on the MaaS gateway's",
 }
 
 // Best-effort reads of paths found by API discovery at run time, whose API
