@@ -406,10 +406,7 @@ type PodPull struct {
 // that shows the kubelet's full answer (its events outlive the temporary
 // verification pod).
 func (p PodPull) Summary() string {
-	s := p.Reason
-	if p.Message != "" {
-		s += ": " + PullErrorKind(p.Message)
-	}
+	s := rhoai.PullFailureWords(p.Reason, p.Message)
 	if p.Pod != "" {
 		s += "; the kubelet's full answer: " + p.EventsCommand()
 	}

@@ -975,7 +975,7 @@ func nodePullSecretHealth(c *kube.Client, controlPlane string) CheckOutput {
 	if csErr == nil && cs.Exists {
 		if pull, failing := catalog.PodPullFailure(c, rhoai.CatalogName); failing {
 			if robot, rejected := rhoai.QuayLoginRejected(pull.Message); rejected {
-				evidence := []string{topology, catalogSrc, "Catalog pod " + kube.NonEmpty(pull.Pod, "(name not reported)") + ": " + pull.Reason + " (" + catalog.PullErrorKind(pull.Message) + ") pulling " + cs.Image}
+				evidence := []string{topology, catalogSrc, "Catalog pod " + kube.NonEmpty(pull.Pod, "(name not reported)") + ": " + pull.Reason + " (" + rhoai.PullErrorKind(pull.Message) + ") pulling " + cs.Image}
 				if robot != "" {
 					evidence = append(evidence, "Quay rejected robot "+robot)
 				}

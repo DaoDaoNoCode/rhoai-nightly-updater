@@ -716,6 +716,16 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   run an image a node had cached, as on that cluster, and a failed check
   turns the card back to "Nodes can't pull" and offers **Add to the nodes'
   pull secret** again. No new permission.
+- **Other image pull errors no longer quote the kubelet's message either.**
+  A registry's answer can quote a redirect's signed URL. Diagnostics'
+  image-pull problems of RHOAI pods, a model's pull progress (its pod and its
+  newest Failed event) and every workload state that shows a pod's failed
+  pull now say the reason, the image, the kind of error (manifest unknown,
+  unauthorized, timeout, registry not reachable, rate limited, and whether
+  the mirrors failed too) and `oc describe pod <pod> -n <namespace>` for the
+  full answer. InvalidImageName and the kubelet's back-off message, which
+  name only the image, are still shown. The model's mirror wait still reads
+  the message to decide.
 - **The web console's pull secret form, said plainly.** On the same cluster
   the entry was then edited in the OpenShift web console with
   "<robot>:<token>" in the Password field, so the login became

@@ -610,7 +610,7 @@ func bundleConditionDetail(cond olmCondition) string {
 		parts = append(parts, "Job "+m[1])
 	}
 	if strings.Contains(strings.ToLower(cond.Message), "pull") {
-		parts = append(parts, catalog.PullErrorKind(cond.Message))
+		parts = append(parts, rhoai.PullErrorKind(cond.Message))
 	}
 	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), ", ")
 }

@@ -10,10 +10,13 @@ import (
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/catalog"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/diagnostics"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/gitops"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/operator"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/registry"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
 const observedDigest = "sha256:2f0a5c1d9e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a29"
@@ -320,6 +323,79 @@ func TestPullFailure_SignedURLNeverSurfaces(t *testing.T) {
 	})
 }
 
+// The older pull paths follow the same rule: Diagnostics' image-pull
+// problems of RHOAI pods, a model's pull progress (its pod and its newest
+// event) and a workload's state show the reason, the image, the kind and
+// the describe command, never the kubelet's message.
+func TestPullFailure_SignedURLNeverSurfacesInOtherPaths(t *testing.T) {
+	message := "initializing source docker://quay.io/rhoai/odh-rhel9@" + observedDigest + ": reading blob: Get \"" + signedBlobURL + "\": unauthorized: authentication required"
+	assertClean := func(t *testing.T, what string, texts ...string) {
+		t.Helper()
+		for _, text := range texts {
+			for _, part := range signedURLParts {
+				if strings.Contains(text, part) {
+					t.Fatalf("%s holds %q: %s", what, part, text)
+				}
+			}
+		}
+	}
+	t.Run("Diagnostics pod issue", func(t *testing.T) {
+		f, c := newFakeAPI(t)
+		pod := makePod(rhoai.SubNS, "rhods-operator", "75bd6cd964", "abcde", time.Hour, waiting("manager", "ErrImagePull", message, 0))
+		status(pod)["containerStatuses"].([]any)[0].(map[string]any)["image"] = "registry.redhat.io/rhoai/odh-rhel9@" + observedDigest
+		pod["metadata"].(map[string]any)["creationTimestamp"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		f.obj("/api/v1/namespaces/"+rhoai.SubNS+"/pods", map[string]any{"items": []any{pod}})
+		out := diagnostics.CheckOperatorPods(c)
+		raw, _ := json.Marshal(out)
+		assertClean(t, "the problem", string(raw))
+		if len(out.Problems) != 1 {
+			t.Fatalf("out %+v", out)
+		}
+		p := out.Problems[0]
+		evidence := strings.Join(p.Evidence, "\n")
+		if p.TechnicalCmd != "oc describe pod rhods-operator-75bd6cd964-abcde -n "+rhoai.SubNS ||
+			!strings.Contains(evidence, "ErrImagePull, image registry.redhat.io/rhoai/odh-rhel9@"+observedDigest) || !strings.Contains(evidence, ": unauthorized") {
+			t.Fatalf("problem %+v", p)
+		}
+	})
+	t.Run("model pull", func(t *testing.T) {
+		var p serving.ModelPod
+		body := `{"metadata":{"name":"qwen-kserve-abc","namespace":"proj"},"status":{"containerStatuses":[{"name":"main","image":"quay.io/rhoai/odh-rhel9@` + observedDigest + `","state":{"waiting":{"reason":"ErrImagePull","message":` + jsonString(message) + `}}}]}}`
+		if err := json.Unmarshal([]byte(body), &p); err != nil {
+			t.Fatal(err)
+		}
+		got := serving.DescribeModelPods([]serving.ModelPod{p}, &serving.ModelEvent{Reason: "Failed", Message: "Failed to pull image \"quay.io/rhoai/odh-rhel9\": " + message})
+		assertClean(t, "the model's progress", got.Message, got.Problem, got.PullFailure)
+		if got.PullFailure != "the image of container main (the model's runtime) cannot be pulled (ErrImagePull: unauthorized; the full answer: oc describe pod qwen-kserve-abc -n proj)" {
+			t.Fatalf("got %+v", got.PullFailure)
+		}
+		// The newest event, a kubelet's Failed pull, gives its kind only.
+		got = serving.DescribeModelPods(nil, &serving.ModelEvent{Reason: "Failed", Message: "Failed to pull image \"quay.io/rhoai/odh-rhel9\": " + message})
+		assertClean(t, "the model's progress", got.Message)
+		if got.Message != "Waiting for KServe to create the model's pod (Failed: unauthorized)" {
+			t.Fatalf("got %q", got.Message)
+		}
+		// A manifest unknown answer keeps its kind (the mirror-wait logic reads the message).
+		missing := strings.Replace(body, jsonString(message), jsonString("reading manifest sha256:1 in quay.io/rhoai/odh-rhel9: manifest unknown; "+signedBlobURL), 1)
+		if err := json.Unmarshal([]byte(missing), &p); err != nil {
+			t.Fatal(err)
+		}
+		got = serving.DescribeModelPods([]serving.ModelPod{p}, nil)
+		assertClean(t, "the model's progress", got.Message, got.Problem, got.PullFailure)
+		if !got.ImageMissing || !strings.Contains(got.Problem, "does not exist in the registry (ErrImagePull: manifest unknown; the full answer: oc describe pod qwen-kserve-abc -n proj)") {
+			t.Fatalf("got %+v / %q", got.ImageMissing, got.Problem)
+		}
+	})
+	t.Run("workload state", func(t *testing.T) {
+		var state types.ResourceState
+		envkit.ApplyPodIssue(&state, envkit.PodIssue{Reason: "ImagePullBackOff", Message: message, Pod: "wb-0", Namespace: "proj"})
+		assertClean(t, "the state", state.Message)
+		if state.Message != "ImagePullBackOff: unauthorized; the full answer: oc describe pod wb-0 -n proj" {
+			t.Fatalf("message %q", state.Message)
+		}
+	})
+}
+
 // The gitops profile reads no Secret and not the control plane: its
 // explanation names no pull secret and says nothing of a saved token.
 func TestLiveCatalogTarget_GitOpsProfileNodeLoginRejected(t *testing.T) {
@@ -412,7 +488,7 @@ func TestOperatorPods_NodeLoginRejectedLeads(t *testing.T) {
 	pod["metadata"].(map[string]any)["creationTimestamp"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
 	f.obj("/api/v1/namespaces/"+rhoai.SubNS+"/pods", map[string]any{"items": []any{pod}})
 	out := diagnostics.CheckOperatorPods(c)
-	if len(out.Problems) != 1 || out.Problems[0].Description != loginLead+" The node cannot pull the container image. The message below is the registry's answer." {
+	if len(out.Problems) != 1 || out.Problems[0].Description != loginLead+" The node cannot pull the container image. The evidence names the kind of error; the command below shows the registry's full answer." {
 		t.Fatalf("out = %+v", out)
 	}
 }

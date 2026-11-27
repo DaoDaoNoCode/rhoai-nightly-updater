@@ -195,7 +195,8 @@ func TestWaitForInstall_NeverQuotesRegistryErrors(t *testing.T) {
 		{"fetching blob " + signedURL + ": unauthorized: authentication required", "unauthorized"},
 		{"pinging container registry " + signedURL + ": 404 Not Found", "not found"},
 		{"pull QPS exceeded at " + signedURL, "pull QPS exceeded"},
-		{"Get " + signedURL + ": dial tcp: i/o timeout", "pull error"},
+		{"Get " + signedURL + ": dial tcp: i/o timeout", "timeout"},
+		{"Get " + signedURL + ": tls: handshake failure", "pull error"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			f := newFakeOLM(t)

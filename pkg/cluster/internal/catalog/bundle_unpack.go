@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
-	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
@@ -78,7 +77,7 @@ func BundleUnpackPullFailures(c *kube.Client, namespace string) ([]string, error
 			}
 			detail := waiting.Reason
 			if waiting.Message != "" {
-				detail += " (" + PullErrorKind(waiting.Message) + ")"
+				detail += " (" + rhoai.PullErrorKind(waiting.Message) + ")"
 			}
 			msg := fmt.Sprintf("an OLM bundle unpack in %s cannot pull %s: %s", namespace, kube.NonEmpty(cs.Image, "(image not reported)"), detail)
 			if !slices.Contains(failures, msg) {
@@ -93,25 +92,3 @@ func BundleUnpackPullFailures(c *kube.Client, namespace string) ([]string, error
 // the bundle image (bundle_unpacker.go:192-195); the others run OLM's own
 // images.
 const bundlePullContainer = "pull"
-
-// PullErrorKind is a display hint only: it names the kind of error a
-// kubelet image pull message seems to describe, so the message itself is
-// never shown. The kubelet's and the container runtime's wording is not an
-// API and differs between versions and registries, so it is matched
-// loosely, anything else is the neutral "pull error", and nothing is
-// decided on it.
-func PullErrorKind(message string) string {
-	m := strings.ToLower(message)
-	switch {
-	case strings.Contains(m, "manifest unknown"):
-		return "manifest unknown"
-	case strings.Contains(m, "unauthorized"), strings.Contains(m, "authentication required"):
-		return "unauthorized"
-	case strings.Contains(m, "not found"):
-		return "not found"
-	case strings.Contains(m, "qps exceeded"):
-		return "pull QPS exceeded"
-	default:
-		return "pull error"
-	}
-}
