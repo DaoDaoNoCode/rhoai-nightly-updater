@@ -22,6 +22,7 @@ import { GITOPS_UPDATE_STEPS, PIPELINE_TITLES, RESTORE_STEP, STEP_SETS, type Ope
 import { formatElapsed } from "../utils";
 import { TagLabel } from "./StatusLabel";
 import { InlineItems } from "./InlineItems";
+import { SummaryWithMore, splitFirstSentence } from "./LongText";
 
 export type { OperationKind as OperationType } from "../operationSteps";
 
@@ -101,6 +102,16 @@ export function pipelineStepsFor(kind: OperationKind, events: UpdateStep[], gitO
  * Step-by-step view of a streamed operation. Purely presentational: the
  * operation store decides when the operation has finished.
  */
+/**
+ * A step's line under its title: its message, or for a failed catalog pull
+ * only the first sentence; the failure's alert below has the rest under
+ * Show more.
+ */
+function stepDescription(event: UpdateStep | undefined): string | undefined {
+  if (event?.status === "failed" && event.errorCode === "catalog_image_pull") return splitFirstSentence(event.message)[0];
+  return event?.message;
+}
+
 export const UpdatePipeline: React.FC<UpdatePipelineProps> = ({
   steps: events,
   active,
@@ -187,7 +198,7 @@ export const UpdatePipeline: React.FC<UpdatePipelineProps> = ({
                     isCurrent={def.id === currentStepId}
                     icon={stepIcon(event)}
                     aria-label={`${def.label}${event ? `: ${event.status}` : ""}`}
-                    description={event?.message || def.description}
+                    description={stepDescription(event) || def.description}
                   >
                     <Flex alignItems={{ default: "alignItemsCenter" }} gap={{ default: "gapSm" }}>
                       <FlexItem>{def.label}</FlexItem>
@@ -204,18 +215,25 @@ export const UpdatePipeline: React.FC<UpdatePipelineProps> = ({
             </ProgressStepper>
           </StackItem>
 
+          {/* The stream ends with a failed operation_complete that repeats the failed step's message: one alert per failure. */}
           {events
-            .filter((e) => e.status === "failed")
+            .filter((e) => e.status === "failed" && !(e.step === "operation_complete" && events.some((o) => o.status === "failed" && o.step !== "operation_complete")))
             .map((e) => (
               <StackItem key={`error-${e.step}`}>
                 <Alert
                   variant="danger"
-                  title={`${pipelineSteps.find((s) => s.id === e.step)?.label ?? e.step} failed`}
+                  title={`${pipelineSteps.find((s) => s.id === e.step)?.label ?? (e.step === "operation_complete" ? "The operation" : e.step)} failed`}
                   isInline
                   component="p"
                 >
-                  {e.message}
-                  {e.errorCode && <> (<code>{e.errorCode}</code>)</>}
+                  {e.errorCode === "catalog_image_pull" ? (
+                    <SummaryWithMore text={e.message} after={<>(<code>{e.errorCode}</code>)</>} />
+                  ) : (
+                    <>
+                      {e.message}
+                      {e.errorCode && <> (<code>{e.errorCode}</code>)</>}
+                    </>
+                  )}
                 </Alert>
               </StackItem>
             ))}

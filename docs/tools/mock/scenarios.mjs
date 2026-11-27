@@ -100,6 +100,9 @@ export const scenarios = {
   // those pulls away from it) and says what to add instead.
   "self-managed-mirror-parent-scope": (w) => { scenarios["self-managed-mirror"](w); w.parentScopeMirror = true; },
   "managed-classic": (w) => { scenarios["ready-to-install"](w); w.status.imageMirror = { exists: false, name: "", source: "" }; F.selfManaged(w.status, { managed: true }); },
+  // ROSA Classic with a nightly installed: the nightly catalog is READY
+  // (the nodes pulled its image once), and an update is available.
+  "managed-classic-installed": (w) => { w.status = F.updateAvailableStatus(); F.selfManaged(w.status, { managed: true, pulled: true }); },
   "unknown-denied": (w) => { scenarios["self-managed-unknown"](w); w.status.imageMirror = { exists: false, name: "", source: "" }; w.nodeSetupDenied = true; },
   "hosted-mirror-missing": (w) => { scenarios["ready-to-install"](w); w.status.imageMirror = { exists: false, name: "", source: "" }; },
   // The update GIFs: steps wait for /__docs/advance.

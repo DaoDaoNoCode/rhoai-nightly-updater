@@ -131,7 +131,7 @@ Once the token is saved, the **Pull secret** item shows **Nodes not checked** an
 - Only the `quay.io/rhoai` entry changes; every other registry login stays as it is.
 - It refuses, changing nothing, when the Secret cannot be read, has no readable list of registry logins (writing only one entry would drop the cluster's own), or is kept in sync by External Secrets.
 - The write carries the `resourceVersion` the review was made on, so a change made meanwhile stops it with a conflict instead of being overwritten.
-- What the nodes do: the Machine Config Operator writes the new pull secret to every node without a drain or a reboot; `oc get mcp` shows `UPDATED True` for every pool when done. A paused pool takes it once unpaused (the review names paused or degraded pools).
+- What the nodes do: the Machine Config Operator writes the new pull secret to every node without a drain or a reboot; `oc get mcp` shows `UPDATED True` for every pool when done. A paused pool takes it once unpaused (the review names paused or degraded pools). The kubelet can keep using the old login for a few minutes after that, so wait about 5 minutes before you try a pull or **Check that the nodes can pull** again.
 
 The app never removes or overwrites a setup it did not make. When it adds the entry it records that in its own ConfigMap (the Secret's UID and a salted hash of the token, never the token). If `openshift-config/pull-secret` already has a `quay.io/rhoai` entry it did not add, for example one the cluster's provisioner put there, **Add to the nodes' pull secret** changes nothing: with the same token there is nothing to do; with another token it says so and offers **Check that the nodes can pull** (if that entry works, nothing more is needed), and replaces it only after you tick a box that says its token is not kept and the app cannot restore it. When the nodes can pull and the app added nothing, the button reads **Already set up (not by this tool)**. The item shows who set the entry: this tool, someone else, or not known (the app's ServiceAccount cannot read that Secret).
 
@@ -153,6 +153,7 @@ unset QUAY_AUTH
 - The token reaches `jq` through its environment, not its arguments, which `ps` shows to every user of the machine. Without a token (an empty line, Ctrl-D) nothing runs.
 - `oc get -o json` keeps the Secret's `resourceVersion`, so `oc replace` fails with a conflict if someone changed the Secret meanwhile. A missing or garbled Secret makes `jq` fail, so `oc replace` gets nothing and changes nothing. Nothing is written to disk.
 - The token must keep its `=` padding: CRI-O rejects an unpadded value.
+- In the web console's form, Username is the robot name and Password is only the token after the colon. Typing `<robot>:<token>` into Password makes the login `<robot>:<robot>:<token>`, which Quay rejects.
 
 To remove the entry again. Unlike the button, this removes whatever `quay.io/rhoai` entry is there, also one the cluster was set up with, whose token the app cannot restore, so it asks you to type `yes` first:
 

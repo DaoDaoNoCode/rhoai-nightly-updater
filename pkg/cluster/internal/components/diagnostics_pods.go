@@ -63,7 +63,8 @@ type PodIssue struct {
 	Kind      PodIssueKind
 	Container string
 	Reason    string // Kubernetes reason, e.g. ImagePullBackOff, FailedMount
-	Message   string // detail from the status or event
+	Message   string // detail from the status or event; for IssueImagePull read, never shown (rhoai.PullErrorKind)
+	Image     string // the image an IssueImagePull's container cannot pull
 	Restarts  int
 	Age       time.Duration
 }
@@ -88,6 +89,7 @@ type diagTerminated struct {
 
 type ContainerStatus struct {
 	Name         string             `json:"name"`
+	Image        string             `json:"image"`
 	Ready        bool               `json:"ready"`
 	RestartCount int                `json:"restartCount"`
 	State        diagContainerState `json:"state"`
@@ -208,7 +210,9 @@ func ClassifyPod(p Pod, now time.Time) *PodIssue {
 		case w.Reason == "CrashLoopBackOff":
 			return issue(IssueCrashLoop, cs.Name, w.Reason, describeTermination(cs.LastState.Terminated, w.Message), cs.RestartCount)
 		case imagePullReasons[w.Reason]:
-			return issue(IssueImagePull, cs.Name, w.Reason, w.Message, cs.RestartCount)
+			is := issue(IssueImagePull, cs.Name, w.Reason, w.Message, cs.RestartCount)
+			is.Image = cs.Image
+			return is
 		case containerConfigReasons[w.Reason]:
 			return issue(IssueContainerConfig, cs.Name, w.Reason, w.Message, cs.RestartCount)
 		}
@@ -453,11 +457,19 @@ func PodGroupProblem(c *kube.Client, g podIssueGroup, critical bool) report.Prob
 		if is.Reason != "" {
 			line += ", " + is.Reason
 		}
+		if is.Kind == IssueImagePull && is.Image != "" {
+			line += ", image " + is.Image
+		}
 		if is.Restarts > 0 {
 			line += fmt.Sprintf(", %d restarts", is.Restarts)
 		}
 		line += fmt.Sprintf(", age %s", FormatDuration(is.Age))
-		if is.Message != "" {
+		switch {
+		case is.Message == "":
+		case is.Kind == IssueImagePull:
+			// The kind, never the message: a registry error can carry a signed URL.
+			line += ": " + rhoai.PullDetail(is.Reason, is.Message)
+		default:
 			line += ": " + kube.TruncateText(is.Message, 400)
 		}
 		evidence = append(evidence, line)
@@ -516,8 +528,15 @@ func PodGroupProblem(c *kube.Client, g podIssueGroup, critical bool) report.Prob
 		p.TechnicalCmd = fmt.Sprintf("oc logs -n %s %s -c %s --previous --tail=50", first.Namespace, first.Pod, first.Container)
 	case IssueImagePull:
 		p.Title = fmt.Sprintf("%s cannot pull its image (%s)", g.Owner, first.Reason)
-		p.Description = "The node cannot pull the container image. The message below is the registry's answer."
+		p.Description = "The node cannot pull the container image. The evidence names the kind of error; the command below shows the registry's full answer."
+		// Quay refused the node's login: say so first, in the words of
+		// Update's catalog check (no pull secret named: the pods' nodes and
+		// the control plane are not read here).
+		if robot, rejected := rhoai.QuayLoginRejected(first.Message); rejected {
+			p.Description = rhoai.NodeLoginRejected(robot, "", rhoai.SavedLogin{}) + " " + p.Description
+		}
 		p.Fix = "Check the pull secret and the image mirror (IDMS) in Setup. After changing them, nodes need 2-3 minutes to pick them up."
+		p.TechnicalCmd = rhoai.PodDescribeCommand(first.Pod, first.Namespace)
 	case IssueContainerConfig:
 		p.Title = withCause(fmt.Sprintf("%s cannot start its container", g.Owner))
 		p.Description = fmt.Sprintf("Kubernetes cannot create container %s (%s).", first.Container, first.Reason)

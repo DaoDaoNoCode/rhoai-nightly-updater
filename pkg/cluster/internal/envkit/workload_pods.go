@@ -21,6 +21,9 @@ type PodIssue struct {
 	Container string
 	Init      bool
 	Image     string
+	// Pod and Namespace name the pod, for the command that shows a
+	// failed pull's full answer (ApplyPodIssue).
+	Pod, Namespace string
 }
 
 // terminalWaitingReasons are kubelet container waiting reasons that do not
@@ -156,7 +159,7 @@ func rankPodIssues(items []podItem, keep func(PodView) bool, waiting func(PodVie
 				if t := cs.LastState.Terminated; t != nil && w.Reason == "CrashLoopBackOff" {
 					msg = strings.TrimSpace(fmt.Sprintf("%s (last exit: %s, code %d)", msg, t.Reason, t.ExitCode))
 				}
-				issue := PodIssue{Reason: w.Reason, Message: msg, Terminal: terminalWaitingReasons[w.Reason], Container: cs.Name, Init: i < len(pod.Status.InitContainerStatuses), Image: cs.Image}
+				issue := PodIssue{Reason: w.Reason, Message: msg, Terminal: terminalWaitingReasons[w.Reason], Container: cs.Name, Init: i < len(pod.Status.InitContainerStatuses), Image: cs.Image, Pod: pod.Metadata.Name, Namespace: pod.Metadata.Namespace}
 				if waiting != nil && (w.Reason == "ErrImagePull" || w.Reason == "ImagePullBackOff") && waiting(view, issue) {
 					continue
 				}
@@ -195,7 +198,15 @@ func ApplyPodIssue(state *types.ResourceState, issue PodIssue) {
 	state.WaitingReason = issue.Reason
 	state.TerminalError = issue.Terminal
 	state.Message = issue.Reason
-	if issue.Message != "" {
+	switch {
+	case rhoai.IsImagePullReason(issue.Reason):
+		// The kind, never the kubelet's message: a registry error can carry
+		// a signed URL (rhoai.PullErrorKind).
+		state.Message = rhoai.PullFailureWords(issue.Reason, issue.Message)
+		if cmd := rhoai.PodDescribeCommand(issue.Pod, issue.Namespace); cmd != "" {
+			state.Message += "; the full answer: " + cmd
+		}
+	case issue.Message != "":
 		state.Message = issue.Reason + ": " + kube.TruncateText(issue.Message, 300)
 	}
 }

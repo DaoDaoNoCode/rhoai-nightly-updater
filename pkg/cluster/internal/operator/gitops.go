@@ -191,11 +191,10 @@ func readCatalogServing(c *kube.Client, image string, target catalog.Target) Cat
 // reports READY and its old channels until OLM has replaced the pod, so READY
 // alone proves nothing. It returns false on timeout; the error is the context
 // error, a *catalogImagePullError, or an *CatalogImageChangedError (by
-// changedBy) when the image changed meanwhile. pullAdvice words the pull
-// error (pullFailureWatch.advice).
-func waitForCatalogServing(c *kube.Client, image string, target catalog.Target, changedBy string, emit func(types.UpdateStepEvent), logs *[]string, pullAdvice func(*kube.Client) string) (bool, error) {
+// changedBy) when the image changed meanwhile. pull, the profile's fresh
+// watch, words the pull error (catalog.PullFailureWatch).
+func waitForCatalogServing(c *kube.Client, image string, target catalog.Target, changedBy string, emit func(types.UpdateStepEvent), logs *[]string, pull catalog.PullFailureWatch) (bool, error) {
 	deadline := kube.Clock().Now().Add(catalog.ReadyTimeout + catalog.PackageManifestPropagationWait)
-	pull := catalog.PullFailureWatch{Advice: pullAdvice}
 	last := ""
 	for kube.Clock().Now().Before(deadline) {
 		if err := kube.Clock().Sleep(c.Context(), catalog.PollInterval); err != nil {

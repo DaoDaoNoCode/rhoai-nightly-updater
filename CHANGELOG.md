@@ -680,7 +680,75 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   only "I revoked them, finish clean-up" and "Try to revoke them again", in
   the warning at the top of the section; a revealed test-user password
   leaves the page when a change starts or the realm is disconnected.
-
+- **A catalog pull that Quay refused to log in now says so first.** Live on
+  ROSA Classic, Update stopped with "did not start; nothing was changed" and a
+  wall of text that buried the cause: the nodes' `openshift-config/pull-secret`
+  held an old token of the robot, while the token the updater saved worked.
+  When a node's pull of a quay.io/rhoai image fails because Quay rejects the
+  login (CRI-O's "unable to retrieve auth token: invalid username/password"
+  right after the quay.io/rhoai source it pulled from, so a mirror's rejected
+  login does not count), the message now starts with "The cluster's nodes
+  could not log in to quay.io/rhoai: Quay rejected robot <name> for the
+  nodes' pull." It says only what was observed: when the setup's own pull
+  secret check has a verdict on the saved token, "The token saved in the
+  updater's setup was accepted by Quay when the setup last checked it, at
+  <time>" (or rejected too, to be replaced first); it does not say which
+  credential a node sent. Where the nodes use `openshift-config/pull-secret`,
+  it then says to check its quay.io/rhoai entry: click **Check that the nodes
+  can pull**, and if it fails, update the entry (on a self-managed cluster
+  with **Add to the nodes' pull secret**, on ROSA Classic or OpenShift
+  Dedicated with the command; the updater still does not change the pull
+  secret there). Wording the error reads no Secret and does not call Quay.
+  The same words lead Update's and Reinstall's catalog checks, **Check that
+  the nodes can pull**, the gitops profile (without a pull secret or saved
+  token, which it does not read), the Diagnostics "Pull secret" check (a new
+  `node-pull-login-rejected` problem, read from the nightly catalog's pod)
+  and Diagnostics' image-pull problems of RHOAI pods. The robot is named only
+  by the username in Quay's answer. The kubelet's message itself is no longer
+  quoted in catalog pull errors, their logs or the new Diagnostics problem, as
+  for OLM's bundle unpack: a registry error can carry a signed URL. They say
+  the reason and the kind of error (for example "ErrImagePull: unauthorized")
+  and the command that shows the kubelet's full answer (the pod's events, or
+  `oc describe pod`). In the UI the "did not start" alert, a failed step (its
+  step line and its alert) and the check's result show the first sentence,
+  with the rest under **Show more**. The Pull secret card keeps **Check that
+  the nodes can pull** while the nightly catalog runs: a READY catalog may
+  run an image a node had cached, as on that cluster, and a failed check
+  turns the card back to "Nodes can't pull" and offers **Add to the nodes'
+  pull secret** again. No new permission.
+- **A failed operation step shows one alert.** The progress card added a
+  second alert, titled "operation_complete failed", that repeated the failed
+  step's message. It now shows only the step's alert, or "The operation
+  failed" when no step failed.
+- **Other image pull errors no longer quote the kubelet's message either.**
+  A registry's answer can quote a redirect's signed URL. Diagnostics'
+  image-pull problems of RHOAI pods, a model's pull progress (its pod and its
+  newest Failed event) and every workload state that shows a pod's failed
+  pull now say the reason, the image, the kind of error (manifest unknown,
+  unauthorized, timeout, registry not reachable, rate limited, and whether
+  the mirrors failed too) and `oc describe pod <pod> -n <namespace>` for the
+  full answer. InvalidImageName and the kubelet's back-off message, which
+  name only the image, are still shown. The model's mirror wait still reads
+  the message to decide.
+- **The web console's pull secret form, said plainly.** On the same cluster
+  the entry was then edited in the OpenShift web console with
+  "<robot>:<token>" in the Password field, so the login became
+  user:user:token and Quay still rejected it. Wherever a message, the
+  Diagnostics fix or the **Pull secret** card points to the command that sets
+  the nodes' quay.io/rhoai entry by hand (it takes the base64 user:password
+  token), it now adds: "In the web console's form, Username is the robot name
+  and Password is only the token after the colon." The QUICKSTART says the
+  same.
+- **Wait a few minutes after fixing the nodes' login.** On the same cluster,
+  after the entry was corrected the machine-config daemon wrote the nodes'
+  `/var/lib/kubelet/config.json`, yet catalog pulls two minutes later still
+  got Quay's old "Could not find robot" answer; a retry about five minutes
+  later worked. Where a message, the Diagnostics fix or the **Pull secret**
+  card says to fix the nodes' entry and then **Check that the nodes can
+  pull**, it now adds: "After the change, the nodes update without a reboot;
+  the kubelet can keep using the old login for a few minutes, so wait about 5
+  minutes before you try again." The check's own failure says it can still
+  get the old answer during those minutes.
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed
   "Incomplete in recipe-dev" and its LocalQueue as "Not created yet": an

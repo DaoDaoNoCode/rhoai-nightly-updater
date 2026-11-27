@@ -13,6 +13,7 @@ import (
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/registry"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 )
 
@@ -142,7 +143,7 @@ func PreflightReinstall(c *kube.Client, image, override string) (Target, error) 
 	defer remove()
 	deadline := kube.Clock().Now().Add(ReadyTimeout + PackageManifestPropagationWait)
 	lastProblem := "the catalog has not reported its state yet"
-	pull := PullFailureWatch{Advice: rhoai.NodePullAdvice}
+	pull := NodePullWatch()
 	for kube.Clock().Now().Before(deadline) {
 		state, err := VerificationState(c, path)
 		if err != nil {
@@ -277,10 +278,14 @@ func cleanupStaleVerificationCatalogs(c *kube.Client) {
 
 // catalogImagePullError reports that a catalog pod cannot pull its image.
 type catalogImagePullError struct {
-	image  string
-	detail string
+	image string
+	pull  PodPull
 	// advice says which pull secret to check (pullFailureWatch.advice).
 	advice string
+	// lead, when set, is the plain explanation that comes before the
+	// operation's message (WithPullFailureLead): Quay rejected the nodes'
+	// login (PullFailureWatch.LoginLead).
+	lead string
 }
 
 func (e *catalogImagePullError) Error() string {
@@ -288,12 +293,47 @@ func (e *catalogImagePullError) Error() string {
 	if advice == "" {
 		advice = "Check that the nodes' pull secret has access to quay.io/rhoai and that the image exists"
 	}
-	return fmt.Sprintf("the catalog image %s cannot be pulled (%s). %s", e.image, e.detail, advice)
+	return fmt.Sprintf("the catalog image %s cannot be pulled (%s). %s", e.image, e.pull.Summary(), advice)
 }
 
 func IsImagePullError(err error) bool {
 	var pullErr *catalogImagePullError
 	return errors.As(err, &pullErr)
+}
+
+// WithPullFailureLead puts the plain explanation of err, a catalog image
+// pull failure whose cause is clear (Quay rejected the nodes' login), before
+// msg, the operation's full message, which follows unchanged as the details.
+// It returns msg alone for any other error.
+func WithPullFailureLead(err error, msg string) string {
+	var pullErr *catalogImagePullError
+	if !errors.As(err, &pullErr) || pullErr.lead == "" {
+		return msg
+	}
+	if msg == "" {
+		return pullErr.lead
+	}
+	// The wait after a fix is said once, after the lead's advice.
+	if strings.Contains(pullErr.lead, rhoai.NodeRolloutWait) {
+		msg = strings.Replace(msg, " "+rhoai.NodeRolloutWait, "", 1)
+	}
+	return pullErr.lead + " " + strings.ToUpper(msg[:1]) + msg[1:]
+}
+
+// NodePullWatch is the full profile's PullFailureWatch: its advice and lead
+// depend on the control plane, and the lead quotes Quay's last verdict on
+// the updater's saved token. The gitops profile, which reads no Secret and
+// not the control plane, sets up its own.
+func NodePullWatch() PullFailureWatch {
+	return PullFailureWatch{Advice: rhoai.NodePullAdvice, LoginLead: nodeLoginLead}
+}
+
+// nodeLoginLead is the full profile's PullFailureWatch.LoginLead. Quay's
+// verdict on the updater's saved token is the one the setup's own check
+// recorded (registry.SavedLoginVerdict): wording an error reads no Secret
+// and does not call Quay.
+func nodeLoginLead(c *kube.Client, robot string) string {
+	return rhoai.NodeLoginRejected(robot, rhoai.CachedControlPlane(c), registry.SavedLoginVerdict(c))
 }
 
 // PullFailureWatch tracks how long a catalog pod has been failing to pull.
@@ -305,24 +345,36 @@ type PullFailureWatch struct {
 	// the gitops profile, which passes its own, never reaches the control
 	// plane read (deploy/rbac-gitops.yaml does not grant it).
 	Advice func(*kube.Client) string
+	// LoginLead, when set, words the plain explanation of a pull that Quay
+	// refused to log in (rhoai.QuayLoginRejected) for robot, the username
+	// Quay named ("" for none): nodeLoginLead in the full profile. Without
+	// it the explanation names no pull secret and checks no saved login.
+	LoginLead func(c *kube.Client, robot string) string
 }
 
 // Check reads the pod OLM runs for the CatalogSource (label
 // olm.catalogSource=<name>) and returns an error once its image pull has
 // failed for imagePullGrace, or at once for an invalid image name.
 func (w *PullFailureWatch) Check(c *kube.Client, source, image string) error {
-	reason, detail := catalogPodPullFailure(c, source)
-	if reason == "" {
+	pull, failing := PodPullFailure(c, source)
+	if !failing {
 		w.Since = time.Time{}
 		return nil
 	}
 	if w.Since.IsZero() {
 		w.Since = kube.Clock().Now()
 	}
-	if reason == "InvalidImageName" || kube.Clock().Since(w.Since) >= imagePullGrace {
-		err := &catalogImagePullError{image: image, detail: detail}
+	if pull.Reason == "InvalidImageName" || kube.Clock().Since(w.Since) >= imagePullGrace {
+		err := &catalogImagePullError{image: image, pull: pull}
 		if w.Advice != nil {
 			err.advice = w.Advice(c)
+		}
+		if robot, rejected := rhoai.QuayLoginRejected(pull.Message); rejected {
+			if w.LoginLead != nil {
+				err.lead = w.LoginLead(c, robot)
+			} else {
+				err.lead = rhoai.NodeLoginRejected(robot, "", rhoai.SavedLogin{})
+			}
 		}
 		return err
 	}
@@ -336,32 +388,63 @@ var imagePullFailureReasons = map[string]bool{
 	"ErrImageNeverPull": true,
 }
 
-// catalogPodPullFailure returns the waiting reason and kubelet message of a
-// catalog pod container that cannot pull its image. Lookup errors are
-// ignored: the caller keeps polling the CatalogSource state.
-func catalogPodPullFailure(c *kube.Client, source string) (string, string) {
+// PodPull is a container of a catalog pod that cannot pull its image.
+type PodPull struct {
+	// Pod is the pod's name ("" when the list did not carry it).
+	Pod string
+	// Reason is the kubelet's waiting reason (ErrImagePull, ...).
+	Reason string
+	// Message is the kubelet's message. It is matched (PullErrorKind,
+	// rhoai.QuayLoginRejected), never shown, logged or returned: a
+	// registry error can carry a signed URL, as BundleUnpackPullFailures
+	// says.
+	Message string
+}
+
+// Summary words the failure without the kubelet's message: the reason, the
+// kind of error (PullErrorKind) and, when the pod is known, the command
+// that shows the kubelet's full answer (its events outlive the temporary
+// verification pod).
+func (p PodPull) Summary() string {
+	s := rhoai.PullFailureWords(p.Reason, p.Message)
+	if p.Pod != "" {
+		s += "; the kubelet's full answer: " + p.EventsCommand()
+	}
+	return s
+}
+
+// EventsCommand lists the pod's events, which hold the kubelet's full
+// answer, for a user who can read events in the catalog namespace.
+func (p PodPull) EventsCommand() string {
+	return "oc get events -n " + rhoai.CatalogNS + " --field-selector involvedObject.name=" + p.Pod
+}
+
+// PodPullFailure returns the first container of the pod OLM runs for the
+// CatalogSource source (label olm.catalogSource=<source>) that cannot pull
+// its image; false when none fails. Lookup errors are ignored: the caller
+// keeps polling the CatalogSource state.
+func PodPullFailure(c *kube.Client, source string) (PodPull, bool) {
 	path := rhoai.NamespacedPath("v1", "pods", rhoai.CatalogNS, "") + "?labelSelector=" + url.QueryEscape("olm.catalogSource="+source)
 	var items []struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
 		Status struct {
 			InitContainerStatuses []containerWaitStatus `json:"initContainerStatuses"`
 			ContainerStatuses     []containerWaitStatus `json:"containerStatuses"`
 		} `json:"status"`
 	}
 	if c.ListInto(path, &items) != nil {
-		return "", ""
+		return PodPull{}, false
 	}
 	for _, pod := range items {
 		for _, cs := range append(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses...) {
 			if waiting := cs.State.Waiting; waiting != nil && imagePullFailureReasons[waiting.Reason] {
-				detail := waiting.Reason
-				if waiting.Message != "" {
-					detail += ": " + waiting.Message
-				}
-				return waiting.Reason, detail
+				return PodPull{Pod: pod.Metadata.Name, Reason: waiting.Reason, Message: waiting.Message}, true
 			}
 		}
 	}
-	return "", ""
+	return PodPull{}, false
 }
 
 type containerWaitStatus struct {

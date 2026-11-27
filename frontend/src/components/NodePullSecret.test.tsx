@@ -82,7 +82,11 @@ describe("The pull secret's node part, by control plane", () => {
     expect(screen.queryByRole("button", { name: "Add to the nodes' pull secret" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "The commands" })).toHaveAttribute("aria-expanded", "true");
     expect(document.getElementById("node-pull-secret-command-code")?.textContent).toBe(COMMAND);
+    // Live 2026-11-27: "<robot>:<token>" typed into the console's Password field made a login Quay rejects.
+    expect(screen.getByText(/In the web console's form, Username is the robot name and Password is only the token after the colon\./)).toBeVisible();
     expect(screen.getByRole("button", { name: "Check that the nodes can pull" })).toBeInTheDocument();
+    // Live 2026-11-27: pulls failed with the old login for minutes after the new one reached the node.
+    expect(screen.getByText(/the kubelet can keep using the old login for a few minutes, so wait about 5 minutes before you try again\./)).toBeVisible();
   });
 
   it("when the control plane is unknown shows the command first and offers the click as an attempt", async () => {
@@ -113,8 +117,9 @@ describe("The pull secret's node part, by control plane", () => {
   it("is Ready, with the command folded away, when the nightly catalog shows that the nodes pull", async () => {
     await renderWithApp(<PullSecretSetup pullSecret={saved({ ...unchecked, pulled: true })} controlPlane="self-managed" />).settled();
     expect(screen.getByText("Ready")).toBeInTheDocument();
-    expect(screen.getByText(/The nightly catalog runs its quay.io\/rhoai image, so they can pull/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Check that the nodes can pull" })).not.toBeInTheDocument();
+    expect(screen.getByText(/The nightly catalog runs its quay.io\/rhoai image, so the nodes pulled it once; a node that had it cached does not ask Quay again/)).toBeInTheDocument();
+    // Still offered: a READY catalog may run a cached image.
+    expect(screen.getByRole("button", { name: "Check that the nodes can pull" })).toBeInTheDocument();
     // The nodes pull and this tool has no record: someone else set it up.
     const already = screen.getByRole("button", { name: "Already set up (not by this tool)" });
     expect(already).toHaveAttribute("aria-disabled", "true");
@@ -190,6 +195,28 @@ describe("Check that the nodes can pull", () => {
     expect(await screen.findByText("The nodes cannot pull from quay.io/rhoai")).toBeInTheDocument();
     expect(screen.getByText(/ErrImagePull: unauthorized/)).toBeInTheDocument();
     expect(screen.getByText("Nodes can't pull")).toBeInTheDocument();
+    await settleApps();
+  });
+
+  // Live 2026-11-27: rhoai-catalog-dev was READY on a cached image while a new pull failed with Quay's rejection.
+  it("with the nightly catalog READY, offers the check, and a failed check outranks the catalog", async () => {
+    const lead = "The cluster's nodes could not log in to quay.io/rhoai: Quay rejected robot rhoai+testops_rhoai_readonly_bot for the nodes' pull.";
+    stubCheck({ success: false, errorCode: "catalog_image_pull", message: `${lead} Check the quay.io/rhoai entry in the nodes' pull secret, openshift-config/pull-secret: click Check that the nodes can pull, and if it fails, update the entry with Add to the nodes' pull secret under Pull secret in the cluster setup (Status page), or with the command there. The catalog image x cannot be pulled (ErrImagePull: unauthorized).`, logs: [] });
+    renderWithApp(<PullSecretSetup pullSecret={saved({ ...unchecked, pulled: true })} controlPlane="self-managed" checkImage={IMAGE} />);
+    expect(screen.getByRole("button", { name: "Already set up (not by this tool)" })).toBeInTheDocument();
+    const check = screen.getByRole("button", { name: "Check that the nodes can pull" });
+    await settleApps();
+    await waitFor(() => expect(check).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(check);
+    expect(await screen.findByText("The nodes cannot pull from quay.io/rhoai")).toBeInTheDocument();
+    expect(screen.getByText(lead)).toBeVisible();
+    expect(screen.getByText("Nodes can't pull")).toBeInTheDocument();
+    expect(screen.queryByText("Ready")).not.toBeInTheDocument();
+    expect(screen.queryByText(/so the nodes pulled it once/)).not.toBeInTheDocument();
+    // The message's next step is there and usable: Add, not "Already set up".
+    expect(screen.queryByRole("button", { name: "Already set up (not by this tool)" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add to the nodes' pull secret" })).not.toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Check that the nodes can pull" })).toBeInTheDocument();
     await settleApps();
   });
 

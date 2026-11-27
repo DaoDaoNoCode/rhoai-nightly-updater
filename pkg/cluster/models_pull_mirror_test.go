@@ -67,7 +67,8 @@ func TestModelsSetup_ManifestUnknownFromTheMirrorTooFailsAtOnce(t *testing.T) {
 	putInitPullFailure(mc, testMirrorTried)
 	start := kube.Clock().Now()
 	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
-	if res.Success || !strings.Contains(res.Message, "Mirrors also failed") || strings.Contains(res.Message, "has not tried") {
+	// The kubelet's message is never quoted: its kind, and that the mirrors failed too.
+	if res.Success || !strings.Contains(res.Message, "(ErrImagePull: manifest unknown, mirrors also failed") || strings.Contains(res.Message, "has not tried") {
 		t.Fatalf("got %+v", res)
 	}
 	if waited := kube.Clock().Since(start); waited >= time.Minute {

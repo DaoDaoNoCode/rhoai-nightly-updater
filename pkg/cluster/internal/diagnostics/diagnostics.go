@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/catalog"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dsc"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -953,18 +954,50 @@ func nodePullSecretHealth(c *kube.Client, controlPlane string) CheckOutput {
 	topology := "Infrastructure cluster: controlPlaneTopology is not External (self-managed)"
 	title := "The nodes may not have the quay.io/rhoai credentials"
 	description := "This cluster is self-managed: its nodes pull with the cluster pull secret, openshift-config/pull-secret, not with kube-system/additional-pull-secret, which the updater uses for its own Quay lookups. "
-	fix := "Click Add to the nodes' pull secret under Pull secret in the cluster setup on the Status page: it copies the token saved there into openshift-config/pull-secret with your own permissions. Or a cluster-admin runs the command below in bash or zsh (jq 1.6 or later): it asks for the quay.io/rhoai token from the setup and adds only that entry. " +
-		"Then click Check that the nodes can pull there."
+	fix := "Click Add to the nodes' pull secret under Pull secret in the cluster setup on the Status page: it copies the token saved there into openshift-config/pull-secret with your own permissions. Or a cluster-admin runs the command below in bash or zsh (jq 1.6 or later): it asks for the quay.io/rhoai token from the setup and adds only that entry. " + rhoai.ConsoleFormHint + " " +
+		"Then click Check that the nodes can pull there. " + rhoai.NodeRolloutWait
 	switch controlPlane {
 	case rhoai.ControlPlaneSelfManaged:
 	case rhoai.ControlPlaneManaged:
 		topology = "Infrastructure cluster: controlPlaneTopology is not External, and Red Hat SRE's managed-cluster webhooks (*.managed.openshift.io) are installed (ROSA Classic or OpenShift Dedicated)"
 		description = "Red Hat runs this cluster: its nodes pull with the cluster pull secret, openshift-config/pull-secret, not with kube-system/additional-pull-secret, which the updater uses for its own Quay lookups. Red Hat creates that secret and documents no procedure for changing it on these services, so the updater does not change it. "
-		fix = "If you choose to, a cluster-admin runs the command below in bash or zsh (jq 1.6 or later): it asks for the quay.io/rhoai token from the setup and adds only that entry. Then click Check that the nodes can pull under Pull secret in the cluster setup on the Status page."
+		fix = "If you choose to, a cluster-admin runs the command below in bash or zsh (jq 1.6 or later): it asks for the quay.io/rhoai token from the setup and adds only that entry. " + rhoai.ConsoleFormHint + " Then click Check that the nodes can pull under Pull secret in the cluster setup on the Status page. " + rhoai.NodeRolloutWait
 	default:
 		topology = "Infrastructure cluster or the validating webhook configurations could not be read, so the platform is unknown"
 		title = "The nodes may not have the quay.io/rhoai credentials (if this cluster is self-managed)"
 		description = "The updater could not read whether this cluster has a hosted control plane. On a self-managed cluster the nodes pull with the cluster pull secret, openshift-config/pull-secret, not with kube-system/additional-pull-secret, which the updater uses for its own Quay lookups. "
+	}
+	// A nightly catalog pod that Quay refuses to log in shows that the
+	// nodes cannot pull, and why: the same words as Update's catalog check
+	// (catalog.WithPullFailureLead), with Quay's verdict on the saved token
+	// that checkPullSecret just recorded. The evidence is structured facts:
+	// the kubelet's message is never quoted (catalog.PodPull).
+	if csErr == nil && cs.Exists {
+		if pull, failing := catalog.PodPullFailure(c, rhoai.CatalogName); failing {
+			if robot, rejected := rhoai.QuayLoginRejected(pull.Message); rejected {
+				evidence := []string{topology, catalogSrc, "Catalog pod " + kube.NonEmpty(pull.Pod, "(name not reported)") + ": " + pull.Reason + " (" + rhoai.PullErrorKind(pull.Message) + ") pulling " + cs.Image}
+				if robot != "" {
+					evidence = append(evidence, "Quay rejected robot "+robot)
+				}
+				if pull.Pod != "" {
+					evidence = append(evidence, "The kubelet's full answer: oc describe pod "+pull.Pod+" -n "+rhoai.CatalogNS)
+				}
+				return CheckOutput{
+					Check: report.CheckResult{Name: "Pull secret", Status: "fail", Detail: "additional-pull-secret is valid, but Quay rejects the nodes' login to quay.io/rhoai"},
+					Problems: []report.Problem{{
+						ID:       "node-pull-login-rejected",
+						Severity: "critical",
+						Title:    "Quay rejects the nodes' login to quay.io/rhoai",
+						// The fix says the wait after the change.
+						Description:  strings.TrimSuffix(rhoai.NodeLoginRejected(robot, controlPlane, registry.SavedLoginVerdict(c)), " "+rhoai.NodeRolloutWait) + " " + description + "Until the nodes can log in, Update stops at the catalog check with ErrImagePull and changes nothing.",
+						Evidence:     evidence,
+						Fix:          fix,
+						LearnMore:    "The nodes pick up the change within a few minutes, without a reboot; oc get mcp shows UPDATED True for every pool when they all have it.",
+						TechnicalCmd: rhoai.NodePullSecretCommand,
+					}},
+				}
+			}
+		}
 	}
 	return CheckOutput{
 		Check: report.CheckResult{Name: "Pull secret", Status: "warn", Detail: "additional-pull-secret is valid; whether the nodes can pull from quay.io/rhoai is not known"},

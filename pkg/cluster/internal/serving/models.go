@@ -2021,7 +2021,13 @@ func DescribeModelPods(pods []ModelPod, newest *ModelEvent) modelProgress {
 func describeModelPods(pods []ModelPod, newest *ModelEvent, waitable func(*modelProgress)) modelProgress {
 	event := ""
 	if newest != nil && newest.Reason != "" {
-		event = fmt.Sprintf(" (%s: %s)", newest.Reason, kube.TruncateText(newest.Message, 300))
+		msg := kube.TruncateText(newest.Message, 300)
+		// The kubelet's Failed event of a pull quotes the registry's
+		// answer, which can carry a signed URL: its kind only.
+		if strings.Contains(strings.ToLower(newest.Message), "pull") && (newest.Reason == "Failed" || rhoai.IsImagePullReason(newest.Reason)) {
+			msg = rhoai.PullErrorKind(newest.Message)
+		}
+		event = fmt.Sprintf(" (%s: %s)", newest.Reason, msg)
 	}
 	var first *modelProgress
 	for _, p := range pods {
@@ -2057,9 +2063,16 @@ func DescribeModelPod(p ModelPod, event string) modelProgress {
 				// Credentials can reach a new node a few minutes after it
 				// joins (ROSA HCP, seen live): the wait gives it time.
 				ctr := modelContainerWords(s.Name, init)
+				// The kind, never the kubelet's message: a registry error
+				// can carry a signed URL (rhoai.PullErrorKind). The message
+				// is still read to decide (ManifestUnknown, the mirror wait).
+				words := rhoai.PullFailureWords(w.Reason, w.Message)
+				if cmd := rhoai.PodDescribeCommand(p.Metadata.Name, p.Metadata.Namespace); cmd != "" {
+					words += "; the full answer: " + cmd
+				}
 				pr := modelProgress{
-					Message:         fmt.Sprintf("Pulling the image of %s failed (%s: %s); the node keeps retrying.", ctr, w.Reason, kube.TruncateText(w.Message, 300)),
-					PullFailure:     fmt.Sprintf("the image of %s cannot be pulled (%s: %s)", ctr, w.Reason, kube.TruncateText(w.Message, 300)),
+					Message:         fmt.Sprintf("Pulling the image of %s failed (%s); the node keeps retrying.", ctr, words),
+					PullFailure:     fmt.Sprintf("the image of %s cannot be pulled (%s)", ctr, words),
 					Node:            p.Spec.NodeName,
 					mentionsMissing: manifestUnknownMentioned(w.Message),
 					image:           s.Image,
@@ -2067,7 +2080,7 @@ func DescribeModelPod(p ModelPod, event string) modelProgress {
 					runtime:         modelRuntimeContainer(s.Name, init),
 				}
 				if ManifestUnknown(w.Message) {
-					pr.Problem, pr.ImageMissing = fmt.Sprintf("the image of %s does not exist in the registry (%s: %s).", ctr, w.Reason, kube.TruncateText(w.Message, 300)), true
+					pr.Problem, pr.ImageMissing = fmt.Sprintf("the image of %s does not exist in the registry (%s).", ctr, words), true
 					if !pr.runtime {
 						pr.Problem += " The model's image choice sets only the runtime's image (container main), not this one: check that this image exists and, when the cluster mirrors its registry, that the mirror has it."
 					}

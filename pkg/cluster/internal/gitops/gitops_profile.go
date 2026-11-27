@@ -143,7 +143,7 @@ func UpdateStream(c *kube.Client, image string, emit func(types.UpdateStepEvent)
 		case errors.As(preflightErr, &changed):
 			return fail("Update stopped: "+changed.Error()+". Nothing was changed.", kube.ErrorCodeGitOpsManaged)
 		case catalog.IsImagePullError(preflightErr):
-			return fail(preflightErr.Error()+". Nothing was changed.", "catalog_image_pull")
+			return fail(catalog.WithPullFailureLead(preflightErr, preflightErr.Error()+". Nothing was changed."), "catalog_image_pull")
 		}
 		hint := ""
 		if channelOverride != "" {
@@ -189,7 +189,15 @@ func UpdateStream(c *kube.Client, image string, emit func(types.UpdateStepEvent)
 	if note := captured.RecordedNote(); note != "" {
 		logs = append(logs, note)
 	}
-	return operator.UpdateUnderGitOps(c, image, target, currentCSV, gitOps, recovery, &logs, emit, fail, gitOpsWriteProblem(c), rhoai.GitOpsProfilePullAdvice)
+	return operator.UpdateUnderGitOps(c, image, target, currentCSV, gitOps, recovery, &logs, emit, fail, gitOpsWriteProblem(c), profilePullWatch())
+}
+
+// profilePullWatch words a catalog image pull failure for the profile: its
+// advice points to the pull secrets Git or ACM manage, and the explanation
+// of a login Quay rejected names no pull secret and checks no saved login
+// (the profile reads no Secret and not the control plane).
+func profilePullWatch() catalog.PullFailureWatch {
+	return catalog.PullFailureWatch{Advice: rhoai.GitOpsProfilePullAdvice}
 }
 
 // gitOpsWriteProblem is Update's check before each deletion in the gitops
@@ -358,7 +366,7 @@ func checkOperatorNamespaceAndGroup(c *kube.Client) (ok, problem, errorCode stri
 // the installed CSV's build annotations differ.
 func LiveCatalogTarget(c *kube.Client, image, override, changedBy string, emit func(types.UpdateStepEvent), logs *[]string) (catalog.Target, error) {
 	deadline := kube.Clock().Now().Add(catalog.ReadyTimeout + catalog.PackageManifestPropagationWait)
-	pull := catalog.PullFailureWatch{Advice: rhoai.GitOpsProfilePullAdvice}
+	pull := profilePullWatch()
 	last := ""
 	for {
 		target, problem, changedTo := liveCatalogTargetOnce(c, image, override)

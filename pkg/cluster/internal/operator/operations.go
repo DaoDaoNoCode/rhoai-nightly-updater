@@ -71,7 +71,7 @@ var (
 // *catalogImagePullError when the catalog pod cannot pull image.
 func WaitForNightlyCatalogReady(c *kube.Client, image string, emit func(types.UpdateStepEvent), logs *[]string) (bool, error) {
 	deadline := kube.Clock().Now().Add(catalog.ReadyTimeout)
-	pull := catalog.PullFailureWatch{Advice: rhoai.NodePullAdvice}
+	pull := catalog.NodePullWatch()
 	for kube.Clock().Now().Before(deadline) {
 		if err := kube.Clock().Sleep(c.Context(), catalog.PollInterval); err != nil {
 			return false, err
@@ -313,7 +313,7 @@ func UpdateStreamWithOptions(c *kube.Client, image string, opts OperationOptions
 	}
 
 	if gitOps.Active() {
-		return withRegistryPullCopy(c)(UpdateUnderGitOps(c, image, target, currentCSV, gitOps, recovery, &logs, emit, fail, nil, rhoai.NodePullAdvice))
+		return withRegistryPullCopy(c)(UpdateUnderGitOps(c, image, target, currentCSV, gitOps, recovery, &logs, emit, fail, nil, catalog.NodePullWatch()))
 	}
 
 	// --- Step 3: apply_catalog_source ---
@@ -465,7 +465,7 @@ func updateVerifyTarget(c *kube.Client, image string, chk *updateChecks, logs *[
 			hint = fmt.Sprintf(" Argo CD application %q sets the Subscription's channel %s in Git, so Update keeps it: pick a build that has that channel, or change it in Git.", gitOps.SubscriptionApp, channelOverride)
 		}
 		if catalog.IsImagePullError(preflightErr) {
-			return fail("Replacement catalog validation failed: "+preflightErr.Error()+". Nothing was changed.", "catalog_image_pull")
+			return fail(catalog.WithPullFailureLead(preflightErr, "Replacement catalog validation failed: "+preflightErr.Error()+". Nothing was changed."), "catalog_image_pull")
 		}
 		return fail("Replacement catalog validation failed: "+preflightErr.Error()+". Nothing was changed."+hint, "validation")
 	}
@@ -555,13 +555,13 @@ func updateApplyCatalog(c *kube.Client, image string, recovery *Recovery, logs *
 func updateWaitServing(c *kube.Client, image string, target catalog.Target, logs *[]string, emit func(types.UpdateStepEvent), fail func(msg, code string) (*types.OperationResponse, error)) (*types.OperationResponse, error) {
 	emit(types.UpdateStepEvent{Step: "wait_catalog_ready", Status: "running", Message: "Waiting for the catalog to serve the build"})
 	*logs = append(*logs, "Waiting for the catalog to serve the build")
-	serving, err := waitForCatalogServing(c, image, target, "someone else (another Update, or Argo CD)", emit, logs, rhoai.NodePullAdvice)
+	serving, err := waitForCatalogServing(c, image, target, "someone else (another Update, or Argo CD)", emit, logs, catalog.NodePullWatch())
 	var changed *CatalogImageChangedError
 	switch {
 	case errors.As(err, &changed):
 		return fail("Update stopped: "+changed.Error()+". The operator was not changed.", "conflict")
 	case err != nil && catalog.IsImagePullError(err):
-		return fail(err.Error(), "catalog_image_pull")
+		return fail(catalog.WithPullFailureLead(err, err.Error()), "catalog_image_pull")
 	case err != nil:
 		return &types.OperationResponse{Success: false, Message: "Operation stopped while waiting for the CatalogSource", Logs: *logs}, err
 	case !serving:
@@ -697,7 +697,7 @@ func verifyUpdateInstall(c *kube.Client, target catalog.Target, recovery *Recove
 func catalogWaitFailure(ready bool, err error) (msg, code string, stopErr error) {
 	switch {
 	case err != nil && catalog.IsImagePullError(err):
-		return err.Error(), "catalog_image_pull", nil
+		return catalog.WithPullFailureLead(err, err.Error()), "catalog_image_pull", nil
 	case err != nil:
 		return "Operation stopped while waiting for the CatalogSource", "", err
 	case !ready:
@@ -1068,7 +1068,7 @@ func reinstallResolveTarget(c *kube.Client, targetType, image string, rs *reinst
 			if catalog.IsImagePullError(err) {
 				code = "catalog_image_pull"
 			}
-			return fail("Replacement catalog validation failed; current operator was not removed: "+err.Error(), code)
+			return fail(catalog.WithPullFailureLead(err, "Replacement catalog validation failed; current operator was not removed: "+err.Error()), code)
 		}
 		channelOverride = target.Channel
 		targetCSV = target.HeadCSV
