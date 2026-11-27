@@ -776,14 +776,10 @@ func legacyRevertAnnotations(c *kube.Client, ns string) (patch map[string]any, n
 	}
 	value, managedSet := current["opendatahub.io/managed"]
 	raw, saved := current[LegacyOriginalManagedAnnotation]
-	var record legacyManagedRecord
-	switch {
-	case saved && json.Unmarshal([]byte(raw), &record) == nil:
-		var managed any
-		if record.Present {
-			managed = record.Value
-		}
-		return map[string]any{"opendatahub.io/managed": managed, LegacyOriginalManagedAnnotation: nil}, "", nil
+	switch _, readable := readLegacyManagedRecord(current); {
+	case readable:
+		patch, _ = legacyManagedRestorePatch(current)
+		return patch, "", nil
 	case saved:
 		// Unreadable record: drop it, keep the current value.
 		patch = map[string]any{LegacyOriginalManagedAnnotation: nil}
@@ -800,6 +796,44 @@ func legacyRevertAnnotations(c *kube.Client, ns string) (patch map[string]any, n
 		note += fmt.Sprintf(" While it is \"false\" the operator does not update the dashboard; if this tool set it, remove it with `oc annotate deployment/%s -n %s opendatahub.io/managed-`.", DeploymentName, ns)
 	}
 	return patch, note, nil
+}
+
+// readLegacyManagedRecord reads the record legacyDeployAnnotations saved
+// in a Deployment's annotations; readable is false without one or when it
+// cannot be parsed.
+func readLegacyManagedRecord(annotations map[string]string) (record legacyManagedRecord, readable bool) {
+	raw, saved := annotations[LegacyOriginalManagedAnnotation]
+	if !saved {
+		return record, false
+	}
+	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+		return legacyManagedRecord{}, false
+	}
+	return record, true
+}
+
+// legacyManagedRestorePatch is the annotation patch that applies the
+// record in annotations (which must hold one): opendatahub.io/managed back
+// to its recorded value (null removes it) and the record dropped; an
+// unreadable record is only dropped. what says what it does, for logs.
+func legacyManagedRestorePatch(annotations map[string]string) (patch map[string]any, what string) {
+	patch = map[string]any{LegacyOriginalManagedAnnotation: nil}
+	record, readable := readLegacyManagedRecord(annotations)
+	switch {
+	case !readable:
+		value, set := annotations["opendatahub.io/managed"]
+		what = fmt.Sprintf("dropped the unreadable record %s=%q of this tool's PR flow; opendatahub.io/managed left as it is", LegacyOriginalManagedAnnotation, annotations[LegacyOriginalManagedAnnotation])
+		if set {
+			what += fmt.Sprintf(" (%q)", value)
+		}
+	case record.Present:
+		patch["opendatahub.io/managed"] = record.Value
+		what = fmt.Sprintf("opendatahub.io/managed, which this tool's PR flow had set to \"false\", restored to its original value %q", record.Value)
+	default:
+		patch["opendatahub.io/managed"] = nil
+		what = "removed opendatahub.io/managed, which this tool's PR flow had set (it was not set before)"
+	}
+	return patch, what
 }
 
 // getOriginalImages reads all dashboard container images from the operator's

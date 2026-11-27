@@ -34,11 +34,11 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		return &types.OperationResponse{Success: false, Message: message, ErrorCode: code, Logs: logs}
 	}
 	ns, name := target.Operator.Namespace, target.Operator.Name
-	// The PR flow before the module operator set managed=false on workloads.
-	cleared, failures := clearDashboardManagedAnnotations(c, ns, name)
-	for _, workload := range cleared {
-		logs = append(logs, workload+": removed opendatahub.io/managed so the operator manages it again")
-	}
+	// The legacy PR flow set managed=false on rhods-dashboard and recorded
+	// the value it replaced; an opt-out without that record is not the
+	// tool's, and stays.
+	restored, kept, failures := restoreWorkloadManagedAnnotations(c, ns, name)
+	logs = append(logs, restored...)
 	read := func() (*Deployment, *types.OperationResponse) {
 		operator, err := readDashboardOperatorAt(c, ns, name)
 		if err != nil {
@@ -178,6 +178,9 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		return fail("The release is back, but the session could not be removed from "+name+": "+err.Error()+". Retry Revert to default.", kube.ErrorCodeFromK8sErr(err))
 	}
 	message := name + " is managed by the Platform again, and the dashboard runs the installed release." + note
+	for _, workload := range kept {
+		message += " Deployment " + workload + " stays opted out of management (" + ManagedAnnotation + ": \"false\", which this tool did not set), so it keeps its images; to return it to the operator: " + workloadOptOutCommand(ns, workload) + "."
+	}
 	if session != nil && session.OperatorTarget != "" {
 		message += " Objects the dev operator created (for example ConfigMap dashboard-namespaced-rbac-state) are left as they are; the tool never deletes them."
 	}
@@ -229,7 +232,9 @@ func revertOwner(c *kube.Client, operator *Deployment, session *dashboardDevSess
 // module's operator is opted out of the Platform, has no controller owner,
 // is at 0 replicas (the pause of an older Dashboard Dev, or a change
 // outside the tool), a session or a corrupt session annotation exists, or
-// a Dashboard-owned workload carries opendatahub.io/managed. On a cluster
+// a Dashboard-owned workload carries the legacy PR flow's record of
+// opendatahub.io/managed (LegacyOriginalManagedAnnotation; an opt-out
+// without it is not the tool's). On a cluster
 // without a dashboard module (RHOAI 3.4 and older) it reports the legacy
 // flow's managed=false annotation, its saved original, or a PR/main build on
 // rhods-dashboard. Without a DSCInitialization there is no dashboard, so
@@ -265,7 +270,7 @@ func ActiveOperator(c *kube.Client) (active bool, operator string, err error) {
 		return false, "", err
 	}
 	for _, d := range items {
-		if _, ok := d.Metadata.Annotations[ManagedAnnotation]; ok && d.Metadata.UID != op.Metadata.UID && dashboardOwner(d) != "" {
+		if _, saved := d.Metadata.Annotations[LegacyOriginalManagedAnnotation]; saved && d.Metadata.UID != op.Metadata.UID && dashboardOwner(d) != "" {
 			return true, op.Ref(), nil
 		}
 	}

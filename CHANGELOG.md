@@ -619,6 +619,23 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **Dashboard Dev leaves a dashboard workload's own opt-out alone.** Deploy
+  and Revert removed `opendatahub.io/managed` from every Dashboard-owned
+  Deployment, whatever its value and whoever set it, although
+  `opendatahub.io/managed: "false"` is the platform's documented user
+  opt-out (ODH-ADR-Operator-0008); the legacy revert had the same bug once
+  (fixed in October). They now change it only where this tool's legacy PR
+  flow set it, shown by its record
+  (`rhoai-nightly-updater.opendatahub.io/original-managed`): the recorded
+  value comes back (or the annotation goes) and the record is removed. Any
+  other opt-out stays. Deploy refuses before changing anything when such a
+  Deployment would keep a container off the selected build, naming it and
+  the `oc annotate deployment/<name> -n <namespace> opendatahub.io/managed-`
+  command that removes the
+  opt-out; otherwise Deploy and Revert note it. Such an opt-out alone no
+  longer reads as an active Dashboard Dev session, and the log no longer
+  blames "an older version" for it.
+
 - **A hard reset no longer hangs on KServe while LLMInferenceServices
   exist.** Live on RHOAI 3.7.0-ea.1, a hard reset that brings `kserve` back
   listed an LLMInferenceService only under what stops working, deleted the

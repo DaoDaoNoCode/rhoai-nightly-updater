@@ -511,7 +511,7 @@ func TestDashboardRevertRecoversFromAnyState(t *testing.T) {
 		}, 2},
 		{"old-pr-flow-unmanaged-workload", func(t *testing.T, f *dashboardDevFixture, c *Client) {
 			d := f.workloads["notebooks-ui"]
-			d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false"}
+			d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}
 			f.workloads["notebooks-ui"] = d
 			u := f.workloads["unrelated"]
 			u.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false"}
@@ -534,8 +534,8 @@ func TestDashboardRevertRecoversFromAnyState(t *testing.T) {
 					t.Fatalf("revert %d left the session annotation", attempt)
 				}
 			}
-			if _, ok := f.workloads["notebooks-ui"].Metadata.Annotations["opendatahub.io/managed"]; ok {
-				t.Fatal("managed annotation left on a Dashboard workload")
+			if len(f.workloads["notebooks-ui"].Metadata.Annotations) != 0 {
+				t.Fatalf("the legacy flow's opt-out left on a Dashboard workload: %v", f.workloads["notebooks-ui"].Metadata.Annotations)
 			}
 			if tc.name == "old-pr-flow-unmanaged-workload" && f.workloads["unrelated"].Metadata.Annotations["opendatahub.io/managed"] != "false" {
 				t.Fatal("revert changed a workload the Dashboard does not own")
@@ -586,7 +586,7 @@ func TestDashboardRevertReportsFailures(t *testing.T) {
 		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 		mustDeploy(t, c, "pr", 1, "")
 		d := f.workloads["notebooks-ui"]
-		d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false"}
+		d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}
 		f.workloads["notebooks-ui"] = d
 		f.failWorkload = "notebooks-ui"
 		result, err := RevertDashboardImage(c)

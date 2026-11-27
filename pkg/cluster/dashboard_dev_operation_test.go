@@ -38,11 +38,17 @@ func TestDashboardDevActive(t *testing.T) {
 		{"corrupt-annotation-on-running-operator", func(t *testing.T, f *dashboardDevFixture, c *Client) {
 			f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = "{"
 		}, true},
-		{"unmanaged-dashboard-workload", func(t *testing.T, f *dashboardDevFixture, c *Client) {
+		{"unmanaged-dashboard-workload-by-the-legacy-flow", func(t *testing.T, f *dashboardDevFixture, c *Client) {
+			d := f.workloads["notebooks-ui"]
+			d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}
+			f.workloads["notebooks-ui"] = d
+		}, true},
+		{"unmanaged-dashboard-workload-not-by-the-tool", func(t *testing.T, f *dashboardDevFixture, c *Client) {
+			// The platform's documented opt-out, set by someone else.
 			d := f.workloads["notebooks-ui"]
 			d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false"}
 			f.workloads["notebooks-ui"] = d
-		}, true},
+		}, false},
 		{"unmanaged-unrelated-workload", func(t *testing.T, f *dashboardDevFixture, c *Client) {
 			d := f.workloads["unrelated"]
 			d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false"}
