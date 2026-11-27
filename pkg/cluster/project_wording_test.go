@@ -27,6 +27,10 @@ func TestProjectMessagesUsePlainWords(t *testing.T) {
 		"internal/recipe/recipe_project_steps.go",
 		"../api/project_recipe.go",
 		"../api/operation_cancel.go",
+		"../api/recipe_runner.go",
+		"internal/features/playground.go",
+		"internal/record/pending_creates.go",
+		"internal/record/user_records.go",
 	}
 	banned := regexp.MustCompile(`recorded as|\bPVCs?\b|PersistentVolumeClaim`)
 	kinds := map[string]bool{"PersistentVolumeClaim": true}

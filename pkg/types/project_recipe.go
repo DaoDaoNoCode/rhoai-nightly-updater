@@ -100,6 +100,10 @@ type ProjectRecipeStatus struct {
 	Interrupted   bool   `json:"interrupted,omitempty"`
 	StopRequested bool   `json:"stopRequested,omitempty"`
 	Ending        string `json:"ending,omitempty"`
+	// CancelRequested: the run's cancel was asked for in the updater pod
+	// that runs it; the running step finishes or stops at its next safe
+	// point, then the run ends.
+	CancelRequested bool `json:"cancelRequested,omitempty"`
 	// Progress is the latest progress of each running step, by step ID.
 	Progress map[string]UpdateStepEvent `json:"progress,omitempty"`
 	// CanControl: the signed-in user started the run or is a

@@ -105,6 +105,27 @@ func psRecord(t *testing.T, c *Client) storage.ProjectStorageRecorded {
 	return e
 }
 
+// The progress a user reads while the project's S3 storage is set up and
+// deleted names its volume as a storage volume, never by its Kubernetes
+// kind (the message text is built from the kind at run time, so the
+// wording test's scan of literals cannot see it).
+func TestProjectStorageProgressNamesTheVolumePlainly(t *testing.T) {
+	_, u := newProjectStorageEnv(t)
+	var said []string
+	emit := func(e types.UpdateStepEvent) { said = append(said, e.Message) }
+	for _, action := range []string{"setup", "delete"} {
+		res, err := RunProjectStorage(u, types.ProjectStorageRequest{Project: "proj", Action: action}, emit)
+		if err != nil || !res.Success {
+			t.Fatalf("%s: %+v %v", action, res, err)
+		}
+		said = append(said, res.Message)
+	}
+	all := strings.Join(said, "\n")
+	if strings.Contains(all, "PersistentVolumeClaim") || !strings.Contains(all, "storage volume "+storage.ProjectS3PVC) {
+		t.Fatalf("progress and outcome:\n%s", all)
+	}
+}
+
 // Setup makes the five objects with the user's token, records each UID as
 // a user's entry, and becomes ready; Repair changes nothing new; the
 // NetworkPolicy is written and read back before the Deployment.

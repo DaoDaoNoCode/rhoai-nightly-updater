@@ -73,7 +73,7 @@ const projectRecipeLabel = "Project recipe"
 // projectRecipeCancelNote is what a cancel of a project recipe run leaves
 // (the confirmation's words; cancellableActions).
 const projectRecipeCancelNote = "It starts no other step. A step that runs stops at its next safe point when its action has them, " +
-	"or finishes first. What the steps set up by then stays, and the recipe's Clean up removes it."
+	"or finishes first. What the steps set up by then stays; the recipe's Clean up removes the parts the run set up, as each part's Delete does."
 
 // projectRunnerTable is this process's project recipe runners, by the
 // project's namespace UID: the run that runs there, or the last one.
@@ -1004,6 +1004,10 @@ func projectRecipeStatus(c *cluster.Client, project, uid, user string, admin boo
 	out.CanControl = admin || run.User == user
 	out.Running, out.Remote, out.Interrupted = st.Running, st.Remote, st.Interrupted
 	out.StopRequested, out.Ending = st.StopRequested, st.Ending
+	// A cancel asked for in this pod shows at once, while the running step
+	// finishes or reaches its next safe point (the loop records its ending
+	// only when it next decides).
+	out.CancelRequested = st.Running && !st.Remote && inflight.cancelRequest(run.OperationID) != nil
 	out.BlockedByOtherRun = !admin && !st.Running && blocksOthers(run, user)
 	if !out.CanControl {
 		out.Run = memberView(run)
@@ -1018,9 +1022,9 @@ func projectRecipeStatus(c *cluster.Client, project, uid, user string, admin boo
 
 // memberView is what another member of the project sees of a run: its
 // steps' IDs, titles, states and error codes, and the run's state and
-// error code; no names, messages, pod, operation or parts.
+// error code; no names, messages, times, pod, operation or parts.
 func memberView(run *types.RecipeRun) *types.RecipeRun {
-	out := &types.RecipeRun{ID: run.ID, State: run.State, ErrorCode: run.ErrorCode, StartedAt: run.StartedAt, ResumedAt: run.ResumedAt, FinishedAt: run.FinishedAt}
+	out := &types.RecipeRun{ID: run.ID, State: run.State, ErrorCode: run.ErrorCode}
 	if run.ProjectRecipe != nil {
 		out.ProjectRecipe = &types.ProjectRecipe{Project: run.ProjectRecipe.Project, Steps: slices.Clone(run.ProjectRecipe.Steps), Cleanup: run.ProjectRecipe.Cleanup}
 	}
