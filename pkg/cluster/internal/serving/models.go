@@ -311,7 +311,7 @@ func (m LLMISvcObject) mainImage() string {
 
 func ListLLMInferenceServices(c *kube.Client) ([]LLMISvcObject, error) {
 	var list struct {
-		Items []LLMISvcObject `json:"items"`
+		Items *[]LLMISvcObject `json:"items"`
 	}
 	found, err := c.GetIntoOptional(rhoai.ClusterPath("serving.kserve.io/v1alpha2", "llminferenceservices", ""), &list)
 	if err != nil {
@@ -323,7 +323,12 @@ func ListLLMInferenceServices(c *kube.Client) ([]LLMISvcObject, error) {
 	if !found {
 		return nil, ErrLLMISvcAPIMissing
 	}
-	return list.Items, nil
+	// An answer without items is not an empty list: callers would read it
+	// as "no model" (fail closed).
+	if list.Items == nil {
+		return nil, errors.New("parse LLMInferenceServices: the answer has no items")
+	}
+	return *list.Items, nil
 }
 
 func ReadToolModel(c *kube.Client, project, name string) (LLMISvcObject, bool, error) {

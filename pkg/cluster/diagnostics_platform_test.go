@@ -107,8 +107,9 @@ func TestPlatformModules_StuckModuleShowsWhyItsDeletionIsBlocked(t *testing.T) {
 	}{
 		{"deletion reason", `[{"type":"Ready","status":"True","reason":"Ready","message":"all good"},{"type":"Degraded","status":"True","reason":"DeletionBlocked","message":"` + blocked + `"}]`,
 			"Its status says why: Degraded=True (DeletionBlocked): " + blocked, "Degraded condition (DeletionBlocked) says what it waits for"},
-		{"false Ready", `[{"type":"Ready","status":"False","reason":"InstancesPresent","message":"cannot delete Kserve while 1 instance(s) still exist"}]`,
-			"Its status says why: Ready=False (InstancesPresent): cannot delete Kserve while 1 instance(s) still exist", "Ready condition (InstancesPresent) says what it waits for"},
+		// A stale block (status False) gives way to the one that holds now.
+		{"active over stale", `[{"type":"Available","status":"False","reason":"DeletionBlocked","message":"old"},{"type":"Degraded","status":"True","reason":"DeletionBlocked","message":"` + blocked + `"}]`,
+			"Its status says why: Degraded=True (DeletionBlocked): " + blocked, "Degraded condition (DeletionBlocked) says what it waits for"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, c := newFakeAPI(t)
@@ -135,6 +136,35 @@ func TestPlatformModules_StuckModuleShowsWhyItsDeletionIsBlocked(t *testing.T) {
 			}
 			assertWrites(t, f)
 		})
+	}
+	// A False Ready condition is evidence only: it may not be about the
+	// deletion, so the logs stay the guidance; a stale block (status False)
+	// is not shown as one.
+	for _, conditions := range []string{
+		`[{"type":"Ready","status":"False","reason":"InstancesPresent","message":"cannot delete Kserve while 1 instance(s) still exist"}]`,
+		`[{"type":"Degraded","status":"False","reason":"DeletionBlocked","message":"old"},{"type":"Ready","status":"False","reason":"InstancesPresent","message":"cannot delete Kserve while 1 instance(s) still exist"}]`,
+	} {
+		f, c := newFakeAPI(t)
+		serveLive36Kinds(f)
+		serveLive36ModuleOperators(f)
+		serveRunningKserveModuleOperator(f)
+		f.json("GET", "/apis/components.platform.opendatahub.io/v1alpha1/kserves", http.StatusOK,
+			`{"items":[{"metadata":{"name":"default-kserve","deletionTimestamp":"`+old+`","finalizers":["kserve-module.opendatahub.io/finalizer"]},"status":{"conditions":`+conditions+`}}]}`)
+		out := diagnostics.CheckPlatformModules(c)
+		var p *Problem
+		for i := range out.Problems {
+			if out.Problems[i].ID == "module-stuck-deleting-kserve" {
+				p = &out.Problems[i]
+			}
+		}
+		ev := ""
+		if p != nil {
+			ev = strings.Join(p.Evidence, "\n")
+		}
+		if p == nil || !strings.Contains(ev, "Its Ready condition: Ready=False (InstancesPresent): cannot delete Kserve") || strings.Contains(ev, "Its status says why") ||
+			!strings.Contains(p.Fix, "read its logs") || strings.Contains(p.Fix, "remove what it names") {
+			t.Fatalf("%s: problem = %+v", conditions, p)
+		}
 	}
 	// A True Ready condition, or none, says nothing about the deletion.
 	f, c := newFakeAPI(t)

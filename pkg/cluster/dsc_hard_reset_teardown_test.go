@@ -144,6 +144,25 @@ func TestHardResetTimeoutNamesWhyAModuleCRSaysItIsBlocked(t *testing.T) {
 	if !strings.Contains(stepsText(steps), want) {
 		t.Fatalf("steps lack %q:\n%s", want, stepsText(steps))
 	}
+	// The activity log keeps the CR's kind, name and reason, not the
+	// operator's free-form message (the fake refuses the activity update,
+	// so its request is what is checked).
+	found := false
+	f.mu.Lock()
+	calls := append([]fakeCall{}, f.calls...)
+	f.mu.Unlock()
+	for _, call := range calls {
+		if !strings.HasSuffix(call.Path, "/rhoai-nightly-updater-activity") || !strings.Contains(call.Body, "Kueue default-kueue (DeletionBlocked)") {
+			continue
+		}
+		found = true
+		if strings.Contains(call.Body, "referenced by") || strings.Contains(call.Body, "rel-config") {
+			t.Fatalf("activity carries the condition text: %s", call.Body)
+		}
+	}
+	if !found {
+		t.Fatal("no activity entry names the CR and its reason")
+	}
 	if posts := f.callsTo(http.MethodPost, dscV3List); len(posts) != 0 {
 		t.Fatalf("created: %+v", posts)
 	}

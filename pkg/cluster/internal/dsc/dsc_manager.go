@@ -539,6 +539,8 @@ type dscPlanned struct {
 	// sets are checked in the API server's answer: a value it pruned
 	// silently would otherwise pass as done.
 	sets []components.DSCAssign
+	// holderChecks: removalCheck.holderChecks, run again before the write.
+	holderChecks []string
 }
 
 func (v *dscView) newPlan(action string) *dscPlanned {
@@ -568,7 +570,7 @@ func (v *dscView) finish(c *kube.Client, p *dscPlanned, teardown bool) *dscPlann
 	afterSpec, _ := after["spec"].(map[string]any)
 	afterComps, _ := afterSpec["components"].(map[string]any)
 	p.plan.Changes = v.changesBetween(v.defaultedComponents(v.components()), v.defaultedComponents(afterComps))
-	v.removalBlocks(c, v.components(), afterComps, teardown).applyTo(p.plan)
+	v.removalBlocks(c, v.components(), afterComps, teardown).applyTo(p)
 	p.plan.Warnings = append(p.plan.Warnings, v.orphanWarnings(v.components(), afterComps)...)
 	p.plan.Token = planToken(p.plan.Action, v.uid, v.apiVersion, p.ops, p.plan.KeepEnabled)
 	return p
@@ -771,16 +773,18 @@ func (v *dscView) removalBlocks(c *kube.Client, before, after map[string]any, te
 				var holds, others []string
 				for _, u := range users {
 					switch {
-					case u.holdsModule && u.deleting:
-						holds = append(holds, u.text+" (being deleted; wait until it is gone)")
 					case u.holdsModule:
-						holds = append(holds, u.text)
+						holds = append(holds, u.holdText())
 					case !u.deleting:
 						others = append(others, u.text)
 					}
 				}
 				if len(holds) > 0 {
-					reasons = append(reasons, fmt.Sprintf("in use by %s, so its removal would hang; %s", strings.Join(holds, ", "), moduleHoldHint[name]))
+					reasons = append(reasons, holdReason(name, holds))
+				}
+				if moduleHoldHint[name] != "" {
+					// Checked again right before the write (holdersAppeared).
+					out.holderChecks = append(out.holderChecks, name)
 				}
 				switch {
 				case len(others) > 0 && (!teardown || !isOn):
@@ -822,6 +826,23 @@ type removalCheck struct {
 	blocked        []types.DSCRemovalBlock
 	stopsWorking   []types.DSCStopsWorking
 	conversionCRDs []types.DSCConversionCRD
+	// holderChecks are the components whose module CR the change deletes
+	// and that something can hold (moduleHoldHint): checked again right
+	// before the write, as a model or MLflow made since would hang it.
+	holderChecks []string
+}
+
+// holdersAppeared checks the components again right before the write that
+// removes their modules: the blocks of those something holds now, or a
+// read that fails (fail closed). nil when none.
+func holdersAppeared(c *kube.Client, components []string) []types.DSCRemovalBlock {
+	var blocks []types.DSCRemovalBlock
+	for _, name := range components {
+		if why := moduleHoldBlocker(c, name); why != "" {
+			blocks = addBlock(blocks, types.DSCRemovalBlock{Component: name, Reasons: []string{why}})
+		}
+	}
+	return blocks
 }
 
 // addStopsWorking records resources that stop working while component is
@@ -839,8 +860,9 @@ func (r *removalCheck) addStopsWorking(component string, resources ...string) {
 }
 
 // applyTo puts the result in the plan.
-func (r removalCheck) applyTo(p *types.DSCPlan) {
-	p.Blocked, p.StopsWorking, p.ConversionCRDs = r.blocked, r.stopsWorking, r.conversionCRDs
+func (r removalCheck) applyTo(p *dscPlanned) {
+	p.plan.Blocked, p.plan.StopsWorking, p.plan.ConversionCRDs = r.blocked, r.stopsWorking, r.conversionCRDs
+	p.holderChecks = r.holderChecks
 }
 
 func uniqueInOrder(in []string) []string {
@@ -1245,6 +1267,11 @@ func (v *dscView) write(c *kube.Client, p *dscPlanned) (res *types.OperationResp
 	path := dscObjectPath(v.version, v.name)
 	if _, err := patchDSCFields(c, path, ops, true); err != nil {
 		return dscWriteError(err, true), kube.IsK8sError(err, http.StatusUnprocessableEntity)
+	}
+	// What holds a module the change removes, again right before the write:
+	// one made since the plan would hang the module's deletion.
+	if blocks := holdersAppeared(c, p.holderChecks); len(blocks) > 0 {
+		return refusedResult(&types.DSCPlan{Blocked: blocks}), false
 	}
 	body, err := patchDSCFields(c, path, ops, false)
 	if err != nil {

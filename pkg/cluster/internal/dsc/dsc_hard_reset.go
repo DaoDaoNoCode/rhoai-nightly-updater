@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -160,7 +161,9 @@ func (v *dscView) planHardReset(c *kube.Client, keep bool) *dscPlanned {
 			p.plan.StayRemoved = append(p.plan.StayRemoved, t.Key())
 		}
 	}
-	v.removalBlocks(c, v.components(), newComps, true).applyTo(p.plan)
+	removals := v.removalBlocks(c, v.components(), newComps, true)
+	removals.addOwnedHolderChecks(c, v.uid)
+	removals.applyTo(p)
 	p.plan.Token = planToken("hard-reset", v.uid, v.apiVersion, created, keep)
 	return p
 }
@@ -181,6 +184,9 @@ func (v *dscView) asCreated(obj map[string]any) map[string]any {
 type hardResetRun struct {
 	emit func(types.UpdateStepEvent)
 	logs []string
+	// summary is the activity log's line for a failed wait: names and
+	// reasons only ("" to use the message's first line).
+	summary string
 }
 
 func (r *hardResetRun) step(step, status, msg string) {
@@ -201,8 +207,49 @@ func (r *hardResetRun) fail(step, msg, code string) *types.OperationResponse {
 // module CR owns while its operator may still need them (kubernetes v1.34
 // garbagecollector.go:591-623; dsc_hard_reset_teardown.go). The reset waits
 // for that cleanup itself (waitTeardown).
-func dscDeleteOptions(uid string) map[string]any {
-	return map[string]any{"propagationPolicy": "Background", "preconditions": map[string]any{"uid": uid}}
+func dscDeleteOptions(uid, resourceVersion string) map[string]any {
+	pre := map[string]any{"uid": uid}
+	if resourceVersion != "" {
+		pre["resourceVersion"] = resourceVersion
+	}
+	return map[string]any{"propagationPolicy": "Background", "preconditions": pre}
+}
+
+// deleteCheck reads the DSC right before its delete, after the dry runs,
+// the end of a Dashboard Dev session (it can take minutes) and the record:
+// it must still be the one reviewed (UID) with the spec reviewed, and
+// nothing may hold a module the teardown waits for (holderChecks, and the
+// modules of the CRs the DSC owns now). It returns the resourceVersion the
+// delete is bound to, or why not to delete and the error code.
+func (v *dscView) deleteCheck(c *kube.Client, holderChecks []string) (resourceVersion, refusal, code string) {
+	body, found, err := c.GetOptional(dscObjectPath(v.version, v.name))
+	if err != nil {
+		return "", "Cannot read DataScienceCluster " + v.name + " again right before deleting it: " + err.Error() + ".", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
+	}
+	var obj map[string]any
+	if found {
+		if err := json.Unmarshal(body, &obj); err != nil {
+			return "", "Cannot parse DataScienceCluster " + v.name + " read again right before deleting it: " + err.Error() + ".", "internal"
+		}
+	}
+	var meta kube.ObjectMeta
+	if raw, err := json.Marshal(obj["metadata"]); err == nil {
+		_ = json.Unmarshal(raw, &meta)
+	}
+	switch {
+	case !found || meta.UID != v.uid:
+		return "", fmt.Sprintf("DataScienceCluster %s was deleted or created again since it was checked.", v.name), "conflict"
+	case !kube.JSONEqual(obj["spec"], v.obj["spec"]):
+		return "", fmt.Sprintf("The spec of DataScienceCluster %s changed since you reviewed the hard reset. Review it again.", v.name), "conflict"
+	case meta.ResourceVersion == "":
+		return "", fmt.Sprintf("DataScienceCluster %s was read without a resourceVersion, so its delete cannot be limited to the object checked.", v.name), "internal"
+	}
+	check := removalCheck{holderChecks: slices.Clone(holderChecks)}
+	check.addOwnedHolderChecks(c, v.uid)
+	if blocks := append(check.blocked, holdersAppeared(c, check.holderChecks)...); len(blocks) > 0 {
+		return "", strings.TrimSuffix(refusedResult(&types.DSCPlan{Blocked: blocks}).Message, " "), "prerequisites"
+	}
+	return meta.ResourceVersion, "", ""
 }
 
 // finishHelp is said after every failure once the DSC was deleted: how to
@@ -250,7 +297,7 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 		return r.fail("check", "The DataScienceCluster or the release default changed since you reviewed the hard reset, so nothing was changed. Review it again.", "conflict"), nil
 	}
 	path := dscObjectPath(v.version, v.name)
-	if _, _, err := kube.DeleteWithOptions(c, path, dscDeleteOptions(v.uid), true); err != nil {
+	if _, _, err := kube.DeleteWithOptions(c, path, dscDeleteOptions(v.uid, ""), true); err != nil {
 		return r.fail("check", kube.RefusedBy(err)+" refused deleting the DataScienceCluster in its dry run: "+rhoai.ConversionMessage(err)+". Nothing was changed.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "validation")), nil
 	}
 	obj := v.NewDefaultObject(v.ResetTarget(&types.DSCPlan{}, *req.KeepEnabled))
@@ -296,6 +343,14 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	if err := record.SaveDSCHardResetRecord(c, rec); err != nil {
 		return r.fail("check", "Cannot record the DataScienceCluster this reset creates, so the reset could not be finished after a failure: "+err.Error()+". Nothing was changed.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")), nil
 	}
+	// Last, right before the delete: nothing may hold a module the teardown
+	// waits for (a model made since the plan would hang it), and the delete
+	// is bound to the DSC as read now.
+	rv, refusal, code := v.deleteCheck(c, p.holderChecks)
+	if refusal != "" {
+		record.ClearDSCHardResetRecord(c)
+		return r.fail("check", refusal+" Nothing was changed.", code), nil
+	}
 	kept := ""
 	if len(p.plan.Kept) > 0 {
 		kept = ", keeping " + strings.Join(p.plan.Kept, ", ")
@@ -303,10 +358,10 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	r.step("check", "success", fmt.Sprintf("DataScienceCluster %s can be reset: %d components are torn down and the release default of operator %s is created%s", v.name, len(p.plan.TornDown), v.op.Version, kept))
 
 	r.step("delete", "running", "Deleting DataScienceCluster "+v.name)
-	if _, _, err := kube.DeleteWithOptions(c, path, dscDeleteOptions(v.uid), false); err != nil {
+	if _, _, err := kube.DeleteWithOptions(c, path, dscDeleteOptions(v.uid, rv), false); err != nil {
 		record.ClearDSCHardResetRecord(c)
 		if kube.IsK8sNotFound(err) || kube.IsK8sConflict(err) {
-			return r.fail("delete", "DataScienceCluster "+v.name+" was deleted or replaced by someone else since the check, so nothing was changed by this reset. Reload the page.", "conflict"), nil
+			return r.fail("delete", "DataScienceCluster "+v.name+" changed, or was deleted or replaced, since the last check, so nothing was changed by this reset. Reload the page and review it again.", "conflict"), nil
 		}
 		return r.fail("delete", "Deleting the DataScienceCluster failed: "+rhoai.ConversionMessage(err)+". Nothing was changed.", kube.ErrorCodeFromK8sErr(err)), nil
 	}
@@ -315,7 +370,9 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 
 	r.step("wait_deleted", "running", "Waiting until the DataScienceCluster is gone and the platform has cleaned up its modules")
 	if res := waitDSCGone(c, path, v, ops, r, createYAML); res != nil {
-		record.Action(c, "hard-reset-dsc", v.name+": "+firstLine(res.Message), false)
+		// The activity log keeps names and reasons, not the operators'
+		// condition text (the stream message has it).
+		record.Action(c, "hard-reset-dsc", v.name+": "+kube.NonEmpty(r.summary, firstLine(res.Message)), false)
 		return res, nil
 	}
 
@@ -486,9 +543,11 @@ func waitDSCGone(c *kube.Client, path string, v *dscView, ops []HardResetOperato
 			HardResetDeleteTimeout, readErr, v.name, finishHelp(yamlText)), kube.NonEmpty(kube.ErrorCodeFromK8sErr(readErr), "timeout"))
 	}
 	if !st.found {
+		r.summary = fmt.Sprintf("deleted; after %s %s", HardResetDeleteTimeout, td.Summary())
 		return r.fail("wait_deleted", fmt.Sprintf("DataScienceCluster %s is gone, but after %s %s. Nothing was created. %s",
 			v.name, HardResetDeleteTimeout, td.Stuck(), finishHelp(yamlText)), "timeout")
 	}
+	r.summary = fmt.Sprintf("still being deleted after %s: finalizer %s remains", HardResetDeleteTimeout, kube.NonEmpty(strings.Join(st.finalizers, ", "), "none"))
 	return r.fail("wait_deleted", fmt.Sprintf("DataScienceCluster %s is still being deleted after %s: finalizer %s remains (%s). The RHOAI operator's DSC finalizer only marks the DSC's modules Removed on the Platform and is removed in the same reconcile, so a finalizer that stays means the operator has not processed the deletion: check that it runs and read its logs (its Deployment, named in the installed CSV, is in namespace %s). Nothing was created. "+
 		"Do not remove the finalizer by hand: the modules would not be marked Removed. %s",
 		v.name, HardResetDeleteTimeout, kube.NonEmpty(strings.Join(st.finalizers, ", "), "none"), kube.NonEmpty(modulesNote(st), "no module status reported"), rhoai.SubNS, finishHelp(yamlText)), "timeout")

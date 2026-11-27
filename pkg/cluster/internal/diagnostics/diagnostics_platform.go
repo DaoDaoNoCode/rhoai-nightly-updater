@@ -135,9 +135,12 @@ type StuckModule struct {
 	// CRD names the kind for the oc command (<plural>.<group>).
 	CRD string
 	// Blocked is the condition in which the CR says why its deletion does
-	// not finish (ModuleCRItem.DeletionCondition), when it reports one.
-	Blocked    kube.Condition
-	HasBlocked bool
+	// not finish (ModuleCRItem.DeletionCondition), when it reports one;
+	// BlockedActive when it is a block that holds now, not only a False
+	// Ready condition.
+	Blocked       kube.Condition
+	HasBlocked    bool
+	BlockedActive bool
 }
 
 func StuckModuleCRs(c *kube.Client, now time.Time) ([]StuckModule, error) {
@@ -165,8 +168,8 @@ func StuckModuleCRs(c *kube.Client, now time.Time) ([]StuckModule, error) {
 			if !ok || now.Sub(t) < moduleDeletionGrace {
 				continue
 			}
-			blocked, hasBlocked := it.DeletionCondition()
-			out = append(out, StuckModule{Module: k.Module(), Name: it.Metadata.Name, Finalizers: it.Metadata.Finalizers, Since: now.Sub(t), CRD: k.CRD(), Blocked: blocked, HasBlocked: hasBlocked})
+			blocked, active, hasBlocked := it.DeletionCondition()
+			out = append(out, StuckModule{Module: k.Module(), Name: it.Metadata.Name, Finalizers: it.Metadata.Finalizers, Since: now.Sub(t), CRD: k.CRD(), Blocked: blocked, HasBlocked: hasBlocked, BlockedActive: active})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Module < out[j].Module })
@@ -181,7 +184,12 @@ func StuckModuleProblem(c *kube.Client, operators *components.ModuleOperatorFind
 	fix := "The finalizer is removed by the module's operator; make sure it is running and read its logs."
 	// What the module CR itself says it waits for, in its own words.
 	blockedFix := ""
-	if m.HasBlocked {
+	switch {
+	case m.HasBlocked && !m.BlockedActive:
+		// A False Ready condition may not be about the deletion: evidence
+		// only, the operator's logs stay the guidance.
+		evidence = append(evidence, "Its Ready condition: "+components.ConditionText(m.Blocked, 1000))
+	case m.HasBlocked:
 		evidence = append(evidence, "Its status says why: "+components.ConditionText(m.Blocked, 1000))
 		blockedFix = fmt.Sprintf("The module's %s condition (%s) says what it waits for: remove what it names (for example the models or the instances it lists), and the deletion then completes.", m.Blocked.Type, kube.NonEmpty(m.Blocked.Reason, "no reason"))
 	}

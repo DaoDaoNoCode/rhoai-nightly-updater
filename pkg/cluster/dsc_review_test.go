@@ -303,8 +303,14 @@ func TestHardResetStoppedWhileWaitingCanBeFinished(t *testing.T) {
 	plan, _ := PlanDSCChange(c, "hard-reset", "", "", false, false)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	stopping := c.WithContext(ctx)
+	// The lock is lost once the DSC is deleted (the second DELETE: the
+	// first is the dry run), at the wait's first read.
+	deletes := 0
 	f.beforeServe = func(method, p string) {
-		if method == http.MethodGet && p == dscV3Path {
+		if method == http.MethodDelete && p == dscV3Path {
+			deletes++
+		}
+		if method == http.MethodGet && p == dscV3Path && deletes == 2 {
 			cancel(ErrOperationLockLost)
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
 // What deleting the DataScienceCluster sets off, read from the source of
@@ -89,8 +90,21 @@ type ownedModuleCR struct {
 	Deleting   string
 	// Blocked is what the CR's status says about why its deletion does
 	// not finish (components.ModuleCRItem.DeletionCondition), "" when
-	// nothing.
-	Blocked string
+	// nothing; BlockedReason its reason, BlockedActive when it is a block
+	// that holds now (not only a False Ready condition).
+	Blocked       string
+	BlockedReason string
+	BlockedActive bool
+}
+
+// summary names the CR and, for a block, only its reason: what the
+// activity log keeps (no free-form operator text).
+func (o ownedModuleCR) summary() string {
+	s := o.Kind.Kind + " " + o.Name
+	if o.BlockedActive {
+		s += " (" + kube.NonEmpty(o.BlockedReason, "blocked") + ")"
+	}
+	return s
 }
 
 func (o ownedModuleCR) text() string {
@@ -125,8 +139,8 @@ func moduleCRsOwnedBy(c *kube.Client, uid string) ([]ownedModuleCR, error) {
 			for _, ref := range it.Metadata.OwnerReferences {
 				if ref.UID == uid {
 					cr := ownedModuleCR{Kind: k, Name: it.Metadata.Name, Finalizers: it.Metadata.Finalizers, Deleting: it.Metadata.DeletionTimestamp}
-					if cd, ok := it.DeletionCondition(); ok {
-						cr.Blocked = components.ConditionText(cd, 400)
+					if cd, active, ok := it.DeletionCondition(); ok {
+						cr.Blocked, cr.BlockedReason, cr.BlockedActive = components.ConditionText(cd, 400), cd.Reason, active
 					}
 					out = append(out, cr)
 					break
@@ -314,7 +328,7 @@ func (s TeardownState) Stuck() string {
 			names = append(names, cr.text())
 		}
 		msg := "these module CRs it owned are still there: " + strings.Join(names, "; ") + ". Each one's module operator removes its finalizer; Diagnostics (Platform modules) names the operator and why it does not finish."
-		if slices.ContainsFunc(s.ModuleCRs, func(cr ownedModuleCR) bool { return cr.Blocked != "" }) {
+		if slices.ContainsFunc(s.ModuleCRs, func(cr ownedModuleCR) bool { return cr.BlockedActive }) {
 			msg += " Where a module CR's status says what it waits for, remove what it names (for example the models it lists); its deletion then completes."
 		}
 		return msg + " Do not remove the finalizers by hand: the module's cleanup would be skipped"
@@ -328,6 +342,51 @@ func (s TeardownState) Stuck() string {
 		return "the Platform does not report its modules removed yet: " + s.Platform + ". Check it with: oc get platforms.config.opendatahub.io default -o yaml"
 	}
 	return ""
+}
+
+// Summary words, for the activity log, what is still there: names and
+// reasons only.
+func (s TeardownState) Summary() string {
+	switch {
+	case len(s.ModuleCRs) > 0:
+		var names []string
+		for _, cr := range s.ModuleCRs {
+			names = append(names, cr.summary())
+		}
+		return "module CRs still there: " + strings.Join(names, ", ")
+	case len(s.Operators) > 0:
+		var names []string
+		for _, o := range s.Operators {
+			names = append(names, o.Namespace+"/"+o.Name)
+		}
+		return "module operators not removed yet: " + strings.Join(names, ", ")
+	case s.Platform != "":
+		return "the Platform does not report its modules removed yet"
+	}
+	return ""
+}
+
+// addOwnedHolderChecks adds the holder checks (moduleHoldBlocker) of the
+// modules whose CRs the DSC uid owns: the teardown waits for every one of
+// them, whatever the DSC's spec says (a component set to Removed whose CR
+// is still deleting, or one the operator has not removed yet). A list that
+// fails blocks (fail closed).
+func (r *removalCheck) addOwnedHolderChecks(c *kube.Client, uid string) {
+	owned, err := moduleCRsOwnedBy(c, uid)
+	if err != nil {
+		r.blocked = addBlock(r.blocked, types.DSCRemovalBlock{Component: "modules", Reasons: []string{"could not list the module CRs the DataScienceCluster owns, so the tool cannot tell what the teardown would wait for: " + err.Error()}})
+		return
+	}
+	for _, cr := range owned {
+		m := cr.Kind.Module()
+		if moduleHoldHint[m] == "" || slices.Contains(r.holderChecks, m) {
+			continue
+		}
+		r.holderChecks = append(r.holderChecks, m)
+		if why := moduleHoldBlocker(c, m); why != "" {
+			r.blocked = addBlock(r.blocked, types.DSCRemovalBlock{Component: m, Reasons: []string{why}})
+		}
+	}
 }
 
 // readTeardown reads what is still there after the DSC uid is gone.

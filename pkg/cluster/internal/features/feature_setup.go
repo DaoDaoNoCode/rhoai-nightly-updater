@@ -1333,7 +1333,10 @@ func restoreCheck(c *kube.Client, rec prereqRecord, dscRead rhoai.DSCRead, key s
 		// token.
 		users, err = kueue.Users(c)
 	} else {
-		users, err = dsc.ComponentUsers(c, key)
+		// RemovalUsers, not ComponentUsers: a model or MLflow being deleted
+		// still holds the module CR (dsc.RemovalUsers), so turning the
+		// component back to Removed now would hang its deletion.
+		users, err = dsc.RemovalUsers(c, key)
 	}
 	if err != nil {
 		return restoreVerdict{refusal: fmt.Sprintf("Cannot tell whether anything still uses %s, so it stays %s: %v.%s", key, componentOnState(key), err, kube.TemplateHint(err)), code: kube.ErrorCodeFromK8sErr(err)}
