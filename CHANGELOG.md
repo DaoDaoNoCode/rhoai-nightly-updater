@@ -345,9 +345,11 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   card's one primary button and says what is missing when clicked, instead
   of a grey button with a tooltip; the choices clear once a run starts; the
   confirmation names what each part makes and how long the run takes.
-  While a recipe runs, the page says so above the parts with a "View
-  progress" link, and each part it sets up shows "Being set up by the
-  recipe". The parts' removals use the secondary danger style, a part's
+  While a recipe runs, the part it sets up shows "Being set up by the
+  recipe" and the parts after it "Waiting for the recipe"; a cancel shows
+  Cancelling at once. The Clean up dialog says exactly what stays (the
+  workbench's storage, the S3 data volume) and what goes with a part (the
+  pipeline server's run history). The parts' removals use the secondary danger style, a part's
   permission refusals are said under its buttons with a lock, model
   addresses are copyable, the S3 storage card's long text and the sample
   pipeline how-to fold away, the cluster-admin note is an expandable alert
@@ -594,10 +596,14 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   Live, a run cancelled while its model step ran ended Failed with "Step 1 of
   2 (Model ...) failed: Cancelled by the user who started it before this
   step. ... Delete removes it". A step its cancel stops at one of its safe
-  points now ends the run Stopped with errorCode `cancelled` ("Cancelled
-  during Model ..., as asked. What the run set up by then stays: Clean up
-  removes it, or Resume continues with ..."), and the step says it was
-  cancelled during it and that the recipe's Clean up removes what it made.
+  points (the action answers errorCode `cancelled` and the run's cancel was
+  asked for) now ends the run Stopped with errorCode `cancelled`
+  ("Cancelled during Model ..., as asked. ..."); the step keeps the
+  action's note of what stayed, says "during this step", and names the
+  recipe's Clean up only when the step made its part. An errorCode
+  `cancelled` without a cancel request (a wait that ended) stays a failure.
+  The status says `cancelRequested` at once, and another member's view
+  keeps no times.
 - **Plain words in the project parts' and the project recipe's messages.**
   No more "recorded as this tool's", "PVC" or "PersistentVolumeClaim" in what
   users read: "this tool still manages it, so Delete removes it", "the
