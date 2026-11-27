@@ -2258,7 +2258,7 @@ export function projectRecipe(project, run = null, canControl = true) {
   if (!run) return status;
   // Another member sees step titles, states and error codes only (pkg/api memberView).
   status.run = canControl ? run : {
-    id: run.id, state: run.state, startedAt: run.startedAt, ...(run.errorCode ? { errorCode: run.errorCode } : {}),
+    id: run.id, state: run.state, startedAt: "", ...(run.errorCode ? { errorCode: run.errorCode } : {}),
     projectRecipe: { project, steps: run.projectRecipe.steps }, recipe: run.recipe, operationId: "", bootId: "", user: "",
     steps: run.steps.map(({ id, title, status: s, errorCode, typicalSeconds, maxSeconds }) => ({ id, title, status: s, ...(errorCode ? { errorCode } : {}), typicalSeconds, maxSeconds })),
   };

@@ -82,7 +82,9 @@ describe("a user's project view", () => {
     // In use by its pipeline server: Delete waits, and the card says why; the editor's refusal shows once, visibly, with a lock.
     expect(within(storage).getByRole("button", { name: "Delete" })).toHaveAttribute("aria-disabled", "true");
     expect(within(storage).getByText("To delete the storage, delete pipeline server dspa first: it uses this storage.")).toBeInTheDocument();
-    expect(await within(storage).findByText(editorReason)).toBeInTheDocument();
+    // The same role refuses Repair and Delete: one line, not two near-identical ones.
+    expect(await within(storage).findByText("Only an admin of project team-a can repair or delete its S3 storage; ask one of them.")).toBeInTheDocument();
+    expect(within(storage).queryByText(editorReason)).toBeNull();
     expect(within(storage).getByText("http://nightly-s3.team-a.svc:8333")).toBeInTheDocument();
   });
 

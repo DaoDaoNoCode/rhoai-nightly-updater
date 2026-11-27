@@ -113,12 +113,17 @@ describe("a project recipe", () => {
     expect(await within(region).findByText(/^Creating the workbench\. Usually under a minute, up to 15 minutes\.$/)).toBeInTheDocument();
     expect(within(region).getByRole("heading", { name: "Current run" })).toBeInTheDocument();
     expect(within(region).queryByRole("button", { name: "Run recipe" })).toBeNull();
-    // The page says the recipe holds the project, and the part it sets up says so.
-    expect(await screen.findByText(/A recipe is running in team-a/)).toBeInTheDocument();
-    expect(within(screen.getByRole("region", { name: "Workbench" })).getByText("Being set up by the recipe")).toBeInTheDocument();
+    // The parts the recipe works on say so (no banner under the card that already shows the run).
+    expect(await within(screen.getByRole("region", { name: "Workbench" })).findByText("Being set up by the recipe")).toBeInTheDocument();
+    expect(screen.queryByText(/A recipe is running in team-a/)).toBeNull();
+    // Each step's state is read out with its title, not only shown by its icon.
+    expect(within(region).getByText(": Done")).toHaveClass("pf-v6-screen-reader");
+    expect(within(region).getByText(": In progress")).toBeInTheDocument();
     fireEvent.click(within(region).getByRole("button", { name: "Stop after this step" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/stop"]).toEqual([{ project: "team-a" }]));
-    fireEvent.click(within(region).getByRole("button", { name: "Cancel" }));
+    const cancel = within(region).getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(cancel).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(cancel);
     await waitFor(() => expect(api.bodies["POST /api/operation/cancel"]).toEqual([{ id: "fedcba9876543210" }]));
     unmount();
 
@@ -323,5 +328,62 @@ describe("a project recipe", () => {
     const workbench = await within(region).findByRole("checkbox", { name: "Workbench" });
     await waitFor(() => expect(within(region).getAllByText("Already set up in team-a.").length).toBeGreaterThan(0));
     expect(workbench).toBeDisabled();
+  });
+
+  it("says exactly what Clean up keeps and what it deletes: the workbench's storage stays, the pipeline server's run history goes", async () => {
+    const status = projectStatus("team-a");
+    const server = { ...(status.pipelineServers?.[0] ?? {}), name: "dspa", namespace: "team-a", managedByTool: true, projectStorage: true, dataPVCs: ["mariadb-dspa"], connectionWorkbenches: [] };
+    stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...status, pipelineServers: [server] }),
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: recordedRun("failed"), cleanup: ["project-pipeline-server", "workbench"] })),
+      "POST /api/recipes/project/cleanup": () => jsonResponse({ remove: ["workbench", "project-pipeline-server"] }),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    fireEvent.click(await within(region).findByRole("button", { name: "Clean up" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("The workbench's storage nightly-workbench-storage and its files stay.")).toBeInTheDocument();
+    expect(within(dialog).getByText("The pipeline server's run history (database volume mariadb-dspa) is deleted with it.")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Storage volumes and their files are kept/)).toBeNull();
+  });
+
+  it("drops a Clean up preview that answers after the user switched to another project", async () => {
+    let answer: (r: Response) => void = () => undefined;
+    const api = stubUserApi({
+      "/api/recipes/project/run": (url: string) => jsonResponse(projectRecipe(new URL(url, "http://x").searchParams.get("project") ?? "team-a",
+        { canControl: true, run: recordedRun("failed"), cleanup: ["workbench"] })),
+      "POST /api/recipes/project/cleanup": () => new Promise<Response>((resolve) => { answer = resolve; }),
+    });
+    const { rerender } = render(<UserProjectView project="team-a" refreshKey={0} />);
+    fireEvent.click(await within(await card()).findByRole("button", { name: "Clean up" }));
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]).toHaveLength(1));
+    rerender(<UserProjectView project="team-b" refreshKey={0} />);
+    await within(await card()).findByRole("button", { name: "Clean up" });
+    answer(jsonResponse({ remove: ["workbench"] }));
+    // Give the stale answer its turn: no dialog opens for team-b with team-a's run.
+    await waitFor(() => expect(screen.getByText(/Sets up the parts you choose in team-b/)).toBeInTheDocument());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.bodies["POST /api/recipes/project/cleanup"]).toEqual([{ project: "team-a", runId: "0123456789abcdef", preview: true }]);
+  });
+
+  it("shows Cancelling with Cancel disabled once the cancel was asked for, while the step finishes", async () => {
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { running: true, canControl: true, cancelRequested: true, run: recordedRun("running") })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText("Cancelling")).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(region).getByRole("button", { name: "Stop after this step" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(region).getByText(/Cancel was asked for: the step stops at its next safe point, or finishes first\./)).toBeInTheDocument();
+    // The parts still waiting will not be set up by this run: only the running one says the recipe works on it.
+    expect(await within(screen.getByRole("region", { name: "Workbench" })).findByText("Being set up by the recipe")).toBeInTheDocument();
+  });
+
+  it("shows another member the run's states only: no name and no times", async () => {
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { run: recordedRun("stopped", { user: "", finishedAt: "2026-11-26T10:05:00Z" }), blockedByOtherRun: true })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    await within(region).findByText("Stopped");
+    expect(within(region).queryByText(/Started/)).toBeNull();
+    expect(within(region).queryByText(/ended/)).toBeNull();
   });
 });

@@ -38,7 +38,9 @@ describe("a model the playground cannot use", () => {
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const models = await screen.findByRole("region", { name: "Models" });
-    expect(await within(models).findByText(SMOL_URL)).toBeInTheDocument();
+    // Copyable, shortened in the middle; the copy button names the model.
+    expect(await within(models).findByRole("button", { name: "Copy the address of SmolLM2 135M Instruct (CPU)" })).toBeInTheDocument();
+    expect(models).toHaveTextContent(SMOL_URL);
     expect(within(models).getByText("Reachable only inside the cluster")).toBeInTheDocument();
 
     const pg = await screen.findByRole("region", { name: "Playground" });

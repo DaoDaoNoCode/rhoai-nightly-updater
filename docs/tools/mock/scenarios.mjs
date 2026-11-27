@@ -752,9 +752,15 @@ scenarios["user-project-recipe-cancelled"] = (w) => {
   const run = F.projectRecipeRun("dev-project", ["workbench", "model", "playground"], "stopped", 1);
   run.errorCode = "cancelled";
   run.stopReason = "Cancelled during Model Qwen2.5 0.5B Instruct (CPU), as asked. What the run set up by then stays: Clean up removes it, or Resume continues with Model Qwen2.5 0.5B Instruct (CPU).";
-  run.steps[1] = { ...run.steps[1], title: "Model Qwen2.5 0.5B Instruct (CPU)", status: "failed", errorCode: "cancelled", message: "Cancelled by the user who started it during this step. What it set up by then stays: the recipe's Clean up removes it." };
+  run.steps[1] = { ...run.steps[1], title: "Model Qwen2.5 0.5B Instruct (CPU)", status: "failed", errorCode: "cancelled", message: "Cancelled by the user who started it during this step. The model stays set up, and this tool still manages it: Delete removes it. The recipe's Clean up removes what this step set up, as the part's Delete does." };
   run.createdParts = [{ part: "workbench" }, { part: "model" }];
   w.projectRecipes = { "dev-project": { run } };
+};
+// The user's run in dev-project after they asked to cancel it: its step still finishes.
+scenarios["user-project-recipe-cancelling"] = (w) => {
+  scenarios.user(w);
+  w.projectRecipes = { "dev-project": { run: F.projectRecipeRun("dev-project", ["project-s3", "project-pipeline-server", "workbench"], "running", 1), status: { cancelRequested: true } } };
+  w.gated = true;
 };
 // A run whose updater pod went away while its second step ran.
 scenarios["user-project-recipe-interrupted"] = (w) => {

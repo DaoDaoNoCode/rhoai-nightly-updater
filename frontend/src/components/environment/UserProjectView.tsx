@@ -35,7 +35,7 @@ import { PipelineSample } from "./PipelineSample";
 import { SAMPLE_INFO, sampleLabel, sampleNote } from "./samples";
 import { LinesSkeleton } from "./Loading";
 import { DeployProjectModel } from "./DeployProjectModel";
-import { ProjectRecipeCard, RECIPE_CARD_ID, type PlaygroundBlock, type RecipeActivity } from "./ProjectRecipeCard";
+import { ProjectRecipeCard, type PlaygroundBlock, type RecipeActivity } from "./ProjectRecipeCard";
 
 /** What a user does when the project's only chat models cannot be used by the playground. */
 const ASK_FOR_GATEWAY_MODEL = "Ask a cluster-admin to expose a model through the inference gateway.";
@@ -168,7 +168,7 @@ interface PartRecipe {
 /** The label a part shows while the running recipe works on it, so its disabled actions read as waiting for the recipe. */
 const RecipeLabel: React.FC<{ recipe: PartRecipe }> = ({ recipe }) => recipe.state === "running"
   ? <EnvStatusLabel status="setting-up" text={recipe.cleanup ? "Being removed by the recipe" : "Being set up by the recipe"} />
-  : <EnvStatusLabel status="not-set-up" text={recipe.cleanup ? "The recipe removes it next" : "The recipe sets it up next"} />;
+  : <EnvStatusLabel status="not-set-up" text="Waiting for the recipe" />;
 
 const Part: React.FC<{ title: string; id: string; recipe?: PartRecipe | null; children: React.ReactNode }> = ({ title, id, recipe, children }) => (
   <Card component="section" aria-labelledby={id}>
@@ -366,6 +366,7 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
         )}
         {st.managedByTool && !st.terminating && (
           <CapabilityReasons project={project} actions={[{ action: "project-s3.repair" }, { action: "project-s3.delete" }]}
+            merged={`Only an admin of project ${project} can repair or delete its S3 storage; ask one of them.`}
             notes={[inUse && `To delete the storage, delete pipeline server ${st.usedBy?.join(", ")} first: it uses this storage.`]} />
         )}
       </Stack>
@@ -391,10 +392,10 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
 };
 
 /** A model's address: copyable, shortened in the middle, with where it can be reached. */
-const ModelAddress: React.FC<{ url: string; inside?: boolean }> = ({ url, inside }) => (
+const ModelAddress: React.FC<{ name: string; url: string; inside?: boolean }> = ({ name, url, inside }) => (
   <Stack>
     <StackItem>
-      <ClipboardCopy isReadOnly hoverTip="Copy" clickTip="Copied" variant="inline-compact" truncation aria-label="Model address">{url}</ClipboardCopy>
+      <ClipboardCopy hoverTip="Copy" clickTip="Copied" variant="inline-compact" truncation={{ position: "middle" }} copyAriaLabel={`Copy the address of ${name}`}>{url}</ClipboardCopy>
     </StackItem>
     {inside && <StackItem><span className="pf-v6-u-text-color-subtle pf-v6-u-font-size-sm">Reachable only inside the cluster</span></StackItem>}
   </Stack>
@@ -426,8 +427,8 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
                 <Td dataLabel="Model">{m.displayName || m.name}</Td>
                 <Td dataLabel="Status"><EnvStatusLabel status={envStatus(m)} /></Td>
                 <Td dataLabel="Address">
-                  {m.url ? <ModelAddress url={m.url} />
-                    : m.internalUrl ? <ModelAddress url={m.internalUrl} inside />
+                  {m.url ? <ModelAddress name={m.displayName || m.name || "the model"} url={m.url} />
+                    : m.internalUrl ? <ModelAddress name={m.displayName || m.name || "the model"} url={m.internalUrl} inside />
                       : <span className="pf-v6-u-text-color-subtle">None</span>}
                 </Td>
                 <Td dataLabel="Actions" modifier="nowrap">
@@ -463,7 +464,7 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
                   <EnvStatusLabel status={s.terminating ? "deleting" : s.ready ? "ready" : "needs-attention"} text={s.terminating ? "Deleting" : s.ready ? "Ready" : "Not ready"} />
                   {!s.ready && s.message && <div className="pf-v6-u-text-color-subtle pf-v6-u-font-size-sm">{s.message}</div>}
                 </Td>
-                <Td dataLabel="Address">{s.url ? <ModelAddress url={s.url} /> : <span className="pf-v6-u-text-color-subtle">None</span>}</Td>
+                <Td dataLabel="Address">{s.url ? <ModelAddress name={s.name} url={s.url} /> : <span className="pf-v6-u-text-color-subtle">None</span>}</Td>
               </Tr>
             ))}
           </Tbody>
@@ -822,7 +823,8 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
   const playgroundItem = playground.data ? playgroundIn(playground.data, project) : undefined;
   // The parts the project has already, from the page's own reads (unknown: not there).
   const present: Record<string, boolean> = {
-    "project-s3": !!storage.data?.deployed,
+    // Ready and this tool's, as the pipeline server's Set up needs it; storage that is not (yet) is left to the recipe's own check.
+    "project-s3": !!storage.data?.ready && !!storage.data.managedByTool,
     "project-pipeline-server": !!server?.deployed,
     workbench: !!workbenchItem?.deployed,
     playground: !!playgroundItem?.deployed,
@@ -836,24 +838,28 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
     playground: `Gen AI playground with the project's ready chat models`,
     "mlflow-samples": `MLflow sample data in the project's MLflow workspace`,
   };
+  // What Clean up of each part keeps and deletes besides it, as the part's own Delete does.
+  const runHistory = server?.dataPVCs ?? [];
+  const cleanupNotes = {
+    kept: {
+      "project-s3": `The S3 storage's volume ${storage.data?.dataVolume || "nightly-s3-data"} and its files stay.`,
+      workbench: `The workbench's storage ${workbenchItem?.storage?.name ?? "nightly-workbench-storage"} and its files stay.`,
+    } as Record<string, string>,
+    deleted: {
+      ...(runHistory.length > 0 ? { "project-pipeline-server": `The pipeline server's run history (database volume ${runHistory.join(", ")}) is deleted with it.` } : {}),
+      playground: "The playground's configuration and database are deleted with it.",
+    } as Record<string, string>,
+  };
   return (
     <Stack hasGutter>
       {run && <StackItem><Card><CardBody><ProjectRunPanel run={run} idPrefix="user-env-run" /></CardBody></Card></StackItem>}
       <StackItem>
-        <ProjectRecipeCard project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
+        <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
           playgroundBlocked={recipePlaygroundBlocked(playground.data, project)} present={present}
           deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} details={details}
-          connectionWorkbenches={server?.connectionWorkbenches ?? []}
+          connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}
           onActivity={setActivity} onRunEnd={onRunEnd} />
       </StackItem>
-      {recipeRunning && (
-        <StackItem>
-          <Alert variant="info" isInline component="div" title={`A recipe is running in ${project}`}
-            actionLinks={<AlertActionLink onClick={() => document.getElementById(RECIPE_CARD_ID)?.scrollIntoView({ behavior: "smooth", block: "start" })}>View progress</AlertActionLink>}>
-            <Content component="p">Other changes in this project wait until it ends.</Content>
-          </Alert>
-        </StackItem>
-      )}
       {reads.some((r) => r.gaveUp) && (
         <StackItem>
           <Alert variant="info" title="Stopped checking automatically after 10 minutes" isInline component="p"

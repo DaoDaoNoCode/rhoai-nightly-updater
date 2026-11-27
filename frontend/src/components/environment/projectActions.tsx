@@ -101,18 +101,26 @@ function capabilityOf(value: CapabilitiesValue | null, project: string, action: 
 /**
  * Why the user may not use some of a part's controls, said once under them
  * (not only in each disabled button's tooltip): the distinct refusals the
- * capabilities gave for actions, each with a lock. Controls that are only
- * waiting for the answer, or that the user may use, add nothing.
+ * capabilities gave for actions, each with a lock, or, when every listed
+ * action is refused for the same missing permissions, merged (one line).
+ * When what the user may do could not be checked (an error, a 403), that
+ * is said once. Controls still waiting for the answer, or that the user
+ * may use, add nothing.
  */
 export const CapabilityReasons: React.FC<{
   project: string;
   actions: { action: string; target?: CapabilityTarget }[];
   /** Other reasons a control of the part is disabled (the part's state), said first, without a lock. */
   notes?: (string | null | undefined | false)[];
-}> = ({ project, actions, notes = [] }) => {
+  /** One line for the case every action is refused for missing permissions (the same role). */
+  merged?: string;
+}> = ({ project, actions, notes = [], merged }) => {
   const value = useContext(CapabilitiesContext);
   const said = notes.filter((n): n is string => !!n);
-  const reasons = [...new Set(actions.map((a) => capabilityOf(value, project, a.action, a.target)).filter((c) => !c.allowed && !!c.code && !!c.reason).map((c) => c.reason as string))];
+  const answers = actions.map((a) => capabilityOf(value, project, a.action, a.target));
+  const refused = answers.filter((c) => !c.allowed && !!c.reason && c.reason !== CAPABILITY_CHECKING);
+  const sameRole = !!merged && refused.length === answers.length && refused.length > 1 && refused.every((c) => c.code === "missing_permissions");
+  const reasons = sameRole ? [merged] : [...new Set(refused.map((c) => c.reason as string))];
   if (said.length === 0 && reasons.length === 0) return null;
   // A StackItem of its own: nothing at all (no gap) when there is nothing to say.
   return (

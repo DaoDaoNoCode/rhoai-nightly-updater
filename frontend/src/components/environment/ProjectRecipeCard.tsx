@@ -63,7 +63,7 @@ export interface PlaygroundBlock {
 type Phase = "running" | "stopping" | "cancelling" | "interrupted" | "succeeded" | "failed" | "stopped" | "cancelled";
 
 function phaseOf(status: ProjectRecipeStatus, run: RecipeRun): Phase {
-  if (status.running) return status.ending === "cancelled" ? "cancelling" : status.stopRequested ? "stopping" : "running";
+  if (status.running) return status.cancelRequested || status.ending === "cancelled" ? "cancelling" : status.stopRequested ? "stopping" : "running";
   if (status.interrupted || run.state === "running") return "interrupted";
   if (run.state === "succeeded") return "succeeded";
   if (run.state === "failed") return "failed";
@@ -88,23 +88,23 @@ function ownProgress(step: RecipeRunStep, message: string | undefined): string |
 }
 
 /** How one step of a run reads: its stepper variant and its description. A step that never started in an ended run is "Not run". */
-function stepView(step: RecipeRunStep, live: boolean, progress?: string): { variant: "default" | "pending" | "info" | "success" | "warning" | "danger"; current: boolean; description: string } {
+function stepView(step: RecipeRunStep, live: boolean, progress?: string): { variant: "default" | "pending" | "info" | "success" | "warning" | "danger"; current: boolean; word: string; description: string } {
   switch (step.status) {
     case "success":
-      return { variant: "success", current: false, description: step.message || "Done." };
+      return { variant: "success", current: false, word: "Done", description: step.message || "Done." };
     case "skipped":
-      return { variant: "success", current: false, description: step.message || "Already set up." };
+      return { variant: "success", current: false, word: "Already set up", description: step.message || "Already set up." };
     case "failed":
       return step.errorCode === "cancelled"
-        ? { variant: "warning", current: false, description: step.message || "Cancelled during this step." }
-        : { variant: "danger", current: false, description: step.message || "Failed." };
+        ? { variant: "warning", current: false, word: "Cancelled", description: step.message || "Cancelled during this step." }
+        : { variant: "danger", current: false, word: "Failed", description: step.message || "Failed." };
     case "running":
-      if (!live) return { variant: "warning", current: false, description: "Was running when the updater stopped." };
-      return { variant: "info", current: true, description: [ownProgress(step, progress), usuallySentence(step.typicalSeconds, step.maxSeconds)].filter(Boolean).join(" ") };
+      if (!live) return { variant: "warning", current: false, word: "Interrupted", description: "Was running when the updater stopped." };
+      return { variant: "info", current: true, word: "In progress", description: [ownProgress(step, progress), usuallySentence(step.typicalSeconds, step.maxSeconds)].filter(Boolean).join(" ") };
     default:
       return live
-        ? { variant: "pending", current: false, description: usuallySentence(step.typicalSeconds, step.maxSeconds) }
-        : { variant: "default", current: false, description: "Not run." };
+        ? { variant: "pending", current: false, word: "Waiting", description: usuallySentence(step.typicalSeconds, step.maxSeconds) }
+        : { variant: "default", current: false, word: "Not run", description: "Not run." };
   }
 }
 
@@ -122,8 +122,10 @@ function outcomeOf(phase: Phase, run: RecipeRun, canControl: boolean): { variant
       return { variant: "info", title: "Cancelled", body: run.stopReason };
     case "interrupted":
       return {
-        variant: "warning", title: "The run was interrupted",
-        body: canControl ? "The updater stopped while the run was running. Resume continues it, or Clean up removes what it set up." : "The updater stopped while the run was running. Whoever started it, or a cluster-admin, can resume it.",
+        variant: "warning", title: cleanup ? "The clean-up was interrupted" : "The run was interrupted",
+        body: !canControl ? "The updater stopped while the run was running. Whoever started it, or a cluster-admin, can go on with it."
+          : cleanup ? "The updater stopped while the clean-up was running. Clean up again removes what is left."
+            : "The updater stopped while the run was running. Resume continues it, or Clean up removes what it set up.",
       };
     default:
       return null;
@@ -137,9 +139,10 @@ const RunSteps: React.FC<{ run: RecipeRun; live: boolean; progress?: ProjectReci
       const v = stepView(s, live, progress?.[s.id]?.message);
       return (
         <ProgressStep key={s.id} id={`project-recipe-run-${s.id}`} titleId={`project-recipe-run-${s.id}-title`} variant={v.variant} isCurrent={v.current}
-          aria-label={v.current ? `${s.title}: in progress` : undefined} description={v.description}
-          icon={v.current ? <InProgressIcon /> : undefined}>
+          description={v.description} icon={v.current ? <InProgressIcon /> : undefined}>
           {s.title}
+          {/* The icon alone carries the state; its word is read out with the title. */}
+          <span className="pf-v6-screen-reader">{`: ${v.word}`}</span>
         </ProgressStep>
       );
     })}
@@ -227,19 +230,25 @@ export const ProjectRecipeCard: React.FC<{
   details: Record<string, string>;
   /** The workbenches that use the project pipeline server's dashboard connection (its Delete confirms taking it off them). */
   connectionWorkbenches: ConnectionWorkbench[];
+  /** What Clean up of a part keeps (its storage) and deletes besides the part (its data), by step ID, in the project's own words. */
+  cleanupNotes: { kept: Record<string, string>; deleted: Record<string, string> };
   /** What a running run does to the parts; null while none runs. */
   onActivity: (activity: RecipeActivity | null) => void;
   onRunEnd: () => void;
-}> = ({ project, refreshKey, catalog, busy, playgroundBlocked, present, deployedModels, details, connectionWorkbenches, onActivity, onRunEnd }) => {
+}> = ({ project, refreshKey, catalog, busy, playgroundBlocked, present, deployedModels, details, connectionWorkbenches, cleanupNotes, onActivity, onRunEnd }) => {
   const [state, setState] = useState<{ project: string; status: ProjectRecipeStatus | null; error: string | null }>({ project: "", status: null, error: null });
   const [chosen, setChosen] = useState<string[]>([]);
   const [model, setModel] = useState("");
   const [actionError, setActionError] = useState<{ title: string; message: string } | null>(null);
-  const [acting, setActing] = useState(false);
+  // The action in flight ("run", "stop", "cancel", "resume", "cleanup"), so only its button spins.
+  const [acting, setActing] = useState<string | null>(null);
   const [confirmRun, setConfirmRun] = useState(false);
   const [triedRun, setTriedRun] = useState(false);
   const [allowedSteps, setAllowedSteps] = useState<Record<string, boolean>>({});
-  const [cleanupPreview, setCleanupPreview] = useState<ProjectRecipeCleanupPreview | null>(null);
+  // A Clean up's preview, bound to the project and run it was asked for: shown only for them.
+  const [cleanupPreview, setCleanupPreview] = useState<{ project: string; runId: string; preview: ProjectRecipeCleanupPreview } | null>(null);
+  const projectNow = useRef(project);
+  projectNow.current = project;
   const [connectionConfirmed, setConnectionConfirmed] = useState(false);
   const latest = useLatestRequest();
   const fetchNow = useCallback(async () => {
@@ -252,7 +261,7 @@ export const ProjectRecipeCard: React.FC<{
     }
   }, [project, latest]);
   useEffect(() => { void fetchNow(); }, [fetchNow, refreshKey]);
-  useEffect(() => { setChosen([]); setTriedRun(false); setActionError(null); }, [project]);
+  useEffect(() => { setChosen([]); setModel(""); setTriedRun(false); setActionError(null); setConfirmRun(false); setCleanupPreview(null); setConnectionConfirmed(false); setAllowedSteps({}); }, [project]);
   const status = state.project === project ? state.status : null;
   const running = !!status?.running;
   const polling = useResourcePolling(fetchNow, running);
@@ -262,8 +271,10 @@ export const ProjectRecipeCard: React.FC<{
     wasRunning.current = running;
   }, [running, onRunEnd]);
   // What the running run does to the parts, told to the page once per change.
+  // Once a Stop or a cancel is asked for, the parts still waiting will not be set up by this run: only the running one is told.
+  const ending = !!status && (status.stopRequested || status.cancelRequested || !!status.ending);
   const activityKey = running && status?.run
-    ? JSON.stringify([!!status.run.projectRecipe?.cleanup, status.run.steps.filter((s) => s.status === "running" || s.status === "pending").map((s) => [s.id, s.status])])
+    ? JSON.stringify([!!status.run.projectRecipe?.cleanup, status.run.steps.filter((s) => s.status === "running" || (s.status === "pending" && !ending)).map((s) => [s.id, s.status])])
     : "";
   useEffect(() => {
     if (!activityKey) {
@@ -290,8 +301,8 @@ export const ProjectRecipeCard: React.FC<{
     return (id: string) => (cache[id] ??= (allowed: boolean) => setAllowedSteps((a) => (a[id] === allowed ? a : { ...a, [id]: allowed })));
   }, []);
 
-  const act = async (failTitle: string, what: () => Promise<unknown>, onDone?: () => void) => {
-    setActing(true);
+  const act = async (key: string, failTitle: string, what: () => Promise<unknown>, onDone?: () => void) => {
+    setActing(key);
     setActionError(null);
     try {
       await what();
@@ -299,7 +310,7 @@ export const ProjectRecipeCard: React.FC<{
     } catch (e) {
       setActionError({ title: failTitle, message: toApiError(e).message });
     } finally {
-      setActing(false);
+      setActing(null);
       polling.restart();
       void fetchNow();
     }
@@ -387,13 +398,16 @@ export const ProjectRecipeCard: React.FC<{
                     <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }}>
                       <FlexItem><Title headingLevel="h3" size="md" id="project-recipe-run-title">{runTitle}</Title></FlexItem>
                       <FlexItem><StatusLabel status={PHASE_LABEL[phase][0]}>{PHASE_LABEL[phase][1]}</StatusLabel></FlexItem>
-                      <FlexItem>
-                        <Content component="small" className="pf-v6-u-text-color-subtle">
-                          {run.user ? `Started by ${run.user}` : "Started"} <RelativeTime date={run.startedAt} size="inherit" />
-                          {run.runBy && `, run by ${run.runBy}`}
-                          {!running && run.finishedAt && <>; ended <RelativeTime date={run.finishedAt} size="inherit" /></>}
-                        </Content>
-                      </FlexItem>
+                      {/* Another member sees the run's states only: no names, no times. */}
+                      {status.canControl && (
+                        <FlexItem>
+                          <Content component="small" className="pf-v6-u-text-color-subtle">
+                            {run.user ? `Started by ${run.user}` : "Started"} <RelativeTime date={run.startedAt} size="inherit" />
+                            {run.runBy && `, run by ${run.runBy}`}
+                            {!running && run.finishedAt && <>; ended <RelativeTime date={run.finishedAt} size="inherit" /></>}
+                          </Content>
+                        </FlexItem>
+                      )}
                     </Flex>
                   </StackItem>
                   {outcome && (
@@ -417,13 +431,13 @@ export const ProjectRecipeCard: React.FC<{
                           <ActionList>
                             {!status.remote && (
                               <ActionListItem>
-                                <Button variant="secondary" size="sm" isAriaDisabled={status.stopRequested || status.ending === "cancelled"} onClick={() => void act("Stop was not accepted", () => stopProjectRecipe(project))}>
+                                <Button variant="secondary" size="sm" isAriaDisabled={!!acting || status.stopRequested || phase === "cancelling"} isLoading={acting === "stop"} onClick={() => void act("stop", "Stop was not accepted", () => stopProjectRecipe(project))}>
                                   Stop after this step
                                 </Button>
                               </ActionListItem>
                             )}
                             <ActionListItem>
-                              <Button variant="secondary" isDanger size="sm" isAriaDisabled={status.ending === "cancelled"} onClick={() => void act("Cancel was not accepted", () => cancelOperation(run.operationId))}>
+                              <Button variant="secondary" isDanger size="sm" isAriaDisabled={!!acting || phase === "cancelling"} isLoading={acting === "cancel"} onClick={() => void act("cancel", "Cancel was not accepted", () => cancelOperation(run.operationId))}>
                                 Cancel
                               </Button>
                             </ActionListItem>
@@ -432,7 +446,7 @@ export const ProjectRecipeCard: React.FC<{
                         <StackItem>
                           <HelperText className="pf-v6-u-mt-sm">
                             <HelperTextItem>
-                              {status.stopRequested ? "Stop was asked for: the run stops once this step ends." : status.ending === "cancelled" ? "Cancel was asked for: the step stops at its next safe point." : "Stop after this step lets the current part finish and keeps it. Cancel stops it at its next safe point; Clean up then removes what was made."}
+                              {phase === "cancelling" ? "Cancel was asked for: the step stops at its next safe point, or finishes first. What it made by then stays." : status.stopRequested ? "Stop was asked for: the run stops once this step ends." : "Stop after this step lets the current part finish and keeps it. Cancel stops it at its next safe point and keeps what it made by then."}
                             </HelperTextItem>
                           </HelperText>
                         </StackItem>
@@ -444,13 +458,19 @@ export const ProjectRecipeCard: React.FC<{
                       <ActionList>
                         {canResume && (
                           <ActionListItem>
-                            <Button variant="secondary" size="sm" isAriaDisabled={!!lockedWhy} onClick={() => void act("The run did not resume", () => resumeProjectRecipe(project, run.id))}>Resume</Button>
+                            <Button variant="secondary" size="sm" isAriaDisabled={!!lockedWhy || !!acting} isLoading={acting === "resume"} onClick={() => void act("resume", "The run did not resume", () => resumeProjectRecipe(project, run.id))}>Resume</Button>
                           </ActionListItem>
                         )}
                         {canCleanup && (
                           <ActionListItem>
-                            <Button variant="secondary" isDanger size="sm" isAriaDisabled={!!lockedWhy} isLoading={acting && !!cleanupPreview}
-                              onClick={() => void act("Cannot check what Clean up removes", async () => { setConnectionConfirmed(false); setCleanupPreview(await previewProjectRecipeCleanup(project, run.id)); })}>
+                            <Button variant="secondary" isDanger size="sm" isAriaDisabled={!!lockedWhy || !!acting} isLoading={acting === "cleanup"}
+                              onClick={() => void act("cleanup", "Cannot check what Clean up removes", async () => {
+                                const asked = { project, runId: run.id };
+                                setConnectionConfirmed(false);
+                                const preview = await previewProjectRecipeCleanup(asked.project, asked.runId);
+                                // An answer for a project no longer shown is dropped.
+                                if (projectNow.current === asked.project) setCleanupPreview({ ...asked, preview });
+                              })}>
                               Clean up
                             </Button>
                           </ActionListItem>
@@ -472,7 +492,7 @@ export const ProjectRecipeCard: React.FC<{
                 <FormGroup role="group" isStack label="Parts to set up" fieldId="project-recipe-parts">
                   {steps.map((step) => (
                     <StepChoice key={step.id} project={project} step={step} target={step.id === "model" ? ANY_MODEL : undefined} checked={chosen.includes(step.id)}
-                      disabled={blockedByOther || acting} present={!!present[step.id]} blocked={step.id === "playground" ? playgroundBlocked : null}
+                      disabled={blockedByOther || !!acting} present={!!present[step.id]} blocked={step.id === "playground" ? playgroundBlocked : null}
                       needs={chosen.includes(step.id) ? needsText(step.id) : null} onChange={(on) => toggle(step.id, on)} onAllowed={allowedOf(step.id)}>
                       {step.id === "model" && catalog.length > 0 && (
                         <FormGroup label="Model" fieldId="project-recipe-model">
@@ -497,7 +517,7 @@ export const ProjectRecipeCard: React.FC<{
                 <ActionGroup>
                   <Flex gap={{ default: "gapMd" }} alignItems={{ default: "alignItemsCenter" }}>
                     <FlexItem>
-                      <Button variant="primary" type="submit" isLoading={acting && confirmRun === false && !cleanupPreview} isAriaDisabled={!!lockedWhy || blockedByOther || acting}>
+                      <Button variant="primary" type="submit" isLoading={acting === "run"} isAriaDisabled={!!lockedWhy || blockedByOther || !!acting}>
                         Run recipe
                       </Button>
                     </FlexItem>
@@ -520,21 +540,26 @@ export const ProjectRecipeCard: React.FC<{
               : details[id] ?? `${titleOf(id)}: ${stepOf(id)?.description ?? ""}`)}
             onConfirm={() => {
               setConfirmRun(false);
-              void act("The recipe did not start", () => runProjectRecipe(project, ordered, ordered.includes("model") ? chosenModel : undefined), () => { setChosen([]); setModel(""); });
+              void act("run", "The recipe did not start", () => runProjectRecipe(project, ordered, ordered.includes("model") ? chosenModel : undefined), () => { setChosen([]); setModel(""); });
             }}
             onCancel={() => setConfirmRun(false)}>
             <Content component="p">The parts are set up one after the other, with your own permissions. {takes} You can leave this page; the run goes on.</Content>
           </ConfirmActionModal>
         )}
-        {cleanupPreview && run && (() => {
-          const needsConnection = cleanupPreview.remove.includes("project-pipeline-server") && connectionWorkbenches.length > 0;
-          const unchanged = Object.entries(cleanupPreview.unchanged ?? {});
-          const unresolved = Object.entries(cleanupPreview.unresolved ?? {});
+        {cleanupPreview && run && cleanupPreview.project === project && cleanupPreview.runId === run.id && (() => {
+          const shown = cleanupPreview;
+          const preview = shown.preview;
+          const needsConnection = preview.remove.includes("project-pipeline-server") && connectionWorkbenches.length > 0;
+          const unchanged = Object.entries(preview.unchanged ?? {});
+          const unresolved = Object.entries(preview.unresolved ?? {});
+          const kept = preview.remove.map((id) => cleanupNotes.kept[id]).filter((n): n is string => !!n);
+          const deleted = preview.remove.map((id) => cleanupNotes.deleted[id]).filter((n): n is string => !!n);
           return (
             <ConfirmActionModal isOpen title="Clean up what the recipe set up?" confirmLabel="Clean up" confirmVariant="danger"
               changesIntro={`This removes from ${project}:`}
-              changes={cleanupPreview.remove.map(partTitle)}
-              confirmDisabled={unresolved.length > 0 || cleanupPreview.remove.length === 0 || (needsConnection && !connectionConfirmed)}
+              changes={preview.remove.map(partTitle)}
+              confirmDisabled={unresolved.length > 0 || preview.remove.length === 0 || (needsConnection && !connectionConfirmed)}
+              dataLoss={deleted.length > 0 ? deleted.join(" ") : undefined}
               choice={needsConnection ? (
                 <Checkbox id="project-recipe-cleanup-connection" isChecked={connectionConfirmed} onChange={(_e, v) => setConnectionConfirmed(v)}
                   label={`Take the dashboard connection off ${connectionWorkbenches.map((w) => w.name).join(", ")}${connectionWorkbenches.some((w) => w.running) ? " (a running workbench restarts)" : ""}`} />
@@ -542,11 +567,11 @@ export const ProjectRecipeCard: React.FC<{
               onConfirm={() => {
                 setCleanupPreview(null);
                 const confirm = needsConnection ? Object.fromEntries(connectionWorkbenches.map((w) => [w.name, w.uid])) : undefined;
-                void act("Clean up did not start", () => cleanupProjectRecipe(project, run.id, confirm));
+                void act("cleanup", "Clean up did not start", () => cleanupProjectRecipe(shown.project, shown.runId, confirm));
               }}
               onCancel={() => setCleanupPreview(null)}>
               <Stack hasGutter>
-                <StackItem><Content component="p">Storage volumes and their files are kept.</Content></StackItem>
+                {kept.length > 0 && <StackItem><Content component="p">{kept.join(" ")}</Content></StackItem>}
                 {unresolved.length > 0 && (
                   <StackItem>
                     <Alert variant="warning" isInline component="p" title="Cannot check now whether the run made some parts">
