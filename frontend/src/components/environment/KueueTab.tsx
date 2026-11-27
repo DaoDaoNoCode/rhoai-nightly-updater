@@ -10,6 +10,9 @@ import {
   DescriptionListDescription,
   DescriptionListGroup,
   DescriptionListTerm,
+  EmptyState,
+  EmptyStateBody,
+  EmptyStateVariant,
   Form,
   FormGroup,
   FormHelperText,
@@ -157,7 +160,18 @@ export const KueueTab: React.FC<KueueTabProps> = (props) => {
           <Alert variant="warning" isInline component="p" title="This project has a LocalQueue named default">Once the project is labelled, Kueue would queue every new Deployment, StatefulSet and Pod in it there, so Set up refuses it. Choose another project.</Alert>
         </StackItem>
       )}
-      <StackItem>
+      {/* No project yet: say what to choose instead of rows that are all "Not set up" with no action. */}
+      {!shownProject && !setUp && k && (
+        <StackItem>
+          <EmptyState headingLevel="h3" titleText="Choose a project for the queues" variant={EmptyStateVariant.sm}>
+            <EmptyStateBody>
+              Distributed workloads are set up in one project: its queues, the Ray samples and the dashboard&apos;s Kueue setting. Choose the project above to see
+              what it has and to set it up.
+            </EmptyStateBody>
+          </EmptyState>
+        </StackItem>
+      )}
+      <StackItem hidden={!shownProject && !setUp && !!k}>
         <PartList aria-label="What distributed workloads need">
           <PartItem id="kueue-queues" title="Queues" scope={shownProject ? `Queues for project ${shownProject} (the ClusterQueue and ResourceFlavor are cluster-wide objects; only this project uses them)` : "Queues for one project (the ClusterQueue and ResourceFlavor are cluster-wide)"} status={qStatus}
             unmanaged={!!k?.objects.some((o) => o.foreign)} loading={!k && !kueueError}>

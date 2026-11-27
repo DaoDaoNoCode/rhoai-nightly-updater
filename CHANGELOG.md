@@ -344,7 +344,9 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   names its feature. Confirmations that list their changes show them right
   after the summary, before the data-loss alert; Keycloak's Clean up moves
   what stays into a collapsed section. Environment tabs that do not fit go
-  into a "More" menu that names the selected tab.
+  into a "More" menu that names the selected tab. Distributed workloads
+  without a chosen project shows an empty state that says to choose one, and
+  Turn back (the Kueue component) is a link that says what it restores.
 
 - **Dashboard Dev no longer pauses the dashboard operator.** Deploy opts
   `dashboard-operator` out of Platform management (`opendatahub.io/managed:

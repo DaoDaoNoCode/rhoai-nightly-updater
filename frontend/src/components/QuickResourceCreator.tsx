@@ -280,9 +280,10 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
     <PrerequisitesSection feature={feature} prereq={prereq?.features?.[feature]} error={prereqRead.error} onRetry={() => void prereqRead.reload()}
       exposure={exposure ?? undefined} stale={feature === "models" && prereqRead.stale} readOnly={readOnly} baseReason={baseReason} setPending={setPending}
       partActions={feature === "kueue" && kueueBack ? {
-        "dsc-kueue": <ActionListItem><TooltipButton variant="secondary" disabledReason={kueueBack.reason} onClick={() => setPending({ kind: "turn-back-kueue", previous: kueueBack.restorable.previous })}>Turn back</TooltipButton></ActionListItem>,
+        // A rarely used revert: a link, with what it does (or why it is off) under the part.
+        "dsc-kueue": <ActionListItem><TooltipButton variant="link" disabledReason={kueueBack.reason} onClick={() => setPending({ kind: "turn-back-kueue", previous: kueueBack.restorable.previous })}>Turn back</TooltipButton></ActionListItem>,
       } : undefined}
-      partNotes={feature === "kueue" && kueueBack?.reason ? { "dsc-kueue": kueueBack.reason } : undefined} />
+      partNotes={feature === "kueue" && kueueBack ? { "dsc-kueue": kueueBack.reason ?? `Turn back sets the component back to ${kueueBack.restorable.previous || "what it was"}, as before this tool's setup.` } : undefined} />
   );
   const onModelsExposure = useCallback((e: ModelExposureKind | null) => setModelsExposure(e), []);
 
