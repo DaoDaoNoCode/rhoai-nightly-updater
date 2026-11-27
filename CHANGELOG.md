@@ -354,7 +354,9 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   off shows under them, not only on hover. Dashboard Dev: one choice of what
   to deploy (a pull request or the latest main build) and one Deploy button
   that checks the PR number when clicked; a newer build of the running PR or
-  main is an alert in the session card with "Deploy PR #N again"; the Deploy
+  main is an alert in the session card with "Deploy PR #N again", which deploys
+  the session's PR, flavor and operator build (Cancel leaves the form as it
+  was); the Deploy
   card's label reads "Deployed: PR #N" in blue, not as a warning; and why
   Deploy or Revert is off shows under the buttons.
 

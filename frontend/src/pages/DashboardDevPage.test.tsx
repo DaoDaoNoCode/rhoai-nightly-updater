@@ -419,6 +419,49 @@ describe("Dashboard Dev build commits (GET /api/dashboard/builds)", () => {
     await settleApps();
   });
 
+  it("Deploy again deploys the recorded session, not a container's fallback flavor or the form's draft, and Cancel keeps the draft", async () => {
+    // The session: PR #222, RHOAI, the operator of the same build. One container fell back to the ODH tag.
+    const state = active({
+      override: { ...session, operatorBuild: "build" },
+      devImages: [
+        image("rhods-dashboard", { running: "pr", runningPR: 222, flavor: "rhoai", currentImage: pinned("odh-dashboard", "odh-pr-222", "1") }),
+        image("gen-ai-ui", { running: "pr", runningPR: 222, flavor: "odh", currentImage: pinned("odh-mod-arch-gen-ai", "pr-222", "2") }),
+      ],
+    });
+    const builds: DashboardBuildsResponse = {
+      builds: [
+        { deployment: "rhods-dashboard", container: "rhods-dashboard", image: pinned("odh-dashboard", "odh-pr-222", "1"), running: "pr", pr: 222, flavor: "rhoai", commit: HOST_SHA, repo: REPO, commitURL: `https://github.com/${REPO}/commit/${HOST_SHA}`,
+          newer: { image: pinned("odh-dashboard", "odh-pr-222", "4"), tag: "odh-pr-222", commit: NEWER_SHA } },
+        { deployment: "gen-ai-ui", container: "gen-ai-ui", image: pinned("odh-mod-arch-gen-ai", "pr-222", "2"), running: "pr", pr: 222, flavor: "odh", commit: GENAI_SHA, repo: REPO, commitURL: `https://github.com/${REPO}/commit/${GENAI_SHA}`,
+          newer: { image: pinned("odh-mod-arch-gen-ai", "pr-222", "3"), tag: "pr-222", commit: NEWER_SHA } },
+      ],
+    };
+    const api = stubApi({ "/api/dashboard/state": state, "/api/dashboard/builds": builds, "POST /api/dashboard/deploy-pr": { success: true, message: "Deploying PR #222", logs: [] } });
+    renderPage();
+    await settleApps();
+    // One notice for the session's PR, whatever flavor each container fell back to.
+    expect(await screen.findByText("PR #222 has a newer build for 2 containers.")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Deploy PR #222 again" })).toHaveLength(1);
+    // A draft in the form: another PR, the ODH flavor, the installed operator.
+    fireEvent.change(screen.getByRole("textbox", { name: "Pull request number" }), { target: { value: "999" } });
+    fireEvent.click(screen.getByRole("radio", { name: /ODH build/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Deploy PR #222 again" }));
+    let dialog = await screen.findByRole("dialog", { name: /Deploy PR #222\?$/ });
+    expect(within(dialog).getByText("RHOAI build (Konflux)")).toBeInTheDocument();
+    expect(within(dialog).getByText("the operator of the same build")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    // Cancel keeps the draft.
+    expect(screen.getByRole("textbox", { name: "Pull request number" })).toHaveValue("999");
+    expect(screen.getByRole("radio", { name: /ODH build/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Installed operator/ })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Deploy PR #222 again" }));
+    dialog = await screen.findByRole("dialog", { name: /Deploy PR #222\?$/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy PR #222" }));
+    await waitFor(() => expect(api.bodies["POST /api/dashboard/deploy-pr"]).toEqual([{ pr: 222, flavor: "rhoai", operatorBuild: "build" }]));
+    await settleApps();
+  });
+
   it("a GitHub rate limit leaves the distance unknown with the retry time", async () => {
     const builds = mainBuilds();
     for (const b of builds.builds) {

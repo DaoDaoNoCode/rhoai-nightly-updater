@@ -226,9 +226,10 @@ describe("MaaS test sign-in (Keycloak)", () => {
   });
 
   it("a retry after Keycloak and its database are gone warns of no data loss", () => {
-    const gone = { ...connected, connected: false, parts: [{ id: "operator", title: "Operator", state: "ready" as const }, { id: "database", title: "Database", state: "missing" as const }, { id: "keycloak", title: "Keycloak", state: "missing" as const }] };
+    const gone: KeycloakStatus = { ...connected, connected: false, parts: [{ id: "operator", title: "Operator", state: "ready" }, { id: "database", title: "Database", state: "missing" }, { id: "keycloak", title: "Keycloak", state: "missing" }] };
     expect(keycloakConfirm({ kind: "teardown-keycloak" }, gone)?.dataLoss).toBeUndefined();
-    expect(keycloakConfirm({ kind: "teardown-keycloak" }, { ...gone, parts: [...gone.parts.slice(0, 2), { id: "keycloak", title: "Keycloak", state: "ready" as const }] })?.dataLoss).toBeDefined();
+    const left: KeycloakStatus = { ...gone, parts: [...gone.parts.slice(0, 2), { id: "keycloak", title: "Keycloak", state: "ready" }] };
+    expect(keycloakConfirm({ kind: "teardown-keycloak" }, left)?.dataLoss).toBeDefined();
   });
 
   it("shows with Clean up while something is owed, also when the tenant is not Ready; Set up only when it is", () => {
