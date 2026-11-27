@@ -88,7 +88,7 @@ function ownProgress(step: RecipeRunStep, message: string | undefined): string |
 }
 
 /** How one step of a run reads: its stepper variant and its description. A step that never started in an ended run is "Not run". */
-function stepView(step: RecipeRunStep, live: boolean, progress?: string): { variant: "default" | "pending" | "info" | "success" | "warning" | "danger"; current: boolean; word: string; description: string } {
+function stepView(step: RecipeRunStep, live: boolean, progress?: string, stopping = false): { variant: "default" | "pending" | "info" | "success" | "warning" | "danger"; current: boolean; word: string; description: string } {
   switch (step.status) {
     case "success":
       return { variant: "success", current: false, word: "Done", description: step.message || "Done." };
@@ -102,6 +102,7 @@ function stepView(step: RecipeRunStep, live: boolean, progress?: string): { vari
       if (!live) return { variant: "warning", current: false, word: "Interrupted", description: "Was running when the updater stopped." };
       return { variant: "info", current: true, word: "In progress", description: [ownProgress(step, progress), usuallySentence(step.typicalSeconds, step.maxSeconds)].filter(Boolean).join(" ") };
     default:
+      if (live && stopping) return { variant: "default", current: false, word: "Not run", description: "Will not run: the run ends once the current step does." };
       return live
         ? { variant: "pending", current: false, word: "Waiting", description: usuallySentence(step.typicalSeconds, step.maxSeconds) }
         : { variant: "default", current: false, word: "Not run", description: "Not run." };
@@ -133,10 +134,10 @@ function outcomeOf(phase: Phase, run: RecipeRun, canControl: boolean): { variant
 }
 
 /** The steps of a run as a vertical progress stepper, the same look as the Recipes page's run (the compact variant shows only the current step's title). */
-const RunSteps: React.FC<{ run: RecipeRun; live: boolean; progress?: ProjectRecipeStatus["progress"] }> = ({ run, live, progress }) => (
+const RunSteps: React.FC<{ run: RecipeRun; live: boolean; stopping: boolean; progress?: ProjectRecipeStatus["progress"] }> = ({ run, live, stopping, progress }) => (
   <ProgressStepper isVertical aria-label={run.projectRecipe?.cleanup ? "Clean-up steps" : "Recipe steps"}>
     {run.steps.map((s) => {
-      const v = stepView(s, live, progress?.[s.id]?.message);
+      const v = stepView(s, live, progress?.[s.id]?.message, stopping);
       return (
         <ProgressStep key={s.id} id={`project-recipe-run-${s.id}`} titleId={`project-recipe-run-${s.id}-title`} variant={v.variant} isCurrent={v.current}
           description={v.description} icon={v.current ? <InProgressIcon /> : undefined}>
@@ -369,7 +370,7 @@ export const ProjectRecipeCard: React.FC<{
   const cleanupRun = !!run?.projectRecipe?.cleanup;
   const runTitle = running ? (cleanupRun ? "Current clean-up" : "Current run") : cleanupRun ? "Last clean-up" : "Last run";
   const live = phase === "running" || phase === "stopping" || phase === "cancelling";
-  const runSteps = run && <RunSteps run={run} live={live} progress={status.progress} />;
+  const runSteps = run && <RunSteps run={run} live={live} stopping={phase === "stopping" || phase === "cancelling"} progress={status.progress} />;
   // The parts the run set up, by the titles of its own steps (the model's with its name), for the Clean up dialog.
   const partTitle = (id: string) => (!cleanupRun ? run?.steps.find((s) => s.id === id)?.title : undefined) ?? titleOf(id);
 

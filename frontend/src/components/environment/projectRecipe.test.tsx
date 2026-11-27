@@ -367,13 +367,15 @@ describe("a project recipe", () => {
   });
 
   it("shows Cancelling with Cancel disabled once the cancel was asked for, while the step finishes", async () => {
-    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { running: true, canControl: true, cancelRequested: true, run: recordedRun("running") })) });
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { running: true, canControl: true, cancelRequested: true,
+      run: recordedRun("running", { steps: [...recordedRun("running").steps, { id: "playground", title: "Playground", status: "pending", typicalSeconds: 120, maxSeconds: 540 }] }) })) });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const region = await card();
     expect(await within(region).findByText("Cancelling")).toBeInTheDocument();
     expect(within(region).getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
     expect(within(region).getByRole("button", { name: "Stop after this step" })).toHaveAttribute("aria-disabled", "true");
     expect(within(region).getByText(/Cancel was asked for: the step stops at its next safe point, or finishes first\./)).toBeInTheDocument();
+    expect(within(region).getByText("Will not run: the run ends once the current step does.")).toBeInTheDocument();
     // The parts still waiting will not be set up by this run: only the running one says the recipe works on it.
     expect(await within(screen.getByRole("region", { name: "Workbench" })).findByText("Being set up by the recipe")).toBeInTheDocument();
   });
