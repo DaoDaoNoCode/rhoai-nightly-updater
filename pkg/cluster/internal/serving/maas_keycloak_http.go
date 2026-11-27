@@ -117,18 +117,33 @@ func keycloakDo(ctx context.Context, client *http.Client, method, target, conten
 	return resp.StatusCode, data, nil
 }
 
-// keycloakTrustWarning is "" when the issuer's discovery document answers
-// 200 with the system's trust only, else a warning naming RHOAIENG-103684.
+// keycloakTrustWarning reads the issuer's discovery document with the
+// system's trust only, once the realm exists. Only a certificate the system
+// does not trust (or one for another host) means "not publicly trusted":
+// MaaS's gateway (Authorino) then likely cannot fetch the realm's keys, and
+// spec.oidc has no CA field (RHOAIENG-103684). Any other failure says what
+// it was without blaming the certificate; "" when it answers 200.
 func keycloakTrustWarning(ctx context.Context, issuer string) string {
 	status, _, err := keycloakDo(ctx, keycloakPublicTrustClient, http.MethodGet, issuer+"/.well-known/openid-configuration", "", nil, "")
-	if err == nil && status == http.StatusOK {
+	switch {
+	case err == nil && status == http.StatusOK:
 		return ""
+	case err != nil && keycloakCertificateError(err):
+		return fmt.Sprintf("The issuer's certificate is not trusted with only publicly trusted certificates (%s). The router's default certificate is probably not signed by a public CA, and MaaS's gateway then likely cannot fetch the realm's keys: OIDC tokens get 401 (%s, no CA field in spec.oidc yet). Check shows the result.", kube.TruncateText(err.Error(), 200), KeycloakTrustTicket)
+	case err != nil:
+		return "The issuer's discovery document could not be read from the updater (" + kube.TruncateText(err.Error(), 200) + "); its certificate was not checked. Check shows whether MaaS accepts the realm's tokens."
 	}
-	why := fmt.Sprintf("it answered HTTP %d", status)
-	if err != nil {
-		why = kube.TruncateText(err.Error(), 200)
-	}
-	return fmt.Sprintf("The issuer's discovery document cannot be read with only publicly trusted certificates (%s). The router's default certificate is probably not signed by a public CA, and MaaS's gateway then likely cannot fetch the realm's keys: OIDC tokens get 401 (%s, no CA field in spec.oidc yet). Check shows the result.", why, KeycloakTrustTicket)
+	return fmt.Sprintf("The issuer's discovery document answered HTTP %d (its certificate is publicly trusted); MaaS needs it to answer 200. Check shows whether MaaS accepts the realm's tokens.", status)
+}
+
+// keycloakCertificateError: err is a TLS certificate verification failure
+// (an unknown authority, an invalid certificate, or one for another host).
+func keycloakCertificateError(err error) bool {
+	var unknown x509.UnknownAuthorityError
+	var invalid x509.CertificateInvalidError
+	var host x509.HostnameError
+	var verify *tls.CertificateVerificationError
+	return errors.As(err, &unknown) || errors.As(err, &invalid) || errors.As(err, &host) || errors.As(err, &verify)
 }
 
 // keycloakOAuthErrors are the error codes of RFC 6749 section 5.2: the only

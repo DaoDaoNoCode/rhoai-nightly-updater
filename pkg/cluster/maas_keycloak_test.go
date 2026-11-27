@@ -50,6 +50,8 @@ type kcIdP struct {
 	tokens []string            // every token issued
 	// searchStatus, when set, answers the key search with it.
 	searchStatus int
+	// realmReady: the realm was imported (its discovery document answers).
+	realmReady bool
 	// foreignKey adds another user's key to every key list.
 	foreignKey bool
 	// refuseGrant answers every password grant 401 with a description that
@@ -122,6 +124,16 @@ func (idp *kcIdP) serve(w http.ResponseWriter, r *http.Request) {
 	issuer := "https://" + idp.host + "/realms/rnu-maas-test"
 	switch {
 	case r.URL.Path == "/realms/rnu-maas-test/.well-known/openid-configuration":
+		// As Keycloak: the realm's discovery document exists once the
+		// realm is imported.
+		idp.note("discovery")
+		idp.mu.Lock()
+		ready := idp.realmReady
+		idp.mu.Unlock()
+		if !ready {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		writeJSON(w, map[string]any{"issuer": issuer})
 	case r.URL.Path == "/realms/rnu-maas-test/protocol/openid-connect/token":
 		_ = r.ParseForm()
@@ -261,7 +273,7 @@ func newKCCluster(t *testing.T) *kcCluster {
 	f.putJSON(kcCSV, `{"status":{"phase":"Succeeded"}}`)
 	f.listOnGet = map[string]bool{"authpolicies": true}
 	f.beforeServe = func(method, path string) {
-		if (method == http.MethodPatch && path == kcTenant) || (method == http.MethodDelete && path == kcCR) {
+		if (method == http.MethodPatch && path == kcTenant) || (method == http.MethodDelete && (path == kcCR || path == kcImport)) {
 			k.idp.note(method + " " + path)
 		}
 	}
@@ -304,6 +316,9 @@ func newKCCluster(t *testing.T) *kcCluster {
 			if k.reads[path] >= 2 {
 				status["conditions"] = []any{map[string]any{"type": "Done", "status": "True"}}
 				k.note("realm done")
+				k.idp.mu.Lock()
+				k.idp.realmReady = true
+				k.idp.mu.Unlock()
 			}
 		case kcAuth:
 			ten := f.objects[fakeKey{gv: "maas.opendatahub.io/v1alpha1", ns: "ai-tenants", plural: "aitenants", name: "models-as-a-service"}]
@@ -1181,5 +1196,24 @@ func TestKeycloakCleanupEmptyListNeedsAnAcceptedToken(t *testing.T) {
 	res, _ := k.run(t, "teardown")
 	if res.Success || res.ErrorCode != "keys_unverified" || len(k.record(t).KeysUnverified) != 3 {
 		t.Fatalf("%+v", res)
+	}
+}
+
+// The public-trust check runs once the realm exists (after its import is
+// Done and deleted): before, its discovery document is a 404 that says
+// nothing about trust, and a live Set up showed a false warning for it.
+func TestKeycloakTrustCheckAfterTheImport(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	tl := k.idp.timeline
+	disc, imp := slices.Index(tl, "discovery"), slices.Index(tl, "DELETE "+kcImport)
+	if disc < 0 || imp < 0 || disc < imp {
+		t.Fatalf("timeline: %v", tl)
+	}
+	if w := k.record(t).TrustWarning; w != "" {
+		t.Fatalf("warning: %q", w)
+	}
+	if st, _ := GetKeycloakStatus(k.u); st.Warning != "" {
+		t.Fatalf("status warning: %q", st.Warning)
 	}
 }

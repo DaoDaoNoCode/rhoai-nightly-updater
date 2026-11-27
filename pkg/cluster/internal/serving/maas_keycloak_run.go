@@ -503,15 +503,10 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 		return m.Fail("keycloak-server", "Keycloak's host changed since the tenant was connected ("+rec.Issuer+" is in spec.oidc). Clean up, then set up again. "+next, "conflict", "issuer changed")
 	}
 	rec.Issuer = issuer
-	rec.TrustWarning = keycloakTrustWarning(c.Context(), issuer)
 	if err := writeKeycloakRecord(c, rec); err != nil {
 		return m.Fail("keycloak-server", err.Error(), keycloakCode(err), "record write failed")
 	}
-	msg := "Keycloak is Ready at https://" + kc.Spec.Hostname.Hostname
-	if rec.TrustWarning != "" {
-		msg += ". Warning: " + rec.TrustWarning
-	}
-	m.Step("keycloak-server", "success", msg)
+	m.Step("keycloak-server", "success", "Keycloak is Ready at https://"+kc.Spec.Hostname.Hostname)
 
 	// The realm.
 	if res, stop := keycloakStopped(m, "keycloak-realm", next); stop {
@@ -561,6 +556,15 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 			return m.Fail("keycloak-realm", err.Error(), keycloakCode(err), "record write failed")
 		}
 		m.Step("keycloak-realm", "success", "Realm "+keycloakRealm+" is imported, with client "+KeycloakClientID+" and users "+strings.Join(keycloakUserNames(), ", ")+"; its import is deleted")
+	}
+	// The public-trust check, once the realm exists: before its import the
+	// issuer's discovery document is a 404, which says nothing about trust.
+	rec.TrustWarning = keycloakTrustWarning(c.Context(), issuer)
+	if err := writeKeycloakRecord(c, rec); err != nil {
+		return m.Fail("keycloak-realm", err.Error(), keycloakCode(err), "record write failed")
+	}
+	if rec.TrustWarning != "" {
+		m.Step("keycloak-realm", "success", "Realm "+keycloakRealm+" is there. Warning: "+rec.TrustWarning)
 	}
 
 	// The tenant.
