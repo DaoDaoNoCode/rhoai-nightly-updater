@@ -125,7 +125,8 @@ describe("Dashboard Dev deploy confirmations and flavor", () => {
     const api = stubApi({ "/api/dashboard/state": clean(), "POST /api/dashboard/deploy-main": { success: true, message: "Deploying main", logs: [] } });
     renderPage();
     await settleApps();
-    fireEvent.click(await screen.findByRole("button", { name: "Deploy latest main" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "The latest main build" }));
+    fireEvent.click(screen.getByRole("button", { name: "Deploy latest main" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/is opted out of Platform management/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Its image variables for all 2 dashboard containers are set/)).toBeInTheDocument();
@@ -155,11 +156,30 @@ describe("Dashboard Dev deploy confirmations and flavor", () => {
     await settleApps();
   });
 
+  it("Deploy PR stays available and checks the number on click; the deployed build is information, not a warning", async () => {
+    const api = stubApi({ "/api/dashboard/state": active() });
+    renderPage();
+    await settleApps();
+    const deploy = await screen.findByRole("button", { name: "Deploy PR" });
+    expect(deploy).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(deploy);
+    const field = screen.getByRole("textbox", { name: "Pull request number" });
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAttribute("aria-describedby", "dashboard-pr-help");
+    expect(document.getElementById("dashboard-pr-help")).toHaveTextContent("Enter a pull request number.");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(api.calls.some((c) => c.startsWith("POST"))).toBe(false);
+    const label = screen.getByText(/^Deployed: /).closest(".pf-v6-c-label")!;
+    expect(label.className).toContain("pf-m-blue");
+    await settleApps();
+  });
+
   it("the default flavor is RHOAI and is sent explicitly", async () => {
     const api = stubApi({ "/api/dashboard/state": clean(), "POST /api/dashboard/deploy-main": { success: true, message: "ok", logs: [] } });
     renderPage();
     await settleApps();
     expect(await screen.findByRole("radio", { name: /RHOAI build/ })).toBeChecked();
+    fireEvent.click(await screen.findByRole("radio", { name: "The latest main build" }));
     fireEvent.click(screen.getByRole("button", { name: "Deploy latest main" }));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Deploy latest main" }));
     await screen.findByText("ok");
@@ -228,7 +248,8 @@ describe("Dashboard Dev deploy confirmations and flavor", () => {
     } });
     renderPage();
     await settleApps();
-    fireEvent.click(await screen.findByRole("button", { name: "Deploy latest main" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "The latest main build" }));
+    fireEvent.click(screen.getByRole("button", { name: "Deploy latest main" }));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Deploy latest main" }));
     expect(await screen.findByText(/Waiting for the dashboard pods to roll out/)).toBeInTheDocument();
     const assist = await screen.findByRole("button", { name: "Assist rollout" });
@@ -248,7 +269,8 @@ describe("Dashboard Dev deploy confirmations and flavor", () => {
     } });
     renderPage();
     await settleApps();
-    fireEvent.click(await screen.findByRole("button", { name: "Deploy latest main" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "The latest main build" }));
+    fireEvent.click(screen.getByRole("button", { name: "Deploy latest main" }));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Deploy latest main" }));
     expect(await screen.findByText("A dashboard container cannot start")).toBeInTheDocument();
     expect(screen.queryByText(/Waiting for the dashboard pods to roll out/)).not.toBeInTheDocument();
@@ -266,7 +288,8 @@ describe("Dashboard Dev deploy confirmations and flavor", () => {
       operation: async () => ({ inProgress: true, operation: { id: "op1", type: "update", label: "Update to nightly", user: "alice", startedAt: new Date().toISOString() } }),
     }, "/dashboard-dev");
     await settleApps();
-    const main = await screen.findByRole("button", { name: "Deploy latest main" });
+    fireEvent.click(await screen.findByRole("radio", { name: "The latest main build" }));
+    const main = screen.getByRole("button", { name: "Deploy latest main" });
     await waitFor(() => expect(main).toHaveAttribute("aria-disabled", "true"));
     fireEvent.mouseEnter(main);
     expect(await screen.findByRole("tooltip")).toHaveTextContent(/alice is running "Update to nightly"/);
@@ -278,7 +301,8 @@ describe("Dashboard Dev deploy confirmations and flavor", () => {
     const dashboard = vi.fn(async () => clean());
     renderWithApp(<DashboardDevPage />, { permissions: async () => ({ canMutate: true, user: "me", role: "admin" }), dashboard }, "/dashboard-dev");
     await settleApps();
-    fireEvent.click(await screen.findByRole("button", { name: "Deploy latest main" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "The latest main build" }));
+    fireEvent.click(screen.getByRole("button", { name: "Deploy latest main" }));
     // While this page polls the state, the app takes its answers and does not read it too.
     await settleApps();
     expect(dashboard).not.toHaveBeenCalled();
@@ -294,7 +318,8 @@ describe("Dashboard Dev deploy confirmations and flavor", () => {
     stubApi({ "/api/dashboard/state": clean() });
     renderPage(false);
     await settleApps();
-    const main = await screen.findByRole("button", { name: "Deploy latest main" });
+    fireEvent.click(await screen.findByRole("radio", { name: "The latest main build" }));
+    const main = screen.getByRole("button", { name: "Deploy latest main" });
     expect(main).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(main);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -358,7 +383,10 @@ describe("Dashboard Dev build commits (GET /api/dashboard/builds)", () => {
     // The 40-hex tag text is not shown anywhere.
     expect(screen.queryByText(HOST_SHA)).not.toBeInTheDocument();
     // The notice above the containers card; the existing Deploy latest main picks the build up.
-    expect(screen.getByText("A newer RHOAI main build exists for 1 container. Deploy latest main again to switch.")).toBeInTheDocument();
+    expect(screen.getByText("A newer RHOAI main build exists for 1 container.")).toBeInTheDocument();
+    // Its action deploys latest main again, after the confirmation.
+    fireEvent.click(screen.getByRole("button", { name: "Deploy latest main again" }));
+    expect(await screen.findByRole("dialog", { name: "Deploy the latest main build?" })).toBeInTheDocument();
     await settleApps();
   });
 
@@ -384,7 +412,10 @@ describe("Dashboard Dev build commits (GET /api/dashboard/builds)", () => {
     expect(await screen.findByText("Latest commit of PR #222")).toBeInTheDocument();
     expect(screen.getByText("PR #222 merged")).toBeInTheDocument();
     expect(screen.getByText("PR #222 has 2 newer commits")).toBeInTheDocument();
-    expect(screen.getByText("PR #222 has a newer build for 1 container. Deploy PR #222 again to switch.")).toBeInTheDocument();
+    expect(screen.getByText("PR #222 has a newer build for 1 container.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Deploy PR #222 again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Deploy PR #222?" });
+    expect(within(dialog).getByText(/RHOAI build \(Konflux\)/)).toBeInTheDocument();
     await settleApps();
   });
 
@@ -460,7 +491,7 @@ describe("Dashboard Dev build commits (GET /api/dashboard/builds)", () => {
     const api = stubApi({ "/api/dashboard/state": clean() });
     renderPage();
     await settleApps();
-    await screen.findByRole("button", { name: "Deploy latest main" });
+    await screen.findByRole("button", { name: "Deploy PR" });
     expect(api.calls.some((c) => c.includes("/api/dashboard/builds"))).toBe(false);
     await settleApps();
   });

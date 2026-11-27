@@ -351,7 +351,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   steps, collapses the steps done before a failure, and each failed step says
   why; run labels use one vocabulary (Running, Done, Failed, Stopped...) with
   an icon each; and why Review and run, Stop, Resume, Clean up or Delete are
-  off shows under them, not only on hover.
+  off shows under them, not only on hover. Dashboard Dev: one choice of what
+  to deploy (a pull request or the latest main build) and one Deploy button
+  that checks the PR number when clicked; a newer build of the running PR or
+  main is an alert in the session card with "Deploy PR #N again"; the Deploy
+  card's label reads "Deployed: PR #N" in blue, not as a warning; and why
+  Deploy or Revert is off shows under the buttons.
 
 - **Dashboard Dev no longer pauses the dashboard operator.** Deploy opts
   `dashboard-operator` out of Platform management (`opendatahub.io/managed:
