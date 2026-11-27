@@ -621,6 +621,14 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	if st.StaleMark && !st.Recorded {
 		st.CleanupPlan = append(st.CleanupPlan, "AITenant "+maasAITenantNamespace+"/"+keycloakAITenant+": this tool's mark "+KeycloakIssuerAnnotation+", left without spec.oidc, removed")
 	}
+	// A clean-up that has not ended (keys not verified as revoked, or the
+	// gateway still to drop the realm) is finished first: Set up is not
+	// offered meanwhile, so the page never offers to finish setting up what
+	// the admin is removing.
+	if len(rec.KeysUnverified) > 0 || st.GatewayNamesRealm || rec.AuthIssuerPending != "" {
+		st.SetupPlan = []string{}
+		st.SetupBlockedReason = "Clean up is not finished. Finish it before you set up the test sign-in again."
+	}
 	st.ReadProblem = strings.Join(problems, "; ")
 	st.Pending = KeycloakPendingNote(c)
 	return st, nil

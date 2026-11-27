@@ -1198,6 +1198,31 @@ func TestKeycloakCleanupEmptyListNeedsAnAcceptedToken(t *testing.T) {
 	}
 }
 
+// A clean-up that is not finished (keys not verified as revoked) offers no
+// Set up: the status plans none and says why, so the page does not show
+// "Finish setting up" for what the admin just removed. Once the admin
+// confirms the keys revoked and the clean-up ends, Set up is offered again.
+func TestKeycloakStatusAfterAnUnfinishedCleanup(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.idp.configStatus = http.StatusUnauthorized
+	if res, _ := k.run(t, "teardown"); res.Success || res.ErrorCode != "keys_unverified" {
+		t.Fatalf("teardown: %+v", res)
+	}
+	st, err := GetKeycloakStatus(k.u)
+	if err != nil || len(st.KeysUnverified) != 3 || len(st.SetupPlan) != 0 || !strings.Contains(st.SetupBlockedReason, "Clean up is not finished") || len(st.CleanupPlan) == 0 {
+		t.Fatalf("unfinished: %+v %v", st, err)
+	}
+	res, err := RunKeycloak(k.u, types.KeycloakRequest{Action: "teardown", ConfirmKeysRevoked: true}, func(UpdateStepEvent) {})
+	if err != nil || !res.Success {
+		t.Fatalf("confirmed: %+v %v", res, err)
+	}
+	st, err = GetKeycloakStatus(k.u)
+	if err != nil || st.Recorded || len(st.KeysUnverified) != 0 || len(st.SetupPlan) == 0 || st.SetupBlockedReason != "" {
+		t.Fatalf("after: %+v %v", st, err)
+	}
+}
+
 // The public-trust check runs once the realm exists (after its import is
 // Done and deleted): before, its discovery document is a 404 that says
 // nothing about trust, and a live Set up showed a false warning for it.
