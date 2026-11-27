@@ -113,18 +113,40 @@ variables:
 #
 # The runner uploads the cache again whenever a file in it is newer than the
 # restored archive, and Go touches every build cache entry it uses (at most
-# once an hour, cmd/go/internal/cache markUsed), so every run uploads it:
-# 20-86 s at the end of the go job. A tag pipeline only reads it: its commit
-# went through main (or an integ/* branch) first, whose pipeline wrote the
-# same key (go.sum, protected). Branch pipelines keep writing: a pipeline
-# started by a Developer gets keys with the suffix non_protected, which
-# main never writes (GitLab docs, ci/caching, "Cache key names").
+# once an hour, cmd/go/internal/cache markUsed), so every run uploads it. A
+# tag pipeline only reads it: its commit went through main (or an integ/*
+# branch) first, whose pipeline wrote the same key (go.sum, protected).
+# Branch pipelines keep writing: a pipeline started by a Developer gets keys
+# with the suffix non_protected, which main never writes (GitLab docs,
+# ci/caching, "Cache key names").
 # GO_CACHE_POLICY must always be set: the runner fails a job whose policy
 # expands to anything but pull, push or pull-push.
+#
+# The key changes only with go.sum, so the build cache would keep the
+# entries of every commit built since: Go removes only entries unused for 5
+# days (cache.go, trimLimit). On main from 2026-11-25 to 11-27 the go job's
+# .cache/go-build grew from 31,730 to 42,022 files, its upload from 301 s to
+# 408 s and its restore from 130 s to 240 s; on 11-27 the job reached its
+# 20 minutes while uploading, after every test had passed. So both jobs
+# trim the build cache to what they used before the upload, by Go's own
+# rule (scripts/ci-trim-go-cache.sh; Go 1.27, cmd/go/internal/cache/cache.go):
+# markUsed sets a used entry's mtime to now when it is an hour old or more
+# (mtimeInterval). `mark`, the job's first step, records the time 1 h 5 min
+# before; `trim`, after the work passed, removes the entries in the 256
+# subdirectories 00..ff whose mtime is not newer (as Trim removes those
+# older than its cutoff). Every entry the job used is newer: refreshed, or
+# used less than an hour after its mtime. The top-level files (README,
+# trim.txt) stay; trim prints the file count before and after. A failed job
+# runs no trim, and the runner then uploads no cache (cache:when defaults
+# to on_success). A tag pipeline (policy pull) skips both steps.
+# golangci-lint's own cache (.cache/golangci-lint) is another store: its
+# job prints its size and leaves it alone.
 .go-cache:
   variables:
     GOMODCACHE: $CI_PROJECT_DIR/.cache/go-mod
     GOCACHE: $CI_PROJECT_DIR/.cache/go-build
+    # The trim's marker: this job's own, outside the cached paths.
+    GO_CACHE_TRIM_MARKER: /tmp/ci-trim-go-cache-$CI_JOB_ID.marker
     GO_CACHE_POLICY: pull-push
   cache:
     key:
@@ -144,9 +166,12 @@ go:
   extends: [.test, .go-cache]
   image: $GO_IMAGE
   script:
+    # The build cache's trim, .go-cache above.
+    - sh scripts/ci-trim-go-cache.sh mark
     # gofmt (without the caches in .cache/), go mod verify, go vet, the race
     # tests (scripts/test-go.sh), govulncheck; `make ci-go` locally.
     - make ci-go
+    - sh scripts/ci-trim-go-cache.sh trim
 
 golangci-lint:
   extends: [.test, .go-cache]
@@ -160,9 +185,14 @@ golangci-lint:
     paths: [.cache/go-mod/, .cache/go-build/, .cache/golangci-lint/]
     policy: $GO_CACHE_POLICY
   script:
+    # The build cache's trim, .go-cache above.
+    - sh scripts/ci-trim-go-cache.sh mark
     - go mod verify
     # The tree is lint-clean: every issue fails the pipeline.
     - golangci-lint run ./...
+    - sh scripts/ci-trim-go-cache.sh trim
+    # golangci-lint's own cache: counted, not trimmed.
+    - sh scripts/ci-trim-go-cache.sh count "$GOLANGCI_LINT_CACHE"
 
 # The frontend's jobs (checks, frontend-test, frontend-build) run in
 # parallel, each with its own npm ci from one npm cache (keyed on
@@ -191,7 +221,8 @@ golangci-lint:
 # 5-28 s each, so they share jobs: checks (the frontend's typecheck, ESLint
 # and npm audit; the docs' links, anchors and images; shellcheck on every
 # shell script) and script-tests (the release, install, node pull secret,
-# test-go.sh and docs staleness script tests, and the Helm chart). Each runs `make -k` on its Makefile
+# test-go.sh, Go cache trim and docs staleness script tests, and the Helm
+# chart). Each runs `make -k` on its Makefile
 # target, as `make -k ci-checks` / `make -k ci-script-tests` do locally:
 # every part runs even when an earlier one fails, make names each failing
 # part ("make: *** [Makefile:NN: docs-check] Error 1"), and the job fails at
