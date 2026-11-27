@@ -118,7 +118,7 @@ describe("a project recipe", () => {
     expect(screen.queryByText(/A recipe is running in team-a/)).toBeNull();
     // Each step's state is read out with its title, not only shown by its icon.
     expect(within(region).getByText(": Done")).toHaveClass("pf-v6-screen-reader");
-    expect(within(region).getByText(": In progress")).toBeInTheDocument();
+    expect(within(region).getByText(": Running")).toBeInTheDocument();
     fireEvent.click(within(region).getByRole("button", { name: "Stop after this step" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/stop"]).toEqual([{ project: "team-a" }]));
     const cancel = within(region).getByRole("button", { name: "Cancel" });

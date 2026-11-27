@@ -97,12 +97,14 @@ export function usable(state: ResourceState | undefined): boolean {
 /**
  * The run vocabulary: one word, colour and icon per state of a run or of
  * one of its steps, meant for every view of a run. The admin Recipes page
- * uses it (its run label and its steps); other run views adopt it as they
- * change. A resource's health uses EnvStatus instead: a step is "Done",
- * the part it set up is "Ready".
+ * (RecipeRunCard: its run label and its steps) and the user Environment
+ * page's project recipe card (ProjectRecipeCard: its run label and its
+ * steps) use it. A resource's health uses EnvStatus instead: a step is
+ * "Done", the part it set up is "Ready".
  * - waiting (grey, pending icon): not started yet; it will run.
  * - running (blue, spinner): running now.
  * - stopping (blue, spinner): running, and the run ends after it.
+ * - cancelling (blue, spinner): running, its cancel was asked for; it ends at its next safe point.
  * - done (green): finished, and set up what it should.
  * - already-set-up (green): found what it sets up already there.
  * - failed (red): ended with an error.
@@ -110,13 +112,15 @@ export function usable(state: ResourceState | undefined): boolean {
  * - interrupted (orange): the updater stopped while it ran.
  * - cancelled (grey, ban icon): the user cancelled it.
  * - not-run (grey): never started, and will not (the run ended first).
+ * - will-not-run (grey): not started, and will not (a Stop or a cancel ends the run after the running step).
  */
-export type RunStatus = "waiting" | "running" | "stopping" | "done" | "already-set-up" | "failed" | "stopped" | "interrupted" | "cancelled" | "not-run";
+export type RunStatus = "waiting" | "running" | "stopping" | "cancelling" | "done" | "already-set-up" | "failed" | "stopped" | "interrupted" | "cancelled" | "not-run" | "will-not-run";
 
 const RUN_TEXT: Record<RunStatus, string> = {
   waiting: "Waiting",
   running: "Running",
   stopping: "Stopping",
+  cancelling: "Cancelling",
   done: "Done",
   "already-set-up": "Already set up",
   failed: "Failed",
@@ -124,19 +128,22 @@ const RUN_TEXT: Record<RunStatus, string> = {
   interrupted: "Interrupted",
   cancelled: "Cancelled",
   "not-run": "Not run",
+  "will-not-run": "Will not run",
 };
 
 export const runStatusText = (status: RunStatus) => RUN_TEXT[status];
 
 /**
  * A step's status from its record: a step that never started reads "Not
- * run" once its run has ended (it will not run), "Waiting" while the run
- * goes on.
+ * run" once its run has ended (it will not run), "Will not run" while the
+ * run goes on but ends after the running step (ending: a Stop or a cancel
+ * was asked for), "Waiting" otherwise. A failed step whose errorCode is
+ * "cancelled" (a project run's step its cancel stopped) reads "Cancelled".
  */
-export function runStepStatus(status: RecipeStepStatus, runEnded: boolean): RunStatus {
+export function runStepStatus(status: RecipeStepStatus, runEnded: boolean, { errorCode, ending = false }: { errorCode?: string; ending?: boolean } = {}): RunStatus {
   switch (status) {
     case "pending":
-      return runEnded ? "not-run" : "waiting";
+      return runEnded ? "not-run" : ending ? "will-not-run" : "waiting";
     case "running":
       return runEnded ? "interrupted" : "running";
     case "success":
@@ -144,7 +151,7 @@ export function runStepStatus(status: RecipeStepStatus, runEnded: boolean): RunS
     case "skipped":
       return "already-set-up";
     case "failed":
-      return "failed";
+      return errorCode === "cancelled" ? "cancelled" : "failed";
   }
 }
 
@@ -172,6 +179,7 @@ export const RunStatusLabel: React.FC<{ status: RunStatus; text?: string }> = ({
       return <StatusLabel status="neutral" icon={<PendingIcon />}>{words}</StatusLabel>;
     case "running":
     case "stopping":
+    case "cancelling":
       return <StatusLabel status="progress" icon={<Spinner isInline aria-hidden />}>{words}</StatusLabel>;
     case "done":
     case "already-set-up":
@@ -184,6 +192,7 @@ export const RunStatusLabel: React.FC<{ status: RunStatus; text?: string }> = ({
     case "cancelled":
       return <StatusLabel status="neutral" icon={<BanIcon />}>{words}</StatusLabel>;
     case "not-run":
+    case "will-not-run":
       return <StatusLabel status="neutral">{words}</StatusLabel>;
   }
 };

@@ -29,6 +29,7 @@ import {
   StackItem,
   Title,
 } from "@patternfly/react-core";
+import BanIcon from "@patternfly/react-icons/dist/esm/icons/ban-icon";
 import InProgressIcon from "@patternfly/react-icons/dist/esm/icons/in-progress-icon";
 import LockIcon from "@patternfly/react-icons/dist/esm/icons/lock-icon";
 import type { CatalogModel, ConnectionWorkbench, ProjectRecipeCleanupPreview, ProjectRecipeStatus, ProjectRecipeStep, RecipeRun, RecipeRunStep } from "../../types";
@@ -38,7 +39,7 @@ import { useResourcePolling } from "./useResourceStatus";
 import { useCapabilityTargets, useProjectCapability, type CapabilityTarget } from "./projectActions";
 import { ConfirmActionModal } from "../ConfirmActionModal";
 import { RelativeTime } from "../RelativeTime";
-import { StatusLabel, type StatusKind } from "../StatusLabel";
+import { RunStatusLabel, runStateStatus, runStatusText, runStepStatus, type RunStatus } from "./resourceStatus";
 import { formatDuration, usuallySentence } from "../recipes/recipeForm";
 
 /** The card's heading ID: the page's "View progress" link scrolls to it. */
@@ -70,15 +71,32 @@ function phaseOf(status: ProjectRecipeStatus, run: RecipeRun): Phase {
   return run.errorCode === "cancelled" ? "cancelled" : "stopped";
 }
 
-const PHASE_LABEL: Record<Phase, [StatusKind, string]> = {
-  running: ["progress", "Running"],
-  stopping: ["progress", "Stopping after this step"],
-  cancelling: ["progress", "Cancelling"],
-  interrupted: ["warning", "Interrupted"],
-  succeeded: ["success", "Done"],
-  failed: ["danger", "Failed"],
-  stopped: ["warning", "Stopped"],
-  cancelled: ["info", "Cancelled"],
+/** Each phase in the app's run vocabulary (RunStatusLabel), with its longer text where it has one. */
+const PHASE_LABEL: Record<Phase, [RunStatus, string?]> = {
+  running: [runStateStatus("running")],
+  stopping: ["stopping", "Stopping after this step"],
+  cancelling: ["cancelling"],
+  interrupted: ["interrupted"],
+  succeeded: [runStateStatus("succeeded")],
+  failed: [runStateStatus("failed")],
+  stopped: [runStateStatus("stopped")],
+  cancelled: [runStateStatus("cancelled")],
+};
+
+/** The stepper's look of each state of the run vocabulary. */
+const STEP_VARIANT: Record<RunStatus, "default" | "pending" | "info" | "success" | "warning" | "danger"> = {
+  waiting: "pending",
+  running: "info",
+  stopping: "info",
+  cancelling: "info",
+  done: "success",
+  "already-set-up": "success",
+  failed: "danger",
+  stopped: "warning",
+  interrupted: "warning",
+  cancelled: "default",
+  "not-run": "default",
+  "will-not-run": "default",
 };
 
 /** A step's progress that only repeats its title ("Setting up Workbench") says nothing more. */
@@ -87,25 +105,30 @@ function ownProgress(step: RecipeRunStep, message: string | undefined): string |
   return /[.!?]$/.test(message) ? message : `${message}.`;
 }
 
-/** How one step of a run reads: its stepper variant and its description. A step that never started in an ended run is "Not run". */
-function stepView(step: RecipeRunStep, live: boolean, progress?: string, stopping = false): { variant: "default" | "pending" | "info" | "success" | "warning" | "danger"; current: boolean; word: string; description: string } {
-  switch (step.status) {
-    case "success":
-      return { variant: "success", current: false, word: "Done", description: step.message || "Done." };
-    case "skipped":
-      return { variant: "success", current: false, word: "Already set up", description: step.message || "Already set up." };
-    case "failed":
-      return step.errorCode === "cancelled"
-        ? { variant: "warning", current: false, word: "Cancelled", description: step.message || "Cancelled during this step." }
-        : { variant: "danger", current: false, word: "Failed", description: step.message || "Failed." };
+/**
+ * How one step of a run reads, in the run vocabulary (runStepStatus): its
+ * status, the stepper's look and its description. A step that never
+ * started reads "Not run" once the run ended, "Will not run" while a Stop
+ * or a cancel ends the run after the running step.
+ */
+function stepView(step: RecipeRunStep, live: boolean, progress?: string, stopping = false): { status: RunStatus; variant: "default" | "pending" | "info" | "success" | "warning" | "danger"; current: boolean; description: string } {
+  const status = runStepStatus(step.status, !live, { errorCode: step.errorCode, ending: stopping });
+  const view = (description: string) => ({ status, variant: STEP_VARIANT[status], current: status === "running", description });
+  switch (status) {
     case "running":
-      if (!live) return { variant: "warning", current: false, word: "Interrupted", description: "Was running when the updater stopped." };
-      return { variant: "info", current: true, word: "In progress", description: [ownProgress(step, progress), usuallySentence(step.typicalSeconds, step.maxSeconds)].filter(Boolean).join(" ") };
+      return view([ownProgress(step, progress), usuallySentence(step.typicalSeconds, step.maxSeconds)].filter(Boolean).join(" "));
+    case "waiting":
+      return view(usuallySentence(step.typicalSeconds, step.maxSeconds));
+    case "interrupted":
+      return view("Was running when the updater stopped.");
+    case "will-not-run":
+      return view("Will not run: the run ends once the current step does.");
+    case "not-run":
+      return view("Not run.");
+    case "cancelled":
+      return view(step.message || "Cancelled during this step.");
     default:
-      if (live && stopping) return { variant: "default", current: false, word: "Not run", description: "Will not run: the run ends once the current step does." };
-      return live
-        ? { variant: "pending", current: false, word: "Waiting", description: usuallySentence(step.typicalSeconds, step.maxSeconds) }
-        : { variant: "default", current: false, word: "Not run", description: "Not run." };
+      return view(step.message || `${runStatusText(status)}.`);
   }
 }
 
@@ -140,10 +163,10 @@ const RunSteps: React.FC<{ run: RecipeRun; live: boolean; stopping: boolean; pro
       const v = stepView(s, live, progress?.[s.id]?.message, stopping);
       return (
         <ProgressStep key={s.id} id={`project-recipe-run-${s.id}`} titleId={`project-recipe-run-${s.id}-title`} variant={v.variant} isCurrent={v.current}
-          description={v.description} icon={v.current ? <InProgressIcon /> : undefined}>
+          description={v.description} icon={v.current ? <InProgressIcon /> : v.status === "cancelled" ? <BanIcon /> : undefined}>
           {s.title}
           {/* The icon alone carries the state; its word is read out with the title. */}
-          <span className="pf-v6-screen-reader">{`: ${v.word}`}</span>
+          <span className="pf-v6-screen-reader">{`: ${runStatusText(v.status)}`}</span>
         </ProgressStep>
       );
     })}
@@ -398,7 +421,7 @@ export const ProjectRecipeCard: React.FC<{
                   <StackItem>
                     <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }}>
                       <FlexItem><Title headingLevel="h3" size="md" id="project-recipe-run-title">{runTitle}</Title></FlexItem>
-                      <FlexItem><StatusLabel status={PHASE_LABEL[phase][0]}>{PHASE_LABEL[phase][1]}</StatusLabel></FlexItem>
+                      <FlexItem><RunStatusLabel status={PHASE_LABEL[phase][0]} text={PHASE_LABEL[phase][1]} /></FlexItem>
                       {/* Another member sees the run's states only: no names, no times. */}
                       {status.canControl && (
                         <FlexItem>
