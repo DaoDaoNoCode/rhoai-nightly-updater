@@ -1388,8 +1388,9 @@ type ModelState struct {
 	PresetImageMissing bool `json:"presetImageMissing,omitempty"`
 	// PresetImageUncertain (with PresetImageMissing): the pull has failed
 	// for longer than a setup waits, and a registry answered that the image
-	// does not exist while another refused the node's credentials, so the
-	// image may be missing or the node may lack the pull secret.
+	// does not exist while another refused the node's credentials, or while
+	// a cluster mirror the node has not tried covers it, so the image may be
+	// missing or the node may not use the source that has it yet.
 	PresetImageUncertain bool `json:"presetImageUncertain,omitempty"`
 	// MaaSPublished: the model routes through the MaaS gateway (published
 	// on the MaaS tab), so it is used through MaaS and its direct address

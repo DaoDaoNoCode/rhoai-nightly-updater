@@ -715,7 +715,7 @@ describe("Models tab", () => {
     });
     renderAt("/test-resources?tab=models&project=dev");
     expect(await screen.findByText("The cluster preset's image may not be published")).toBeInTheDocument();
-    expect(screen.getByText(/either the image is not published or the node lacks the pull secret/)).toBeInTheDocument();
+    expect(screen.getByText(/Either the image is not published, or the node cannot use the source that has it yet/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use the newest released Red Hat image" })).toBeInTheDocument();
   });
 

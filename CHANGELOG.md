@@ -596,9 +596,15 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   no longer marks an image as missing when the registry answered "manifest
   unknown" while a cluster mirror covers the image and the node has not
   tried it: the model reads as still pulling, with the mirror (a project
-  user gets the reason, not the object) and what to check. The tab reads the
-  mirror objects with the facts client's existing `list` rules; the
-  ServiceAccount gains no permission.
+  user gets the reason, not the object) and what to check, for as long as
+  the setup waits on such a pull (counted from the pull's start in the
+  pod), then as failing, with the released image offered as a possibility
+  for the runtime's preset image, as the setup says. As in the setup, only
+  the current revision's pods count, a pull waited on hides no other pod's
+  or container's problem, and the setup's progress names the container's
+  role. The tab reads the mirror objects once per status request, with the
+  facts client's existing `list` rules; the ServiceAccount gains no
+  permission.
 - **A create that could be neither recorded nor deleted again is no longer
   left as nobody's.** Workbenches and their storage, project S3 storage,
   catalog models and the distributed workloads' queues, samples and hardware

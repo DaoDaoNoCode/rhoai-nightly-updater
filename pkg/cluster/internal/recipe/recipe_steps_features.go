@@ -458,7 +458,7 @@ func readToolModel(c *kube.Client, project, name string) (types.ModelState, bool
 	if err != nil {
 		return types.ModelState{}, true, err
 	}
-	st := serving.ModelState(c, m, false, rec)
+	st := serving.ModelState(c, m, false, rec, nil)
 	st.Exposure, st.Gateway = serving.ModelExposureNow(c, m)
 	return st, true, nil
 }

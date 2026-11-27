@@ -624,7 +624,9 @@ func ModelsStatus(c *kube.Client, dsc rhoai.DSCRead, dscErr error, models []LLMI
 		if err != nil {
 			slog.Warn("cannot read the models record", "error", err)
 		}
-		st.Items = ModelItems(c, models, visible, rec)
+		// One read of the mirror rules for every model of this status.
+		var mirrors MirrorRules
+		st.Items = ModelItems(c, models, visible, rec, &mirrors)
 		// This tool's models in projects that are not Data Science
 		// projects (any more): read only for those.
 		outside := map[string]bool{}
@@ -634,7 +636,7 @@ func ModelsStatus(c *kube.Client, dsc rhoai.DSCRead, dscErr error, models []LLMI
 			}
 		}
 		if len(outside) > 0 {
-			for _, s := range ModelItems(c, models, outside, rec) {
+			for _, s := range ModelItems(c, models, outside, rec, &mirrors) {
 				if s.ManagedByTool {
 					st.Outside = append(st.Outside, s)
 				}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
@@ -39,30 +40,93 @@ var terminalWaitingReasons = map[string]bool{
 // terminal reasons. An empty Reason means nothing specific was found. When
 // wantImage is set, only pods with a container running that image count.
 func InspectPods(c *kube.Client, namespace, selector, wantImage string) (PodIssue, error) {
-	var items []struct {
-		Metadata kube.ObjectMeta `json:"metadata"`
-		Spec     struct {
-			Containers []struct {
-				Image string `json:"image"`
-			} `json:"containers"`
-		} `json:"spec"`
-		Status struct {
-			Conditions []struct {
-				Type    string `json:"type"`
-				Status  string `json:"status"`
-				Reason  string `json:"reason"`
-				Message string `json:"message"`
-			} `json:"conditions"`
-			InitContainerStatuses []containerStatus `json:"initContainerStatuses"`
-			ContainerStatuses     []containerStatus `json:"containerStatuses"`
-		} `json:"status"`
+	var keep func(PodView) bool
+	if wantImage != "" {
+		keep = func(p PodView) bool {
+			for _, image := range p.Images {
+				if image == wantImage {
+					return true
+				}
+			}
+			return false
+		}
 	}
+	return InspectPodsBy(c, namespace, selector, keep, nil)
+}
+
+// PodView is a pod as an InspectPodsBy hook sees it: its node, the images
+// of its containers by name (its spec), and the earliest time its current
+// image pulls can have started: the latest of its creation, its start and
+// the end of each init container that finished (a container's waiting
+// state has no time of its own; zero when none is known).
+type PodView struct {
+	Node      string
+	Images    map[string]string
+	PullStart time.Time
+}
+
+// InspectPodsBy is InspectPods for the pods keep accepts (nil: every
+// pod). Each container's failing image pull (ErrImagePull,
+// ImagePullBackOff) is given to waiting first (nil: none is): one that
+// waiting says is still to be waited on is left out of the ranking, so it
+// hides no other container's or pod's issue.
+func InspectPodsBy(c *kube.Client, namespace, selector string, keep func(PodView) bool, waiting func(PodView, PodIssue) bool) (PodIssue, error) {
+	var items []podItem
 	if err := c.ListInto(rhoai.NamespacedPath("v1", "pods", namespace, "")+"?labelSelector="+url.QueryEscape(selector), &items); err != nil {
 		if kube.IsDecodeError(err) {
 			return PodIssue{}, fmt.Errorf("parse pod list: %w", err)
 		}
 		return PodIssue{}, err
 	}
+	return rankPodIssues(items, keep, waiting), nil
+}
+
+// podItem is a pod as InspectPodsBy reads it.
+type podItem struct {
+	Metadata kube.ObjectMeta `json:"metadata"`
+	Spec     struct {
+		NodeName   string `json:"nodeName"`
+		Containers []struct {
+			Name  string `json:"name"`
+			Image string `json:"image"`
+		} `json:"containers"`
+	} `json:"spec"`
+	Status struct {
+		StartTime  string `json:"startTime"`
+		Conditions []struct {
+			Type    string `json:"type"`
+			Status  string `json:"status"`
+			Reason  string `json:"reason"`
+			Message string `json:"message"`
+		} `json:"conditions"`
+		InitContainerStatuses []containerStatus `json:"initContainerStatuses"`
+		ContainerStatuses     []containerStatus `json:"containerStatuses"`
+	} `json:"status"`
+}
+
+// view is what InspectPodsBy's hooks see of the pod.
+func (pod podItem) view() PodView {
+	v := PodView{Node: pod.Spec.NodeName, Images: map[string]string{}}
+	for _, ctr := range pod.Spec.Containers {
+		v.Images[ctr.Name] = ctr.Image
+	}
+	times := []string{pod.Metadata.CreationTimestamp, pod.Status.StartTime}
+	for _, cs := range pod.Status.InitContainerStatuses {
+		if t := cs.State.Terminated; t != nil {
+			times = append(times, t.FinishedAt)
+		}
+	}
+	for _, raw := range times {
+		if t, err := time.Parse(time.RFC3339, raw); err == nil && t.After(v.PullStart) {
+			v.PullStart = t
+		}
+	}
+	return v
+}
+
+// rankPodIssues is InspectPodsBy's choice among the listed pods: the first
+// terminal issue, else the first issue.
+func rankPodIssues(items []podItem, keep func(PodView) bool, waiting func(PodView, PodIssue) bool) PodIssue {
 	var best PodIssue
 	consider := func(p PodIssue) {
 		if p.Reason == "" {
@@ -76,14 +140,9 @@ func InspectPods(c *kube.Client, namespace, selector, wantImage string) (PodIssu
 		if pod.Metadata.Terminating() {
 			continue
 		}
-		if wantImage != "" {
-			match := false
-			for _, ctr := range pod.Spec.Containers {
-				match = match || ctr.Image == wantImage
-			}
-			if !match {
-				continue
-			}
+		view := pod.view()
+		if keep != nil && !keep(view) {
+			continue
 		}
 		for _, cond := range pod.Status.Conditions {
 			if cond.Type == "PodScheduled" && cond.Status == "False" {
@@ -97,11 +156,15 @@ func InspectPods(c *kube.Client, namespace, selector, wantImage string) (PodIssu
 				if t := cs.LastState.Terminated; t != nil && w.Reason == "CrashLoopBackOff" {
 					msg = strings.TrimSpace(fmt.Sprintf("%s (last exit: %s, code %d)", msg, t.Reason, t.ExitCode))
 				}
-				consider(PodIssue{Reason: w.Reason, Message: msg, Terminal: terminalWaitingReasons[w.Reason], Container: cs.Name, Init: i < len(pod.Status.InitContainerStatuses), Image: cs.Image})
+				issue := PodIssue{Reason: w.Reason, Message: msg, Terminal: terminalWaitingReasons[w.Reason], Container: cs.Name, Init: i < len(pod.Status.InitContainerStatuses), Image: cs.Image}
+				if waiting != nil && (w.Reason == "ErrImagePull" || w.Reason == "ImagePullBackOff") && waiting(view, issue) {
+					continue
+				}
+				consider(issue)
 			}
 		}
 	}
-	return best, nil
+	return best
 }
 
 type containerStatus struct {
@@ -112,6 +175,9 @@ type containerStatus struct {
 			Reason  string `json:"reason"`
 			Message string `json:"message"`
 		} `json:"waiting"`
+		Terminated *struct {
+			FinishedAt string `json:"finishedAt"`
+		} `json:"terminated"`
 	} `json:"state"`
 	LastState struct {
 		Terminated *struct {
