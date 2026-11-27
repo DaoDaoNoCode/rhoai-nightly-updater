@@ -41,7 +41,9 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 	f := &projectRecipeFake{records: map[string]string{}, tokens: map[string]string{}, block: map[string]chan struct{}{}, started: map[string]chan struct{}{}, onRun: map[string]func(){}}
 	mutationLimiter.window = 0
 	mutationPermission = func(_ context.Context, token string) (bool, error) { return token == "user:admin", nil }
-	isUserProject = func(_ *cluster.Client, project string) (bool, error) { return project == "team-a" || project == "team-b", nil }
+	isUserProject = func(_ *cluster.Client, project string) (bool, error) {
+		return project == "team-a" || project == "team-b", nil
+	}
 	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string) (map[string]cluster.ActionReview, error) {
 		out := map[string]cluster.ActionReview{}
 		for _, id := range ids {
@@ -87,7 +89,9 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 		steps := cluster.ProjectRecipeSteps(spec)
 		for i := range steps {
 			id := steps[i].ID
-			steps[i].Check = func(*cluster.Client, *cluster.RecipeState) (cluster.RecipeCheck, error) { return cluster.RecipeCheck{}, nil }
+			steps[i].Check = func(*cluster.Client, *cluster.RecipeState) (cluster.RecipeCheck, error) {
+				return cluster.RecipeCheck{}, nil
+			}
 			steps[i].Run = func(c *cluster.Client, st *cluster.RecipeState, _ func(cluster.UpdateStepEvent)) (*types.OperationResponse, error) {
 				f.mu.Lock()
 				f.ran = append(f.ran, id)
@@ -131,8 +135,9 @@ func (f *projectRecipeFake) ranSteps() []string {
 	return slices.Clone(f.ran)
 }
 
-func (f *projectRecipeFake) record(t *testing.T, uid string) *types.RecipeRun {
+func (f *projectRecipeFake) record(t *testing.T) *types.RecipeRun {
 	t.Helper()
+	const uid = "uid-team-a"
 	run, err := readProjectRecipeRun(nil, uid)
 	if err != nil || run == nil {
 		t.Fatalf("no record of %s (%v)", uid, err)
@@ -148,13 +153,13 @@ func projectRecipeCall(t *testing.T, h http.HandlerFunc, path, token, body strin
 	return w
 }
 
-// waitProjectRun waits until the run in the project with this UID ended
-// (its lock released).
-func waitProjectRun(t *testing.T, uid string) {
+// waitProjectRun waits until the run in team-a ended (its lock
+// released).
+func waitProjectRun(t *testing.T) {
 	t.Helper()
-	rr := projectRunners.lookup(uid)
+	rr := projectRunners.lookup("uid-team-a")
 	if rr == nil {
-		t.Fatalf("no run in %s", uid)
+		t.Fatal("no run in team-a")
 	}
 	rr.mu.Lock()
 	done := rr.done
@@ -162,8 +167,10 @@ func waitProjectRun(t *testing.T, uid string) {
 	<-done
 }
 
-func startProjectRecipe(t *testing.T, token, project string, steps ...string) {
+// startProjectRecipe starts alice's run of steps in team-a.
+func startProjectRecipe(t *testing.T, steps ...string) {
 	t.Helper()
+	const token, project = "user:alice", "team-a"
 	body, _ := json.Marshal(types.ProjectRecipeRequest{Project: project, Steps: steps})
 	if w := projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", token, string(body)); w.Code != http.StatusAccepted {
 		t.Fatalf("run in %s: %d %s", project, w.Code, w.Body.String())
@@ -224,12 +231,12 @@ func TestProjectRecipeRefusedStepRefusesTheRun(t *testing.T) {
 func TestStepGateRerunsPreflight(t *testing.T) {
 	f := newProjectRecipeFake(t)
 	f.onRun["workbench"] = func() { f.revoked.Store(true) }
-	startProjectRecipe(t, "user:alice", "team-a", "workbench", "model", "playground")
-	waitProjectRun(t, "uid-team-a")
+	startProjectRecipe(t, "workbench", "model", "playground")
+	waitProjectRun(t)
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench"}) {
 		t.Fatalf("ran %v; only the step before the revoke may run", ran)
 	}
-	run := f.record(t, "uid-team-a")
+	run := f.record(t)
 	if run.State != types.RecipeRunStopped || run.ErrorCode != missingPermissionsCode {
 		t.Fatalf("run ended %s (%s): %s", run.State, run.ErrorCode, run.StopReason)
 	}
@@ -259,7 +266,7 @@ func TestStepGateRerunsPreflight(t *testing.T) {
 func TestProjectRecipeStopResumeByStarterAdminOther(t *testing.T) {
 	f := newProjectRecipeFake(t)
 	started, release := f.hold("workbench")
-	startProjectRecipe(t, "user:alice", "team-a", "workbench", "playground")
+	startProjectRecipe(t, "workbench", "playground")
 	<-started
 	stop := `{"project":"team-a"}`
 	if w := projectRecipeCall(t, HandleProjectRecipeStop, "/api/recipes/project/stop", "user:bob", stop); w.Code != http.StatusConflict || decodeError(t, w)["errorCode"] != "not_running" {
@@ -274,8 +281,8 @@ func TestProjectRecipeStopResumeByStarterAdminOther(t *testing.T) {
 		t.Fatalf("alice's stop: %d %s", w.Code, w.Body.String())
 	}
 	close(release)
-	waitProjectRun(t, "uid-team-a")
-	run := f.record(t, "uid-team-a")
+	waitProjectRun(t)
+	run := f.record(t)
 	if run.State != types.RecipeRunStopped || run.Steps[1].Status != types.RecipeStepPending {
 		t.Fatalf("after stop: %s, %v", run.State, run.Steps)
 	}
@@ -286,8 +293,8 @@ func TestProjectRecipeStopResumeByStarterAdminOther(t *testing.T) {
 	if w := projectRecipeCall(t, HandleProjectRecipeResume, "/api/recipes/project/resume", "user:admin", resume); w.Code != http.StatusAccepted {
 		t.Fatalf("admin's resume: %d %s", w.Code, w.Body.String())
 	}
-	waitProjectRun(t, "uid-team-a")
-	run = f.record(t, "uid-team-a")
+	waitProjectRun(t)
+	run = f.record(t)
 	if run.State != types.RecipeRunSucceeded || run.ResumedAt == "" {
 		t.Fatalf("resumed run: %s %s", run.State, run.StopReason)
 	}
@@ -318,7 +325,7 @@ func TestProjectRecipeLockConflicts(t *testing.T) {
 		t.Fatalf("under the cluster lock: %d %s", w.Code, w.Body.String())
 	}
 	started, release := f.hold("workbench")
-	startProjectRecipe(t, "user:alice", "team-a", "workbench")
+	startProjectRecipe(t, "workbench")
 	<-started
 	for _, c := range []struct{ token, project string }{{"user:bob", "team-a"}, {"user:alice", "team-b"}} {
 		w := projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", c.token, `{"project":"`+c.project+`","steps":["playground"]}`)
@@ -332,7 +339,7 @@ func TestProjectRecipeLockConflicts(t *testing.T) {
 		t.Error("the cluster lock was taken while a project recipe runs")
 	}
 	close(release)
-	waitProjectRun(t, "uid-team-a")
+	waitProjectRun(t)
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench"}) {
 		t.Fatalf("ran %v", ran)
 	}
@@ -343,9 +350,9 @@ func TestProjectRecipeLockConflicts(t *testing.T) {
 // the project is refused.
 func TestProjectRecipeCleanup(t *testing.T) {
 	f := newProjectRecipeFake(t)
-	startProjectRecipe(t, "user:alice", "team-a", "workbench", "playground")
-	waitProjectRun(t, "uid-team-a")
-	setup := f.record(t, "uid-team-a")
+	startProjectRecipe(t, "workbench", "playground")
+	waitProjectRun(t)
+	setup := f.record(t)
 	st := projectRecipeStatus(nil, "team-a", "uid-team-a", "alice", false)
 	if !slices.Equal(st.Cleanup, []string{"workbench", "playground"}) || !st.CanControl {
 		t.Fatalf("cleanup offered %v (control %v)", st.Cleanup, st.CanControl)
@@ -357,8 +364,8 @@ func TestProjectRecipeCleanup(t *testing.T) {
 	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", body); w.Code != http.StatusAccepted {
 		t.Fatalf("alice's clean up: %d %s", w.Code, w.Body.String())
 	}
-	waitProjectRun(t, "uid-team-a")
-	run := f.record(t, "uid-team-a")
+	waitProjectRun(t)
+	run := f.record(t)
 	if run.State != types.RecipeRunSucceeded || run.ProjectRecipe == nil || !run.ProjectRecipe.Cleanup || run.ProjectRecipe.CleanupOf != setup.ID {
 		t.Fatalf("clean up run: %s %+v", run.State, run.ProjectRecipe)
 	}
@@ -386,7 +393,7 @@ func TestProjectRecipeCleanup(t *testing.T) {
 func TestProjectRecipeCancel(t *testing.T) {
 	f := newProjectRecipeFake(t)
 	started, release := f.hold("workbench")
-	startProjectRecipe(t, "user:alice", "team-a", "workbench", "playground")
+	startProjectRecipe(t, "workbench", "playground")
 	<-started
 	opID := locks.projectOp("uid-team-a")
 	if _, made := inflight.requestCancel(opID, "bob", false); made {
@@ -396,8 +403,8 @@ func TestProjectRecipeCancel(t *testing.T) {
 		t.Fatal("alice could not cancel her run")
 	}
 	close(release)
-	waitProjectRun(t, "uid-team-a")
-	run := f.record(t, "uid-team-a")
+	waitProjectRun(t)
+	run := f.record(t)
 	if run.State != types.RecipeRunStopped || run.ErrorCode != "cancelled" || run.Steps[1].Status != types.RecipeStepPending {
 		t.Fatalf("cancelled run: %s %s %v", run.State, run.ErrorCode, run.Steps)
 	}
