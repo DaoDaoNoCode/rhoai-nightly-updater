@@ -357,4 +357,14 @@ func TestProjectRecipe_RecordsWhatTheActionMade(t *testing.T) {
 	if !slices.Equal(st.Created, []types.RecipeCreatedPart{{Part: "mlflow-samples:training"}}) {
 		t.Fatalf("created %v", st.Created)
 	}
+	// A create left pending (record.CreateTracked kept its pending entry:
+	// the object may exist, its part's record holds no UID yet) is not
+	// recorded as the run's: no UID is guessed from the object.
+	wb := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{"workbench"}})
+	f.result = &types.OperationResponse{Success: false, Message: "Cannot record the workbench; it is pending.", ErrorCode: "pending_create"}
+	f.afterRun = func() { f.uid[StepWorkbench] = "foreign" }
+	st = &State{}
+	if _, err := projectStepOf(t, wb, StepWorkbench).Run(c, st, func(types.UpdateStepEvent) {}); err != nil || len(st.Created) != 0 {
+		t.Fatalf("a pending create was recorded: %v %v", st.Created, err)
+	}
 }
