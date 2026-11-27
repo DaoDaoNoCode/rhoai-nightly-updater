@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -118,5 +119,83 @@ func TestFailedReviewRefusesOnlyWhatNeedsIt(t *testing.T) {
 	}
 	if w := serveAs(t, "u4", "/api/resources/models/project/stream", `{"action":"teardown","project":"team-a","model":"qwen3-1-7b"}`); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("the model's delete: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The preflight follows what the body chooses: a workbench Delete that
+// keeps the storage needs no delete on it, and an MLflow Add of one sample
+// needs the rollback rights of that sample only. The capabilities answer
+// per choice (their targets) as the gate answers a request making it; the
+// action as a whole stays refused while any choice is.
+func TestPreflightFollowsTheBodysChoices(t *testing.T) {
+	env := newProjectGateEnv(t, roleEditor)
+	// The user may not delete PVCs, nor anything in MLflow.
+	fakeReviews(env, func(r cluster.ProjectRequest) bool {
+		return r.Verb == "delete" && (r.Resource == "persistentvolumeclaims" || r.Source == cluster.SourceMLflow)
+	}, nil)
+	_, caps := getCapabilities(t, "team-a")
+	n := 0
+	for _, tc := range []struct {
+		id, path, body, target string
+		allowed                bool
+		misses, notMisses      []string
+	}{
+		{"workbench.teardown", "/api/resources/workbench/stream", `{"action":"teardown","project":"team-a"}`, cluster.WorkbenchKeepStorage, true, nil, nil},
+		{"workbench.teardown", "/api/resources/workbench/stream", `{"action":"teardown","project":"team-a","deleteStorage":true}`, cluster.WorkbenchDeleteStorage, false, []string{"delete persistentvolumeclaims nightly-workbench-storage"}, nil},
+		{"mlflow-samples.add", "/api/resources/samples/mlflow/stream", `{"action":"add","project":"team-a","samples":["genai-demo"]}`, cluster.SampleGenAIDemo, true, nil, nil},
+		{"mlflow-samples.add", "/api/resources/samples/mlflow/stream", `{"action":"add","project":"team-a","samples":["skill"]}`, "skill", false,
+			[]string{"delete skills.mlflow.kubeflow.org nightly-sample-mcp-builder"}, []string{"experiments", "registeredmodels", "mcpservers"}},
+		{"mlflow-samples.add", "/api/resources/samples/mlflow/stream", `{"action":"add","project":"team-a","samples":["training"]}`, cluster.SampleTraining, false,
+			[]string{"delete experiments.mlflow.kubeflow.org nightly-sample-training", "delete registeredmodels.mlflow.kubeflow.org nightly-sample-classifier"}, []string{"skills", "mcpservers"}},
+	} {
+		n++
+		w := serveAs(t, fmt.Sprintf("c%d", n), tc.path, tc.body)
+		got, ok := caps.Actions[tc.id].Targets[tc.target]
+		if !ok {
+			t.Fatalf("%s: no capability for %s: %+v", tc.id, tc.target, caps.Actions[tc.id])
+		}
+		if (w.Code == http.StatusOK) != tc.allowed || got.Allowed != tc.allowed {
+			t.Errorf("%s %s: gate %d %s, capability %+v", tc.id, tc.target, w.Code, w.Body.String(), got)
+			continue
+		}
+		if tc.allowed {
+			continue
+		}
+		body := decodeError(t, w)
+		var gateMissing []string
+		for _, x := range body["missing"].([]any) {
+			gateMissing = append(gateMissing, x.(string))
+		}
+		if body["errorCode"] != got.Code || !slices.Equal(gateMissing, got.Missing) || body["error"] != got.Reason+" Nothing was changed." {
+			t.Errorf("%s %s: gate %v, capability %+v", tc.id, tc.target, body, got)
+		}
+		for _, m := range tc.misses {
+			if !strings.Contains(got.Reason, m) {
+				t.Errorf("%s %s does not name %q: %s", tc.id, tc.target, m, got.Reason)
+			}
+		}
+		for _, m := range tc.notMisses {
+			if strings.Contains(got.Reason, m) {
+				t.Errorf("%s %s names another choice's %q: %s", tc.id, tc.target, m, got.Reason)
+			}
+		}
+	}
+	// The actions as a whole: refused while any choice is.
+	for _, id := range []string{"workbench.teardown", "mlflow-samples.add"} {
+		if cp := caps.Actions[id]; cp.Allowed || cp.Code != missingPermissionsCode {
+			t.Errorf("%s as a whole: %+v", id, cp)
+		}
+	}
+	if got := len(caps.Actions["mlflow-samples.add"].Targets); got != 4 {
+		t.Errorf("the add's targets: %d", got)
+	}
+	// Two samples: the rollback rights of both.
+	w := serveAs(t, "c-two", "/api/resources/samples/mlflow/stream", `{"action":"add","project":"team-a","samples":["skill","mcp-server"]}`)
+	msg, _ := decodeError(t, w)["error"].(string)
+	if w.Code != http.StatusForbidden || !strings.Contains(msg, "skills") || !strings.Contains(msg, "mcpservers") || strings.Contains(msg, "experiments") {
+		t.Fatalf("two samples: %d %q", w.Code, msg)
+	}
+	if env.runs != 2 {
+		t.Fatalf("runs %d, want the two allowed", env.runs)
 	}
 }

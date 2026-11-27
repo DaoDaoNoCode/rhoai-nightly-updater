@@ -161,6 +161,41 @@ describe("a user's project view", () => {
     await waitFor(() => expect(api2.bodies["POST /api/resources/workbench/stream"]).toEqual([{ action: "teardown", project: "team-a", deleteStorage: true }]));
   });
 
+  it("offers each choice the user's role allows: Delete keeping the storage, Add of a sample whose rollback it may run", async () => {
+    const caps = contract.capabilitiesUser("team-a");
+    const pvcReason = "Delete the workbench in team-a needs permissions your OpenShift account does not have there: delete persistentvolumeclaims nightly-workbench-storage. Ask an admin of project team-a to give you the edit role there.";
+    const skillReason = "Add MLflow sample data in team-a needs permissions your OpenShift account does not have there: delete skills.mlflow.kubeflow.org nightly-sample-mcp-builder. Ask an admin of project team-a to give you the edit role there.";
+    const refused = (reason: string) => ({ allowed: false, missing: [reason], reason, code: "missing_permissions" });
+    const ok = { allowed: true, missing: [] };
+    caps.actions["workbench.teardown"] = { ...caps.actions["workbench.teardown"], ...refused(pvcReason), targets: { "keep-storage": ok, "delete-storage": refused(pvcReason) } };
+    caps.actions["mlflow-samples.add"] = { ...caps.actions["mlflow-samples.add"], ...refused(skillReason), targets: { "genai-demo": ok, training: ok, "mcp-server": ok, skill: refused(skillReason) } };
+    const samples = contract.mlflowSamples("team-a");
+    samples.samples = [
+      { ...samples.samples[0], id: "genai-demo", actions: ["add"], link: undefined },
+      { ...samples.samples[0], id: "skill", actions: ["add"], link: undefined },
+    ];
+    const api = stubUserApi({ "/api/resources/projects/capabilities": caps, "/api/resources/samples/mlflow": () => jsonResponse(samples) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+
+    const part = await screen.findByRole("region", { name: "MLflow sample data" });
+    const rows = await within(part).findAllByRole("row");
+    const add = (i: number) => within(rows[i]).getByRole("button", { name: "Add" });
+    await waitFor(() => expect(add(1)).not.toHaveAttribute("aria-disabled", "true"));
+    expect(add(2)).toHaveAttribute("aria-disabled", "true");
+
+    const workbench = screen.getByRole("region", { name: "Workbench" });
+    const del = within(workbench).getByRole("button", { name: "Delete" });
+    await waitFor(() => expect(del).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(del);
+    const dialog = await screen.findByRole("dialog", { name: /Delete the workbench in team-a/ });
+    const box = within(dialog).getByRole("checkbox", { name: /Also delete its storage nightly-workbench-storage/ });
+    expect(box).toBeDisabled();
+    expect(within(dialog).getByText(pvcReason)).toBeInTheDocument();
+    fireEvent.click(box);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(api.bodies["POST /api/resources/workbench/stream"]).toEqual([{ action: "teardown", project: "team-a" }]));
+  });
+
   it("offers Delete storage for storage kept from a deleted workbench", async () => {
     const kept = contract.workbenchUser("team-a");
     kept.items = (kept.items ?? []).map((i) => ({ ...i, deployed: false, ready: false, state: undefined }));

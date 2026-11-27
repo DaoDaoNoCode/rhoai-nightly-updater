@@ -84,10 +84,33 @@ type ProjectRequest struct {
 	// request on this cluster and project (WhenKueueQueues); the preflight
 	// reviews it only then.
 	When string
-	// Target: the request names the object a request body chooses (a
-	// catalog model, by Name); a request for one target needs only that
-	// target's (MissingFor).
-	Target bool
+	// Target, if set, is the choice of a request body the run makes this
+	// request for: a catalog model (its name), an MLflow sample (its ID),
+	// the workbench teardown's deletion of its storage. A run needs only
+	// the requests of the targets its body chooses (MissingFor); the
+	// capabilities answer for every target together and for each one.
+	Target string
+}
+
+// The workbench teardown's targets: its body keeps the storage, or
+// deletes it too (types.WorkbenchRequest.DeleteStorage).
+const (
+	WorkbenchKeepStorage   = workbench.TargetKeepStorage
+	WorkbenchDeleteStorage = workbench.TargetDeleteStorage
+)
+
+// WorkbenchTeardownTarget is the target of a workbench teardown's body.
+func WorkbenchTeardownTarget(deleteStorage bool) string {
+	if deleteStorage {
+		return WorkbenchDeleteStorage
+	}
+	return WorkbenchKeepStorage
+}
+
+// forTarget is r made only for target.
+func forTarget(r ProjectRequest, target string) ProjectRequest {
+	r.Target = target
+	return r
 }
 
 // WhenKueueQueues: a workbench setup reads the project's LocalQueues only
@@ -115,6 +138,11 @@ type ProjectAction struct {
 	// owner's decision: a cluster-admin does not create project S3
 	// storage, and sets pipeline servers up on the shared storage).
 	AdminRefusal string
+	// Targets are the choices its request body makes among targets
+	// (ProjectRequest.Target), when they are not only the names its
+	// requests carry: a choice may need no request of its own (the
+	// teardown that keeps the storage, the sample without a rollback).
+	Targets []string
 }
 
 func scanned(verb, group, resource, name, scope string) ProjectRequest {
@@ -151,9 +179,25 @@ func genAIRequests(calls ...string) []ProjectRequest {
 
 // mlflowRequests are MLflow's access reviews of a samples action.
 func mlflowRequests(action string) []ProjectRequest {
+	return mlflowReviewRequests(mlflow.ActionReviews(action), "")
+}
+
+func mlflowReviewRequests(reviews []mlflow.AuthReview, target string) []ProjectRequest {
 	var out []ProjectRequest
-	for _, r := range mlflow.ActionReviews(action) {
-		out = append(out, ProjectRequest{Verb: r.Verb, Group: mlflow.AuthGroup, Resource: r.Resource, Name: r.Name, Scope: ScopeProject, Source: SourceMLflow})
+	for _, r := range reviews {
+		out = append(out, ProjectRequest{Verb: r.Verb, Group: mlflow.AuthGroup, Resource: r.Resource, Name: r.Name, Scope: ScopeProject, Source: SourceMLflow, Target: target})
+	}
+	return out
+}
+
+// mlflowRollbackRequests are MLflow's access reviews of the rollback of an
+// add, per sample (its target): an add that MLflow refuses half-way removes
+// the sample again through its remove path (mlflow rollBackRefusedAdd), so
+// the add of a sample needs what that sample's removal needs, and only that.
+func mlflowRollbackRequests() []ProjectRequest {
+	var out []ProjectRequest
+	for _, id := range mlflow.SampleIDs {
+		out = append(out, mlflowReviewRequests(mlflow.RollbackReviews(id), id)...)
 	}
 	return out
 }
@@ -188,9 +232,7 @@ var samplesScanned = []ProjectRequest{
 func perModel(verb string) []ProjectRequest {
 	var out []ProjectRequest
 	for _, m := range serving.ModelCatalog {
-		r := scanned(verb, "serving.kserve.io", "llminferenceservices", m.Name, ScopeProject)
-		r.Target = true
-		out = append(out, r)
+		out = append(out, forTarget(scanned(verb, "serving.kserve.io", "llminferenceservices", m.Name, ScopeProject), m.Name))
 	}
 	return out
 }
@@ -254,9 +296,11 @@ var projectActions = []ProjectAction{
 	{ID: "workbench.stop", Feature: "workbench", Action: "stop", Label: "Stop the workbench", ForUsers: true, Requests: []ProjectRequest{
 		wbGetNotebook, wbPatchNotebook,
 	}},
-	{ID: "workbench.teardown", Feature: "workbench", Action: "teardown", Label: "Delete the workbench", ForUsers: true, Requests: []ProjectRequest{
-		wbDeleteStorage, wbDeleteNb, wbGetStorage, wbGetNotebook, wbListPods, wbListNotebooks,
-	}},
+	// The teardown deletes the storage only when its body asks for it.
+	{ID: "workbench.teardown", Feature: "workbench", Action: "teardown", Label: "Delete the workbench", ForUsers: true,
+		Targets: []string{WorkbenchKeepStorage, WorkbenchDeleteStorage}, Requests: []ProjectRequest{
+			forTarget(wbDeleteStorage, WorkbenchDeleteStorage), wbDeleteNb, wbGetStorage, wbGetNotebook, wbListPods, wbListNotebooks,
+		}},
 	{ID: "workbench.delete-storage", Feature: "workbench", Action: "delete-storage", Label: "Delete the workbench's kept storage", ForUsers: true, Requests: []ProjectRequest{
 		wbDeleteStorage, wbGetStorage, wbGetNotebook, wbListPods, wbListNotebooks,
 	}},
@@ -265,11 +309,12 @@ var projectActions = []ProjectAction{
 	{ID: "playground.teardown", Feature: "playground", Action: "teardown", Label: "Delete the playground", ForUsers: true,
 		Requests: joinRequests([]ProjectRequest{playgroundServer}, genAIRequests("status", "delete"))},
 	// An add that MLflow refuses half-way removes the sample again through
-	// its remove path (mlflow rollBackRefusedAdd), so the add needs what
-	// the remove needs too: a user who may add but not delete is refused
-	// before anything is made, not left with half a sample.
+	// its remove path (mlflow rollBackRefusedAdd), so the add of a sample
+	// needs what that sample's removal needs too: a user who may add but
+	// not delete it is refused before anything is made, not left with half
+	// a sample. Its targets are the samples its body chooses.
 	{ID: "mlflow-samples.add", Feature: "mlflow-samples", Action: "add", Label: "Add MLflow sample data", ForUsers: true,
-		Requests: joinRequests(samplesScanned, mlflowRequests("add"), mlflowRequests("remove"))},
+		Targets: mlflow.SampleIDs, Requests: joinRequests(samplesScanned, mlflowRequests("add"), mlflowRollbackRequests())},
 	{ID: "mlflow-samples.remove", Feature: "mlflow-samples", Action: "remove", Label: "Remove MLflow sample data", ForUsers: true,
 		Requests: joinRequests(samplesScanned, mlflowRequests("remove"))},
 	// Regenerate replaces the demo's data: not in the design's list of
@@ -425,9 +470,9 @@ type MissingPermission struct {
 	Text string `json:"text"`
 	// Source is the request's source in the action's table (its wording).
 	Source string `json:"-"`
-	// Target: the request names the object a request body chooses
-	// (ProjectRequest.Target).
-	Target bool `json:"-"`
+	// Target: the body's choice the request is made for
+	// (ProjectRequest.Target), "" for every run.
+	Target string `json:"-"`
 }
 
 // ActionReview is the preflight's answer for one action: what the user's
@@ -465,8 +510,9 @@ func ReviewProjectActions(u *Client, ids []string, project, apps string) (map[st
 	// sources: per action, the source of each request that has its own
 	// wording (the same request may be another action's with another).
 	sources := map[string]map[key]string{}
-	// targets: per action, the requests that name a request's target.
-	targets := map[string]map[key]bool{}
+	// targets: per action, the target a request is made for; "" when one
+	// of its rows is made for every run (then every run needs it).
+	targets := map[string]map[key]string{}
 	type cond struct {
 		v   bool
 		err error
@@ -494,7 +540,7 @@ actions:
 		}
 		var reqs []key
 		sources[id] = map[key]string{}
-		targets[id] = map[key]bool{}
+		targets[id] = map[key]string{}
 		for _, r := range a.Requests {
 			if r.When != "" {
 				if apps == "" {
@@ -517,12 +563,12 @@ actions:
 			}
 			if !slices.Contains(reqs, req) {
 				reqs = append(reqs, req)
+				targets[id][req] = r.Target
+			} else if targets[id][req] != r.Target {
+				targets[id][req] = ""
 			}
 			if r.Source != SourceScan && sources[id][req] == "" {
 				sources[id][req] = r.Source
-			}
-			if r.Target {
-				targets[id][req] = true
 			}
 		}
 		per[id] = reqs
@@ -599,34 +645,41 @@ func MissingTextFor(r AccessRequest, source, project string) string {
 	return missingText(r, source, project)
 }
 
-// ProjectActionTargets are the objects action id's requests may name as
-// their target (ProjectRequest.Target: the catalog models), each once, in
-// the action's order; none for an action without targets. The action's
-// access reviews already cover each of them.
+// ProjectActionTargets are the choices among targets the body of action
+// id makes (ProjectRequest.Target): the action's Targets, or else its
+// requests' targets (the catalog models), each once, in the action's order;
+// none for an action without targets. The action's access reviews already
+// cover each of them.
 func ProjectActionTargets(id string) []string {
 	a, _ := ProjectActionByID(id)
+	if len(a.Targets) > 0 {
+		return slices.Clone(a.Targets)
+	}
 	var out []string
 	for _, r := range a.Requests {
-		if r.Target && r.Name != "" && !slices.Contains(out, r.Name) {
-			out = append(out, r.Name)
+		if r.Target != "" && !slices.Contains(out, r.Target) {
+			out = append(out, r.Target)
 		}
 	}
 	return out
 }
 
-// MissingFor is what of missing a request needs. With target (the object
-// its body chooses, a catalog model), a request that names another target
-// is not needed: the run acts on its target only. Without one (the
-// capabilities: any target), the requests that name targets stand for
-// "the one chosen", without a name, each once.
-func MissingFor(missing []MissingPermission, target, project string) []MissingPermission {
+// MissingFor is what of missing a run needs. With targets (what its body
+// chooses: a catalog model, MLflow samples, the teardown's storage
+// choice), a request made for another target is not needed. Without (the
+// capabilities: any target), every request is; one that names its own
+// target (a catalog model) stands for "the one chosen", without a name,
+// each once.
+func MissingFor(missing []MissingPermission, targets []string, project string) []MissingPermission {
 	var out []MissingPermission
 	for _, m := range missing {
 		switch {
-		case !m.Target:
-		case target != "" && m.Request.Name != target:
-			continue
-		case target == "":
+		case m.Target == "":
+		case len(targets) > 0:
+			if !slices.Contains(targets, m.Target) {
+				continue
+			}
+		case m.Request.Name == m.Target:
 			m.Request.Name = ""
 			m.Text = missingText(m.Request, m.Source, project)
 			if slices.ContainsFunc(out, func(o MissingPermission) bool { return o.Request == m.Request }) {

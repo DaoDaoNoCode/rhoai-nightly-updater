@@ -284,7 +284,7 @@ func (p *projectScope) gate(ctx context.Context, step cluster.RecipeStep) (bool,
 	if uid, err := readProjectUID(u, p.project); err != nil || uid != p.uid {
 		return admin, halt(fmt.Sprintf("Project %s is not the project the run started in any more (it was deleted, or cannot be read). Nothing was changed.", p.project), "conflict")
 	}
-	v := verdictOf(projectActionVerdicts(u, admin, []string{step.Action}, p.project, step.Target), step.Action)
+	v := verdictOf(projectActionVerdicts(u, admin, []string{step.Action}, p.project, stepTargets(step)), step.Action)
 	if v.reason != "" {
 		return admin, halt(v.reason+" Nothing was changed.", v.code)
 	}
@@ -432,17 +432,16 @@ func projectRecipeRefusal(u *cluster.Client, admin bool, spec types.ProjectRecip
 	for _, s := range steps {
 		ids = append(ids, s.Action)
 	}
-	target := ""
-	for _, s := range steps {
-		if s.Target != "" {
-			target = s.Target
-		}
-	}
-	verdicts := projectActionVerdicts(u, admin, ids, spec.Project, target)
+	// One review for every step: the verdict for any target, with each
+	// target's own (a step that names one gets that one's).
+	verdicts := projectActionVerdicts(u, admin, ids, spec.Project, nil)
 	status, code := 0, ""
 	var problems []types.RecipeProblem
 	for _, s := range steps {
 		v := verdictOf(verdicts, s.Action)
+		if tv, ok := v.targets[s.Target]; ok && s.Target != "" {
+			v = tv
+		}
 		if v.reason == "" {
 			continue
 		}
@@ -458,6 +457,15 @@ func projectRecipeRefusal(u *cluster.Client, admin bool, spec types.ProjectRecip
 		problems = append(problems, types.RecipeProblem{Field: "steps", Message: s.Title + ": " + v.reason})
 	}
 	return status, code, problems
+}
+
+// stepTargets are what a project recipe's step chooses among its action's
+// targets (cluster.RecipeStep.Target), nil for any.
+func stepTargets(step cluster.RecipeStep) []string {
+	if step.Target == "" {
+		return nil
+	}
+	return []string{step.Target}
 }
 
 // endedWellBefore: step id of prior (a run resumed) succeeded or was found

@@ -1041,3 +1041,25 @@ func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 		t.Fatalf("ran %v: the removal did not run", ran)
 	}
 }
+
+// A recipe's Clean up deletes the workbench and keeps its storage, as the
+// page's Delete does: a user who may not delete PVCs is not refused it,
+// before the run (the run's preflight) or at the step (its gate).
+func TestProjectRecipeCleanupKeepsTheWorkbenchStorage(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	startProjectRecipe(t, "workbench")
+	f.wait(t)
+	setup := f.record(t)
+	env := &projectGateEnv{}
+	fakeReviews(env, func(r cluster.ProjectRequest) bool {
+		return r.Verb == "delete" && r.Resource == "persistentvolumeclaims"
+	}, nil)
+	w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+setup.ID+`"}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
+	}
+	f.wait(t)
+	if run := f.record(t); run.State != types.RecipeRunSucceeded || !slices.Equal(f.ranSteps(), []string{"workbench", "workbench"}) || env.reviews < 2 {
+		t.Fatalf("clean up run %s ran %v (%d reviews): %s", run.State, f.ranSteps(), env.reviews, run.StopReason)
+	}
+}

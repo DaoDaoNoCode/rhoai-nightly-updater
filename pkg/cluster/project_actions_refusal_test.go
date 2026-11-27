@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -249,9 +250,11 @@ func TestUserAddNeverResetsAnExistingDemo(t *testing.T) {
 	}
 }
 
-// The add's preflight covers its rollback: a user who may add MLflow
-// samples but not delete them is refused before anything is made, so a
-// refusal half-way can always be rolled back.
+// The add's preflight covers its rollback, per sample: a user who may add
+// MLflow samples but not delete them is refused before anything is made,
+// so a refusal half-way can always be rolled back; the add of one sample
+// needs the delete rights of that sample only, and the GenAI demo (no
+// remove path) none.
 func TestMLflowAddPreflightCoversTheRollback(t *testing.T) {
 	f := &ssarFake{allow: func(r AccessRequest) bool { return r.Group != mlflow.AuthGroup || r.Verb != "delete" }}
 	u := newSSARClient(t, f)
@@ -259,14 +262,68 @@ func TestMLflowAddPreflightCoversTheRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]bool{}
-	for _, m := range missing["mlflow-samples.add"].Missing {
-		got[m.Request.Resource+"/"+m.Request.Name] = true
-	}
-	for _, want := range []string{"experiments/" + mlflow.TrainingExperiment, "registeredmodels/" + mlflow.TrainingModel, "mcpservers/" + mlflow.MCPSampleName, "skills/" + mlflow.SkillSampleName} {
-		if !got[want] {
-			t.Errorf("the add's preflight does not review delete %s: %v", want, got)
+	all := missing["mlflow-samples.add"].Missing
+	for sample, want := range map[string][]string{
+		"":                     {"experiments/" + mlflow.TrainingExperiment, "registeredmodels/" + mlflow.TrainingModel, "mcpservers/" + mlflow.MCPSampleName, "skills/" + mlflow.SkillSampleName},
+		SampleTraining:         {"experiments/" + mlflow.TrainingExperiment, "registeredmodels/" + mlflow.TrainingModel},
+		SampleMCPServer:        {"mcpservers/" + mlflow.MCPSampleName},
+		mlflow.SampleSkill:     {"skills/" + mlflow.SkillSampleName},
+		mlflow.SampleGenAIDemo: nil,
+	} {
+		var targets []string
+		if sample != "" {
+			targets = []string{sample}
 		}
+		var got []string
+		for _, m := range MissingFor(all, targets, "team-a") {
+			got = append(got, m.Request.Resource+"/"+m.Request.Name)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("the add of %q misses %v, want %v", sample, got, want)
+		}
+	}
+}
+
+// What a rollback asks MLflow is in the rollback's reviews: an add that
+// MLflow refuses half-way runs the sample's remove path
+// (rollBackRefusedAdd), and each review that path makes with the user's
+// token is one of mlflow.RollbackReviews of that sample.
+func TestMLflowRollbackAsksOnlyItsSamplesReviews(t *testing.T) {
+	for sample, refused := range map[string]string{SampleTraining: "experiments", SampleMCPServer: "mcpservers", mlflow.SampleSkill: "skills"} {
+		t.Run(sample, func(t *testing.T) {
+			env := newSamplesEnv(t)
+			rolling := false
+			var asked []mlflow.AuthReview
+			env.mlflow.userAllow = func(resource, verb, _, name string) bool {
+				if rolling {
+					// Unnamed refused: the plugin then asks per name.
+					if name != "" {
+						asked = append(asked, mlflow.AuthReview{Verb: verb, Resource: resource, Name: name})
+					}
+					return name != ""
+				}
+				if resource == refused && verb == "update" {
+					rolling = rolling || name != ""
+					return false
+				}
+				return true
+			}
+			ok, msg, steps := env.run(t, "add", sample)
+			if ok || !rolling || !strings.Contains(stepMessages(steps), "removing what this run added") {
+				t.Fatalf("no rollback: %s\n%s", msg, stepMessages(steps))
+			}
+			want := mlflow.RollbackReviews(sample)
+			if len(asked) == 0 {
+				t.Fatal("the rollback asked nothing")
+			}
+			for _, r := range asked {
+				if !slices.Contains(want, r) {
+					t.Errorf("the rollback of %s asks %+v, not in its reviews %+v", sample, r, want)
+				}
+			}
+		})
 	}
 }
 

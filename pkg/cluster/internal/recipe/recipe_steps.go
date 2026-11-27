@@ -401,8 +401,9 @@ type Step struct {
 	After []string
 	// Action is the project action a project recipe's step runs
 	// (ProjectSteps), whose gate the runner passes again before the step;
-	// Target is the object it names (a catalog model). Both "" for an
-	// environment recipe's steps.
+	// Target is what its request chooses among the action's targets (a
+	// catalog model; the workbench's Delete keeps its storage), "" for
+	// every target. Both "" for an environment recipe's steps.
 	Action, Target string
 	// SkipNote starts the message of a step its Check found done; ""
 	// for "Already set up: ".

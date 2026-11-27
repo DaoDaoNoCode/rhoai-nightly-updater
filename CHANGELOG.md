@@ -603,6 +603,13 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   that fails no longer makes every action unknown: only the actions, and
   the choices, whose runs need its request say they cannot be checked
   (fail closed); the others keep their answer.
+- **The permission check follows the choices of the request.** Deleting
+  a workbench while keeping its storage no longer needs the right to
+  delete PersistentVolumeClaims, and adding one MLflow sample needs the
+  rollback (delete) rights of that sample only. The page asks per choice:
+  the Delete button, its "also delete storage" choice and each sample's
+  Add are offered as the user's role allows each. A project recipe's
+  Clean up, which keeps the workbench's storage, is checked the same way.
 
 - **A model's image pull that answers "manifest unknown" while a new image
   mirror has not reached the node is waited on, not failed at once.** Live on

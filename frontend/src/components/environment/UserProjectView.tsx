@@ -21,7 +21,7 @@ import { getMLflowSamples, getPlayground, getProjectStatus, getProjectStorage, g
 import { Checkbox, TextInput } from "@patternfly/react-core";
 import { ConfirmActionModal } from "../ConfirmActionModal";
 import { keptStorage, workbenchSettling, workbenchStatusOf } from "./workbenchState";
-import { ProjectActionButton, ProjectCapabilitiesProvider, ProjectRunPanel, useProjectCapability, useProjectRun, type ProjectRunRequest } from "./projectActions";
+import { ProjectActionButton, ProjectCapabilitiesProvider, ProjectRunPanel, useProjectCapability, useProjectRun, WORKBENCH_DELETE_STORAGE, WORKBENCH_KEEP_STORAGE, type ProjectRunRequest } from "./projectActions";
 import { FORBIDDEN_FOR_USER_BODY, FORBIDDEN_FOR_USER_TITLE, describeError, isNotForUser } from "../../errors";
 import { EnvStatusLabel, envStatus } from "./resourceStatus";
 import { IDLE, modelsWithoutPortText, playgroundIn } from "./featureState";
@@ -49,6 +49,8 @@ interface ConfirmChoice {
   run: (checked: boolean) => ProjectRunRequest;
   /** What the checked choice adds to the changes. */
   changes: string[];
+  /** Why the user may not make the choice (their role in the project), or null. */
+  disabledReason?: string | null;
 }
 
 /** A choice a delete's confirmation offers by typing a name (data loss), and the request for each answer. */
@@ -554,7 +556,7 @@ const SamplesPart: React.FC<{ project: string; read: ProjectRead<MLflowSamplesSt
                     <Td dataLabel="Link" modifier="nowrap">
                       <Flex gap={{ default: "gapMd" }} flexWrap={{ default: "nowrap" }}>
                       {s.actions.includes("add") && (
-                        <ProjectActionButton project={project} action="mlflow-samples.add" busy={busy} variant="link"
+                        <ProjectActionButton project={project} action="mlflow-samples.add" target={s.id} busy={busy} variant="link"
                           onClick={() => start(`Add ${SAMPLE_INFO[s.id]?.name ?? s.name} in ${project}`, sampleRun("add", s.id))}>
                           Add
                         </ProjectActionButton>
@@ -592,6 +594,8 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
   const item = data?.items?.find((i) => !i.namespace || i.namespace === project);
   const kept = keptStorage(data, project);
   const exists = !!item?.deployed || !!item?.terminating;
+  // Deleting the storage too needs more of the user's role than the Delete that keeps it.
+  const deleteStorage = useProjectCapability(project, "workbench.teardown", WORKBENCH_DELETE_STORAGE);
   const wbRun = (action: "setup" | "start" | "stop" | "teardown" | "delete-storage", deleteStorage = false): ProjectRunRequest => ({ kind: "workbench", req: { action, project, ...(deleteStorage ? { deleteStorage } : {}) } });
   const storageName = item?.storage?.name ?? "nightly-workbench-storage";
   let body: React.ReactNode;
@@ -656,10 +660,13 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
                 <FlexItem><ProjectActionButton project={project} action="workbench.stop" busy={busy} onClick={() => start(`Stop the workbench in ${project}`, wbRun("stop"))}>Stop</ProjectActionButton></FlexItem>
               )}
               <FlexItem>
-                <ProjectActionButton project={project} action="workbench.teardown" busy={busy} variant="danger"
+                <ProjectActionButton project={project} action="workbench.teardown" target={WORKBENCH_KEEP_STORAGE} busy={busy} variant="danger"
                   onClick={() => start(`Delete the workbench in ${project}`, wbRun("teardown"), {
                     changes: [`Workbench ${item.name} in ${project}; its storage ${storageName} is kept for the next Set up`], label: "Delete",
-                    choice: { label: `Also delete its storage ${storageName} and the files on it`, run: (checked) => wbRun("teardown", checked), changes: [`Storage ${storageName} and the files on it`] },
+                    choice: {
+                      label: `Also delete its storage ${storageName} and the files on it`, run: (checked) => wbRun("teardown", checked), changes: [`Storage ${storageName} and the files on it`],
+                      disabledReason: deleteStorage.allowed ? null : deleteStorage.reason,
+                    },
                   })}>
                   Delete
                 </ProjectActionButton>
@@ -725,6 +732,8 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
   const server = projectServer(status.data, project);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [choiceChecked, setChoiceChecked] = useState(false);
+  // A choice the user may not make stays unchecked.
+  const choiceOn = choiceChecked && !pending?.choice?.disabledReason;
   const [typedValue, setTypedValue] = useState("");
   const [deploying, setDeploying] = useState(false);
   const start: StartAction = (title, r, confirm) => {
@@ -767,10 +776,11 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
       )}
       {pending && (
         <ConfirmActionModal isOpen title={`${pending.title}?`} confirmLabel={pending.confirm} confirmVariant="danger" changesIntro={`This changes project ${project}:`}
-          changes={pending.choice && choiceChecked ? [...pending.changes, ...pending.choice.changes]
+          changes={pending.choice && choiceOn ? [...pending.changes, ...pending.choice.changes]
             : pending.typed && typedValue === pending.typed.expect ? [...pending.changes, ...pending.typed.changes] : pending.changes}
           choice={pending.choice ? (
-            <Checkbox id="user-env-confirm-choice" label={pending.choice.label} isChecked={choiceChecked} onChange={(_e, checked) => setChoiceChecked(checked)} />
+            <Checkbox id="user-env-confirm-choice" label={pending.choice.label} isChecked={choiceOn} isDisabled={!!pending.choice.disabledReason}
+              description={pending.choice.disabledReason ?? undefined} onChange={(_e, checked) => setChoiceChecked(checked)} />
           ) : pending.typed && (
             <Stack>
               <StackItem><label htmlFor="user-env-confirm-typed">{pending.typed.label}</label></StackItem>
@@ -780,7 +790,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
           onConfirm={() => {
             const p = pending;
             setPending(null);
-            startRun(p.title, p.choice ? p.choice.run(choiceChecked) : p.typed ? p.typed.run(typedValue === p.typed.expect) : p.run);
+            startRun(p.title, p.choice ? p.choice.run(choiceOn) : p.typed ? p.typed.run(typedValue === p.typed.expect) : p.run);
           }}
           onCancel={() => setPending(null)} />
       )}

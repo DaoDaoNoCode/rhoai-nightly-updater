@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/authz"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/mlflow"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/workbench"
@@ -149,6 +150,25 @@ func TestReviewProjectActionsFailsClosed(t *testing.T) {
 	sa := newTestClient(testClientOptions{BaseURL: u.BaseURL(), Token: "sa", Ctx: context.Background()})
 	if _, err := ReviewProjectActions(sa, []string{"workbench.stop"}, "team-a", ""); !errors.Is(err, authz.ErrNotUserClient) {
 		t.Fatalf("the ServiceAccount's client reviewed: %v", err)
+	}
+}
+
+// A request an action sends for every run and also for one target counts
+// for every run: the MLflow add's own read of the training model is not
+// made a rollback-only request by the training sample's rollback.
+func TestReviewProjectActionsKeepsSharedRequestsForEveryRun(t *testing.T) {
+	f := &ssarFake{allow: func(r AccessRequest) bool { return r.Verb != "get" || r.Resource != "registeredmodels" }}
+	u := newSSARClient(t, f)
+	r, err := ReviewProjectActions(u, []string{"mlflow-samples.add"}, "team-a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := r["mlflow-samples.add"].Missing
+	if len(m) != 1 || m[0].Request.Name != mlflow.TrainingModel || m[0].Target != "" {
+		t.Fatalf("%+v", m)
+	}
+	if got := MissingFor(m, []string{mlflow.SampleSkill}, "team-a"); len(got) != 1 {
+		t.Fatalf("the add of another sample does not need it: %+v", got)
 	}
 }
 
@@ -450,5 +470,22 @@ func TestSweepDropsWorkbenchEntriesOfGoneProjects(t *testing.T) {
 	}
 	if got := rec.Projects(); !slices.Equal(got, []string{"legacy-live", "live", "remade-nb", "remade-pvc", "remade-unreadable", "unreadable"}) {
 		t.Fatalf("workbench entries after the sweep: %v", got)
+	}
+}
+
+// Every target a request is made for is one the action's body can choose
+// (ProjectActionTargets): the capabilities answer it, and a run choosing it
+// needs the request.
+func TestProjectRequestTargetsAreTheActionsChoices(t *testing.T) {
+	for _, a := range ProjectActions() {
+		targets := ProjectActionTargets(a.ID)
+		for _, r := range a.Requests {
+			if r.Target != "" && !slices.Contains(targets, r.Target) {
+				t.Errorf("%s: %s %s %s is made for %q, not one of its targets %v", a.ID, r.Verb, r.Resource, r.Name, r.Target, targets)
+			}
+		}
+	}
+	if got := ProjectActionTargets("workbench.teardown"); !slices.Equal(got, []string{WorkbenchKeepStorage, WorkbenchDeleteStorage}) {
+		t.Errorf("teardown targets %v", got)
 	}
 }

@@ -57,7 +57,11 @@ export interface ProjectCapabilityAnswer {
   code?: string;
 }
 
-/** Which object of an action a control acts on: one target (a model's name), or any of them (an entry to choose one). */
+/** The workbench Delete's targets (its capabilities' choices): it keeps the storage, or deletes it too. */
+export const WORKBENCH_KEEP_STORAGE = "keep-storage";
+export const WORKBENCH_DELETE_STORAGE = "delete-storage";
+
+/** Which choice of an action a control makes: one target (a model's name, an MLflow sample, a workbench storage choice), or any of them (an entry to choose one). */
 export type CapabilityTarget = string | { any: true };
 
 /**

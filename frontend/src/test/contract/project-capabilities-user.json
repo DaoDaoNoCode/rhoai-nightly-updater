@@ -4,7 +4,25 @@
       "allowed": true,
       "blockedBy": [],
       "label": "Add MLflow sample data",
-      "missing": []
+      "missing": [],
+      "targets": {
+        "genai-demo": {
+          "allowed": true,
+          "missing": []
+        },
+        "mcp-server": {
+          "allowed": true,
+          "missing": []
+        },
+        "skill": {
+          "allowed": true,
+          "missing": []
+        },
+        "training": {
+          "allowed": true,
+          "missing": []
+        }
+      }
     },
     "mlflow-samples.regenerate": {
       "allowed": false,
@@ -142,7 +160,17 @@
       "allowed": true,
       "blockedBy": [],
       "label": "Delete the workbench",
-      "missing": []
+      "missing": [],
+      "targets": {
+        "delete-storage": {
+          "allowed": true,
+          "missing": []
+        },
+        "keep-storage": {
+          "allowed": true,
+          "missing": []
+        }
+      }
     }
   },
   "project": "team-a",
