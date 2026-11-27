@@ -640,7 +640,14 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   patch of only that annotation as `rhoai-nightly-updater-maas-portal`, bound
   to the new DSC's UID and resourceVersion), so Clean up of MaaS turns the
   portal back off as before; when the reset does not keep it, the mark is
-  dropped. When that fails, the
+  dropped. The marks are read from the same read of the DSC that its delete
+  is bound to, and only pairs this tool writes are kept; Finish refuses a
+  record that names any other pair or a portal mark without a valid state,
+  and its review covers the marks too. The record stays until the marks are
+  back: when the reset stops after its create, the Components page offers
+  **Finish the hard reset** for the DSC it created, which puts back only the
+  marks. An apply never drops a field its manager already owns. A read that
+  cannot confirm a mark says so, without the manual steps. When that fails, the
   reset still succeeds and says which fields lost the tool's mark and what
   that means (for MaaS: Clean up will ask you to turn MaaS off yourself), in
   its message and the activity log. On a cluster already in this state (a
