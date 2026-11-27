@@ -727,9 +727,10 @@ func (v *dscView) modulesOf(comps map[string]any, top components.DSCToggle) []st
 // (fail closed). teardown is the hard reset, which deletes every module
 // and creates after: a module after deploys again gets the teardown rules
 // (the standing refusals of refusedComponents do not apply, and what only
-// stops working while the components are down is a warning); a module
-// after leaves Removed gets the rules of removing it, and what still uses
-// it blocks.
+// stops working while the components are down is a warning, but what keeps
+// the module CR's finalizer, componentUser.holdsModule, blocks: the
+// teardown would wait for it until it times out); a module after leaves
+// Removed gets the rules of removing it, and what still uses it blocks.
 func (v *dscView) removalBlocks(c *kube.Client, before, after map[string]any, teardown bool) removalCheck {
 	rc := NewRemovalChecker(c)
 	var blocks []types.DSCRemovalBlock
@@ -760,19 +761,32 @@ func (v *dscView) removalBlocks(c *kube.Client, before, after map[string]any, te
 			}
 			name := top.Key()
 			if UsersCheckedComponents[name] {
-				users, err := ComponentUsers(c, name)
-				switch {
-				case err != nil:
+				users, err := componentUsers(c, name)
+				if err != nil {
 					reasons = append(reasons, fmt.Sprintf("could not check what still uses %s: %v", name, err))
-				case len(users) > 0 && (!teardown || !isOn || name == "mlflowoperator"):
-					what := "; remove them first"
-					if name == "mlflowoperator" {
-						// The MLflowOperator CR's finalizer waits for every MLflow CR.
-						what = ", so its removal would hang; delete MLflow first (Environment page)"
+				}
+				// What holds the module CR's finalizer blocks every removal,
+				// a teardown's too (the module would never finish deleting);
+				// what only needs the component blocks unless it comes back.
+				var holds, others []string
+				for _, u := range users {
+					switch {
+					case u.holdsModule && u.deleting:
+						holds = append(holds, u.text+" (being deleted; wait until it is gone)")
+					case u.holdsModule:
+						holds = append(holds, u.text)
+					case !u.deleting:
+						others = append(others, u.text)
 					}
-					reasons = append(reasons, fmt.Sprintf("in use by %s%s", strings.Join(users, ", "), what))
-				case len(users) > 0:
-					out.addStopsWorking(name, users...)
+				}
+				if len(holds) > 0 {
+					reasons = append(reasons, fmt.Sprintf("in use by %s, so its removal would hang; %s", strings.Join(holds, ", "), moduleHoldHint[name]))
+				}
+				switch {
+				case len(others) > 0 && (!teardown || !isOn):
+					reasons = append(reasons, fmt.Sprintf("in use by %s; remove them first", strings.Join(others, ", ")))
+				case len(others) > 0:
+					out.addStopsWorking(name, others...)
 				}
 			}
 			if len(reasons) > 0 {
