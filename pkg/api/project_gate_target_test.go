@@ -15,7 +15,7 @@ import (
 // denyModelPatch makes the preflight deny patch on the LLMInferenceService
 // of each model named, and nothing else, as an access review would.
 func denyModelPatch(names ...string) {
-	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string, _ []string) (map[string]cluster.ActionReview, error) {
 		out := map[string]cluster.ActionReview{}
 		for _, id := range ids {
 			a, _ := cluster.ProjectActionByID(id)
@@ -84,7 +84,7 @@ func TestCapabilityTargetsMatchTheGate(t *testing.T) {
 		}
 	}
 	// The user may patch and delete the allowed model only.
-	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string, _ []string) (map[string]cluster.ActionReview, error) {
 		env.reviews++
 		out := map[string]cluster.ActionReview{}
 		for _, id := range ids {

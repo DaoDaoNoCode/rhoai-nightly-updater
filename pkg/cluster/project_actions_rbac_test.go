@@ -201,13 +201,59 @@ var gateRequests = []string{
 	"get /namespaces name=<the project>, get opendatahub.io/odhdashboardconfigs in apps (workbench setup only: whether it reads LocalQueues, workbench_status.go QueuesNeeded)",
 }
 
+// The provenance of a row's namespace class (ns=), as the golden file's
+// per-action "ns from" line counts them, so a reviewer sees which classes
+// the code proves and which the table asserts.
+const (
+	// nsFromTable: the scan sees a runtime namespace ("*"), which the
+	// action's row in project_actions.go places (its Scope); the table
+	// asserts it, the scan cannot tell the project from the apps namespace.
+	nsFromTable = "table"
+	// nsFromAPI: cluster-scoped in the API (no namespace in its path), a
+	// read every user may make (projectClusterReads).
+	nsFromAPI = "api"
+	// nsFromSelf: the project's own namespace, read by its name.
+	nsFromSelf = "self"
+	// nsFromHand: a hand-listed request (gen-ai, mlflow, project-admin),
+	// placed by the function that lists it (genAIRequests, mlflowRequests,
+	// projectAdminCheck: always the project).
+	nsFromHand = "hand"
+)
+
+// nsProvenanceLegend says the provenances once, at the section's head.
+const nsProvenanceLegend = "ns from: " + nsFromTable + " = the action's row in project_actions.go (its Scope; the scan sees a runtime namespace); " +
+	nsFromAPI + " = cluster-scoped in the API (projectClusterReads); " + nsFromSelf + " = the project's own namespace, by name; " +
+	nsFromHand + " = a hand list's function (genAIRequests, mlflowRequests, projectAdminCheck: the project)"
+
+// nsProvenanceLine counts an action's rows by namespace class and
+// provenance, in a fixed order: "ns from: project=table 14, cluster=api 1".
+func nsProvenanceLine(from map[string]string) string {
+	counts := map[string]int{}
+	for row, prov := range from {
+		_, rest, _ := strings.Cut(row, " ns=")
+		class, _, _ := strings.Cut(rest, " ")
+		counts[class+"="+prov]++
+	}
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s %d", k, counts[k]))
+	}
+	return "ns from: " + strings.Join(parts, ", ")
+}
+
 // writeProjectActionRequests is the golden file's "project action
 // requests" section: the gate's own requests, then per action users may
 // run the requests the scan derives from its code, each with the class of
 // its namespace (project, apps: RHOAI's applications namespace from the
 // facts, cluster: cluster-scoped), and the hand-listed ones with their
-// source. A scanned request in a literal namespace other than the
-// project's fails: a project action acts in the project.
+// source; after an action's rows, where each class comes from (ns from:
+// nsProvenanceLine). A scanned request in a literal namespace other than
+// the project's fails: a project action acts in the project.
 func writeProjectActionRequests(t *testing.T, b *strings.Builder) {
 	t.Helper()
 	actions := ProjectActions()
@@ -219,6 +265,7 @@ func writeProjectActionRequests(t *testing.T, b *strings.Builder) {
 		}
 	}
 	fmt.Fprintf(b, "\n## project action requests (%d actions)\n", n)
+	b.WriteString(nsProvenanceLegend + "\n")
 	fmt.Fprintf(b, "### gate requests (every action) (%d)\n", len(gateRequests))
 	for _, g := range gateRequests {
 		b.WriteString(g + "\n")
@@ -239,33 +286,42 @@ func writeProjectActionRequests(t *testing.T, b *strings.Builder) {
 			}
 		}
 		var rows []string
+		// from: each row's provenance (nsFrom*).
+		from := map[string]string{}
+		add := func(row, prov string) {
+			rows = append(rows, row)
+			if p, seen := from[row]; seen && p != prov {
+				t.Errorf("%s: row %q has two provenances, %s and %s", a.ID, row, p, prov)
+			}
+			from[row] = prov
+		}
 		for _, r := range projectActionScan(t, a.ID) {
 			name := actionName(r)
 			k := actionKey(r.Verb, r.Group, r.Resource, name)
 			switch r.Namespace {
 			case anyNS:
 				for _, sc := range scopes[k] {
-					rows = append(rows, fmt.Sprintf("%s ns=%s scan%s", k, sc, when[k]))
+					add(fmt.Sprintf("%s ns=%s scan%s", k, sc, when[k]), nsFromTable)
 				}
 				if len(scopes[k]) == 0 {
-					rows = append(rows, fmt.Sprintf("%s ns=? scan", k))
+					add(fmt.Sprintf("%s ns=? scan", k), nsFromTable)
 				}
 			case "":
 				// Cluster-scoped in the API: a read every user may make,
 				// or the project's own namespace (by its name: RBAC
 				// decides it in the project).
-				sc := ScopeCluster
+				sc, prov := ScopeCluster, nsFromAPI
 				if name == ProjectNameSelf {
-					sc = ScopeProject
+					sc, prov = ScopeProject, nsFromSelf
 				}
-				rows = append(rows, fmt.Sprintf("%s ns=%s scan", k, sc))
+				add(fmt.Sprintf("%s ns=%s scan", k, sc), prov)
 			default:
 				t.Errorf("%s: the scan derives %s in the literal namespace %q, not the project", a.ID, k, r.Namespace)
 			}
 		}
 		for _, r := range a.Requests {
 			if r.Source != SourceScan {
-				rows = append(rows, fmt.Sprintf("%s ns=%s %s", actionKey(r.Verb, r.Group, r.Resource, r.Name), r.Scope, r.Source))
+				add(fmt.Sprintf("%s ns=%s %s", actionKey(r.Verb, r.Group, r.Resource, r.Name), r.Scope, r.Source), nsFromHand)
 			}
 		}
 		slices.Sort(rows)
@@ -274,5 +330,9 @@ func writeProjectActionRequests(t *testing.T, b *strings.Builder) {
 		for _, r := range rows {
 			b.WriteString(r + "\n")
 		}
+		if len(from) != len(rows) {
+			t.Errorf("%s: %d rows, %d with a namespace provenance", a.ID, len(rows), len(from))
+		}
+		b.WriteString(nsProvenanceLine(from) + "\n")
 	}
 }

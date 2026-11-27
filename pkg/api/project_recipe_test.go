@@ -69,7 +69,7 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 	isUserProject = func(_ *cluster.Client, project string) (bool, error) {
 		return project == "team-a" || project == "team-b", nil
 	}
-	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string, _ []string) (map[string]cluster.ActionReview, error) {
 		out := map[string]cluster.ActionReview{}
 		for _, id := range ids {
 			rv := cluster.ActionReview{}
@@ -748,9 +748,9 @@ func TestProjectRecipeCredentials(t *testing.T) {
 		seen[what] = token
 	}
 	review := reviewProjectActions
-	reviewProjectActions = func(u *cluster.Client, ids []string, project, apps string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(u *cluster.Client, ids []string, project, apps string, targets []string) (map[string]cluster.ActionReview, error) {
 		note("review", u.BearerToken())
-		return review(u, ids, project, apps)
+		return review(u, ids, project, apps, targets)
 	}
 	isUserProject = func(u *cluster.Client, project string) (bool, error) {
 		note("projects", u.BearerToken())
@@ -1039,5 +1039,27 @@ func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 	}
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench", "workbench"}) {
 		t.Fatalf("ran %v: the removal did not run", ran)
+	}
+}
+
+// A recipe's Clean up deletes the workbench and keeps its storage, as the
+// page's Delete does: a user who may not delete PVCs is not refused it,
+// before the run (the run's preflight) or at the step (its gate).
+func TestProjectRecipeCleanupKeepsTheWorkbenchStorage(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	startProjectRecipe(t, "workbench")
+	f.wait(t)
+	setup := f.record(t)
+	env := &projectGateEnv{}
+	fakeReviews(env, func(r cluster.ProjectRequest) bool {
+		return r.Verb == "delete" && r.Resource == "persistentvolumeclaims"
+	}, nil)
+	w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+setup.ID+`"}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
+	}
+	f.wait(t)
+	if run := f.record(t); run.State != types.RecipeRunSucceeded || !slices.Equal(f.ranSteps(), []string{"workbench", "workbench"}) || env.reviews < 2 {
+		t.Fatalf("clean up run %s ran %v (%d reviews): %s", run.State, f.ranSteps(), env.reviews, run.StopReason)
 	}
 }

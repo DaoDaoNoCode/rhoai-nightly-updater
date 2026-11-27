@@ -124,3 +124,30 @@ func ActionReviews(action string) []AuthReview {
 	}
 	return out
 }
+
+// sampleObjects are the names of the MLflow objects each sample's remove
+// path acts on (removeTraining, removeMCP, removeSkill); the GenAI demo has
+// no remove path.
+var sampleObjects = map[string][]string{
+	SampleTraining:  {TrainingExperiment, TrainingModel},
+	SampleMCPServer: {MCPSampleName},
+	SampleSkill:     {SkillSampleName},
+}
+
+// RollbackReviews are the access reviews of the rollback of a refused add
+// of sample (rollBackRefusedAdd runs the sample's remove path): the remove
+// action's reviews of the sample's own objects (sampleObjects), and any
+// unnamed one. None for a sample without a remove path.
+func RollbackReviews(sample string) []AuthReview {
+	names, ok := sampleObjects[sample]
+	if !ok {
+		return nil
+	}
+	var out []AuthReview
+	for _, r := range ActionReviews("remove") {
+		if r.Name == "" || slices.Contains(names, r.Name) {
+			out = append(out, r)
+		}
+	}
+	return out
+}

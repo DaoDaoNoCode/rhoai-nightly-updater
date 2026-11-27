@@ -577,6 +577,7 @@
 1 update /configmaps ns=${NS} name=rhoai-nightly-updater-activity
 
 ## project action requests (16 actions)
+ns from: table = the action's row in project_actions.go (its Scope; the scan sees a runtime namespace); api = cluster-scoped in the API (projectClusterReads); self = the project's own namespace, by name; hand = a hand list's function (genAIRequests, mlflowRequests, projectAdminCheck: the project)
 ### gate requests (every action) (7)
 get user.openshift.io/users name=~ (identity, authz.go LookupUserWithToken)
 create authorization.openshift.io/subjectaccessreviews */*/* cluster-wide (the role, authz.go CheckUserPermissionWithToken)
@@ -604,6 +605,7 @@ update mlflow.kubeflow.org/experiments name=nightly-sample-training ns=project m
 update mlflow.kubeflow.org/mcpservers name=com.deepwiki/rhoai-nightly-sample ns=project mlflow
 update mlflow.kubeflow.org/registeredmodels name=nightly-sample-classifier ns=project mlflow
 update mlflow.kubeflow.org/skills name=nightly-sample-mcp-builder ns=project mlflow
+ns from: cluster=api 1, project=hand 17
 ### mlflow-samples.remove (11)
 delete mlflow.kubeflow.org/experiments name=nightly-sample-training ns=project mlflow
 delete mlflow.kubeflow.org/mcpservers name=com.deepwiki/rhoai-nightly-sample ns=project mlflow
@@ -616,6 +618,7 @@ get mlflow.kubeflow.org/registeredmodels name=nightly-sample-classifier ns=proje
 get mlflow.kubeflow.org/skills name=nightly-sample-mcp-builder ns=project mlflow
 list project.openshift.io/projects name= ns=cluster scan
 update mlflow.kubeflow.org/mcpservers name=com.deepwiki/rhoai-nightly-sample ns=project mlflow
+ns from: cluster=api 1, project=hand 10
 ### models.setup (26)
 create serving.kserve.io/llminferenceservices name= ns=project scan
 create serving.kserve.io/llminferenceservices name=granite-embedding-125m-english ns=project scan
@@ -643,6 +646,7 @@ patch serving.kserve.io/llminferenceservices name=granite-embedding-125m-english
 patch serving.kserve.io/llminferenceservices name=qwen25-05b-instruct ns=project scan
 patch serving.kserve.io/llminferenceservices name=qwen3-1-7b ns=project scan
 patch serving.kserve.io/llminferenceservices name=smollm2-135m-instruct ns=project scan
+ns from: apps=table 2, project=self 1, project=table 23
 ### models.teardown (8)
 delete serving.kserve.io/llminferenceservices name=granite-embedding-125m-english ns=project scan
 delete serving.kserve.io/llminferenceservices name=qwen25-05b-instruct ns=project scan
@@ -652,6 +656,7 @@ get serving.kserve.io/llminferenceservices name=granite-embedding-125m-english n
 get serving.kserve.io/llminferenceservices name=qwen25-05b-instruct ns=project scan
 get serving.kserve.io/llminferenceservices name=qwen3-1-7b ns=project scan
 get serving.kserve.io/llminferenceservices name=smollm2-135m-instruct ns=project scan
+ns from: project=table 8
 ### playground.setup (23)
 create /configmaps name= ns=project gen-ai
 create ogx.io/ogxservers name= ns=project gen-ai
@@ -676,6 +681,7 @@ list serving.kserve.io/inferenceservices name= ns=project gen-ai
 list serving.kserve.io/llminferenceservices name= ns=project gen-ai
 list serving.kserve.io/llminferenceservices name= ns=project scan
 update /configmaps name= ns=project gen-ai
+ns from: project=hand 15, project=self 1, project=table 7
 ### playground.teardown (9)
 delete ogx.io/ogxservers name= ns=project gen-ai
 get /configmaps name=gen-ai-aa-custom-model-endpoints ns=project gen-ai
@@ -686,6 +692,7 @@ get serving.kserve.io/llminferenceservices name= ns=project gen-ai
 list ogx.io/ogxservers name= ns=project gen-ai
 list serving.kserve.io/inferenceservices name= ns=project gen-ai
 list serving.kserve.io/llminferenceservices name= ns=project gen-ai
+ns from: project=hand 8, project=table 1
 ### project-pipeline-server.setup (20)
 create /secrets name= ns=project scan
 create /secrets name=nightly-dspa-s3 ns=project scan
@@ -707,6 +714,7 @@ list datasciencepipelinesapplications.opendatahub.io/datasciencepipelinesapplica
 patch /secrets name=nightly-dspa-s3 ns=project scan
 patch /secrets name=nightly-s3-connection ns=project scan
 patch datasciencepipelinesapplications.opendatahub.io/datasciencepipelinesapplications name=dspa ns=project scan
+ns from: project=table 20
 ### project-pipeline-server.teardown (9)
 delete /secrets name=nightly-dspa-s3 ns=project scan
 delete /secrets name=nightly-s3-connection ns=project scan
@@ -717,6 +725,7 @@ get datasciencepipelinesapplications.opendatahub.io/datasciencepipelinesapplicat
 list datasciencepipelinesapplications.opendatahub.io/datasciencepipelinesapplications name= ns=project scan
 list kubeflow.org/notebooks name= ns=project scan
 patch kubeflow.org/notebooks name= ns=project scan
+ns from: project=table 9
 ### project-s3.delete (13)
 create rbac.authorization.k8s.io/rolebindings name= ns=project project-admin
 delete /persistentvolumeclaims name=nightly-s3-data ns=project scan
@@ -731,6 +740,7 @@ get apps/deployments name=nightly-s3 ns=project scan
 get networking.k8s.io/networkpolicies name=nightly-s3-ingress ns=project scan
 list /pods name= ns=project scan
 list datasciencepipelinesapplications.opendatahub.io/datasciencepipelinesapplications name= ns=project scan
+ns from: project=hand 1, project=table 12
 ### project-s3.repair (28)
 create /persistentvolumeclaims name= ns=project scan
 create /persistentvolumeclaims name=nightly-s3-data ns=project scan
@@ -760,6 +770,7 @@ patch /secrets name=nightly-s3-credentials ns=project scan
 patch /services name=nightly-s3 ns=project scan
 patch apps/deployments name=nightly-s3 ns=project scan
 patch networking.k8s.io/networkpolicies name=nightly-s3-ingress ns=project scan
+ns from: project=hand 1, project=table 27
 ### project-s3.setup (28)
 create /persistentvolumeclaims name= ns=project scan
 create /persistentvolumeclaims name=nightly-s3-data ns=project scan
@@ -789,12 +800,14 @@ patch /secrets name=nightly-s3-credentials ns=project scan
 patch /services name=nightly-s3 ns=project scan
 patch apps/deployments name=nightly-s3 ns=project scan
 patch networking.k8s.io/networkpolicies name=nightly-s3-ingress ns=project scan
+ns from: project=hand 1, project=table 27
 ### workbench.delete-storage (5)
 delete /persistentvolumeclaims name=nightly-workbench-storage ns=project scan
 get /persistentvolumeclaims name=nightly-workbench-storage ns=project scan
 get kubeflow.org/notebooks name=nightly-workbench ns=project scan
 list /pods name= ns=project scan
 list kubeflow.org/notebooks name= ns=project scan
+ns from: project=table 5
 ### workbench.setup (18)
 create /persistentvolumeclaims name= ns=project scan
 create kubeflow.org/notebooks name= ns=project scan
@@ -814,14 +827,17 @@ list infrastructure.opendatahub.io/hardwareprofiles name= ns=project scan
 list kubeflow.org/notebooks name= ns=project scan
 list kueue.x-k8s.io/localqueues name= ns=project scan when=kueue-queues
 list storage.k8s.io/storageclasses name= ns=cluster scan
+ns from: apps=table 3, cluster=api 1, project=self 1, project=table 13
 ### workbench.start (4)
 get /secrets name=ds-pipeline-config ns=project scan
 get kubeflow.org/notebooks name=nightly-workbench ns=project scan
 list infrastructure.opendatahub.io/hardwareprofiles name= ns=project scan
 patch kubeflow.org/notebooks name=nightly-workbench ns=project scan
+ns from: project=table 4
 ### workbench.stop (2)
 get kubeflow.org/notebooks name=nightly-workbench ns=project scan
 patch kubeflow.org/notebooks name=nightly-workbench ns=project scan
+ns from: project=table 2
 ### workbench.teardown (6)
 delete /persistentvolumeclaims name=nightly-workbench-storage ns=project scan
 delete kubeflow.org/notebooks name=nightly-workbench ns=project scan
@@ -829,6 +845,7 @@ get /persistentvolumeclaims name=nightly-workbench-storage ns=project scan
 get kubeflow.org/notebooks name=nightly-workbench ns=project scan
 list /pods name= ns=project scan
 list kubeflow.org/notebooks name= ns=project scan
+ns from: project=table 6
 
 ## excluded call sites (66)
 access_review.go:ProjectUID

@@ -73,7 +73,7 @@ func resetPackageState(t *testing.T) {
 	// has the UID "uid-<name>", no prerequisite blocks, every review allows.
 	isUserProject = func(*cluster.Client, string) (bool, error) { return false, nil }
 	readProjectUID = func(_ *cluster.Client, project string) (string, error) { return "uid-" + project, nil }
-	reviewProjectActions = func(_ *cluster.Client, ids []string, _, _ string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(_ *cluster.Client, ids []string, _, _ string, _ []string) (map[string]cluster.ActionReview, error) {
 		out := map[string]cluster.ActionReview{}
 		for _, id := range ids {
 			out[id] = cluster.ActionReview{}

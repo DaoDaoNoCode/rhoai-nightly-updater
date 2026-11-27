@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/authz"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/mlflow"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/workbench"
@@ -80,7 +81,7 @@ func TestReviewProjectActionsDedupesAndListsMissing(t *testing.T) {
 	f := &ssarFake{allow: func(r AccessRequest) bool { return r.Verb != "delete" }}
 	u := newSSARClient(t, f)
 	ids := []string{"workbench.setup", "workbench.teardown"}
-	missing, err := ReviewProjectActions(u, ids, "team-a", "apps-ns")
+	missing, err := ReviewProjectActions(u, ids, "team-a", "apps-ns", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,27 +117,58 @@ func TestReviewProjectActionsDedupesAndListsMissing(t *testing.T) {
 	}
 }
 
-// Fail closed: one review that fails, an action without the applications
-// namespace it needs, an action users may not run, a client that is not
-// the user's: an error, nothing allowed.
+// Fail closed: one review that fails makes the actions that send its
+// request not told (Unchecked), and only those; an action without the
+// applications namespace it needs, an action users may not run, a client
+// that is not the user's: an error, nothing allowed.
 func TestReviewProjectActionsFailsClosed(t *testing.T) {
-	f := &ssarFake{allow: func(AccessRequest) bool { return true }, fail: func(r AccessRequest) bool { return r.Resource == "pods" }}
+	f := &ssarFake{allow: func(r AccessRequest) bool { return r.Verb != "patch" }, fail: func(r AccessRequest) bool { return r.Resource == "pods" }}
 	u := newSSARClient(t, f)
-	if m, err := ReviewProjectActions(u, []string{"workbench.teardown"}, "team-a", "apps-ns"); err == nil || m != nil {
-		t.Fatalf("a failed review allowed: %v %v", m, err)
+	r, err := ReviewProjectActions(u, []string{"workbench.teardown", "workbench.stop"}, "team-a", "apps-ns", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The teardown lists the project's pods: not told.
+	td := r["workbench.teardown"]
+	if len(td.Unchecked) != 1 || td.Unchecked[0].Request.Resource != "pods" || td.Unchecked[0].Problem != "HTTP 500" || len(td.Missing) != 0 || td.Err != nil {
+		t.Fatalf("the teardown: %+v", td)
+	}
+	// The stop sends no pods request: its verdict stands (patch denied).
+	st := r["workbench.stop"]
+	if len(st.Unchecked) != 0 || len(st.Missing) != 1 || st.Missing[0].Request.Verb != "patch" {
+		t.Fatalf("the stop: %+v", st)
 	}
 	// Without the applications namespace only the action that reads there
 	// cannot be told; the others are reviewed.
 	f.fail = nil
-	if r, err := ReviewProjectActions(u, []string{"workbench.setup", "workbench.stop"}, "team-a", ""); err != nil || !errors.Is(r["workbench.setup"].Err, ErrAppsNamespaceUnknown) || r["workbench.stop"].Err != nil {
+	if r, err := ReviewProjectActions(u, []string{"workbench.setup", "workbench.stop"}, "team-a", "", nil); err != nil || !errors.Is(r["workbench.setup"].Err, ErrAppsNamespaceUnknown) || r["workbench.stop"].Err != nil {
 		t.Fatalf("no applications namespace: %+v %v", r, err)
 	}
-	if _, err := ReviewProjectActions(u, []string{"mlflow-samples.regenerate"}, "team-a", "apps"); err == nil {
+	if _, err := ReviewProjectActions(u, []string{"mlflow-samples.regenerate"}, "team-a", "apps", nil); err == nil {
 		t.Fatal("a cluster-admin's action was reviewed for a user")
 	}
 	sa := newTestClient(testClientOptions{BaseURL: u.BaseURL(), Token: "sa", Ctx: context.Background()})
-	if _, err := ReviewProjectActions(sa, []string{"workbench.stop"}, "team-a", ""); !errors.Is(err, authz.ErrNotUserClient) {
+	if _, err := ReviewProjectActions(sa, []string{"workbench.stop"}, "team-a", "", nil); !errors.Is(err, authz.ErrNotUserClient) {
 		t.Fatalf("the ServiceAccount's client reviewed: %v", err)
+	}
+}
+
+// A request an action sends for every run and also for one target counts
+// for every run: the MLflow add's own read of the training model is not
+// made a rollback-only request by the training sample's rollback.
+func TestReviewProjectActionsKeepsSharedRequestsForEveryRun(t *testing.T) {
+	f := &ssarFake{allow: func(r AccessRequest) bool { return r.Verb != "get" || r.Resource != "registeredmodels" }}
+	u := newSSARClient(t, f)
+	r, err := ReviewProjectActions(u, []string{"mlflow-samples.add"}, "team-a", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := r["mlflow-samples.add"].Missing
+	if len(m) != 1 || m[0].Request.Name != mlflow.TrainingModel || m[0].Target != "" {
+		t.Fatalf("%+v", m)
+	}
+	if got := MissingFor(m, []string{mlflow.SampleSkill}, "team-a"); len(got) != 1 {
+		t.Fatalf("the add of another sample does not need it: %+v", got)
 	}
 }
 
@@ -319,7 +351,7 @@ func TestWorkbenchPreflightReviewsLocalQueuesOnlyWhereRead(t *testing.T) {
 				return true
 			}
 			u := userClientOf(c, fakeUserToken)
-			missing, err := ReviewProjectActions(u, []string{"workbench.setup"}, "proj", wbApps)
+			missing, err := ReviewProjectActions(u, []string{"workbench.setup"}, "proj", wbApps, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -341,7 +373,7 @@ func TestWorkbenchPreflightReviewsLocalQueuesOnlyWhereRead(t *testing.T) {
 
 // The review's decision is status.allowed, whatever evaluationError says
 // beside it; a review without a decision or one the API server refuses
-// fails the call with a fixed text: never the authorizer's or the API
+// fails its request with a fixed text: never the authorizer's or the API
 // server's words.
 func TestAccessReviewDecisionAndErrorText(t *testing.T) {
 	const secret = "role reader-of-team-b not found in namespace team-b"
@@ -350,22 +382,22 @@ func TestAccessReviewDecisionAndErrorText(t *testing.T) {
 		return fmt.Sprintf(`{"status":{"allowed":%v,"evaluationError":%q}}`, allowed, secret)
 	}}
 	u := newSSARClient(t, f)
-	denied, err := authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}, {Verb: "delete", Resource: "pods", Namespace: "p"}})
-	if err != nil || len(denied) != 1 || denied[0].Verb != "delete" {
-		t.Fatalf("denied %v err %v", denied, err)
+	got, err := authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}, {Verb: "delete", Resource: "pods", Namespace: "p"}})
+	if err != nil || len(got.Denied) != 1 || got.Denied[0].Verb != "delete" || len(got.Failed) != 0 {
+		t.Fatalf("%+v err %v", got, err)
 	}
 	for name, body := range map[string]string{"no decision": `{"status":{"evaluationError":"` + secret + `"}}`, "not JSON": secret} {
 		f.body = func(AccessRequest) string { return body }
-		_, err := authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}})
-		if !errors.Is(err, authz.ErrAccessReviewFailed) || strings.Contains(err.Error(), "team-b") {
-			t.Fatalf("%s: %v", name, err)
+		got, err := authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}})
+		if err != nil || len(got.Failed) != 1 || len(got.Denied) != 0 || got.Failed[0].Problem != "no decision" {
+			t.Fatalf("%s: %+v %v", name, got, err)
 		}
 	}
 	f.body = nil
 	f.fail = func(AccessRequest) bool { return true }
-	_, err = authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}})
-	if !errors.Is(err, authz.ErrAccessReviewFailed) || !strings.Contains(err.Error(), "HTTP 500") || strings.Contains(err.Error(), "Failure") {
-		t.Fatalf("a refused review: %v", err)
+	got, err = authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}})
+	if err != nil || len(got.Failed) != 1 || got.Failed[0].Problem != "HTTP 500" {
+		t.Fatalf("a refused review: %+v %v", got, err)
 	}
 }
 
@@ -438,5 +470,22 @@ func TestSweepDropsWorkbenchEntriesOfGoneProjects(t *testing.T) {
 	}
 	if got := rec.Projects(); !slices.Equal(got, []string{"legacy-live", "live", "remade-nb", "remade-pvc", "remade-unreadable", "unreadable"}) {
 		t.Fatalf("workbench entries after the sweep: %v", got)
+	}
+}
+
+// Every target a request is made for is one the action's body can choose
+// (ProjectActionTargets): the capabilities answer it, and a run choosing it
+// needs the request.
+func TestProjectRequestTargetsAreTheActionsChoices(t *testing.T) {
+	for _, a := range ProjectActions() {
+		targets := ProjectActionTargets(a.ID)
+		for _, r := range a.Requests {
+			if r.Target != "" && !slices.Contains(targets, r.Target) {
+				t.Errorf("%s: %s %s %s is made for %q, not one of its targets %v", a.ID, r.Verb, r.Resource, r.Name, r.Target, targets)
+			}
+		}
+	}
+	if got := ProjectActionTargets("workbench.teardown"); !slices.Equal(got, []string{WorkbenchKeepStorage, WorkbenchDeleteStorage}) {
+		t.Errorf("teardown targets %v", got)
 	}
 }

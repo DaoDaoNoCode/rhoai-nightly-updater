@@ -65,21 +65,39 @@ var waitingForReviewSlot = func(context.Context) {}
 // a category), never the API server's or the authorizer's words.
 var ErrAccessReviewFailed = errors.New("an access review with your token could not be made")
 
+// AccessReviews is ReviewUserAccess's answer: the requests the user's
+// RBAC does not allow, and those whose review failed, each in the order of
+// the call's requests. A failed request is neither allowed nor denied: a
+// caller treats whatever needs it as not allowed (fail closed), and may
+// still answer what does not need it.
+type AccessReviews struct {
+	Denied []AccessRequest
+	Failed []FailedReview
+}
+
+// FailedReview is a request whose review failed, with how: an HTTP status
+// or a category ("HTTP 429", "no decision"), never the API server's words.
+type FailedReview struct {
+	Request AccessRequest
+	Problem string
+}
+
 // ReviewUserAccess asks the API server, with the signed-in user's own token
 // (u, NewUserClient), whether that user's RBAC allows each request: one
 // SelfSubjectAccessReview per request, at most AccessReviewConcurrency at
 // once (and maxReviewsInFlight in the process). Every authenticated user
 // may create one (Kubernetes system:basic-user, OpenShift basic-user, both
-// bound to system:authenticated). It returns the requests that are not
-// allowed, in the order of reqs.
+// bound to system:authenticated).
 //
-// It fails closed: a review that cannot be sent, is refused, or comes back
-// without a decision makes the call fail (ErrAccessReviewFailed), and no
-// answer is returned for any request. A 401 is ErrUnauthenticated. The
-// failures are logged with their category only.
-func ReviewUserAccess(u *kube.Client, reqs []AccessRequest) ([]AccessRequest, error) {
+// A review that cannot be sent, is refused, or comes back without a
+// decision fails its own request only (AccessReviews.Failed, with how
+// it failed): the others keep their answers. A 401 fails the whole call
+// (ErrUnauthenticated): the token answers no review; so does a call whose
+// context ended (ErrAccessReviewFailed). The failures are logged with
+// their category only.
+func ReviewUserAccess(u *kube.Client, reqs []AccessRequest) (AccessReviews, error) {
 	if !u.ActsAsUser() {
-		return nil, ErrNotUserClient
+		return AccessReviews{}, ErrNotUserClient
 	}
 	allowed := make([]bool, len(reqs))
 	errs := make([]error, len(reqs))
@@ -101,31 +119,31 @@ func ReviewUserAccess(u *kube.Client, reqs []AccessRequest) ([]AccessRequest, er
 		})
 	}
 	wg.Wait()
-	failed := 0
+	// A call whose context ended (the request went away) answers nothing.
+	if err := u.Context().Err(); err != nil {
+		return AccessReviews{}, fmt.Errorf("%w (%s)", ErrAccessReviewFailed, reviewProblem(err))
+	}
+	var out AccessReviews
 	var first error
-	for _, err := range errs {
-		if err == nil {
-			continue
-		}
-		if isUnauthenticated(err) {
-			return nil, fmt.Errorf("access review: %w", ErrUnauthenticated)
-		}
-		failed++
-		if first == nil {
-			first = err
-		}
-	}
-	if failed > 0 {
-		kube.LogFactReadFailure("access reviews with the user's token failed", "SelfSubjectAccessReview", first, "failed", failed, "of", len(reqs))
-		return nil, fmt.Errorf("%w (%d of %d failed: %s)", ErrAccessReviewFailed, failed, len(reqs), reviewProblem(first))
-	}
-	var denied []AccessRequest
-	for i, ok := range allowed {
-		if !ok {
-			denied = append(denied, reqs[i])
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			if !allowed[i] {
+				out.Denied = append(out.Denied, reqs[i])
+			}
+		case isUnauthenticated(err):
+			return AccessReviews{}, fmt.Errorf("access review: %w", ErrUnauthenticated)
+		default:
+			out.Failed = append(out.Failed, FailedReview{Request: reqs[i], Problem: reviewProblem(err)})
+			if first == nil {
+				first = err
+			}
 		}
 	}
-	return denied, nil
+	if len(out.Failed) > 0 {
+		kube.LogFactReadFailure("access reviews with the user's token failed", "SelfSubjectAccessReview", first, "failed", len(out.Failed), "of", len(reqs))
+	}
+	return out, nil
 }
 
 // errNoDecision: a review came back without "allowed".

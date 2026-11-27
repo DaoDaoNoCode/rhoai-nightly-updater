@@ -46,7 +46,7 @@ func newProjectGateEnv(t *testing.T, role string) *projectGateEnv {
 	isUserProject = func(_ *cluster.Client, project string) (bool, error) {
 		return project == "team-a" && role != roleNothing, nil
 	}
-	reviewProjectActions = func(_ *cluster.Client, ids []string, project, apps string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(_ *cluster.Client, ids []string, project, apps string, _ []string) (map[string]cluster.ActionReview, error) {
 		env.reviews++
 		out := map[string]cluster.ActionReview{}
 		for _, id := range ids {
@@ -248,7 +248,7 @@ func TestPreflightErrorRefusesBeforeWrite(t *testing.T) {
 		setup  func()
 	}{
 		{"review failed", http.StatusServiceUnavailable, "authorization_unavailable", func() {
-			reviewProjectActions = func(*cluster.Client, []string, string, string) (map[string]cluster.ActionReview, error) {
+			reviewProjectActions = func(*cluster.Client, []string, string, string, []string) (map[string]cluster.ActionReview, error) {
 				return nil, errors.New("access review: HTTP 500")
 			}
 		}},
@@ -476,7 +476,7 @@ func TestProjectActionLogsNameNobody(t *testing.T) {
 	serveProjectAction(t, "/api/resources/workbench/stream", `{"action":"setup","project":"team-a"}`)
 	serveProjectAction(t, "/api/resources/workbench/stream", `{"action":"setup","project":"team-a"}`)
 	newProjectGateEnv(t, roleEditor)
-	reviewProjectActions = func(*cluster.Client, []string, string, string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(*cluster.Client, []string, string, string, []string) (map[string]cluster.ActionReview, error) {
 		return nil, errors.New("access review failed (HTTP 500)")
 	}
 	serveProjectAction(t, "/api/resources/workbench/stream", `{"action":"setup","project":"team-a"}`)

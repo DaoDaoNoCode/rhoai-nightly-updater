@@ -152,7 +152,7 @@ func stubContractData(t *testing.T) {
 	// The project actions' checks: team-a is the users' project; carol
 	// may not remove MLflow samples there (one review denied).
 	isUserProject = func(_ *cluster.Client, project string) (bool, error) { return project == "team-a", nil }
-	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string, _ []string) (map[string]cluster.ActionReview, error) {
 		req := cluster.AccessRequest{Verb: "delete", Group: "mlflow.kubeflow.org", Resource: "experiments", Namespace: project, Name: "nightly-sample-training"}
 		out := map[string]cluster.ActionReview{}
 		for _, id := range ids {

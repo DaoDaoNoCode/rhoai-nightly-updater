@@ -59,10 +59,11 @@ type projectRoute struct {
 	// every project (mlflow raiseOldMemoryLimit). A user's never does
 	// (refused), so theirs holds the project's lock.
 	adminClusterLock bool
-	// target, when set, is the object the body chooses (a catalog model):
-	// the preflight's verdict then needs only that object's requests
-	// (cluster.MissingFor).
-	target func(body []byte) string
+	// targets, when set, are what the body chooses among the action's
+	// targets (a catalog model, MLflow samples, whether the workbench's
+	// storage goes too): the preflight's verdict then needs only their
+	// requests (cluster.MissingFor).
+	targets func(body []byte) []string
 }
 
 // projectActionRoutes are the routes of project actions, by path: the
@@ -74,6 +75,13 @@ var projectActionRoutes = map[string]projectRoute{
 			return "", "", "invalid request body"
 		}
 		return req.Project, req.Action, cluster.ValidateWorkbenchRequest(req)
+	}, targets: func(body []byte) []string {
+		var req types.WorkbenchRequest
+		_ = json.Unmarshal(body, &req)
+		if req.Action != "teardown" {
+			return nil
+		}
+		return []string{cluster.WorkbenchTeardownTarget(req.DeleteStorage)}
 	}},
 	"/api/resources/playground/stream": {feature: "playground", maxBody: 16384, parse: func(body []byte) (string, string, string) {
 		var req types.PlaygroundRequest
@@ -108,6 +116,13 @@ var projectActionRoutes = map[string]projectRoute{
 			return "", "", "a valid project is required"
 		}
 		return req.Project, req.Action, cluster.ValidateMLflowSamplesRequest(req)
+	}, targets: func(body []byte) []string {
+		var req types.MLflowSamplesRequest
+		_ = json.Unmarshal(body, &req)
+		if req.Action != "add" {
+			return nil
+		}
+		return req.Samples
 	}},
 	// A model in one project (cluster.RunProjectModel), reached only inside
 	// the cluster: never a gateway, MaaS or anything outside the project,
@@ -119,10 +134,10 @@ var projectActionRoutes = map[string]projectRoute{
 			return "", "", "invalid request body"
 		}
 		return req.Project, cluster.ProjectModelAction(req), cluster.ValidateProjectModelRequest(req)
-	}, target: func(body []byte) string {
+	}, targets: func(body []byte) []string {
 		var req types.ProjectModelRequest
 		_ = json.Unmarshal(body, &req)
-		return cluster.ProjectModelTarget(req)
+		return []string{cluster.ProjectModelTarget(req)}
 	}},
 }
 
@@ -208,7 +223,7 @@ type actionVerdict struct {
 	missing []cluster.MissingPermission
 	// targets, for the capabilities (no target) of an action with
 	// targets (cluster.ProjectActionTargets), is the verdict for each,
-	// from the same reviews: what the gate answers a request naming it.
+	// from the same reviews: what the gate answers a request choosing it.
 	targets map[string]actionVerdict
 }
 
@@ -221,11 +236,15 @@ type actionVerdict struct {
 // concerns: an applications namespace that cannot be read refuses only
 // the actions that read there. Texts never carry an API server's,
 // authorizer's or ServiceAccount's words, only an HTTP status or category.
+// An access review that fails refuses only the actions, and the targets,
+// whose runs need its request ("authorization_unavailable"); the others
+// keep their verdicts.
 //
-// target is the object a request's body chooses ("" for the capabilities):
-// a missing request that names another one does not count, and the
-// requests that name one are said once without a name (cluster.MissingFor).
-func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project, target string) map[string]actionVerdict {
+// targets are what a request's body chooses (nil for the capabilities: any
+// target): a request made for another target does not count, and the
+// requests that name a model are said once without a name
+// (cluster.MissingFor).
+func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project string, targets []string) map[string]actionVerdict {
 	out := map[string]actionVerdict{}
 	blocks := map[string][2]string{}
 	var review []string
@@ -283,7 +302,8 @@ func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project,
 		}
 		apps = ns
 	}
-	reviews, err := reviewProjectActions(u, review, project, apps)
+	// A run's preflight sends only the reviews its choices need.
+	reviews, err := reviewProjectActions(u, review, project, apps, targets)
 	for _, id := range review {
 		a, _ := cluster.ProjectActionByID(id)
 		rv, answered := reviews[id]
@@ -298,14 +318,14 @@ func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project,
 		case rv.Err != nil:
 			out[id] = actionVerdict{status: http.StatusConflict, code: "prerequisites_unknown", reason: fmt.Sprintf("Cannot check %s in %s: %v.", a.Label, project, rv.Err)}
 		default:
-			v := reviewedVerdict(a.Label, rv.Missing, target, project)
-			if target == "" {
+			v := reviewedVerdict(a.Label, rv, targets, project)
+			if len(targets) == 0 {
 				for _, t := range cluster.ProjectActionTargets(id) {
 					if v.targets == nil {
 						v.targets = map[string]actionVerdict{}
 					}
-					// Worded as the gate's refusal of a request naming t.
-					v.targets[t] = reviewedVerdict(a.Label, rv.Missing, t, project)
+					// Worded as the gate's refusal of a request choosing t.
+					v.targets[t] = reviewedVerdict(a.Label, rv, []string{t}, project)
 				}
 			}
 			out[id] = v
@@ -317,10 +337,14 @@ func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project,
 	return out
 }
 
-// reviewedVerdict is an action's verdict from its answered access reviews
-// for target ("" for any): refused with what it misses, or allowed.
-func reviewedVerdict(label string, all []cluster.MissingPermission, target, project string) actionVerdict {
-	missing := cluster.MissingFor(all, target, project)
+// reviewedVerdict is an action's verdict from its access reviews for
+// targets (nil for any): not told when a review it needs failed (fail
+// closed), else refused with what it misses, or allowed.
+func reviewedVerdict(label string, rv cluster.ActionReview, targets []string, project string) actionVerdict {
+	if unchecked := cluster.MissingFor(rv.Unchecked, targets, project); len(unchecked) > 0 {
+		return actionVerdict{status: http.StatusServiceUnavailable, code: "authorization_unavailable", reason: fmt.Sprintf("Cannot check your permissions for %s in %s (%v); try again.", label, project, cluster.UncheckedProblem(unchecked))}
+	}
+	missing := cluster.MissingFor(rv.Missing, targets, project)
 	if len(missing) == 0 {
 		return actionVerdict{}
 	}
@@ -431,11 +455,11 @@ func withProjectMutationAuth(route projectRoute, fn func(c *cluster.Client, w ht
 			return
 		}
 		// 7 and 8. The prerequisites (facts), then the preflight.
-		target := ""
-		if route.target != nil {
-			target = route.target(body)
+		var targets []string
+		if route.targets != nil {
+			targets = route.targets(body)
 		}
-		if v := verdictOf(projectActionVerdicts(u, admin, []string{id}, project, target), id); v.reason != "" {
+		if v := verdictOf(projectActionVerdicts(u, admin, []string{id}, project, targets), id); v.reason != "" {
 			mutationLimiter.release(rateLimitKey, slot)
 			if v.code == missingPermissionsCode {
 				slog.Info("project action refused: missing permissions", "action", id, "missing", len(v.missing))

@@ -313,7 +313,7 @@ func TestProjectStorageNeedsProjectAdmin(t *testing.T) {
 	// An editor: the review of create rolebindings is denied.
 	sf := &ssarFake{allow: func(r AccessRequest) bool { return r.Resource != "rolebindings" }}
 	u := newSSARClient(t, sf)
-	reviews, err := ReviewProjectActions(u, []string{"project-s3.setup", "project-pipeline-server.setup"}, "team-a", "apps")
+	reviews, err := ReviewProjectActions(u, []string{"project-s3.setup", "project-pipeline-server.setup"}, "team-a", "apps", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -170,6 +170,10 @@ func ProjectSteps(spec types.ProjectRecipe) []Step {
 		st := Step{ID: id, Title: d.title, Typical: d.typical, Max: d.most, Action: d.setup}
 		if spec.Cleanup {
 			st.Title, st.Action, st.SkipNote = d.removeTitle, d.remove, "Nothing to remove: "
+			if id == StepWorkbench {
+				// Its Delete keeps the storage (projectStepFuncs).
+				st.Target = workbench.TargetKeepStorage
+			}
 		}
 		if id == StepModel {
 			st.Target = spec.Model

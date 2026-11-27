@@ -29,6 +29,14 @@ const (
 	DisplayName = "Nightly workbench (RHOAI Nightly Updater)"
 )
 
+// The teardown's targets in the project actions' preflight (pkg/cluster
+// ProjectRequest.Target): its body keeps the storage, or deletes it too
+// (types.WorkbenchRequest.DeleteStorage).
+const (
+	TargetKeepStorage   = "keep-storage"
+	TargetDeleteStorage = "delete-storage"
+)
+
 // Constants aligned with dashboard and workbench controllers
 // (odh-dashboard rhoai-3.6; kubeflow rhoai-3.6 components/odh-notebook-controller).
 const (
