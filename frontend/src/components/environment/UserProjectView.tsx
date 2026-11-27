@@ -327,6 +327,22 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
       </Stack>
     );
   }
+  if (st?.pending) {
+    // Repair (or Set up) records what the pending create made first.
+    const deployed = st.deployed;
+    body = (
+      <Stack hasGutter>
+        <StackItem>{body}</StackItem>
+        <StackItem><Note>{st.pending}</Note></StackItem>
+        <StackItem>
+          <ProjectActionButton project={project} action={deployed ? "project-s3.repair" : "project-s3.setup"} busy={busy}
+            onClick={() => start(`${deployed ? "Repair" : "Set up"} the S3 storage in ${project}`, s3Run(deployed ? "repair" : "setup"))}>
+            {deployed ? "Repair to record it" : "Set up to record it"}
+          </ProjectActionButton>
+        </StackItem>
+      </Stack>
+    );
+  }
   return <Part title="S3 storage" id="user-env-s3">{body}</Part>;
 };
 
@@ -410,6 +426,21 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
         {llm && <StackItem>{llm}</StackItem>}
         {isvc && <StackItem>{isvc}</StackItem>}
         {deploy && <StackItem>{deploy}</StackItem>}
+      </Stack>
+    );
+  }
+  if (data?.modelsPending) {
+    // Any model's Set up or Delete in the project records what the
+    // pending create made first.
+    body = (
+      <Stack hasGutter>
+        <StackItem>{body}</StackItem>
+        <StackItem><Note>{data.modelsPending}</Note></StackItem>
+        <StackItem>
+          <ProjectActionButton project={project} action="models.setup" busy={busy} onClick={onDeploy}>
+            Set up a model to record it
+          </ProjectActionButton>
+        </StackItem>
       </Stack>
     );
   }
@@ -622,6 +653,21 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
             </Flex>
           </StackItem>
         )}
+      </Stack>
+    );
+  }
+  if (data?.pending) {
+    // Set up records what the pending create made first.
+    body = (
+      <Stack hasGutter>
+        <StackItem>{body}</StackItem>
+        <StackItem><Note>{data.pending}</Note></StackItem>
+        <StackItem>
+          <ProjectActionButton project={project} action="workbench.setup" busy={busy}
+            onClick={() => start(`Set up the workbench in ${project}`, wbRun("setup"))}>
+            Set up to record it
+          </ProjectActionButton>
+        </StackItem>
       </Stack>
     );
   }

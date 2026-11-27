@@ -11,6 +11,7 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
@@ -226,6 +227,8 @@ func getStatus(sa, u *kube.Client, project string, onlyProject bool) (*types.Wor
 		return nil, authz.ErrNotUserClient
 	}
 	st := &types.WorkbenchStatus{Project: project}
+	u = record.SnapshotView(u)
+	st.Pending = record.PendingNote(u, PendingPart, func(p string) bool { return project == "" || p == project })
 	dsc, dscErr := rhoai.ReadFirstDSC(sa)
 	if dscErr == nil {
 		st.Blocked = envkit.ComponentBlock(dsc, Component)

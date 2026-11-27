@@ -113,18 +113,19 @@ func WriteModelsRecord(c *kube.Client, rec ModelsRecord) error {
 	return nil
 }
 
-// recordModel records the model the tool just created (meta as the create
-// returned it). A user's entry is admitted by the caps in the same step as
-// its write (record.AdmitUserEntry): a refusal is a
-// *record.RecordsFullError, and nothing is written.
-func recordModel(c *kube.Client, meta kube.ObjectMeta) error {
+// recordModelAs records the model the tool created (meta as the create
+// returned it, or as read when a pending create is adopted) as made by o.
+// A user's entry is admitted by the caps in the same step as its write
+// (record.AdmitUserEntry): a refusal is a *record.RecordsFullError, and
+// nothing is written.
+func recordModelAs(c *kube.Client, meta kube.ObjectMeta, o record.Owner) error {
 	return record.UpdateSnapshot(c, func(c *kube.Client) error {
 		rec, err := ReadModelsRecord(c)
 		if err != nil {
 			return err
 		}
 		key := ModelRecordKey(meta.Namespace, meta.Name)
-		e := RecordedModel{UID: meta.UID, At: kube.NowRFC3339(), By: kube.GetUser(c), ActorRole: record.ActorRole(c), ProjectUID: c.ProjectUID()}
+		e := RecordedModel{UID: meta.UID, At: o.At, By: o.By, ActorRole: o.ActorRole, ProjectUID: o.ProjectUID}
 		if e.ActorRole == record.ActorRoleUser {
 			var prior *record.RecordOwner
 			if old, had := rec[key]; had {

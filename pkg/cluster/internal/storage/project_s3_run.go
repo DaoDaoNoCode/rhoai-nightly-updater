@@ -103,6 +103,47 @@ func (r *projectS3Run) undo(del func(c *kube.Client) error) error {
 	return del(r.c.WithContext(ctx))
 }
 
+// ProjectS3PendingPart is the part of project S3 storage's pending creates
+// (record.CreateTracked).
+const ProjectS3PendingPart = "projectStorage"
+
+// projectS3Pending is how a pending create of the storage's object of kind
+// is read and recorded.
+func projectS3Pending(kind string) record.PendingKind {
+	return record.PendingKind{Part: ProjectS3PendingPart, Kind: kind, RecordKey: ProjectS3RecordKey,
+		Read: func(c *kube.Client, project, _ string) (kube.ObjectMeta, bool, error) {
+			return readProjectS3Object(c, kind, project)
+		},
+		Record: func(tc *kube.Client, p record.PendingCreate, meta kube.ObjectMeta) error {
+			rec, err := ReadProjectStorageRecord(tc)
+			if err != nil {
+				return err
+			}
+			// An entry of the project's earlier namespace is not adopted into.
+			if cur, ok := rec[projectS3RecordKey(p.Project)]; ok && cur.ProjectUID != "" && p.ProjectUID != "" && cur.ProjectUID != p.ProjectUID {
+				return record.ErrNotAdoptable
+			}
+			o := p.Owner()
+			return updateProjectStorageRecord(tc, p.Project, func(e *ProjectStorageRecorded) {
+				e.setUID(kind, meta.UID)
+				e.At, e.By, e.ActorRole, e.ProjectUID = o.At, o.By, o.ActorRole, o.ProjectUID
+			})
+		},
+		RecordedUID: func(c *kube.Client, project, _ string) (string, error) {
+			rec, err := ReadProjectStorageRecord(c)
+			return rec[projectS3RecordKey(project)].UID(kind), err
+		},
+	}
+}
+
+func projectS3PendingKinds() []record.PendingKind {
+	out := make([]record.PendingKind, 0, len(ProjectS3Kinds))
+	for _, kind := range ProjectS3Kinds {
+		out = append(out, projectS3Pending(kind))
+	}
+	return out
+}
+
 // AdminCannotCreateProjectStorage is why a cluster-admin's Set up of
 // project storage is refused (the owner's decision: no duplication of the
 // shared storage).
@@ -164,6 +205,9 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 		what = "Repair"
 	}
 	r.step(ProjectS3StepCheck, "running", fmt.Sprintf("Checking the S3 storage of %s", project))
+	// Under the project's lock: an earlier create that could not be
+	// recorded is adopted (or forgotten) before the record is read.
+	record.ResolvePending(c, project, projectS3PendingKinds()...)
 	apps, err := projectAppsNamespace(c)
 	if err != nil {
 		return r.fail(ProjectS3StepCheck, fmt.Sprintf("Cannot set the storage's NetworkPolicy, which lets in RHOAI's applications namespace: %v. Nothing was changed.", err), "prerequisites_unknown", "applications namespace unknown")
@@ -235,14 +279,15 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 	owned := func(kind string) func(kube.ObjectMeta) bool {
 		return func(m kube.ObjectMeta) bool { return rec.Owns(kind, m) }
 	}
-	write := func(kind string, dryRun bool) (string, error) {
+	writeObj := func(kind string, obj map[string]any, dryRun bool) (string, error) {
 		o := live[kind]
 		reader := func() (kube.ObjectMeta, bool, error) { return readProjectS3Object(c, kind, project) }
 		action, meta, found, err := envkit.EnsureToolObject(c, fmt.Sprintf("%s %s/%s", kind, project, ProjectS3ObjectName(kind)), projectS3Path(kind, project),
-			projectS3CreatePath(kind, project), manifests[kind], o.meta, o.found, reader, owned(kind), dryRun)
+			projectS3CreatePath(kind, project), obj, o.meta, o.found, reader, owned(kind), dryRun)
 		o.meta, o.found = meta, found
 		return action, err
 	}
+	write := func(kind string, dryRun bool) (string, error) { return writeObj(kind, manifests[kind], dryRun) }
 	for _, kind := range ProjectS3Kinds {
 		if _, err := write(kind, true); err != nil {
 			msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", kind, ProjectS3ObjectName(kind)), project, err)
@@ -308,35 +353,51 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 		id := stepOf[kind]
 		name := ProjectS3ObjectName(kind)
 		r.step(id, "running", fmt.Sprintf("Writing %s %s", kind, name))
-		action, err := write(kind, false)
-		if err != nil {
-			msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", kind, name), project, err)
-			return r.fail(id, msg+rollback(), code, kind+" write failed")
-		}
-		if action == "created" {
-			meta := live[kind].meta
-			created = append(created, kind)
-			err := r.recordMade(func(rc *kube.Client) error {
-				return updateProjectStorageRecord(rc, project, func(e *ProjectStorageRecorded) {
-					e.setUID(kind, meta.UID)
-					e.At, e.By, e.ActorRole, e.ProjectUID = kube.NowRFC3339(), kube.GetUser(c), record.ActorRole(c), c.ProjectUID()
-				})
+		action := "created"
+		if live[kind].found {
+			// One that is there (the tool's, recorded): applied again.
+			var err error
+			if action, err = write(kind, false); err != nil {
+				msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", kind, name), project, err)
+				return r.fail(id, msg+rollback(), code, kind+" write failed")
+			}
+		} else {
+			res := record.CreateTracked(c, record.TrackedCreate{Kind: projectS3Pending(kind), Project: project, Name: name, Entry: projectS3RecordKey(project), Object: manifests[kind],
+				Create: func(obj map[string]any) (kube.ObjectMeta, bool, error) {
+					action, err := writeObj(kind, obj, false)
+					return live[kind].meta, action == "created", err
+				},
+				Undo: func(uid string) error {
+					return r.undo(func(dc *kube.Client) error {
+						policy := "Background"
+						if kind == kindDeployment {
+							policy = "Foreground"
+							deploymentDeleted = true
+						}
+						_, err := kube.DeleteWithUIDPropagation(dc, projectS3Path(kind, project), uid, policy)
+						return err
+					})
+				},
+				After: r.recordMade,
 			})
-			if err != nil {
-				created = created[:len(created)-1]
-				undoErr := r.undo(func(dc *kube.Client) error {
-					policy := "Background"
-					if kind == kindDeployment {
-						policy = "Foreground"
-						deploymentDeleted = true
-					}
-					_, err := kube.DeleteWithUIDPropagation(dc, projectS3Path(kind, project), meta.UID, policy)
-					return err
-				})
-				if undoErr != nil && !kube.IsK8sNotFound(undoErr) {
-					return r.fail(id, record.NotRecordedNorUndone(kind+" "+name+" in "+project, err, undoErr)+rollback(), record.ErrorCode(err), "record failed")
+			switch res.Outcome {
+			case record.TrackedNotStarted:
+				return r.fail(id, fmt.Sprintf("Cannot create %s %s in %s: %s", kind, name, project, record.ErrorSentence(c, res.Err))+rollback(), record.ErrorCode(res.Err), "pending write failed")
+			case record.TrackedCreateFailed:
+				msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", kind, name), project, res.Err)
+				if res.Kept {
+					msg += record.PendingKeptNote
 				}
-				return r.fail(id, fmt.Sprintf("%s %s was created, but this tool could not record it as its own (%s), so it was deleted again.%s", kind, name, record.ErrorText(c, err), rollback()), record.ErrorCode(err), "record failed")
+				return r.fail(id, msg+rollback(), code, kind+" write failed")
+			case record.TrackedKept:
+				return r.fail(id, record.NotRecordedNorUndone(kind+" "+name+" in "+project, res.Err, res.UndoErr)+rollback(), record.ErrorCode(res.Err), "record failed")
+			case record.TrackedUndone:
+				return r.fail(id, fmt.Sprintf("%s %s was created, but this tool could not record it as its own (%s), so it was deleted again.%s", kind, name, record.ErrorText(c, res.Err), rollback()), record.ErrorCode(res.Err), "record failed")
+			case record.TrackedChanged:
+				action = "updated"
+			case record.TrackedRecorded:
+				live[kind].meta, live[kind].found = res.Meta, true
+				created = append(created, kind)
 			}
 		}
 		// The fence is confirmed before the pod may start: read back as
@@ -421,6 +482,7 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 	deleteData := dataUID != ""
 	c, project := r.c, r.project
 	r.step(ProjectS3StepCheck, "running", fmt.Sprintf("Checking the S3 storage of %s", project))
+	record.ResolvePending(c, project, projectS3PendingKinds()...)
 	rec, err := ReadProjectStorageRecord(c)
 	if err != nil {
 		return r.fail(ProjectS3StepCheck, record.ErrorText(c, err)+" Nothing was deleted.", record.ErrorCode(err), "record read failed")
@@ -564,10 +626,14 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 // namespace with c's facts client for the NetworkPolicy check.
 func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStorageStatus {
 	st := &types.ProjectStorageStatus{Project: project, Name: ProjectS3Deployment, Bucket: s3Bucket, Endpoint: ProjectS3Endpoint(project), DataVolume: ProjectS3PVC, Objects: []types.ProjectStorageObject{}}
+	if c.ActsAsUser() {
+		c = record.SnapshotView(c)
+	}
 	if !c.ActsAsUser() {
 		st.Problem, st.ProblemCode = authz.ErrNotUserClient.Error(), types.ProblemError
 		return st
 	}
+	st.Pending = record.PendingNote(c, ProjectS3PendingPart, func(p string) bool { return p == project })
 	rec, recErr := ReadProjectStorageRecord(c)
 	if recErr != nil {
 		kube.LogFactReadFailure("cannot read the project storages record for a status", "snapshot", recErr)

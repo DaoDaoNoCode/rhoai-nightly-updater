@@ -64,6 +64,47 @@ const snapshotConflictRetries = 8
 // conditional on it. Errors are the read's own (kube.IsDecodeError tells a
 // parse error).
 func ReadSnapshotData(c *kube.Client) (map[string]string, bool, error) {
+	if v := viewOf(c); v != nil && txnOf(c) == nil {
+		if !v.done {
+			v.data, v.found, v.err = readSnapshotData(c)
+			v.done = true
+		}
+		return v.data, v.found, v.err
+	}
+	return readSnapshotData(c)
+}
+
+// snapshotViewKey marks a client whose reads of the snapshot ConfigMap
+// all answer from its first one (SnapshotView).
+type snapshotViewKey struct{}
+
+type snapshotView struct {
+	done  bool
+	data  map[string]string
+	found bool
+	err   error
+}
+
+func viewOf(c *kube.Client) *snapshotView {
+	if c == nil || c.Context() == nil {
+		return nil
+	}
+	v, _ := c.Context().Value(snapshotViewKey{}).(*snapshotView)
+	return v
+}
+
+// SnapshotView is c whose reads of the snapshot ConfigMap (outside an
+// UpdateSnapshot change) are one read, made at the first of them: for a
+// status, which reads several keys and writes none.
+func SnapshotView(c *kube.Client) *kube.Client {
+	ctx := c.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return c.WithContext(context.WithValue(ctx, snapshotViewKey{}, &snapshotView{}))
+}
+
+func readSnapshotData(c *kube.Client) (map[string]string, bool, error) {
 	var cm struct {
 		Metadata kube.ObjectMeta   `json:"metadata"`
 		Data     map[string]string `json:"data"`
@@ -110,8 +151,18 @@ func ApplySnapshotKeys(c *kube.Client, manager string, data map[string]any) erro
 	}
 	cm, _ := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": data})
 	query := url.Values{"fieldManager": {manager}, "force": {"true"}}
-	_, _, err := c.Bookkeeping().Do(http.MethodPatch, rhoai.NamespacedPath("v1", "configmaps", ns, SnapshotConfigMapName), "application/apply-patch+yaml", cm, query)
-	return err
+	body, _, err := c.Bookkeeping().Do(http.MethodPatch, rhoai.NamespacedPath("v1", "configmaps", ns, SnapshotConfigMapName), "application/apply-patch+yaml", cm, query)
+	if err != nil || t == nil {
+		return err
+	}
+	// A later write of the change (a pending create's record and its
+	// removal, CreateTracked) is conditional on what this one made.
+	if applied, perr := kube.ParseObjectMeta(body); perr == nil && applied.ResourceVersion != "" {
+		t.rv = applied.ResourceVersion
+	} else {
+		t.unknown = true
+	}
+	return nil
 }
 
 // UpdateSnapshot runs change (reads of snapshot keys, their change and
@@ -119,8 +170,13 @@ func ApplySnapshotKeys(c *kube.Client, manager string, data map[string]any) erro
 // changes of the snapshot ended, so two project actions of one pod never
 // write a key from the same old value; and again from a fresh read when
 // another pod wrote the ConfigMap meanwhile (a conflict of the conditional
-// write), at most snapshotConflictRetries times.
+// write), at most snapshotConflictRetries times. Called with a client of
+// such a change (tc), it runs change as part of that one: its conflict
+// starts the outer change over.
 func UpdateSnapshot(c *kube.Client, change func(tc *kube.Client) error) error {
+	if txnOf(c) != nil {
+		return change(c)
+	}
 	return snapshotWriter.do(c.Context(), func() error {
 		var err error
 		for range snapshotConflictRetries {

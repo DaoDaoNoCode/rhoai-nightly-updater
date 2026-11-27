@@ -10,6 +10,7 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
@@ -281,6 +282,8 @@ func GetStatus(sa, u *kube.Client, project string) (*types.KueueStatus, error) {
 		return nil, authz.ErrNotUserClient
 	}
 	st := &types.KueueStatus{Project: project, DefaultRayImage: DefaultRayImage, Quota: describeQuota(), Objects: []types.KueueObject{}, Samples: []types.KueueSample{}}
+	u = record.SnapshotView(u)
+	st.Pending = record.PendingNote(u, PendingPart, nil)
 	rec, err := ReadRecord(u)
 	if err != nil {
 		return nil, err

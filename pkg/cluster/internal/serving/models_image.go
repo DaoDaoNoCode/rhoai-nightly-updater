@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/registry"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
@@ -608,6 +609,7 @@ func statusImagePlan(c *kube.Client, presetImage string) ImagePlan {
 // models in the visible projects. Unknowns stay empty, never a block.
 func ModelsStatus(c *kube.Client, dsc rhoai.DSCRead, dscErr error, models []LLMISvcObject, modelsErr error, visible map[string]bool) types.ModelsStatus {
 	st := types.ModelsStatus{}
+	st.Pending = record.PendingNote(c, ModelsPendingPart, func(p string) bool { return visible == nil || visible[p] })
 	for _, m := range ModelCatalog {
 		st.Catalog = append(st.Catalog, m.CatalogModel)
 	}

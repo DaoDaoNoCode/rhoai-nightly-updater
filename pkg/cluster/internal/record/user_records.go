@@ -69,8 +69,12 @@ type RecordOwner struct {
 	By         string
 	ActorRole  string
 	// Bytes is what the entry takes in the ConfigMap: its name and its
-	// JSON value (0 for an entry not read from it).
+	// JSON value (0 for an entry not read from it); for a pending entry
+	// also room for the largest entry of its class.
 	Bytes int
+	// pendingKey and pendingEntry are a pending entry's (Key
+	// PendingCreatesKey) RecordKey and RecordEntry.
+	pendingKey, pendingEntry string
 }
 
 // key is what the caps count an entry by: its project's namespace UID, so
@@ -118,6 +122,14 @@ func ReadRecordOwners(c *kube.Client) ([]RecordOwner, error) {
 			project, _, _ := strings.Cut(k, "/")
 			out = append(out, RecordOwner{Key: key, Name: k, Project: project, ProjectUID: e.ProjectUID, By: e.By, ActorRole: e.ActorRole, Bytes: entryBytes(k, v)})
 		}
+	}
+	// Pending creates count as the entries they become (admitPending).
+	if raw := data[PendingCreatesKey]; raw != "" {
+		pending, err := pendingOwners(raw)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pending...)
 	}
 	return out, nil
 }
@@ -188,6 +200,9 @@ func ErrorCode(err error) string {
 	if _, ok := errors.AsType[*RecordsFullError](err); ok {
 		return ErrorCodeRecordsFull
 	}
+	if _, ok := errors.AsType[*PendingSlotError](err); ok {
+		return ErrorCodePendingCreate
+	}
 	return kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
 }
 
@@ -200,6 +215,9 @@ func ErrorText(c *kube.Client, err error) string {
 	if full, ok := errors.AsType[*RecordsFullError](err); ok {
 		return full.Msg
 	}
+	if slot, ok := errors.AsType[*PendingSlotError](err); ok {
+		return slot.Msg
+	}
 	if c.ProjectUser() {
 		kube.LogFactReadFailure("a record write of a project user's action failed", "snapshot", err)
 		return "this tool's record could not be written (" + kube.FactReadProblem(err) + ")"
@@ -209,11 +227,15 @@ func ErrorText(c *kube.Client, err error) string {
 
 // NotRecordedNorUndone is the outcome of an action that created what
 // (its kind and name, and where) and then could neither record it as this
-// tool's (recordErr) nor delete it again (undoErr). It names both failures
-// in neutral words (a refusal by the caps as it is, else the HTTP status
-// or category; each is logged by those only), says what is left (the object, with
-// the tool's label but without its record, so the tool shows it as not
-// its own and does not delete it), and points to the RUNBOOK's recovery.
+// tool's (recordErr) nor delete it again (undoErr), and whose object could
+// not be adopted right away (CreateTracked's TrackedKept). It names both
+// failures in neutral words (a refusal by the caps as it is, else the HTTP
+// status or category; each is logged by those only) and says what is left:
+// the object, remembered as a pending create of this tool, which the next
+// Set up, Delete or Clean up of that part records as this tool's when it
+// still carries the create's nonce (CreateIDAnnotation). The RUNBOOK's
+// "Created but not recorded" covers the rest: an object that lost the
+// annotation.
 func NotRecordedNorUndone(what string, recordErr, undoErr error) string {
 	recordText := "the record write failed: " + kube.FactReadProblem(recordErr)
 	if full, ok := errors.AsType[*RecordsFullError](recordErr); ok {
@@ -223,8 +245,8 @@ func NotRecordedNorUndone(what string, recordErr, undoErr error) string {
 	// text carries the server's Status message.
 	kube.LogFactReadFailure("a created object could not be recorded", "snapshot", recordErr, "object", what)
 	kube.LogFactReadFailure("a created object could not be deleted again", "undo", undoErr, "object", what)
-	return fmt.Sprintf("%s was created, but this tool could not record it as its own (%s) nor delete it again (the delete failed: %s). It stays, with the label %s=%s but without this tool's record, so this tool shows it as not its own and does not delete it. Delete it yourself, then set up again: RUNBOOK section 10, \"Created but not recorded\".",
-		what, recordText, kube.FactReadProblem(undoErr), kube.ManagedByLabelKey, kube.ManagedByLabelValue)
+	return fmt.Sprintf("%s was created, but this tool could not record it as its own (%s) nor delete it again (the delete failed: %s). It stays, remembered as a pending create of this tool: the next Set up, Delete or Clean up of this part records it as this tool's (it carries the annotation %s). Until then this tool shows it as not its own and does not delete it. If it lost that annotation: RUNBOOK section 10, \"Created but not recorded\".",
+		what, recordText, kube.FactReadProblem(undoErr), CreateIDAnnotation)
 }
 
 // UserRecordCapRefusal says why entry (a user's, about to be written)
@@ -319,14 +341,20 @@ func AdmitUserEntryFor(c *kube.Client, key, project string, prior *RecordOwner, 
 // one that stays theirs too (it may grow): the entry's old value, if any,
 // is replaced by its new name and value.
 func AdmitUserEntryNamed(c *kube.Client, key, name, project string, prior *RecordOwner, entryJSON []byte) error {
-	if !c.ProjectUser() {
+	// The recording of a pending create's object is admitted as its
+	// creator's (finalizePending), whoever resolves it.
+	actor, adopting := actingAs(c)
+	if adopting && actor.ActorRole != ActorRoleUser || !adopting && !c.ProjectUser() {
 		return nil
+	}
+	if !adopting {
+		actor = Owner{By: kube.GetUser(c), ProjectUID: c.ProjectUID()}
 	}
 	ceiling, class := ceilingOf(key)
 	if len(entryJSON) > ceiling.bytes {
 		return &RecordsFullError{Msg: fmt.Sprintf("This tool's record of the setup would take %d bytes, more than the %d it keeps for one user's entry.", len(entryJSON), ceiling.bytes)}
 	}
-	entry := RecordOwner{Project: project, ProjectUID: c.ProjectUID(), By: kube.GetUser(c), ActorRole: ActorRoleUser}
+	entry := RecordOwner{Project: project, ProjectUID: actor.ProjectUID, By: actor.By, ActorRole: ActorRoleUser}
 	stays := prior != nil && prior.ActorRole == ActorRoleUser && prior.By == entry.By && prior.ProjectUID == entry.ProjectUID
 	if stays && entryJSON == nil {
 		return nil
@@ -339,14 +367,18 @@ func AdmitUserEntryNamed(c *kube.Client, key, name, project string, prior *Recor
 	if entryJSON != nil {
 		name = kube.FirstNonEmpty(name, project)
 		size := entryBytes(name, entryJSON)
+		// The pending entry this write records the object of goes in the
+		// same change (finalizePending): this entry replaces it.
+		finalizing := finalizingSlot(c)
 		for _, o := range owners {
-			replaced := slices.Contains(class, o.Key) && (o.Key == key || key == "") && o.Name == name
+			replaced := slices.Contains(class, o.Key) && (o.Key == key || key == "") && o.Name == name ||
+				o.Key == PendingCreatesKey && finalizing != "" && o.Name == finalizing
 			if o.ActorRole == ActorRoleUser && !replaced {
 				size += o.Bytes
 			}
 		}
 		if size > MaxUserRecordBytes {
-			return &RecordsFullError{Msg: fmt.Sprintf("The updater's records of users' objects are full (%d KiB of %d). Entries of deleted projects are removed by the updater's background check, which runs every %d minutes when no other operation runs; set up again after it. A cluster-admin can free entries now by deleting what is no longer needed (Clean up on the Environment page).", size>>10, MaxUserRecordBytes>>10, int(SweepInterval/time.Minute))}
+			return recordBytesFull(size)
 		}
 	}
 	if stays {
@@ -354,15 +386,11 @@ func AdmitUserEntryNamed(c *kube.Client, key, name, project string, prior *Recor
 	}
 	// The hard ceiling: every user's entry of the same class counts, stale
 	// ones included, when this write adds one.
+	// Users' pending creates that add an entry of the class count too
+	// (classEntries), except one that becomes this entry.
 	if prior == nil || prior.ActorRole != ActorRoleUser {
-		n := 0
-		for _, o := range owners {
-			if o.ActorRole == ActorRoleUser && slices.Contains(class, o.Key) {
-				n++
-			}
-		}
-		if n >= ceiling.entries {
-			return &RecordsFullError{Msg: fmt.Sprintf("The updater's records of users' objects are full (%d entries). Entries of deleted projects are removed by the updater's background check, which runs every %d minutes when no other operation runs; set up again after it. A cluster-admin can free entries now by deleting workbenches and playgrounds no longer needed (Clean up on the Environment page).", n, int(SweepInterval/time.Minute))}
+		if n := classEntries(owners, class, kube.FirstNonEmpty(name, project)); n >= ceiling.entries {
+			return recordEntriesFull(n)
 		}
 	}
 	msg, err := UserRecordCapRefusal(owners, entry, func(o RecordOwner) (bool, error) { return ProjectExists(c, o) })
@@ -374,6 +402,14 @@ func AdmitUserEntryNamed(c *kube.Client, key, name, project string, prior *Recor
 		return &RecordsFullError{Msg: msg}
 	}
 	return nil
+}
+
+func recordBytesFull(size int) error {
+	return &RecordsFullError{Msg: fmt.Sprintf("The updater's records of users' objects are full (%d KiB of %d). Entries of deleted projects are removed by the updater's background check, which runs every %d minutes when no other operation runs; set up again after it. A cluster-admin can free entries now by deleting what is no longer needed (Clean up on the Environment page).", size>>10, MaxUserRecordBytes>>10, int(SweepInterval/time.Minute))}
+}
+
+func recordEntriesFull(n int) error {
+	return &RecordsFullError{Msg: fmt.Sprintf("The updater's records of users' objects are full (%d entries). Entries of deleted projects are removed by the updater's background check, which runs every %d minutes when no other operation runs; set up again after it. A cluster-admin can free entries now by deleting workbenches and playgrounds no longer needed (Clean up on the Environment page).", n, int(SweepInterval/time.Minute))}
 }
 
 // ProjectExists reports whether o's project still exists: its namespace,

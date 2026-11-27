@@ -108,14 +108,18 @@ func TestWorkbenchSetupUndoesWhatItCannotRecordAtItsDeadline(t *testing.T) {
 			f, c := newResourceFake(t)
 			putWorkbenchCluster(t, f, true)
 			if tc.failRecord {
-				// The record write's request lasts past its budget (15 s),
-				// then fails.
-				// With no snapshot ConfigMap yet, its first write is the
-				// ConfigMap's create.
-				f.fail["PATCH "+snapshot] = http.StatusInternalServerError
-				f.fail["POST "+strings.TrimSuffix(snapshot, "/rhoai-nightly-updater-snapshot")] = http.StatusInternalServerError
+				// The record write's request, after the storage's create
+				// (the pending create's entry is written before it), lasts
+				// past its budget (15 s), then fails.
+				armed := false
 				f.beforeRequest = func(r *http.Request) {
-					if r.Method == http.MethodPatch && r.URL.Path == snapshot || r.Method == http.MethodPost && r.URL.Path == strings.TrimSuffix(snapshot, "/rhoai-nightly-updater-snapshot") {
+					if r.Method == http.MethodPost && r.URL.Path == wbPVCs && r.URL.Query().Get("dryRun") == "" {
+						armed = true
+						f.mu.Lock()
+						f.fail["PATCH "+snapshot] = http.StatusInternalServerError
+						f.mu.Unlock()
+					}
+					if armed && r.Method == http.MethodPatch && r.URL.Path == snapshot {
 						clk.Advance(16 * time.Second)
 					}
 				}

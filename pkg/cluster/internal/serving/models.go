@@ -1157,6 +1157,9 @@ type modelsSetup struct {
 func (m *modelsRun) setup(req types.ModelsRequest) (*types.OperationResponse, error) {
 	c := m.c
 	s := &modelsSetup{}
+	// Under the cluster lock: an earlier create that could not be
+	// recorded is adopted (or forgotten) before anything is read.
+	resolveModelsPending(c, req.Project)
 	if r, err := m.setupCheck(req, s); r != nil || err != nil {
 		return r, err
 	}
@@ -1513,18 +1516,44 @@ func (m *modelsRun) applyModel(p *modelPlan, dryRun bool) (string, string) {
 		return obj.Metadata, found, err
 	}
 	desc := fmt.Sprintf("LLMInferenceService %s/%s", p.project, p.entry.Name)
-	action, meta, found, err := envkit.EnsureToolObject(c, desc, path, createPath, p.obj, p.current, p.found, read, p.rec.Owns, dryRun)
-	p.current, p.found = meta, found
-	if err == nil && action == "created" && !dryRun {
-		// Its UID is what makes it the tool's (models_record.go). A model
-		// that cannot be recorded would be nobody's: it is deleted again.
-		if recErr := recordModel(c, meta); recErr != nil {
-			if _, delErr := kube.DeleteWithUID(c, path, meta.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return record.NotRecordedNorUndone(desc, recErr, delErr), record.ErrorCode(recErr)
+	ensure := func(obj map[string]any) (string, error) {
+		action, meta, found, err := envkit.EnsureToolObject(c, desc, path, createPath, obj, p.current, p.found, read, p.rec.Owns, dryRun)
+		p.current, p.found = meta, found
+		return action, err
+	}
+	var err error
+	if dryRun || p.found {
+		_, err = ensure(p.obj)
+	} else {
+		// Its UID is what makes it the tool's (models_record.go): a model
+		// that cannot be recorded would be nobody's, so the create goes
+		// through a pending create (record.CreateTracked).
+		res := record.CreateTracked(c, record.TrackedCreate{Kind: modelPending(), Project: project, Name: name, Entry: ModelRecordKey(project, name), Object: p.obj,
+			Create: func(obj map[string]any) (kube.ObjectMeta, bool, error) {
+				action, err := ensure(obj)
+				return p.current, action == "created", err
+			},
+			Undo: func(uid string) error {
+				_, err := kube.DeleteWithUID(c, path, uid)
+				return err
+			},
+		})
+		switch res.Outcome {
+		case record.TrackedNotStarted:
+			return fmt.Sprintf("%s was not created: %s", desc, record.ErrorSentence(c, res.Err)), record.ErrorCode(res.Err)
+		case record.TrackedCreateFailed:
+			err = res.Err
+			if res.Kept {
+				return fmt.Sprintf("Failed to apply %s: %v.%s", desc, err, record.PendingKeptNote), kube.ErrorCodeFromK8sErr(err)
 			}
-			return fmt.Sprintf("%s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", desc, record.ErrorText(c, recErr)), record.ErrorCode(recErr)
+		case record.TrackedKept:
+			return record.NotRecordedNorUndone(desc, res.Err, res.UndoErr), record.ErrorCode(res.Err)
+		case record.TrackedUndone:
+			return fmt.Sprintf("%s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", desc, record.ErrorText(c, res.Err)), record.ErrorCode(res.Err)
+		case record.TrackedRecorded:
+			p.current, p.found = res.Meta, true
+			p.rec[ModelRecordKey(res.Meta.Namespace, res.Meta.Name)] = RecordedModel{UID: res.Meta.UID}
 		}
-		p.rec[ModelRecordKey(meta.Namespace, meta.Name)] = RecordedModel{UID: meta.UID}
 	}
 	if err == nil {
 		return "", ""
@@ -1574,6 +1603,7 @@ func (m *modelsRun) applyToken(p *modelPlan) (string, string) {
 // go next. Models of the same name it did not create are left alone.
 func TeardownModels(c *kube.Client, project string, names ...string) (*types.OperationResponse, error) {
 	defer modelChanges.Add(1)
+	resolveModelsPending(c, project)
 	logs := []string{}
 	detail := "project=" + project
 	if len(names) > 0 {

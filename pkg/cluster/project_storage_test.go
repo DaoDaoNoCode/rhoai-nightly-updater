@@ -379,22 +379,38 @@ func TestProjectStorageRollbackPerWrite(t *testing.T) {
 	// neutral words (no API text), what stays and the RUNBOOK's recovery.
 	t.Run("record and undo", func(t *testing.T) {
 		f, u := newProjectStorageEnv(t)
-		f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps/"+record.SnapshotConfigMapName] = 500
-		f.fail["POST /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps"] = 500
-		f.fail["DELETE "+psPVCs+"/"+storage.ProjectS3PVC] = 500
+		// After the volume's create (its pending entry was written before
+		// it).
+		armAfterCreate(f, psPVCs, func() {
+			f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps/"+record.SnapshotConfigMapName] = 500
+			f.fail["DELETE "+psPVCs+"/"+storage.ProjectS3PVC] = 500
+		})
 		res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "setup"})
 		want := "PersistentVolumeClaim nightly-s3-data in proj was created, but this tool could not record it as its own (the record write failed: HTTP 500) nor delete it again (the delete failed: HTTP 500). " +
-			"It stays, with the label app.kubernetes.io/managed-by=rhoai-nightly-updater but without this tool's record, so this tool shows it as not its own and does not delete it. " +
-			"Delete it yourself, then set up again: RUNBOOK section 10, \"Created but not recorded\"."
+			"It stays, remembered as a pending create of this tool: the next Set up, Delete or Clean up of this part records it as this tool's (it carries the annotation rhoai-nightly-updater/create-id). " +
+			"Until then this tool shows it as not its own and does not delete it. If it lost that annotation: RUNBOOK section 10, \"Created but not recorded\"."
 		if res.Success || !strings.HasPrefix(res.Message, want) || !f.has(psPVCs+"/"+storage.ProjectS3PVC) || slices.Contains(writesOf(f), "POST "+psSecrets) {
 			t.Fatalf("%+v %v", res, writesOf(f))
+		}
+		// The next Set up adopts the volume and goes on.
+		f.mu.Lock()
+		f.fail = map[string]int{}
+		f.mu.Unlock()
+		if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "setup"}); !res.Success {
+			t.Fatalf("set up again: %+v", res)
+		}
+		if psRecord(t, u).UID(storage.ProjectS3Kinds[0]) != f.get(psPVCs + "/" + storage.ProjectS3PVC)["metadata"].(map[string]any)["uid"] {
+			t.Fatal("the volume was not adopted")
+		}
+		if p := pendingEntries(t, u); len(p) != 0 {
+			t.Fatalf("pending left %+v", p)
 		}
 	})
 	t.Run("record", func(t *testing.T) {
 		f, u := newProjectStorageEnv(t)
-		f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps/"+record.SnapshotConfigMapName] = 500
-		// With no snapshot ConfigMap yet, the record's first write creates it.
-		f.fail["POST /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps"] = 500
+		armAfterCreate(f, psPVCs, func() {
+			f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps/"+record.SnapshotConfigMapName] = 500
+		})
 		res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "setup"})
 		if res.Success || f.has(psPVCs+"/"+storage.ProjectS3PVC) || slices.Contains(writesOf(f), "POST "+psSecrets) {
 			t.Fatalf("%+v %v", res, writesOf(f))

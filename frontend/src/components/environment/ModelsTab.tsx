@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   Alert,
+  Content,
   Form,
   FormGroup,
   FormHelperText,
@@ -162,6 +163,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = (props) => {
           <Alert variant="warning" isInline component="p" title="No CPU preset was found for models">{models.presetProblem}</Alert>
         </StackItem>
       )}
+      {models?.pending && <StackItem><Content component="p">{models.pending}</Content></StackItem>}
       <StackItem>
         <PartList aria-label="What Models needs">
           {usesGateway ? <GatewayPart {...props} /> : <ModelPart {...props} />}

@@ -127,6 +127,8 @@ func create(c *kube.Client, collection string, obj map[string]any, dryRun bool) 
 	q := url.Values{"fieldManager": {envkit.ToolFieldManager}}
 	if dryRun {
 		q.Set("dryRun", "All")
+	} else {
+		q.Set("timeout", kube.CreateTimeoutQuery())
 	}
 	body, _, err := c.Do(http.MethodPost, collection, "application/json", data, q)
 	if err != nil {
@@ -180,6 +182,9 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 	c, project := r.c, req.Project
 	image := kube.FirstNonEmpty(req.RayImage, DefaultRayImage)
 	r.step("check", "running", fmt.Sprintf("Checking that Kueue can run workloads in %s", project))
+	// Under the cluster lock: an earlier create that could not be recorded
+	// is adopted (or forgotten) before the record is read.
+	r.resolvePending()
 	rec, err := ReadRecord(c)
 	if err != nil {
 		return r.fail("check", err.Error()+" Nothing was changed.", codeOf(err), "record read failed")
@@ -325,15 +330,31 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 		if present[o.kind] {
 			continue
 		}
-		meta, err := create(c, queueCollection(o.kind, o.project), o.manifest, false)
-		if err != nil {
-			return r.fail("queues", fmt.Sprintf("Cannot create %s %s: %v. What was created stays; set up again to continue.", o.kind, o.name, err), codeOf(err), "create failed")
+		objNS := ""
+		if o.kind == "LocalQueue" {
+			objNS = o.project
 		}
-		if _, err := updateRecord(c, func(e *Record) { *o.uid(e) = meta.UID }); err != nil {
-			if _, delErr := kube.DeleteWithUID(c, queuePath(o.kind, o.project), meta.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("queues", record.NotRecordedNorUndone(o.kind+" "+o.name, err, delErr), codeOf(err), "record failed")
+		res := r.createTracked(pendingOf(o.kind), Record{Project: project, ProjectUID: ns.Metadata.UID}, objNS, o.name, o.manifest,
+			func(obj map[string]any) (kube.ObjectMeta, error) {
+				return create(c, queueCollection(o.kind, o.project), obj, false)
+			},
+			func(uid string) error {
+				_, err := kube.DeleteWithUID(c, queuePath(o.kind, o.project), uid)
+				return err
+			})
+		switch res.Outcome {
+		case record.TrackedNotStarted:
+			return r.fail("queues", fmt.Sprintf("Cannot create %s %s: %s What was created stays; set up again to continue.", o.kind, o.name, record.ErrorSentence(c, res.Err)), record.ErrorCode(res.Err), "pending write failed")
+		case record.TrackedCreateFailed:
+			msg := fmt.Sprintf("Cannot create %s %s: %v. What was created stays; set up again to continue.", o.kind, o.name, res.Err)
+			if res.Kept {
+				msg += record.PendingKeptNote
 			}
-			return r.fail("queues", fmt.Sprintf("%s %s was created, but this tool could not record it as its own (%v), so it was deleted again. Set up again to retry.", o.kind, o.name, err), codeOf(err), "record failed")
+			return r.fail("queues", msg, codeOf(res.Err), "create failed")
+		case record.TrackedKept:
+			return r.fail("queues", record.NotRecordedNorUndone(o.kind+" "+o.name, res.Err, res.UndoErr), codeOf(res.Err), "record failed")
+		case record.TrackedUndone:
+			return r.fail("queues", fmt.Sprintf("%s %s was created, but this tool could not record it as its own (%v), so it was deleted again. Set up again to retry.", o.kind, o.name, res.Err), codeOf(res.Err), "record failed")
 		}
 		r.logs = append(r.logs, fmt.Sprintf("OK: %s %s created", o.kind, o.name))
 	}
@@ -369,15 +390,27 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 			made = append(made, sampleText(kind)+" (already there)")
 			continue
 		}
-		meta, err := create(c, sampleCollection(kind, project), sampleManifest(kind, project, image), false)
-		if err != nil {
-			return r.fail("samples", fmt.Sprintf("Cannot create %s: %v. The queues stay; set up again to retry.", sampleText(kind), err), codeOf(err), "sample create failed")
-		}
-		if _, err := updateRecord(c, func(e *Record) { e.setSampleUID(kind, meta.UID) }); err != nil {
-			if _, delErr := kube.DeleteWithUID(c, samplePath(kind, project), meta.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("samples", record.NotRecordedNorUndone(sampleText(kind)+" in "+project, err, delErr), codeOf(err), "record failed")
+		res := r.createTracked(samplePending(kind), Record{Project: project, ProjectUID: ns.Metadata.UID}, project, sampleName(kind), sampleManifest(kind, project, image),
+			func(obj map[string]any) (kube.ObjectMeta, error) {
+				return create(c, sampleCollection(kind, project), obj, false)
+			},
+			func(uid string) error {
+				_, err := kube.DeleteWithUID(c, samplePath(kind, project), uid)
+				return err
+			})
+		switch res.Outcome {
+		case record.TrackedNotStarted:
+			return r.fail("samples", fmt.Sprintf("Cannot create %s: %s The queues stay; set up again to retry.", sampleText(kind), record.ErrorSentence(c, res.Err)), record.ErrorCode(res.Err), "pending write failed")
+		case record.TrackedCreateFailed:
+			msg := fmt.Sprintf("Cannot create %s: %v. The queues stay; set up again to retry.", sampleText(kind), res.Err)
+			if res.Kept {
+				msg += record.PendingKeptNote
 			}
-			return r.fail("samples", fmt.Sprintf("%s was created, but this tool could not record it (%v), so it was deleted again. Set up again to retry.", sampleText(kind), err), codeOf(err), "record failed")
+			return r.fail("samples", msg, codeOf(res.Err), "sample create failed")
+		case record.TrackedKept:
+			return r.fail("samples", record.NotRecordedNorUndone(sampleText(kind)+" in "+project, res.Err, res.UndoErr), codeOf(res.Err), "record failed")
+		case record.TrackedUndone:
+			return r.fail("samples", fmt.Sprintf("%s was created, but this tool could not record it (%v), so it was deleted again. Set up again to retry.", sampleText(kind), res.Err), codeOf(res.Err), "record failed")
 		}
 		made = append(made, sampleText(kind))
 	}
@@ -423,6 +456,8 @@ func patchLabel(c *kube.Client, project, uid, resourceVersion string, add, dryRu
 	q := url.Values{"fieldManager": {envkit.ToolFieldManager}}
 	if dryRun {
 		q.Set("dryRun", "All")
+	} else {
+		q.Set("timeout", kube.CreateTimeoutQuery())
 	}
 	_, _, err = c.Do(http.MethodPatch, "/api/v1/namespaces/"+project, "application/json-patch+json", body, q)
 	return err
@@ -742,6 +777,7 @@ func deleteUnchanged(c *kube.Client, o toolObject, uid string) (problem, code, w
 func (r *run) teardown() (*types.OperationResponse, error) {
 	c := r.c
 	r.step("samples", "running", "Deleting the samples")
+	r.resolvePending()
 	rec, err := ReadRecord(c)
 	if err != nil {
 		return r.fail("samples", err.Error()+" Nothing was deleted.", codeOf(err), "record read failed")
@@ -853,6 +889,7 @@ func (r *run) teardown() (*types.OperationResponse, error) {
 	}
 
 	r.step("opt-in", "running", "Turning back the dashboard opt-in")
+	r.resolvePending()
 	msg, code := r.restoreOptIn()
 	if code != "" {
 		return r.fail("opt-in", msg, code, "opt-in restore failed")
@@ -960,6 +997,7 @@ func previousText(v *bool) string {
 func (r *run) optIn() (*types.OperationResponse, error) {
 	c := r.c
 	r.step("check", "running", "Checking the dashboard's settings")
+	r.resolvePending()
 	rec, err := ReadRecord(c)
 	if err != nil {
 		return r.fail("check", err.Error()+" Nothing was changed.", codeOf(err), "record read failed")
@@ -1030,20 +1068,25 @@ func (r *run) optIn() (*types.OperationResponse, error) {
 		r.step("profile", "success", fmt.Sprintf("Hardware profile %s is there.", ProfileName))
 	} else {
 		r.step("profile", "running", fmt.Sprintf("Creating hardware profile %s", ProfileName))
-		pm, err := create(c, rhoai.NamespacedPath(profileAPI, "hardwareprofiles", apps, ""), profile, false)
-		if err != nil {
-			return r.fail("profile", fmt.Sprintf("Cannot create hardware profile %s: %v. The dashboard switch stays; turn the opt-in off to restore it.", ProfileName, err), codeOf(err), "profile create failed")
-		}
-		if _, err := updateRecord(c, func(e *Record) {
-			if e.OptIn == nil {
-				e.OptIn = &OptIn{}
+		res := r.createTracked(profilePending(), rec, apps, ProfileName, profile,
+			func(obj map[string]any) (kube.ObjectMeta, error) {
+				return create(c, rhoai.NamespacedPath(profileAPI, "hardwareprofiles", apps, ""), obj, false)
+			},
+			func(uid string) error {
+				_, err := kube.DeleteWithUID(c, profilePath(apps), uid)
+				return err
+			})
+		switch res.Outcome {
+		case record.TrackedNotStarted, record.TrackedCreateFailed:
+			msg := fmt.Sprintf("Cannot create hardware profile %s: %s The dashboard switch stays; turn the opt-in off to restore it.", ProfileName, record.ErrorSentence(c, res.Err))
+			if res.Kept {
+				msg += record.PendingKeptNote
 			}
-			e.OptIn.ProfileUID, e.OptIn.ProfileNamespace, e.OptIn.ProfileResourceVersion = pm.UID, apps, pm.ResourceVersion
-		}); err != nil {
-			if _, delErr := kube.DeleteWithUID(c, profilePath(apps), pm.UID); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("profile", record.NotRecordedNorUndone("Hardware profile "+ProfileName+" in "+apps, err, delErr), codeOf(err), "record failed")
-			}
-			return r.fail("profile", fmt.Sprintf("Hardware profile %s was created, but this tool could not record it (%v), so it was deleted again.", ProfileName, err), codeOf(err), "record failed")
+			return r.fail("profile", msg, record.ErrorCode(res.Err), "profile create failed")
+		case record.TrackedKept:
+			return r.fail("profile", record.NotRecordedNorUndone("Hardware profile "+ProfileName+" in "+apps, res.Err, res.UndoErr), codeOf(res.Err), "record failed")
+		case record.TrackedUndone:
+			return r.fail("profile", fmt.Sprintf("Hardware profile %s was created, but this tool could not record it (%v), so it was deleted again.", ProfileName, res.Err), codeOf(res.Err), "record failed")
 		}
 		r.step("profile", "success", fmt.Sprintf("Created hardware profile %s for LocalQueue %s.", ProfileName, LocalQueueName))
 	}
@@ -1110,6 +1153,7 @@ func (r *run) liveSetupProblem(rec Record) (string, string) {
 
 func (r *run) optOut() (*types.OperationResponse, error) {
 	r.step("opt-in", "running", "Turning back the dashboard opt-in")
+	r.resolvePending()
 	msg, code := r.restoreOptIn()
 	if code != "" {
 		return r.fail("opt-in", msg, code, "opt-in restore failed")
@@ -1140,6 +1184,8 @@ func (r *run) restoreOptIn() (string, string) {
 			return fmt.Sprintf("Cannot read hardware profile %s: %v.", ProfileName, err), codeOf(err)
 		case !found || meta.UID != o.ProfileUID:
 			done = append(done, "hardware profile "+ProfileName+" is gone already")
+		case o.ProfileResourceVersion == ProfileEditedOutside:
+			kept = append(kept, fmt.Sprintf("hardware profile %s (someone changed it since this tool created it)", ProfileName))
 		default:
 			if _, err := kube.DeleteWithPreconditions(c, profilePath(o.ProfileNamespace), o.ProfileUID, o.ProfileResourceVersion); err != nil {
 				if !kube.IsK8sConflict(err) {

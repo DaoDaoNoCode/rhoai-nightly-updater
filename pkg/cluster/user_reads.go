@@ -95,6 +95,7 @@ func GetProjectStatus(sa, u *Client, project string) (*types.ProjectStatus, erro
 		}
 	}
 
+	st.ModelsPending = serving.ModelsPendingNote(u, project)
 	switch {
 	case errors.Is(modelsErr, serving.ErrLLMISvcAPIMissing):
 		st.ModelsProblem, st.ModelsProblemCode = "Model serving is not installed on this cluster: it has no LLMInferenceService API.", types.ProblemNotInstalled
