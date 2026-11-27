@@ -41,7 +41,11 @@ import (
 // operation ConfigMap: whatever stops the reset after the delete (a
 // failure, the timeout, a lost lock, a restart of the tool), "Finish the
 // hard reset" creates exactly that object once no DataScienceCluster
-// exists (FinishHardReset).
+// exists (FinishHardReset). With it go the fields the new object keeps
+// that this tool's field managers own in the old one: once the new
+// DataScienceCluster exists, each manager is made an owner again
+// (dsc_hard_reset_owners.go), so Clean up and MaaS Remove still know them
+// as this tool's.
 
 // The hard reset's waits. Tests shorten them; every wait runs on clk.
 var (
@@ -335,8 +339,13 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	if refusal != "" {
 		return r.fail("check", "A hard reset is not possible: "+refusal+". Nothing was changed.", "prerequisites"), nil
 	}
+	// The kept fields this tool's field managers own, read from the DSC the
+	// delete is bound to below (its spec is the one checked; a field's owner
+	// changes only with its value, or by an apply that adds a co-owner).
+	owners := v.keptFieldOwners(p.plan.Kept, obj)
 	rec := &types.DSCHardResetRecord{Name: v.name, OldUID: v.uid, APIVersion: v.apiVersion, Object: string(objJSON), YAML: createYAML,
-		OperatorCSV: v.op.Name, OperatorVersion: v.op.Version, User: kube.GetUser(c), StartedAt: kube.Clock().Now().UTC().Format(time.RFC3339)}
+		OperatorCSV: v.op.Name, OperatorVersion: v.op.Version, User: kube.GetUser(c), StartedAt: kube.Clock().Now().UTC().Format(time.RFC3339),
+		FieldOwners: owners}
 	for _, o := range ops {
 		rec.ModuleOperators = append(rec.ModuleOperators, o.Record())
 	}
@@ -377,17 +386,29 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	}
 
 	r.step("create", "running", "Creating the release default DataScienceCluster "+v.name)
-	if msg, code := createPlannedDSC(c, v.version, obj); msg != "" {
+	uid, msg, code := createPlannedDSC(c, v.version, obj)
+	if msg != "" {
 		res := r.fail("create", "The old DataScienceCluster was deleted, but "+msg+" "+finishHelp(createYAML), code)
 		record.Action(c, "hard-reset-dsc", v.name+": deleted, creating the release default failed", false)
 		return res, nil
 	}
 	record.ClearDSCHardResetRecord(c)
 	record.Action(c, "hard-reset-dsc", v.name+": the release default of operator "+v.op.Version+" created", true)
-	r.step("create", "success", "Created the release default DataScienceCluster "+v.name)
+	created := "Created the release default DataScienceCluster " + v.name
+	var warning string
+	if len(owners) > 0 {
+		r.step("create", "running", fmt.Sprintf("%s; making this tool's field managers owners again of the %d kept %s they owned", created, len(owners), kube.Verb(len(owners), "field", "fields")))
+		var logs []string
+		logs, warning = restoreOwners(c, "hard-reset-dsc", v.name, path, uid, obj, owners)
+		r.logs = append(r.logs, logs...)
+	}
+	r.step("create", "success", strings.TrimSpace(created+". "+warning))
 
 	r.step("wait_ready", "running", "Waiting for the components to be ready")
-	msg := waitDSCReady(c, path, r)
+	msg = waitDSCReady(c, path, r)
+	if warning != "" {
+		msg += " " + warning
+	}
 	slog.Info("dsc hard reset", "dsc", v.name, "user", kube.GetUser(c))
 	return &types.OperationResponse{Success: true, Message: msg, Logs: r.logs}, nil
 }
@@ -401,13 +422,13 @@ func firstLine(s string) string {
 // createPlannedDSC creates obj at version after checking that no
 // DataScienceCluster exists (the operator allows one, and one that
 // appeared meanwhile is someone else's) and a server-side dry run, with
-// fieldValidation=Strict. It returns why it did not ("" when it did) and
-// an error code.
-func createPlannedDSC(c *kube.Client, version string, obj map[string]any) (string, string) {
+// fieldValidation=Strict. It returns the UID of the object created, or why
+// it did not create it and an error code.
+func createPlannedDSC(c *kube.Client, version string, obj map[string]any) (uid, why, code string) {
 	listPath := fmt.Sprintf(rhoai.DSCListFmt, version)
 	body, _, err := c.Get(listPath)
 	if err != nil {
-		return "the DataScienceClusters could not be listed before creating one: " + rhoai.ConversionMessage(err) + ". Nothing was created.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
+		return "", "the DataScienceClusters could not be listed before creating one: " + rhoai.ConversionMessage(err) + ". Nothing was created.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
 	}
 	var list struct {
 		Items []struct {
@@ -415,24 +436,26 @@ func createPlannedDSC(c *kube.Client, version string, obj map[string]any) (strin
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &list); err != nil {
-		return "the list of DataScienceClusters could not be read: " + err.Error() + ". Nothing was created.", "internal"
+		return "", "the list of DataScienceClusters could not be read: " + err.Error() + ". Nothing was created.", "internal"
 	}
 	if len(list.Items) > 0 {
-		return fmt.Sprintf("DataScienceCluster %s now exists (someone else, or the operator, created it), so nothing was created. Review it on the Components page.", list.Items[0].Metadata.Name), "conflict"
+		return "", fmt.Sprintf("DataScienceCluster %s now exists (someone else, or the operator, created it), so nothing was created. Review it on the Components page.", list.Items[0].Metadata.Name), "conflict"
 	}
 	raw, err := json.Marshal(obj)
 	if err != nil {
-		return "the new DataScienceCluster could not be encoded: " + err.Error() + ". Nothing was created.", "internal"
+		return "", "the new DataScienceCluster could not be encoded: " + err.Error() + ". Nothing was created.", "internal"
 	}
 	q := url.Values{"fieldManager": {ComponentsManager}, "fieldValidation": {"Strict"}}
 	dry := url.Values{"fieldManager": {ComponentsManager}, "fieldValidation": {"Strict"}, "dryRun": {"All"}}
 	if _, _, err := c.Do(http.MethodPost, listPath, "application/json", raw, dry); err != nil {
-		return "the API server refused the release default in its dry run: " + rhoai.ConversionMessage(err) + ". Nothing was created.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "validation")
+		return "", "the API server refused the release default in its dry run: " + rhoai.ConversionMessage(err) + ". Nothing was created.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "validation")
 	}
-	if _, _, err := c.Do(http.MethodPost, listPath, "application/json", raw, q); err != nil {
-		return "creating the release default failed: " + rhoai.ConversionMessage(err) + ".", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
+	answer, _, err := c.Do(http.MethodPost, listPath, "application/json", raw, q)
+	if err != nil {
+		return "", "creating the release default failed: " + rhoai.ConversionMessage(err) + ".", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
 	}
-	return "", ""
+	meta, _ := kube.ParseObjectMeta(answer)
+	return meta.UID, "", ""
 }
 
 // dscWaitState is what one poll of a DSC being deleted or provisioned sees.
@@ -712,11 +735,19 @@ func FinishHardReset(c *kube.Client, req types.DSCFinishRequest) (*types.Operati
 	if why := OperatorDeploymentsBlocker(c); why != "" {
 		return refuse("The DataScienceCluster is not created now: "+why+". Nothing was changed.", "prerequisites")
 	}
-	if msg, code := createPlannedDSC(c, version, obj); msg != "" {
+	uid, msg, code := createPlannedDSC(c, version, obj)
+	if msg != "" {
 		return refuse("The hard reset is not finished: "+msg, code)
 	}
 	record.ClearDSCHardResetRecord(c)
 	record.Action(c, "finish-hard-reset-dsc", rec.Name+": the release default of operator "+rec.OperatorVersion+" created (hard reset finished)", true)
+	// The kept fields' owners the reset recorded, as the reset itself does
+	// after its create.
+	logs, warning := restoreOwners(c, "finish-hard-reset-dsc", rec.Name, dscObjectPath(version, rec.Name), uid, obj, rec.FieldOwners)
 	slog.Info("dsc hard reset finished", "dsc", rec.Name, "user", kube.GetUser(c))
-	return &types.OperationResponse{Success: true, Message: fmt.Sprintf("Created DataScienceCluster %s: the hard reset is finished. The operator brings the components up; this page shows each as it comes up.", rec.Name)}, nil
+	message := fmt.Sprintf("Created DataScienceCluster %s: the hard reset is finished. The operator brings the components up; this page shows each as it comes up.", rec.Name)
+	if warning != "" {
+		message += " " + warning
+	}
+	return &types.OperationResponse{Success: true, Message: message, Logs: logs}, nil
 }

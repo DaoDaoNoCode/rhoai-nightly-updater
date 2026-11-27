@@ -228,11 +228,9 @@ func writePrereqRecord(c *kube.Client, rec prereqRecord) error {
 // --- DataScienceCluster components ---------------------------------------------------
 
 // dscComponentManager is the field manager of a component's managementState
-// this tool sets: the API server then tells whether the value is still the
-// tool's (DSCComponentOwned). One per component, so turning one back never
-// touches the ownership of another.
+// this tool sets (envkit.DSCComponentManager).
 func dscComponentManager(key string) string {
-	return "rhoai-nightly-updater-dsc-" + key
+	return envkit.DSCComponentManager(key)
 }
 
 // patchDSCComponent sets spec.components.<key>.managementState of the
@@ -1298,7 +1296,7 @@ func restoreCheck(c *kube.Client, rec prereqRecord, dscRead rhoai.DSCRead, key s
 	case notOn:
 		return restoreVerdict{drop: true, log: key + " is " + kube.FirstNonEmpty(state, "not set") + " already"}
 	case changedSince:
-		return restoreVerdict{drop: true, kept: key + " (changed by someone since this tool's setup)"}
+		return restoreVerdict{drop: true, kept: key + " (changed by someone since this tool's setup, or a hard reset of this tool recreated the DataScienceCluster)"}
 	}
 	if reviewed.checked && rc.ID != reviewed.id {
 		// Turned back and turned on again since the review (by the

@@ -715,7 +715,7 @@ func patchMaaSDSC(c *kube.Client, aigateway, maas string, dryRun bool) error {
 		ag["modelsAsAService"] = map[string]any{"managementState": maas}
 	}
 	patch, _ := json.Marshal(map[string]any{"spec": map[string]any{"components": map[string]any{"aigateway": ag}}})
-	query := url.Values{"fieldManager": {maasDSCManager}}
+	query := url.Values{"fieldManager": {MaaSDSCManager}}
 	if dryRun {
 		query.Set("dryRun", "All")
 	}
@@ -729,5 +729,5 @@ func dscAIGatewayOwned(d maasDSC) bool {
 	raw, _ := json.Marshal(d.read.Object["metadata"])
 	var meta kube.ObjectMeta
 	_ = json.Unmarshal(raw, &meta)
-	return meta.OwnsFieldPath([]string{maasDSCManager}, "f:spec", "f:components", "f:aigateway", "f:managementState")
+	return meta.OwnsFieldPath([]string{MaaSDSCManager}, "f:spec", "f:components", "f:aigateway", "f:managementState")
 }

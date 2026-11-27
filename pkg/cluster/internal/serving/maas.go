@@ -90,9 +90,10 @@ const (
 	// maasModelManager is the field manager of the gateway ref this tool
 	// adds to its model: removing it reverts exactly that change.
 	maasModelManager = "rhoai-nightly-updater-maas"
-	// maasDSCManager is the field manager of modelsAsAService, so removal
-	// restores it only while nobody has set it since.
-	maasDSCManager = "rhoai-nightly-updater-maas-dsc"
+	// MaaSDSCManager is the field manager of modelsAsAService, so removal
+	// restores it only while nobody has set it since. A hard reset that
+	// keeps the field makes it its owner again (dsc.restoreFieldOwners).
+	MaaSDSCManager = "rhoai-nightly-updater-maas-dsc"
 	// MaaSModelFinalizer is maas-controller's on a MaaSModelRef
 	// (maasmodelref_controller.go).
 	MaaSModelFinalizer = "maas.opendatahub.io/model-cleanup"

@@ -658,6 +658,20 @@ type DSCHardResetRecord struct {
 	// each once its module CR is gone, and the new DSC is created only
 	// after that.
 	ModuleOperators []string `json:"moduleOperators,omitempty"`
+	// FieldOwners are the fields the new DSC keeps from the old one that a
+	// field manager of this tool owned there: the reset makes each manager
+	// an owner again once the new DSC exists, so the tool still knows the
+	// value as its own. A record from before they were kept has none.
+	FieldOwners []DSCFieldOwner `json:"fieldOwners,omitempty"`
+}
+
+// DSCFieldOwner is one field of a DataScienceCluster and a field manager
+// of this tool that owns it.
+type DSCFieldOwner struct {
+	Manager string `json:"manager"`
+	// Path is the field's path in the object, for example
+	// ["spec","components","kueue","managementState"].
+	Path []string `json:"path"`
 }
 
 // DSCPendingHardReset is a recorded hard reset that can be finished.
