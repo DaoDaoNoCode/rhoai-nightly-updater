@@ -247,10 +247,10 @@ func TestUpdateStream_CatalogImagePullAdvicePerTopology(t *testing.T) {
 		want     []string
 		notWant  []string
 	}{
-		{"hosted control plane", "External", []string{"(Setup step 1)"}, []string{"openshift-config/pull-secret"}},
-		{"self-managed", "HighlyAvailable", []string{"This cluster is self-managed", "openshift-config/pull-secret", "Add to the nodes' pull secret under Pull secret in the cluster setup"}, []string{"Setup step 1", "If it is self-managed"}},
+		{"hosted control plane", "External", []string{"(Setup step 1)"}, []string{"openshift-config/pull-secret", rhoai.ConsoleFormHint}},
+		{"self-managed", "HighlyAvailable", []string{"This cluster is self-managed", "openshift-config/pull-secret", "Add to the nodes' pull secret under Pull secret in the cluster setup", rhoai.ConsoleFormHint}, []string{"Setup step 1", "If it is self-managed"}},
 		{"single node", "SingleReplica", []string{"This cluster is self-managed", "openshift-config/pull-secret"}, []string{"Setup step 1"}},
-		{"unreadable", "", []string{"could not read whether this cluster has a hosted control plane", "If it is self-managed", "openshift-config/pull-secret", "the command under Pull secret"}, []string{"This cluster is self-managed"}},
+		{"unreadable", "", []string{"could not read whether this cluster has a hosted control plane", "If it is self-managed", "openshift-config/pull-secret", "the command under Pull secret", rhoai.ConsoleFormHint}, []string{"This cluster is self-managed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)

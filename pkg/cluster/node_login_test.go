@@ -87,9 +87,9 @@ func TestNodeLoginRejected(t *testing.T) {
 		want                      string
 	}{
 		{"ROSA Classic, saved token works", observedRobot, rhoai.ControlPlaneManaged, true,
-			loginLead + clusterSecret + " " + savedWorks + "the command under Pull secret in the cluster setup (Status page), then click Check that the nodes can pull."},
+			loginLead + clusterSecret + " " + savedWorks + "the command under Pull secret in the cluster setup (Status page), then click Check that the nodes can pull. " + rhoai.ConsoleFormHint},
 		{"self-managed, saved token works", observedRobot, rhoai.ControlPlaneSelfManaged, true,
-			loginLead + clusterSecret + " " + savedWorks + "Add to the nodes' pull secret under Pull secret in the cluster setup (Status page), or with the command there, then click Check that the nodes can pull."},
+			loginLead + clusterSecret + " " + savedWorks + "Add to the nodes' pull secret under Pull secret in the cluster setup (Status page), or with the command there, then click Check that the nodes can pull. " + rhoai.ConsoleFormHint},
 		{"ROSA Classic, saved token not known to work", observedRobot, rhoai.ControlPlaneManaged, false, loginLead + clusterSecret},
 		{"hosted control plane", observedRobot, rhoai.ControlPlaneHosted, true, loginLead + "."},
 		{"control plane not known", observedRobot, "", true, loginLead + "."},
@@ -113,10 +113,10 @@ func TestUpdateStream_NodeLoginRejectedLeads(t *testing.T) {
 		details string
 	}{
 		{"ROSA Classic (observed)", redHatManaged,
-			loginLead + " (openshift-config/pull-secret). " + savedWorks + "the command under Pull secret in the cluster setup (Status page), then click Check that the nodes can pull.",
+			loginLead + " (openshift-config/pull-secret). " + savedWorks + "the command under Pull secret in the cluster setup (Status page), then click Check that the nodes can pull. " + rhoai.ConsoleFormHint,
 			"This cluster is run by Red Hat (ROSA Classic or OpenShift Dedicated)"},
 		{"self-managed", func(f *fakeOLM) { f.topology = "HighlyAvailable" },
-			loginLead + " (openshift-config/pull-secret). " + savedWorks + "Add to the nodes' pull secret under Pull secret in the cluster setup (Status page), or with the command there, then click Check that the nodes can pull.",
+			loginLead + " (openshift-config/pull-secret). " + savedWorks + "Add to the nodes' pull secret under Pull secret in the cluster setup (Status page), or with the command there, then click Check that the nodes can pull. " + rhoai.ConsoleFormHint,
 			"This cluster is self-managed"},
 		{"hosted control plane", func(f *fakeOLM) { f.topology = "External" }, loginLead + ".", "(Setup step 1)"},
 	} {
@@ -252,6 +252,9 @@ func TestDiagnostics_PullSecretNodeLoginRejected(t *testing.T) {
 			if p.ID != tc.wantID || !strings.HasPrefix(p.Description, tc.want) || p.TechnicalCmd != rhoai.NodePullSecretCommand ||
 				!strings.Contains(p.Fix, "Check that the nodes can pull") {
 				t.Fatalf("problem %+v", p)
+			}
+			if !strings.Contains(p.Fix, rhoai.ConsoleFormHint) || strings.Contains(p.Description, rhoai.ConsoleFormHint) {
+				t.Fatalf("the console form hint belongs in the fix, once: %+v", p)
 			}
 			if tc.wantID == "node-pull-login-rejected" && (out.Check.Status != "fail" || p.Severity != "critical" ||
 				!strings.Contains(strings.Join(p.Evidence, "\n"), "Could not find robot with username: "+observedRobot)) {

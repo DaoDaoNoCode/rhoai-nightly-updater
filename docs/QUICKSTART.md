@@ -153,6 +153,7 @@ unset QUAY_AUTH
 - The token reaches `jq` through its environment, not its arguments, which `ps` shows to every user of the machine. Without a token (an empty line, Ctrl-D) nothing runs.
 - `oc get -o json` keeps the Secret's `resourceVersion`, so `oc replace` fails with a conflict if someone changed the Secret meanwhile. A missing or garbled Secret makes `jq` fail, so `oc replace` gets nothing and changes nothing. Nothing is written to disk.
 - The token must keep its `=` padding: CRI-O rejects an unpadded value.
+- In the web console's form, Username is the robot name and Password is only the token after the colon. Typing `<robot>:<token>` into Password makes the login `<robot>:<robot>:<token>`, which Quay rejects.
 
 To remove the entry again. Unlike the button, this removes whatever `quay.io/rhoai` entry is there, also one the cluster was set up with, whose token the app cannot restore, so it asks you to type `yes` first:
 

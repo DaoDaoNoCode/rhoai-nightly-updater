@@ -56,7 +56,7 @@ const RunUpdate: React.FC = () => {
   const { runOperator, followUps } = useOperatorActions();
   return (
     <>
-      <button onClick={() => runOperator({ kind: "update", image: bobUpdate.target })}>go</button>
+      <button onClick={() => runOperator({ kind: "update", image: "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.4@sha256:" + "a".repeat(64) })}>go</button>
       {followUps}
     </>
   );

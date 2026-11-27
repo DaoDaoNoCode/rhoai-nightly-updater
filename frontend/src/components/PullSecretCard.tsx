@@ -75,6 +75,9 @@ export function nodePullState(pullSecret: PullSecretInfo, nodeCheck: OperationRe
   return nodeCheck && nodeCheck.errorCode === "catalog_image_pull" ? "failed" : "unchecked";
 }
 
+/** Next to the command, which takes the base64 user:password token (rhoai.ConsoleFormHint): "<robot>:<token>" typed into the console's Password field makes a login Quay rejects. */
+const CONSOLE_FORM_HINT = "In the web console's form, Username is the robot name and Password is only the token after the colon.";
+
 const NODE_PULL_RESULT_TITLE: Record<string, string> = {
   success: "The nodes can pull from quay.io/rhoai",
   catalog_image_pull: "The nodes cannot pull from quay.io/rhoai",
@@ -138,7 +141,7 @@ const NodePullSecret: React.FC<{
         <Content component="p" className="pf-v6-u-text-color-subtle">
           It asks for the token you saved above (base64 user:password, with its = padding) without showing it, and
           changes only the quay.io/rhoai entry. The nodes pick it up within a few minutes without a drain or reboot;{" "}
-          <code>oc get mcp</code> shows UPDATED True for every pool when done.
+          <code>oc get mcp</code> shows UPDATED True for every pool when done. {CONSOLE_FORM_HINT}
         </Content>
       </StackItem>
       <StackItem>

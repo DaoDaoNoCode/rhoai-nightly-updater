@@ -704,6 +704,15 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   answer; no token is read from it. In the UI the "did not start" alert, a
   failed step and the check's result show that first sentence, with the rest
   under **Show more**. No new permission.
+- **The web console's pull secret form, said plainly.** On the same cluster
+  the entry was then edited in the OpenShift web console with
+  "<robot>:<token>" in the Password field, so the login became
+  user:user:token and Quay still rejected it. Wherever a message, the
+  Diagnostics fix or the **Pull secret** card points to the command that sets
+  the nodes' quay.io/rhoai entry by hand (it takes the base64 user:password
+  token), it now adds: "In the web console's form, Username is the robot name
+  and Password is only the token after the colon." The QUICKSTART says the
+  same.
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed
   "Incomplete in recipe-dev" and its LocalQueue as "Not created yet": an

@@ -82,6 +82,8 @@ describe("The pull secret's node part, by control plane", () => {
     expect(screen.queryByRole("button", { name: "Add to the nodes' pull secret" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "The commands" })).toHaveAttribute("aria-expanded", "true");
     expect(document.getElementById("node-pull-secret-command-code")?.textContent).toBe(COMMAND);
+    // Live 2026-11-27: "<robot>:<token>" typed into the console's Password field made a login Quay rejects.
+    expect(screen.getByText(/In the web console's form, Username is the robot name and Password is only the token after the colon\./)).toBeVisible();
     expect(screen.getByRole("button", { name: "Check that the nodes can pull" })).toBeInTheDocument();
   });
 
