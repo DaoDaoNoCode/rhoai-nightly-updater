@@ -43,7 +43,11 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   a cluster-admin's Resume runs with their own token and the starter stays
   the owner. Every step writes only in the project, a cluster-admin's too.
   Other members see the steps' states only, and a new run does not replace
-  another member's unfinished one. No new ServiceAccount or user-token
+  another member's unfinished one. Run and Clean up ask for confirmation
+  first; Clean up says up front which parts it leaves unchanged and asks to
+  take the dashboard connection off workbenches that use it. The playground
+  step needs a chat model the playground can use. Run records keep no API
+  server text. No new ServiceAccount or user-token
   permission (golden counts only).
 
 - **Dashboard Dev runs a dev dashboard-operator.** An "Operator build" choice

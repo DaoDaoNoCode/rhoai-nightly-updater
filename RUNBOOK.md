@@ -243,6 +243,8 @@ A project recipe run (5.0.0, `POST /api/recipes/project/run`) runs a user's chos
 - **Interrupted** (the pod restarted): the record says running and no pod holds the project's lock; Resume runs it again, each part skipping what is set up.
 - **`records_full`:** 32 project recipe runs are recorded and all of them run; one ends, then retry. Records older than 7 days and those of deleted projects are pruned when a run starts.
 - **Clean up** removes only the parts the run recorded as created, each with its page's Delete, and only while the very object the run made (its UID) is there (the workbench's storage and the project S3 storage's data volume are kept: delete them on the Environment page). A part deleted meanwhile, or deleted and made again by someone, shows "Nothing to remove" and is left unchanged.
+- **Playground refused before the run starts:** the project has no chat model the playground can use (a model a recipe or a user sets up is reached only inside the cluster). A cluster-admin exposes one through the inference gateway, or the user picks a Models as a Service model their subscriptions include.
+- **Clean up stops at the pipeline server** when workbenches use its dashboard connection and the Clean up dialog's confirmation was not ticked: open Clean up again and confirm taking the connection off them.
 - **A step failed or was cancelled half-way:** what its action made by then is recorded as the run's (by UID), so Clean up removes it.
 
 ## 6. Update / Install a different build failed
