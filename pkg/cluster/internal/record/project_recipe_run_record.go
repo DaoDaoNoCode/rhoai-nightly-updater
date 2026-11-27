@@ -21,7 +21,10 @@ import (
 // with replace) prunes, in the same write, the records older than
 // ProjectRecipeRunMaxAge, those whose project is gone (its namespace, read
 // with the facts client, missing or of another UID), and those it cannot
-// parse; then, beyond the cap, the oldest that do not run. So the records
+// parse; then, beyond the cap, the oldest that do not run. A record runs
+// only while a live project lock of its own operation and process (its
+// operation and boot IDs) is there: a record that says running without
+// one was interrupted, and counts as ended. So the records
 // take at most 256 KiB of the ConfigMap's 1 MiB. They hold no token.
 
 // ProjectRecipeRunPrefix starts the key of every project recipe run record.
@@ -146,7 +149,7 @@ func prunableProjectRuns(c *kube.Client, rec *OperationRecord, keep string, now 
 			pruned = append(pruned, key)
 			continue
 		}
-		kept = append(kept, entry{key: key, last: last, running: run.State == types.RecipeRunRunning})
+		kept = append(kept, entry{key: key, last: last, running: runsNow(rec, uid, run, now)})
 	}
 	// The cap counts keep's record too.
 	over := len(kept) + 1 - MaxProjectRecipeRuns
@@ -168,6 +171,13 @@ func prunableProjectRuns(c *kube.Client, rec *OperationRecord, keep string, now 
 	}
 	sort.Strings(pruned)
 	return pruned, nil
+}
+
+// runsNow: run says running and the project's lock is live and held by its
+// operation in its process.
+func runsNow(rec *OperationRecord, uid string, run *types.RecipeRun, now time.Time) bool {
+	l := rec.ProjectLocks[uid]
+	return run.State == types.RecipeRunRunning && l != nil && LeaseLive(l, now, LockTTL) && l.ID == run.OperationID && l.BootID == run.BootID
 }
 
 // runLastTime is the newest of a run's start, resume and end; the zero

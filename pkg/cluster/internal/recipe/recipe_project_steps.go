@@ -29,10 +29,14 @@ import (
 // storage before its pipeline server, the pipeline server before the
 // workbench (which then gets its Connection), the model before the
 // playground (which uses the project's models). A step whose part is set
-// up already is skipped (its Check). A step that sets its part up records
-// it as the run's (State.Created: the step ID, or "mlflow-samples:<id>"
-// per sample it added), and Clean up (ProjectCleanup) removes only those
-// parts, each through the page's own removal.
+// up already is skipped (its Check). Once a step's action ran, whatever its
+// outcome (a failure, a cancel, a readiness wait that ran out), the part it
+// made is recorded as the run's (State.Created: the step ID with the UID
+// of the object the tool owns now, or "mlflow-samples:<id>" per sample
+// that is there now and was not before). Clean up (ProjectCleanup)
+// removes only those parts, each through the page's own removal, and only
+// while the very object the run made (its UID) is there: one deleted and
+// made again since is left unchanged.
 
 // The project steps that are not also steps of environment recipes.
 const (
@@ -111,7 +115,7 @@ func ValidateProjectRecipe(req types.ProjectRecipeRequest) (types.ProjectRecipe,
 	switch {
 	case len(req.Steps) == 0:
 		add("steps", "Choose at least one step.")
-	case len(req.Steps) > 2*len(projectStepOrder):
+	case len(req.Steps) > len(projectStepOrder):
 		add("steps", fmt.Sprintf("A project recipe has at most %d steps.", len(projectStepOrder)))
 		return spec, problems
 	}
@@ -163,7 +167,7 @@ func ProjectSteps(spec types.ProjectRecipe) []Step {
 		}
 		st := Step{ID: id, Title: d.title, Typical: d.typical, Max: d.most, Action: d.setup}
 		if spec.Cleanup {
-			st.Title, st.Action = d.removeTitle, d.remove
+			st.Title, st.Action, st.SkipNote = d.removeTitle, d.remove, "Nothing to remove: "
 		}
 		if id == StepModel {
 			st.Target = spec.Model
@@ -220,25 +224,48 @@ func byRunOrder(a, b string) int {
 
 // ProjectCleanup is the Clean up of run: a run that removes the parts run
 // recorded as its own, false when there are none. Clean up of a Clean up
-// run that did not end well is that run again (its steps not done).
+// run that did not end is that run again (its steps not done). It carries
+// the model, the samples and the parts' UIDs only for its own steps.
 func ProjectCleanup(run *types.RecipeRun) (types.ProjectRecipe, bool) {
 	steps := ProjectCreatedSteps(run)
 	if len(steps) == 0 {
 		return types.ProjectRecipe{}, false
 	}
 	p := run.ProjectRecipe
-	spec := types.ProjectRecipe{Project: p.Project, ProjectUID: p.ProjectUID, Steps: steps, Model: p.Model, Cleanup: true, CleanupOf: run.ID}
+	spec := types.ProjectRecipe{Project: p.Project, ProjectUID: p.ProjectUID, Steps: steps, Cleanup: true, CleanupOf: run.ID}
+	parts, samples := run.CreatedParts, []string(nil)
 	if p.Cleanup {
-		spec.CleanupOf, spec.Samples = p.CleanupOf, slices.Clone(p.Samples)
-		return spec, true
-	}
-	for _, part := range run.CreatedParts {
-		if id, ok := strings.CutPrefix(part.Part, sampleCreatedPrefix); ok {
-			spec.Samples = append(spec.Samples, id)
+		spec.CleanupOf, parts, samples = p.CleanupOf, p.Parts, slices.Clone(p.Samples)
+	} else {
+		for _, part := range run.CreatedParts {
+			if id, ok := strings.CutPrefix(part.Part, sampleCreatedPrefix); ok {
+				samples = append(samples, id)
+			}
 		}
 	}
-	slices.Sort(spec.Samples)
+	if slices.Contains(steps, StepModel) {
+		spec.Model = p.Model
+	}
+	if slices.Contains(steps, StepMLflowSamples) {
+		spec.Samples = samples
+		slices.Sort(spec.Samples)
+	}
+	for _, part := range parts {
+		if slices.Contains(steps, part.Part) && part.Part != StepMLflowSamples {
+			spec.Parts = append(spec.Parts, part)
+		}
+	}
 	return spec, true
+}
+
+// partUID is the UID a run recorded for part id (spec.Parts), "" for none.
+func partUID(spec types.ProjectRecipe, id string) string {
+	for _, p := range spec.Parts {
+		if p.Part == id {
+			return p.UID
+		}
+	}
+	return ""
 }
 
 // Indirection for the project steps' reads and actions; tests replace them.
@@ -264,58 +291,60 @@ type (
 // projectStepFuncs are the Check and Run of step id of spec.
 func projectStepFuncs(id string, spec types.ProjectRecipe) (checkFunc, runFunc) {
 	p := spec.Project
+	probe := partProbes(p, spec.Model)[id]
 	if spec.Cleanup {
-		switch id {
-		case StepProjectS3:
-			return removalCheck(func(c *kube.Client) (bool, error) { return projectS3Present(c, p) }), func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-				// The data volume is kept: deleting it is the page's
-				// typed confirmation, never a recipe's.
-				return runProjectStorage(c, types.ProjectStorageRequest{Project: p, Action: "delete"}, emit)
-			}
-		case StepProjectPipelineServer:
-			return removalCheck(func(c *kube.Client) (bool, error) { return projectPipelinePresent(c, p) }), func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-				return runProjectPipeline(c, types.ProjectPipelineServerRequest{Project: p, Action: "teardown"}, emit)
-			}
-		case StepWorkbench:
-			return removalCheck(func(c *kube.Client) (bool, error) { return projectWorkbenchPresent(c, p) }), func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-				// Its storage is kept, as the page's Delete keeps it.
-				return runWorkbench(c, types.WorkbenchRequest{Action: "teardown", Project: p}, emit)
-			}
-		case StepModel:
-			return removalCheck(func(c *kube.Client) (bool, error) { return projectModelPresent(c, p, spec.Model) }), func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-				return runProjectModel(c, types.ProjectModelRequest{Action: serving.ProjectModelTeardown, Project: p, Model: spec.Model}, emit)
-			}
-		case StepPlayground:
-			return removalCheck(func(c *kube.Client) (bool, error) { return projectPlaygroundPresent(c, p) }), func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-				return runPlayground(c, types.PlaygroundRequest{Action: "teardown", Project: p}, emit)
-			}
-		case StepMLflowSamples:
+		if id == StepMLflowSamples {
 			return checkRemoveSamples(p, spec.Samples), runRemoveSamples(p, spec.Samples)
 		}
-		return nil, nil
+		remove := map[string]func(*kube.Client, func(types.UpdateStepEvent)) (*types.OperationResponse, error){
+			// The data volume is kept: deleting it is the page's typed
+			// confirmation, never a recipe's.
+			StepProjectS3: func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+				return runProjectStorage(c, types.ProjectStorageRequest{Project: p, Action: "delete"}, emit)
+			},
+			StepProjectPipelineServer: func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+				return runProjectPipeline(c, types.ProjectPipelineServerRequest{Project: p, Action: "teardown"}, emit)
+			},
+			// Its storage is kept, as the page's Delete keeps it.
+			StepWorkbench: func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+				return runWorkbench(c, types.WorkbenchRequest{Action: "teardown", Project: p}, emit)
+			},
+			StepModel: func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+				return runProjectModel(c, types.ProjectModelRequest{Action: serving.ProjectModelTeardown, Project: p, Model: spec.Model}, emit)
+			},
+			StepPlayground: func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+				return runPlayground(c, types.PlaygroundRequest{Action: "teardown", Project: p}, emit)
+			},
+		}[id]
+		if remove == nil || probe == nil {
+			return nil, nil
+		}
+		return removalCheck(probe, partUID(spec, id)), func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+			return remove(c, emit)
+		}
 	}
 	switch id {
 	case StepProjectS3:
-		return checkProjectS3(p), created(id, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+		return checkProjectS3(p), recordAfter(id, probe, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 			return runProjectStorage(c, types.ProjectStorageRequest{Project: p, Action: "setup"}, emit)
 		})
 	case StepProjectPipelineServer:
-		return presenceCheck(func(c *kube.Client) (bool, error) { return projectPipelinePresent(c, p) }, "The pipeline server on the project storage is set up in "+p+"."),
-			created(id, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+		return presenceCheck(probe, "The pipeline server on the project storage is set up in "+p+"."),
+			recordAfter(id, probe, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 				return runProjectPipeline(c, types.ProjectPipelineServerRequest{Project: p, Action: "setup"}, emit)
 			})
 	case StepWorkbench:
-		return checkProjectWorkbench(p), created(id, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+		return checkProjectWorkbench(p), recordAfter(id, probe, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 			return runWorkbench(c, types.WorkbenchRequest{Action: "setup", Project: p}, emit)
 		})
 	case StepModel:
-		return checkProjectModel(p, spec.Model), created(id, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+		return checkProjectModel(p, spec.Model), recordAfter(id, probe, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 			// Reached inside the cluster only, token authentication off:
 			// the one way a project model action sets a model up.
 			return runProjectModel(c, types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: p, Model: spec.Model, Exposure: serving.ExposureInternal}, emit)
 		})
 	case StepPlayground:
-		return checkProjectPlayground(p), created(id, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+		return presenceCheck(probe, "The playground is set up in "+p+"."), recordAfter(id, probe, func(c *kube.Client, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 			return runPlayground(c, types.PlaygroundRequest{Action: "setup", Project: p}, emit)
 		})
 	case StepMLflowSamples:
@@ -324,37 +353,64 @@ func projectStepFuncs(id string, spec types.ProjectRecipe) (checkFunc, runFunc) 
 	return nil, nil
 }
 
-// created runs a setup and, when it succeeded, records the step's part as
-// the run's own: Check found it not set up, so this run made it.
-func created(id string, run func(*kube.Client, func(types.UpdateStepEvent)) (*types.OperationResponse, error)) runFunc {
+// uidProbe reads the UID of the tool's object of a part in the project
+// ("" when the tool has none there, or it is being deleted).
+type uidProbe func(c *kube.Client) (string, error)
+
+// partProbes are the parts' probes in project (model: the catalog model).
+func partProbes(project, model string) map[string]uidProbe {
+	return map[string]uidProbe{
+		StepProjectS3:             func(c *kube.Client) (string, error) { return projectS3UID(c, project) },
+		StepProjectPipelineServer: func(c *kube.Client) (string, error) { return projectPipelineUID(c, project) },
+		StepWorkbench:             func(c *kube.Client) (string, error) { return projectWorkbenchUID(c, project) },
+		StepModel:                 func(c *kube.Client) (string, error) { return projectModelUID(c, project, model) },
+		StepPlayground:            func(c *kube.Client) (string, error) { return projectPlaygroundUID(c, project) },
+	}
+}
+
+// recordAfter runs a setup and then, whatever its outcome (a failure, a
+// cancel, a readiness wait that ran out, an error), records the part the
+// tool owns now as the run's, with its object's UID: Check found it not
+// set up, so this run made it. The read outlives the step's context
+// (readWithin), so a step its deadline ended still records what it made.
+func recordAfter(id string, probe uidProbe, run func(*kube.Client, func(types.UpdateStepEvent)) (*types.OperationResponse, error)) runFunc {
 	return func(c *kube.Client, s *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 		res, err := run(c, emit)
-		if err == nil && res != nil && res.Success {
-			s.AddCreated(types.RecipeCreatedPart{Part: id})
+		rc, cancel := readWithin(c)
+		defer cancel()
+		if uid, perr := probe(rc); perr == nil && uid != "" {
+			s.AddCreated(types.RecipeCreatedPart{Part: id, UID: uid})
 		}
 		return res, err
 	}
 }
 
-// presenceCheck is done when present says the tool's part is there.
-func presenceCheck(present func(*kube.Client) (bool, error), reason string) checkFunc {
+// presenceCheck is done when the tool's part is there.
+func presenceCheck(probe uidProbe, reason string) checkFunc {
 	return func(c *kube.Client, _ *State) (Check, error) {
-		ok, err := present(c)
-		if err != nil || !ok {
+		uid, err := probe(c)
+		if err != nil || uid == "" {
 			return Check{}, err
 		}
 		return Check{Done: true, Reason: reason}, nil
 	}
 }
 
-// removalCheck is done when the tool's part is gone already.
-func removalCheck(present func(*kube.Client) (bool, error)) checkFunc {
+// removalCheck is done when the part the run made is not there: gone, or
+// another object (made again since, by anyone: its UID is not the one the
+// run recorded), which is left unchanged.
+func removalCheck(probe uidProbe, recorded string) checkFunc {
 	return func(c *kube.Client, _ *State) (Check, error) {
-		ok, err := present(c)
-		if err != nil || ok {
+		uid, err := probe(c)
+		switch {
+		case err != nil:
 			return Check{}, err
+		case uid == "":
+			return Check{Done: true, Reason: "it is not there any more."}, nil
+		case recorded == "" || uid != recorded:
+			return Check{Done: true, Reason: "it is not the one the run created (it was made again since), so it is left unchanged."}, nil
 		}
-		return Check{Done: true, Reason: "it is not there any more."}, nil
+		return Check{}, nil
 	}
 }
 
@@ -376,44 +432,53 @@ func checkProjectS3(project string) checkFunc {
 		case st.Deployed && st.Ready:
 			return Check{Done: true, Reason: fmt.Sprintf("The S3 storage of %s is ready.", project)}, nil
 		case st.Deployed:
-			return blockedAt(fmt.Sprintf("The S3 storage of %s is set up but not ready (%s). Repair it on the Environment page, then Resume. Nothing was changed.", project, kube.FirstNonEmpty(st.Message, "no reason given"))), nil
+			return blockedAt(fmt.Sprintf("The S3 storage of %s is set up but not ready. Repair it on the Environment page, then Resume. Nothing was changed.", project)), nil
 		}
 		return Check{}, nil
 	}
 }
 
-// projectS3Present: one of the tool's storage objects is in the project.
-func projectS3Present(c *kube.Client, project string) (bool, error) {
+// projectS3UID is the UID of the tool's storage Deployment in the project
+// (the object its server runs as), "" when there is none.
+func projectS3UID(c *kube.Client, project string) (string, error) {
 	st := projectStorageStatus(c, project)
 	if st.Problem != "" {
-		return false, errors.New(st.Problem)
+		return "", errors.New(st.Problem)
 	}
-	return st.Deployed && st.ManagedByTool, nil
+	if st.Terminating {
+		return "", nil
+	}
+	for _, o := range st.Objects {
+		if o.Kind == "Deployment" && o.Present && o.Owned {
+			return o.UID, nil
+		}
+	}
+	return "", nil
 }
 
 // --- Pipeline server on the project storage ---------------------------------
 
-// projectPipelinePresent: the tool's pipeline server, recorded on the
-// project's storage, is in the project and not being deleted. Another
-// pipeline server is not (its setup refuses it, saying why).
-func projectPipelinePresent(c *kube.Client, project string) (bool, error) {
+// projectPipelineUID is the UID of the tool's pipeline server, recorded on
+// the project's storage, in the project and not being deleted. Another
+// pipeline server is not the tool's (its setup refuses it, saying why).
+func projectPipelineUID(c *kube.Client, project string) (string, error) {
 	dspas, err := projectDSPAs(c, project)
 	if errors.Is(err, storage.ErrDSPACRDMissing) || err == nil && len(dspas) == 0 {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read the pipeline servers in %s: %w", project, err)
+		return "", fmt.Errorf("read the pipeline servers in %s: %w", project, err)
 	}
 	rec, err := pipelineRecord(c)
 	if err != nil {
-		return false, fmt.Errorf("read this tool's record of pipeline servers: %w", err)
+		return "", fmt.Errorf("read this tool's record of pipeline servers: %w", err)
 	}
 	for _, d := range dspas {
 		if d.Meta.Name == storage.DSPAName && rec.OwnsOnProjectStorage(d.Meta) && !d.Meta.Terminating() {
-			return true, nil
+			return d.Meta.UID, nil
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // --- Workbench ---------------------------------------------------------------
@@ -423,7 +488,7 @@ func projectPipelinePresent(c *kube.Client, project string) (bool, error) {
 // workbench needs (an image, a hardware profile) its setup checks.
 func checkProjectWorkbench(project string) checkFunc {
 	return func(c *kube.Client, _ *State) (Check, error) {
-		found, owned, terminating, err := toolNotebook(c, project)
+		found, owned, terminating, _, err := toolNotebook(c, project)
 		switch {
 		case err != nil:
 			return Check{}, fmt.Errorf("read the workbench in %s: %w", project, err)
@@ -438,35 +503,38 @@ func checkProjectWorkbench(project string) checkFunc {
 	}
 }
 
-func projectWorkbenchPresent(c *kube.Client, project string) (bool, error) {
-	found, owned, terminating, err := toolNotebook(c, project)
+func projectWorkbenchUID(c *kube.Client, project string) (string, error) {
+	found, owned, terminating, uid, err := toolNotebook(c, project)
 	if err != nil {
-		return false, fmt.Errorf("read the workbench in %s: %w", project, err)
+		return "", fmt.Errorf("read the workbench in %s: %w", project, err)
 	}
-	return found && owned && !terminating, nil
+	if !found || !owned || terminating {
+		return "", nil
+	}
+	return uid, nil
 }
 
 // --- Model -------------------------------------------------------------------
 
-// modelIn reads the catalog model name in project: found, and whether
-// this tool's record owns it.
-func modelIn(c *kube.Client, project, name string) (found, owned, terminating bool, err error) {
+// modelIn reads the catalog model name in project: found, whether this
+// tool's record owns it, whether it is being deleted, and its UID.
+func modelIn(c *kube.Client, project, name string) (found, owned, terminating bool, uid string, err error) {
 	obj, found, err := toolModel(c, project, name)
 	if err != nil || !found {
-		return false, false, false, err
+		return false, false, false, "", err
 	}
 	rec, err := modelsRecord(c)
 	if err != nil {
-		return true, false, false, fmt.Errorf("read this tool's record of models: %w", err)
+		return true, false, false, "", fmt.Errorf("read this tool's record of models: %w", err)
 	}
-	return true, rec.Owns(obj.Metadata), obj.Metadata.Terminating(), nil
+	return true, rec.Owns(obj.Metadata), obj.Metadata.Terminating(), obj.Metadata.UID, nil
 }
 
 // checkProjectModel: the tool's model is there → done; one of that name
 // the tool did not create, or one being deleted, blocks.
 func checkProjectModel(project, name string) checkFunc {
 	return func(c *kube.Client, _ *State) (Check, error) {
-		found, owned, terminating, err := modelIn(c, project, name)
+		found, owned, terminating, _, err := modelIn(c, project, name)
 		switch {
 		case err != nil:
 			return Check{}, err
@@ -481,26 +549,25 @@ func checkProjectModel(project, name string) checkFunc {
 	}
 }
 
-func projectModelPresent(c *kube.Client, project, name string) (bool, error) {
-	found, owned, terminating, err := modelIn(c, project, name)
-	return found && owned && !terminating, err
+func projectModelUID(c *kube.Client, project, name string) (string, error) {
+	found, owned, terminating, uid, err := modelIn(c, project, name)
+	if err != nil || !found || !owned || terminating {
+		return "", err
+	}
+	return uid, nil
 }
 
 // --- Playground --------------------------------------------------------------
 
-// checkProjectPlayground: the tool's playground server (by its recorded
-// UID) is in the project → done. Another playground, or what the
-// playground needs, its setup checks and refuses, saying why.
-func checkProjectPlayground(project string) checkFunc {
-	return presenceCheck(func(c *kube.Client) (bool, error) { return projectPlaygroundPresent(c, project) }, "The playground is set up in "+project+".")
-}
-
-func projectPlaygroundPresent(c *kube.Client, project string) (bool, error) {
+// projectPlaygroundUID is the UID of the tool's playground server (by its
+// recorded UID) in the project. Another playground, or what the playground
+// needs, its setup checks and refuses, saying why.
+func projectPlaygroundUID(c *kube.Client, project string) (string, error) {
 	uid, err := toolPlayground(c, project)
 	if err != nil {
-		return false, fmt.Errorf("read the playground in %s: %w", project, err)
+		return "", fmt.Errorf("read the playground in %s: %w", project, err)
 	}
-	return uid != "", nil
+	return uid, nil
 }
 
 // --- MLflow samples ----------------------------------------------------------
@@ -531,13 +598,14 @@ func checkProjectSamples(project string) checkFunc {
 	}
 }
 
-// runAddSamples is the MLflow tab's Add all in the project; each sample it
-// added is recorded as the run's.
+// runAddSamples is the MLflow tab's Add all in the project. Whatever its
+// outcome (a sample that failed, a cancel between samples), each sample
+// that could be added before and is there now is recorded as the run's.
 func runAddSamples(project string) runFunc {
 	return func(c *kube.Client, s *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 		st, err := projectSamples(c, project)
 		if err != nil {
-			return fail(fmt.Sprintf("Cannot read the MLflow samples in %s: %v. Nothing was changed.", project, err), kube.ErrorCodeOr(err, "prerequisites"))
+			return fail(fmt.Sprintf("Cannot read the MLflow samples in %s (%s). Nothing was changed.", project, kube.FactReadProblem(err)), kube.ErrorCodeOr(err, "prerequisites"))
 		}
 		if !st.Available {
 			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed; Resume tries again.", "prerequisites")
@@ -545,17 +613,30 @@ func runAddSamples(project string) runFunc {
 		ids, repairs, unknown := addableSamples(st)
 		res := &types.OperationResponse{Success: true, Message: samplesInMessage(project, repairs)}
 		if len(ids) > 0 {
-			if res, err = runSamples(c, types.MLflowSamplesRequest{Project: project, Action: "add", Samples: ids}, emit); err != nil || res == nil || !res.Success {
+			res, err = runSamples(c, types.MLflowSamplesRequest{Project: project, Action: "add", Samples: ids}, emit)
+			recordAddedSamples(c, s, project, ids)
+			if err != nil || res == nil || !res.Success {
 				return res, err
-			}
-			for _, id := range ids {
-				s.AddCreated(types.RecipeCreatedPart{Part: sampleCreatedPrefix + id})
 			}
 		}
 		if len(unknown) > 0 {
-			return &types.OperationResponse{Success: false, Message: fmt.Sprintf("Cannot tell whether these MLflow samples are in %s: %s. Resume checks them again.", project, strings.Join(unknown, "; ")), Logs: res.Logs, ErrorCode: "unknown"}, nil
+			return &types.OperationResponse{Success: false, Message: fmt.Sprintf("Cannot tell whether %d MLflow samples are in %s. Resume checks them again.", len(unknown), project), Logs: res.Logs, ErrorCode: "unknown"}, nil
 		}
 		return res, nil
+	}
+}
+
+// recordAddedSamples records as the run's each sample of ids (absent
+// before the add) that is there now.
+func recordAddedSamples(c *kube.Client, s *State, project string, ids []string) {
+	rc, cancel := readWithin(c)
+	defer cancel()
+	st, err := projectSamples(rc, project)
+	if err != nil || !st.Available {
+		return
+	}
+	for _, id := range removableSamples(st, ids) {
+		s.AddCreated(types.RecipeCreatedPart{Part: sampleCreatedPrefix + id})
 	}
 }
 
@@ -590,7 +671,7 @@ func runRemoveSamples(project string, ids []string) runFunc {
 	return func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 		st, err := projectSamples(c, project)
 		if err != nil {
-			return fail(fmt.Sprintf("Cannot read the MLflow samples in %s: %v. Nothing was changed.", project, err), kube.ErrorCodeOr(err, "prerequisites"))
+			return fail(fmt.Sprintf("Cannot read the MLflow samples in %s (%s). Nothing was changed.", project, kube.FactReadProblem(err)), kube.ErrorCodeOr(err, "prerequisites"))
 		}
 		if !st.Available {
 			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed; Resume tries again.", "prerequisites")

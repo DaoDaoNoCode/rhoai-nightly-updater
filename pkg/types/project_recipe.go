@@ -28,6 +28,10 @@ type ProjectRecipe struct {
 	Cleanup   bool     `json:"cleanup,omitempty"`
 	CleanupOf string   `json:"cleanupOf,omitempty"`
 	Samples   []string `json:"samples,omitempty"`
+	// Parts are, for a Clean up, the parts the earlier run created, each
+	// with the UID of the object it made: a part is removed only while
+	// that very object is there.
+	Parts []RecipeCreatedPart `json:"parts,omitempty"`
 }
 
 // ProjectRecipeRequest is the body of POST /api/recipes/project/run.
@@ -72,8 +76,14 @@ type ProjectRecipeStatus struct {
 	// Progress is the latest progress of each running step, by step ID.
 	Progress map[string]UpdateStepEvent `json:"progress,omitempty"`
 	// CanControl: the signed-in user started the run or is a
-	// cluster-admin, so they may Stop, Resume, Cancel and Clean up.
+	// cluster-admin, so they may Stop, Resume, Cancel and Clean up. Who
+	// may not sees the steps' titles, states and error codes only.
 	CanControl bool `json:"canControl"`
+	// BlockedByOtherRun: the recorded run is another member's that
+	// stopped, failed or created parts not cleaned up, so this user may
+	// not start a run here (its owner or a cluster-admin resumes or
+	// cleans it up first).
+	BlockedByOtherRun bool `json:"blockedByOtherRun,omitempty"`
 	// Cleanup are the parts Clean up removes (step IDs of what the run
 	// created), none while it runs or when it created nothing.
 	Cleanup []string `json:"cleanup,omitempty"`

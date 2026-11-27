@@ -379,8 +379,11 @@ type Step struct {
 	// Target is the object it names (a catalog model). Both "" for an
 	// environment recipe's steps.
 	Action, Target string
-	Check          func(c *kube.Client, s *State) (Check, error)
-	Run            func(c *kube.Client, s *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error)
+	// SkipNote starts the message of a step its Check found done; ""
+	// for "Already set up: ".
+	SkipNote string
+	Check    func(c *kube.Client, s *State) (Check, error)
+	Run      func(c *kube.Client, s *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error)
 }
 
 // Seconds exposes typical and maximum durations in whole seconds—the same

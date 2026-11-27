@@ -178,7 +178,7 @@ func demoAddOrRegenerate(t *Target, log func(string), always bool) (string, erro
 		}
 		// Removing the limit patches the MLflow CR, which is cluster-wide
 		// and a cluster-admin's (the non-admin design, section 3.4).
-		if t.c.ProjectUser() {
+		if t.c.ProjectScoped() {
 			return "", &sampleRefusal{demoLowMemoryForUserMessage}
 		}
 		return "", t.raiseOldMemoryLimit(log)

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -141,14 +143,10 @@ func TestProjectRecipeRunRecord_Cap(t *testing.T) {
 		}
 	}
 
-	// Every other record is of a run that runs: refused, nothing written.
+	// Every other record is of a run that runs (a live lock of its own
+	// operation): refused, nothing written.
 	f2, c2 := newResourceFake(t)
-	values, namespaces = map[string]string{}, map[string]string{"p-new": "new"}
-	for i := range record.MaxProjectRecipeRuns {
-		uid := fmt.Sprintf("u%02d", i)
-		values[record.ProjectRecipeRunKey(uid)] = encodeRun(t, tProjectRun("p-"+uid, uid, time.Time{}))
-		namespaces["p-"+uid] = uid
-	}
+	values, namespaces = runningProjectRuns(t, now, true)
 	seedProjectRuns(t, f2, c2, values, namespaces)
 	if err := record.SaveProjectRecipeRun(c2, tProjectRun("p-new", "new", time.Time{}), true); !errors.Is(err, record.ErrProjectRecipeRunsFull) {
 		t.Fatalf("got %v", err)
@@ -180,5 +178,67 @@ func TestProjectRecipeRunRecord_Bounded(t *testing.T) {
 	other.OperationID = "op-other"
 	if err := record.SaveProjectRecipeRun(c, other, false); !errors.Is(err, record.ErrRecipeRunReplaced) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// runningProjectRuns are MaxProjectRecipeRuns records that say running,
+// each with its project's lock: live (a heartbeat now) or expired.
+func runningProjectRuns(t *testing.T, now time.Time, live bool) (map[string]string, map[string]string) {
+	t.Helper()
+	values, namespaces := map[string]string{}, map[string]string{"p-new": "new"}
+	beat := now
+	if !live {
+		beat = now.Add(-10 * record.LockTTL)
+	}
+	for i := range record.MaxProjectRecipeRuns {
+		uid := fmt.Sprintf("u%02d", i)
+		run := tProjectRun("p-"+uid, uid, time.Time{})
+		run.StartedAt = now.Add(-time.Duration(i+1) * time.Minute).UTC().Format(time.RFC3339)
+		values[record.ProjectRecipeRunKey(uid)] = encodeRun(t, run)
+		lease, _ := json.Marshal(types.OperationLease{ID: run.OperationID, BootID: run.BootID, StartedAt: run.StartedAt, HeartbeatAt: beat.UTC().Format(time.RFC3339), ProjectUID: uid, Begun: true})
+		values[record.ProjectLockKey(uid)] = string(lease)
+		namespaces["p-"+uid] = uid
+	}
+	return values, namespaces
+}
+
+// A record that says running counts as running only while its own lock is
+// live: with expired locks (interrupted runs) the oldest is removed at the
+// cap.
+func TestProjectRecipeRunRecord_ExpiredLocksDoNotProtect(t *testing.T) {
+	t.Setenv("NAMESPACE", "rhoai-nightly-updater")
+	f, c := newResourceFake(t)
+	values, namespaces := runningProjectRuns(t, kube.Clock().Now(), false)
+	seedProjectRuns(t, f, c, values, namespaces)
+	if err := record.SaveProjectRecipeRun(c, tProjectRun("p-new", "new", time.Time{}), true); err != nil {
+		t.Fatal(err)
+	}
+	got := projectRunKeys(t, f)
+	oldest := record.ProjectRecipeRunKey(fmt.Sprintf("u%02d", record.MaxProjectRecipeRuns-1))
+	if len(got) != record.MaxProjectRecipeRuns || slices.Contains(got, oldest) {
+		t.Fatalf("kept %d records (%v)", len(got), got)
+	}
+}
+
+// A project whose namespace cannot be read (500) keeps its record: a
+// failed read never removes one.
+func TestProjectRecipeRunRecord_FailedReadKeeps(t *testing.T) {
+	t.Setenv("NAMESPACE", "rhoai-nightly-updater")
+	f, c := newResourceFake(t)
+	now := kube.Clock().Now()
+	seedProjectRuns(t, f, c, map[string]string{record.ProjectRecipeRunKey("x"): encodeRun(t, tProjectRun("p-x", "x", now.Add(-time.Hour)))}, map[string]string{"p-new": "new"})
+	f.fail["GET /api/v1/namespaces/p-x"] = http.StatusInternalServerError
+	if err := record.SaveProjectRecipeRun(c, tProjectRun("p-new", "new", time.Time{}), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectRunKeys(t, f); !slices.Contains(got, record.ProjectRecipeRunKey("x")) {
+		t.Fatalf("the record of a project that could not be read was removed: %v", got)
+	}
+}
+
+// The bounds are the design's (section 5.4, Q7).
+func TestProjectRecipeRunRecord_Bounds(t *testing.T) {
+	if record.MaxProjectRecipeRunBytes != 8192 || record.MaxProjectRecipeRuns != 32 || record.ProjectRecipeRunMaxAge != 7*24*time.Hour {
+		t.Fatalf("bounds %d bytes, %d records, %s", record.MaxProjectRecipeRunBytes, record.MaxProjectRecipeRuns, record.ProjectRecipeRunMaxAge)
 	}
 }
