@@ -269,11 +269,12 @@ func TestProjectModelRollbackPerWrite(t *testing.T) {
 	t.Run("record", func(t *testing.T) {
 		mc := newModelsCluster(t)
 		u := projectModelUser(mc)
-		mc.f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = http.StatusInternalServerError
-		mc.f.fail["POST /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps"] = http.StatusInternalServerError
-		mc.f.failMessage["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = "serviceaccount words"
-		// With no snapshot ConfigMap yet the failing write is its create.
-		mc.f.failMessage["POST /api/v1/namespaces/"+record.GetActivityNamespace()+"/configmaps"] = "serviceaccount words"
+		// The record write after the create fails (the pending create's
+		// entry, written before it, made the snapshot ConfigMap).
+		armAfterCreate(mc.f, "/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices", func() {
+			mc.f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = http.StatusInternalServerError
+			mc.f.failMessage["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = "serviceaccount words"
+		})
 		res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
 		if res.Success || !strings.Contains(res.Message, "deleted again") || strings.Contains(res.Message, "serviceaccount words") {
 			t.Fatalf("%+v", res)
@@ -287,8 +288,10 @@ func TestProjectModelRollbackPerWrite(t *testing.T) {
 		mc := newModelsCluster(t)
 		putModelRecord(t, mc.f, serving.ModelsRecord{})
 		u := projectModelUser(mc)
-		mc.f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = http.StatusInternalServerError
-		mc.f.failMessage["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = "serviceaccount words"
+		armAfterCreate(mc.f, "/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices", func() {
+			mc.f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = http.StatusInternalServerError
+			mc.f.failMessage["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = "serviceaccount words"
+		})
 		res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
 		if res.Success || !strings.Contains(res.Message, "deleted again") || strings.Contains(res.Message, "serviceaccount words") {
 			t.Fatalf("%+v", res)

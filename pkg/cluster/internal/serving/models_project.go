@@ -333,6 +333,9 @@ func (r *projectModelRun) applyModel(p *modelPlan) (*types.OperationResponse, er
 // setup sets up a model reached only inside the cluster, with token
 // authentication off: no Role, no RoleBinding, no token Secret.
 func (r *projectModelRun) setup() (*types.OperationResponse, error) {
+	// Under the project's lock: an earlier create that could not be
+	// recorded is adopted (or forgotten) before anything is read.
+	resolveModelsPending(r.c, r.req.Project)
 	p, notes, res, err := r.check()
 	if p == nil {
 		return res, err
@@ -427,6 +430,7 @@ func (r *projectModelRun) ready(p *modelPlan) (*types.OperationResponse, error) 
 func (r *projectModelRun) teardown() (*types.OperationResponse, error) {
 	c, project, name := r.c, r.req.Project, r.entry.Name
 	r.step("model", "running", fmt.Sprintf("Deleting %s in %s", name, project))
+	resolveModelsPending(c, project)
 	model, found, err := ReadToolModel(c, project, name)
 	if err != nil {
 		return r.fail("model", fmt.Sprintf("Cannot read LLMInferenceService %s/%s; nothing was deleted: %v.", project, name, err), kube.ErrorCodeFromK8sErr(err), "read failed")

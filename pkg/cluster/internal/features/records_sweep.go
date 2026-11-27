@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/storage"
@@ -180,6 +181,18 @@ func SweepGoneProjectRecords(c *kube.Client) {
 	} else {
 		for _, p := range dropped {
 			forgotten = append(forgotten, "workbench in "+p)
+		}
+	}
+	// A pending create's object lives in its namespace: an entry whose
+	// namespace is gone records nothing that exists. One whose namespace
+	// was made again stays: its object may live in the new one (the
+	// namespace may have been replaced between a setup's gate and its
+	// create), which the part's next Set up, Delete or Clean up tells.
+	if dropped, err := record.ForgetGonePendingCreates(c, projectGone); err != nil {
+		slog.Warn("background check: the pending creates cannot be read or written", "error", err)
+	} else {
+		for _, slot := range dropped {
+			forgotten = append(forgotten, "pending create "+slot)
 		}
 	}
 	if len(forgotten) > 0 {

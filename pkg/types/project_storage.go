@@ -66,6 +66,9 @@ type ProjectStorageStatus struct {
 	// Problem (ProblemCode) says why the record could not be read.
 	Problem     string `json:"problem,omitempty"`
 	ProblemCode string `json:"problemCode,omitempty"`
+	// Pending is one neutral line when a create of the storage's objects
+	// could not be recorded yet (a pending create), "" else.
+	Pending string `json:"pending,omitempty"`
 }
 
 // ProjectPipelineServerRequest is the body of POST

@@ -192,6 +192,9 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 	if why := Unsupported(dsc); why != "" {
 		return r.fail("check", why+" Nothing was changed.", "unsupported", "rhoai 2.x")
 	}
+	// Under the project's lock: an earlier create that could not be
+	// recorded is adopted (or forgotten) before the record is read.
+	r.resolvePending(project)
 	rec, err := ReadRecord(c)
 	if err != nil {
 		return r.fail("check", recordReadText(c, err)+" Nothing was changed.", kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "internal"), "record read failed")
@@ -273,24 +276,27 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 		r.step("storage", "success", fmt.Sprintf("Using the storage this tool kept: %s.", StorageName))
 	} else {
 		r.step("storage", "running", fmt.Sprintf("Creating storage %s (%s)", StorageName, plan.StorageSize))
-		body, err := create(c, rhoai.NamespacedPath("v1", "persistentvolumeclaims", project, ""), pvcObj, false)
-		if err != nil {
-			return r.fail("storage", fmt.Sprintf("Cannot create PersistentVolumeClaim %s in %s: %v. Nothing was changed.", StorageName, project, err), kube.ErrorCodeFromK8sErr(err), "storage create failed")
-		}
-		meta, _ := kube.ParseObjectMeta(body)
-		err = r.recordMade(func(rc *kube.Client) error {
-			return updateRecord(rc, project, func(e *Recorded) {
-				e.StorageUID, e.At, e.By, e.ActorRole, e.ProjectUID = meta.UID, kube.NowRFC3339(), kube.GetUser(c), record.ActorRole(c), c.ProjectUID()
-			})
-		})
-		if err != nil {
-			if delErr := r.undoCreate(func(dc *kube.Client) error {
-				_, err := kube.DeleteWithUID(dc, storagePath(project), meta.UID)
+		res := r.createTracked(storagePending(), project, StorageName, pvcObj,
+			func(o map[string]any) ([]byte, error) {
+				return create(c, rhoai.NamespacedPath("v1", "persistentvolumeclaims", project, ""), o, false)
+			},
+			func(dc *kube.Client, uid string) error {
+				_, err := kube.DeleteWithUID(dc, storagePath(project), uid)
 				return err
-			}); delErr != nil && !kube.IsK8sNotFound(delErr) {
-				return r.fail("storage", record.NotRecordedNorUndone("PersistentVolumeClaim "+StorageName+" in "+project, err, delErr), record.ErrorCode(err), "record failed")
+			})
+		switch res.Outcome {
+		case record.TrackedNotStarted:
+			return r.fail("storage", fmt.Sprintf("Cannot create PersistentVolumeClaim %s in %s: %s Nothing was changed.", StorageName, project, record.ErrorSentence(c, res.Err)), record.ErrorCode(res.Err), "pending write failed")
+		case record.TrackedCreateFailed:
+			msg := fmt.Sprintf("Cannot create PersistentVolumeClaim %s in %s: %v.", StorageName, project, res.Err)
+			if res.Kept {
+				return r.fail("storage", msg+record.PendingKeptNote, kube.ErrorCodeFromK8sErr(res.Err), "storage create failed")
 			}
-			return r.fail("storage", fmt.Sprintf("PersistentVolumeClaim %s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", StorageName, record.ErrorText(c, err)), record.ErrorCode(err), "record failed")
+			return r.fail("storage", msg+" Nothing was changed.", kube.ErrorCodeFromK8sErr(res.Err), "storage create failed")
+		case record.TrackedKept:
+			return r.fail("storage", record.NotRecordedNorUndone("PersistentVolumeClaim "+StorageName+" in "+project, res.Err, res.UndoErr), record.ErrorCode(res.Err), "record failed")
+		case record.TrackedUndone:
+			return r.fail("storage", fmt.Sprintf("PersistentVolumeClaim %s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", StorageName, record.ErrorText(c, res.Err)), record.ErrorCode(res.Err), "record failed")
 		}
 		r.step("storage", "success", fmt.Sprintf("Created storage %s.", StorageName))
 	}
@@ -313,23 +319,27 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 	// a warning in the logs, the workbench is created anyway.
 	r.logs = append(r.logs, r.registryPullCopy()...)
 	r.step("workbench", "running", fmt.Sprintf("Creating workbench %s", Name))
-	body, err := create(c, rhoai.NamespacedPath(notebookAPI, "notebooks", project, ""), nbObj, false)
-	if err != nil {
-		return r.fail("workbench", fmt.Sprintf("Cannot create workbench %s in %s: %v. Its storage %s stays; set up again to retry.", Name, project, err, StorageName), kube.ErrorCodeFromK8sErr(err), "create failed")
-	}
-	meta, _ := kube.ParseObjectMeta(body)
-	if err := r.recordMade(func(rc *kube.Client) error {
-		return updateRecord(rc, project, func(e *Recorded) {
-			e.UID, e.At, e.By, e.ActorRole, e.ProjectUID = meta.UID, kube.NowRFC3339(), kube.GetUser(c), record.ActorRole(c), c.ProjectUID()
-		})
-	}); err != nil {
-		if delErr := r.undoCreate(func(dc *kube.Client) error {
-			_, err := kube.DeleteWithUID(dc, notebookPath(project), meta.UID)
+	res := r.createTracked(notebookPending(), project, Name, nbObj,
+		func(o map[string]any) ([]byte, error) {
+			return create(c, rhoai.NamespacedPath(notebookAPI, "notebooks", project, ""), o, false)
+		},
+		func(dc *kube.Client, uid string) error {
+			_, err := kube.DeleteWithUID(dc, notebookPath(project), uid)
 			return err
-		}); delErr != nil && !kube.IsK8sNotFound(delErr) {
-			return r.fail("workbench", record.NotRecordedNorUndone("Workbench (Notebook) "+Name+" in "+project, err, delErr), record.ErrorCode(err), "record failed")
+		})
+	switch res.Outcome {
+	case record.TrackedNotStarted:
+		return r.fail("workbench", fmt.Sprintf("Cannot create workbench %s in %s: %s Its storage %s stays; set up again to retry.", Name, project, record.ErrorSentence(c, res.Err), StorageName), record.ErrorCode(res.Err), "pending write failed")
+	case record.TrackedCreateFailed:
+		msg := fmt.Sprintf("Cannot create workbench %s in %s: %v. Its storage %s stays; set up again to retry.", Name, project, res.Err, StorageName)
+		if res.Kept {
+			msg += record.PendingKeptNote
 		}
-		return r.fail("workbench", fmt.Sprintf("Workbench %s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", Name, record.ErrorText(c, err)), record.ErrorCode(err), "record failed")
+		return r.fail("workbench", msg, kube.ErrorCodeFromK8sErr(res.Err), "create failed")
+	case record.TrackedKept:
+		return r.fail("workbench", record.NotRecordedNorUndone("Workbench (Notebook) "+Name+" in "+project, res.Err, res.UndoErr), record.ErrorCode(res.Err), "record failed")
+	case record.TrackedUndone:
+		return r.fail("workbench", fmt.Sprintf("Workbench %s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", Name, record.ErrorText(c, res.Err)), record.ErrorCode(res.Err), "record failed")
 	}
 	r.step("workbench", "success", fmt.Sprintf("Created workbench %s; it is starting (usually 1 to 3 minutes while the image is pulled).", Name))
 	slog.Info("workbench setup", "project", project)
@@ -546,6 +556,7 @@ func (r *run) start(project string) (*types.OperationResponse, error) {
 func (r *run) teardown(project string, deleteStorage bool) (*types.OperationResponse, error) {
 	c := r.c
 	r.step("workbench", "running", fmt.Sprintf("Deleting workbench %s in %s", Name, project))
+	r.resolvePending(project)
 	rec, err := ReadRecord(c)
 	if err != nil {
 		return r.fail("workbench", recordReadText(c, err)+" Nothing was deleted.", kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "internal"), "record read failed")
@@ -638,6 +649,7 @@ func (r *run) teardown(project string, deleteStorage bool) (*types.OperationResp
 func (r *run) deleteKeptStorage(project string) (*types.OperationResponse, error) {
 	c := r.c
 	r.step("storage", "running", fmt.Sprintf("Deleting storage %s in %s", StorageName, project))
+	r.resolvePending(project)
 	_, nbFound, err := readNotebook(c, project)
 	if err != nil {
 		return r.fail("storage", fmt.Sprintf("Cannot read workbench %s in %s: %v. Nothing was deleted.", Name, project, err), kube.ErrorCodeFromK8sErr(err), "read failed")

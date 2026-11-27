@@ -1320,6 +1320,9 @@ type ModelsStatus struct {
 	// Outside are this tool's models in projects that are not (or no
 	// longer) Data Science projects (ResourcesStatus.OutsidePipelineServers).
 	Outside []ModelState `json:"outside,omitempty"`
+	// Pending is one neutral line when a model's create could not be
+	// recorded yet (a pending create), "" else.
+	Pending string `json:"pending,omitempty"`
 }
 
 // CatalogModel is a model the Models feature sets up.
@@ -1517,6 +1520,9 @@ type WorkbenchStatus struct {
 	Plan            *WorkbenchPlan `json:"plan,omitempty"`
 	PlanProblem     string         `json:"planProblem,omitempty"`
 	PlanProblemCode string         `json:"planProblemCode,omitempty"`
+	// Pending is one neutral line when a create of this part could not be
+	// recorded yet (a pending create), "" else.
+	Pending string `json:"pending,omitempty"`
 }
 
 // WorkbenchPlan is what Set up would create, chosen as the dashboard's

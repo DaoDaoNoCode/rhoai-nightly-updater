@@ -40,6 +40,9 @@ type KueueStatus struct {
 	OptIn KueueOptIn `json:"optIn"`
 	// DefaultRayImage is the prefilled image for sample workloads.
 	DefaultRayImage string `json:"defaultRayImage"`
+	// Pending is one neutral line when a create of this part could not be
+	// recorded yet (a pending create), "" else.
+	Pending string `json:"pending,omitempty"`
 	// ProjectGone says that the project this tool's setup is recorded in
 	// is gone, or was deleted and made again, since setup: its LocalQueue,
 	// samples and label went with it ("Project recipe-dev is gone; set up
