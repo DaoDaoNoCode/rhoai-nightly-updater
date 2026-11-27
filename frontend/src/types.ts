@@ -997,7 +997,10 @@ export interface DSCManager {
   mismatches: DSCMismatch[];
   /** What the comparison covered; absent when there is no DSC. */
   comparison?: DSCComparison;
-  /** A hard reset that deleted the DSC and did not create its replacement; only while no DSC exists. */
+  /**
+   * A hard reset to finish: one that deleted the DSC and did not create its replacement (while no DSC exists),
+   * or one that created it and stopped before it put back this tool's marks (phase "restoring-marks", while that DSC exists).
+   */
   pendingHardReset?: DSCPendingHardReset;
   pendingHardResetError?: string;
 }
@@ -1011,6 +1014,8 @@ export interface DSCPendingHardReset {
   user?: string;
   startedAt: string;
   token: string;
+  /** "restoring-marks": the DataScienceCluster exists; only this tool's marks on the fields it kept are left to put back. */
+  phase?: string;
 }
 
 /** One change of a plan (pkg/types DSCChange). */

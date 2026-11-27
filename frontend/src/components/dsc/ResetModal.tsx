@@ -216,7 +216,13 @@ export const ResetModal: React.FC<{
   );
 };
 
-/** A hard reset that deleted the DataScienceCluster and did not create its replacement, while none exists. */
+/** DSCPendingHardReset.phase once the DataScienceCluster exists and only this tool's marks are left to put back. */
+export const RESTORING_MARKS = "restoring-marks";
+
+/**
+ * A hard reset to finish: one that deleted the DataScienceCluster and did not create its replacement (while none
+ * exists), or one that created it and stopped before it put back this tool's marks (phase RESTORING_MARKS).
+ */
 export const FinishHardReset: React.FC<{
   pending?: DSCPendingHardReset;
   error?: string;
@@ -226,6 +232,7 @@ export const FinishHardReset: React.FC<{
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [yamlOpen, setYamlOpen] = useState(false);
+  const marksOnly = pending?.phase === RESTORING_MARKS;
   const finish = async () => {
     if (!pending) return;
     setBusy(true);
@@ -250,12 +257,21 @@ export const FinishHardReset: React.FC<{
           ),
           hasNoOffset: false,
         } : undefined}>
-          <CardTitle><Title headingLevel="h2" size="lg">A hard reset did not finish</Title></CardTitle>
+          <CardTitle><Title headingLevel="h2" size="lg">{marksOnly ? "A hard reset did not put back this tool's marks" : "A hard reset did not finish"}</Title></CardTitle>
         </CardHeader>
         <CardBody>
           <Stack hasGutter>
             {error && <StackItem><Alert component="p" variant="danger" isInline title="Could not read the recorded hard reset">{error}</Alert></StackItem>}
-            {pending && (
+            {pending && marksOnly && (
+              <StackItem>
+                <Content component="p">
+                  A hard reset{pending.user ? <> by {pending.user}</> : null} at {pending.startedAt} created DataScienceCluster <code>{pending.name}</code> and
+                  stopped before it marked the fields it kept as this tool&apos;s again. Until then, Clean up and Clean up MaaS treat those fields as
+                  set by someone else and do not turn them back. Finish it to put the marks back; no value changes.
+                </Content>
+              </StackItem>
+            )}
+            {pending && !marksOnly && (
               <>
                 <StackItem>
                   <Content component="p">
@@ -278,16 +294,20 @@ export const FinishHardReset: React.FC<{
         <ConfirmActionModal
           isOpen
           title="Finish the hard reset?"
-          changes={[<>Creates DataScienceCluster <code>{pending.name}</code> ({pending.apiVersion}) exactly as the hard reset planned it.</>]}
+          changes={[marksOnly
+            ? <>Marks the fields DataScienceCluster <code>{pending.name}</code> kept as this tool&apos;s again, as the hard reset recorded them. No value changes.</>
+            : <>Creates DataScienceCluster <code>{pending.name}</code> ({pending.apiVersion}) exactly as the hard reset planned it.</>]}
           changesOpen
-          confirmLabel={`Create ${pending.name}`}
+          confirmLabel={marksOnly ? "Put the marks back" : `Create ${pending.name}`}
           isLoading={busy}
           confirmDisabled={busy || !!disabledReason}
           onConfirm={() => void finish()}
           onCancel={() => !busy && setConfirming(false)}
         >
           <Content component="p" className="pf-v6-u-text-color-subtle">
-            The server checks again that no DataScienceCluster exists and that the operator is the one the reset planned for, then runs a dry run first.
+            {marksOnly
+              ? "The server checks again that the DataScienceCluster is the one the reset created, and writes a mark only where it is missing and the field still has the value the reset created."
+              : "The server checks again that no DataScienceCluster exists and that the operator is the one the reset planned for, then runs a dry run first."}
           </Content>
         </ConfirmActionModal>
       )}
