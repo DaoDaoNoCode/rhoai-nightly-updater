@@ -469,19 +469,34 @@ func ModelState(c *kube.Client, m LLMISvcObject, inspect bool, rec ModelsRecord)
 	if inspect {
 		if issue, err := envkit.InspectPods(c, m.Metadata.Namespace, modelPodSelector(m.Metadata.Name), ""); err == nil {
 			envkit.ApplyPodIssue(&s.ResourceState, issue)
-			if s.ImageKind == "preset" && (issue.Reason == "ErrImagePull" || issue.Reason == "ImagePullBackOff") {
-				switch {
-				case ManifestUnknown(issue.Message):
-					s.PresetImageMissing = true
-					s.TerminalError = true
-				case manifestUnknownMentioned(issue.Message) && olderThan(m.Metadata, ModelImagePullGraceYoungNode):
-					// Past the longest grace window a setup waits on.
-					s.PresetImageMissing, s.PresetImageUncertain = true, true
-				}
+			if issue.Reason == "ErrImagePull" || issue.Reason == "ImagePullBackOff" {
+				modelPullState(&s, m, issue)
 			}
 		}
 	}
 	return s
+}
+
+// modelPullState judges a failing image pull of the model's pods. The
+// failing container is named with its role. A missing image of the runtime
+// (container main) on the preset's image is the preset's missing image,
+// which the newest released image replaces. A missing image of another
+// container is not: the model's image choice does not change it.
+func modelPullState(s *types.ModelState, m LLMISvcObject, issue envkit.PodIssue) {
+	runtime := modelRuntimeContainer(issue.Container, issue.Init)
+	if issue.Container != "" {
+		s.Message = "The image of " + modelContainerWords(issue.Container, issue.Init) + " cannot be pulled: " + s.Message
+	}
+	switch {
+	case ManifestUnknown(issue.Message):
+		if runtime && s.ImageKind == "preset" {
+			s.PresetImageMissing = true
+			s.TerminalError = true
+		}
+	case runtime && s.ImageKind == "preset" && manifestUnknownMentioned(issue.Message) && olderThan(m.Metadata, ModelImagePullGraceYoungNode):
+		// Past the longest grace window a setup waits on.
+		s.PresetImageMissing, s.PresetImageUncertain = true, true
+	}
 }
 
 // ModelItems are the catalog's models in the visible projects.
@@ -1364,9 +1379,9 @@ func (m *modelsRun) setupModelReady(s *modelsSetup) (*types.OperationResponse, e
 	case res.err != nil:
 		return m.fail("model-ready", fmt.Sprintf("Stopped waiting for the model: %v. It was created; the Models tab shows its state.", res.err), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(res.err), "cancelled"), "model wait failed")
 	case res.imageMissing:
-		return m.fail("model-ready", "The model cannot start: the cluster preset's image is not in the registry (this nightly build's runtime image is not published yet). Use the newest released Red Hat image instead: the Models tab offers it, and it replaces only the model's image. Technical details: "+res.problem, "image_unavailable", "preset image missing")
+		return m.fail("model-ready", "The model cannot start: the runtime image that the cluster preset names (container main) is not in the registry (this nightly build's runtime image is not published yet). Use the newest released Red Hat image instead: the Models tab offers it, and it replaces only the model's runtime image. Technical details: "+res.problem, "image_unavailable", "preset image missing")
 	case res.imageMaybeMissing:
-		return m.fail("model-ready", "The model cannot start: "+res.problem+" A registry answered that the image does not exist (\"manifest unknown\"): if this nightly build's runtime image is not published yet, use the newest released Red Hat image instead: the Models tab offers it, and it replaces only the model's image.", "image_unavailable", "preset image may be missing")
+		return m.fail("model-ready", "The model cannot start: "+res.problem+" A registry answered that the runtime image does not exist (\"manifest unknown\"): if this nightly build's runtime image is not published yet, use the newest released Red Hat image instead: the Models tab offers it, and it replaces only the model's runtime image.", "image_unavailable", "preset image may be missing")
 	case res.problem != "":
 		return m.fail("model-ready", "The model cannot start: "+res.problem+" It was created; delete it from the Models tab, or fix the cause and set it up again.", "not_ready", "model not starting")
 	case !res.ready && res.pulling != "":
@@ -1795,6 +1810,11 @@ type modelProgress struct {
 	// image is the image of the container whose pull fails, pullMessage
 	// the kubelet's message (whole, with every source it tried).
 	image, pullMessage string
+	// runtime: that container is the runtime (main), whose image is the
+	// one the model's image choice sets (the preset's, a released one or
+	// an override); another container's image (KServe's
+	// storage-initializer) does not change with it.
+	runtime bool
 	// mirrorGrace and mirrorNote are set on a missing-image pull that a
 	// mirror the node has not tried may serve (the wait's classification):
 	// its window and what to say about the mirror.
@@ -1893,16 +1913,21 @@ func DescribeModelPod(p ModelPod, event string) modelProgress {
 			case "ErrImagePull", "ImagePullBackOff":
 				// Credentials can reach a new node a few minutes after it
 				// joins (ROSA HCP, seen live): the wait gives it time.
+				ctr := modelContainerWords(s.Name, init)
 				pr := modelProgress{
 					Message:         fmt.Sprintf("Pulling the image of %s failed (%s: %s); the node keeps retrying.", s.Name, w.Reason, kube.TruncateText(w.Message, 300)),
-					PullFailure:     fmt.Sprintf("the image of container %s cannot be pulled (%s: %s)", s.Name, w.Reason, kube.TruncateText(w.Message, 300)),
+					PullFailure:     fmt.Sprintf("the image of %s cannot be pulled (%s: %s)", ctr, w.Reason, kube.TruncateText(w.Message, 300)),
 					Node:            p.Spec.NodeName,
 					mentionsMissing: manifestUnknownMentioned(w.Message),
 					image:           s.Image,
 					pullMessage:     w.Message,
+					runtime:         modelRuntimeContainer(s.Name, init),
 				}
 				if ManifestUnknown(w.Message) {
-					pr.Problem, pr.ImageMissing = fmt.Sprintf("%s: %s", w.Reason, kube.TruncateText(w.Message, 300)), true
+					pr.Problem, pr.ImageMissing = fmt.Sprintf("the image of %s does not exist in the registry (%s: %s).", ctr, w.Reason, kube.TruncateText(w.Message, 300)), true
+					if !pr.runtime {
+						pr.Problem += " The model's image choice sets only the runtime's image (container main), not this one: check that this image exists and, when the cluster mirrors its registry, that the mirror has it."
+					}
 				}
 				return pr, true
 			case "CrashLoopBackOff":
@@ -1950,13 +1975,37 @@ func DescribeModelPod(p ModelPod, event string) modelProgress {
 	return modelProgress{Message: "Starting" + event}
 }
 
+// modelRuntimeContainer: a model pod's container is the runtime, whose
+// image is the one the model sets (spec.template's container main, which
+// the image choice replaces: mainImage, applyModel).
+func modelRuntimeContainer(name string, init bool) bool {
+	return name == "main" && !init
+}
+
+// modelContainerWords names a model pod's container with the role of its
+// image: the runtime's, or KServe's storage-initializer's (which downloads
+// the model before the runtime starts).
+func modelContainerWords(name string, init bool) string {
+	switch {
+	case modelRuntimeContainer(name, init):
+		return "container main (the model's runtime)"
+	case name == "storage-initializer":
+		return "container storage-initializer (KServe's storage-initializer, which downloads the model)"
+	}
+	return "container " + name
+}
+
 type modelWait struct {
-	ready        bool
-	url          string
-	problem      string
+	ready   bool
+	url     string
+	problem string
+	// imageMissing: the registry answered that the runtime's image (the
+	// preset's) does not exist; a missing image of another container is
+	// only a problem, since a released runtime image does not change it.
 	imageMissing bool
-	// imageMaybeMissing: the preset's image pull failed for the whole
-	// grace window, and a source answered that the image does not exist.
+	// imageMaybeMissing: the runtime's pull of the preset's image failed
+	// for the whole grace window, and a source answered that the image
+	// does not exist.
 	imageMaybeMissing bool
 	// pulling is the image pull failure the wait ended in, with what to
 	// check ("" when no pull was failing when it ended).
@@ -2175,7 +2224,7 @@ func waitModelReady(c *kube.Client, project, name string, presetImage, workloadO
 		}
 		if pr.Problem != "" {
 			res.problem = pr.Problem
-			res.imageMissing = pr.ImageMissing && presetImage
+			res.imageMissing = pr.ImageMissing && pr.runtime && presetImage
 			return true, nil
 		}
 		if pr.PullFailure != "" {
@@ -2201,7 +2250,7 @@ func waitModelReady(c *kube.Client, project, name string, presetImage, workloadO
 			}
 			if kube.Clock().Since(pullSince) >= grace {
 				res.problem = fmt.Sprintf("%s, for %s.%s%s", pr.PullFailure, ClockText(grace), note, check)
-				res.imageMaybeMissing = pr.mentionsMissing && presetImage
+				res.imageMaybeMissing = pr.mentionsMissing && pr.runtime && presetImage
 				return true, nil
 			}
 			res.pulling = fmt.Sprintf("%s.%s%s", pr.PullFailure, note, check)

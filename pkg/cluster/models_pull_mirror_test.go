@@ -47,7 +47,7 @@ func TestModelsSetup_ManifestUnknownWithoutAMirrorFailsAtOnce(t *testing.T) {
 	putInitPullFailure(mc, testSourceOnly)
 	start := kube.Clock().Now()
 	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
-	if res.Success || !strings.Contains(res.Message, "manifest unknown") || strings.Contains(res.Message, "mirror") {
+	if res.Success || !strings.Contains(res.Message, "manifest unknown") || strings.Contains(res.Message, "has not tried") || strings.Contains(res.Message, "quay.io/rhaii") {
 		t.Fatalf("got %+v", res)
 	}
 	if waited := kube.Clock().Since(start); waited >= time.Minute {

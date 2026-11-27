@@ -11,10 +11,15 @@ import (
 )
 
 // PodIssue is the most relevant reason a workload's pods are not ready.
+// For a container's waiting reason, Container, Init and Image name that
+// container (an init container when Init) and its image.
 type PodIssue struct {
-	Reason   string
-	Message  string
-	Terminal bool
+	Reason    string
+	Message   string
+	Terminal  bool
+	Container string
+	Init      bool
+	Image     string
 }
 
 // terminalWaitingReasons are kubelet container waiting reasons that do not
@@ -86,13 +91,13 @@ func InspectPods(c *kube.Client, namespace, selector, wantImage string) (PodIssu
 			}
 		}
 		statuses := append(append([]containerStatus{}, pod.Status.InitContainerStatuses...), pod.Status.ContainerStatuses...)
-		for _, cs := range statuses {
+		for i, cs := range statuses {
 			if w := cs.State.Waiting; w != nil && w.Reason != "" {
 				msg := w.Message
 				if t := cs.LastState.Terminated; t != nil && w.Reason == "CrashLoopBackOff" {
 					msg = strings.TrimSpace(fmt.Sprintf("%s (last exit: %s, code %d)", msg, t.Reason, t.ExitCode))
 				}
-				consider(PodIssue{Reason: w.Reason, Message: msg, Terminal: terminalWaitingReasons[w.Reason]})
+				consider(PodIssue{Reason: w.Reason, Message: msg, Terminal: terminalWaitingReasons[w.Reason], Container: cs.Name, Init: i < len(pod.Status.InitContainerStatuses), Image: cs.Image})
 			}
 		}
 	}
@@ -100,6 +105,8 @@ func InspectPods(c *kube.Client, namespace, selector, wantImage string) (PodIssu
 }
 
 type containerStatus struct {
+	Name  string `json:"name"`
+	Image string `json:"image"`
 	State struct {
 		Waiting *struct {
 			Reason  string `json:"reason"`

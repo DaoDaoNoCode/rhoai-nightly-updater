@@ -583,6 +583,15 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   failing image only. The mirror objects are read with the ServiceAccount's
   existing `list` rules (ImageContentSourcePolicies are a new fact of the
   facts client); a project user is told the reason, not the object.
+- **A model's missing image names the container it belongs to.** A setup
+  whose storage-initializer image (KServe's, which downloads the model)
+  answered "manifest unknown" said that the cluster preset's image was not
+  in the registry and advised the newest released Red Hat image, which
+  replaces only the runtime's image (container `main`) and could not help;
+  the Models tab offered it too. The setup, a project's model action and the
+  Models tab now name the failing container and its role (the model's
+  runtime or KServe's storage-initializer), and offer the released image
+  only when the runtime's preset image is the missing one.
 - **A create that could be neither recorded nor deleted again is no longer
   left as nobody's.** Workbenches and their storage, project S3 storage,
   catalog models and the distributed workloads' queues, samples and hardware
