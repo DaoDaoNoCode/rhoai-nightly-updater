@@ -204,5 +204,33 @@ describe("a project recipe", () => {
     await waitFor(() => expect(within(region).getByText(/None of the project's chat models can be used by the playground/)).toBeInTheDocument());
     expect(playground).toBeDisabled();
   });
+
+  it("offers a Clean up that stopped as Clean up again, with its preview and confirmation, not a bare Resume", async () => {
+    const status = projectStatus("team-a");
+    const server = { ...(status.pipelineServers?.[0] ?? {}), name: "dspa", namespace: "team-a", managedByTool: true, projectStorage: true,
+      connectionWorkbenches: [{ name: "my-wb", uid: "11111111-2222-3333-4444-555555555555" }] };
+    const cleanupRun = recordedRun("failed", {
+      projectRecipe: { project: "team-a", projectUid: "u", steps: ["project-pipeline-server", "project-s3"], cleanup: true, cleanupOf: "0123456789abcdee" },
+      steps: [{ id: "project-pipeline-server", title: "Remove the pipeline server", status: "failed", typicalSeconds: 60, maxSeconds: 900 },
+        { id: "project-s3", title: "Remove the project S3 storage", status: "pending", typicalSeconds: 60, maxSeconds: 600 }],
+    });
+    const api = stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...status, pipelineServers: [server] }),
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: cleanupRun, cleanup: ["project-pipeline-server", "project-s3"] })),
+      "POST /api/recipes/project/cleanup": (_url: string, init?: RequestInit) => isPreview(init)
+        ? jsonResponse({ remove: ["project-pipeline-server", "project-s3"] })
+        : jsonResponse({ runId: "0123456789abcdef" }, 202),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByRole("button", { name: "Clean up" })).toBeInTheDocument();
+    expect(within(region).queryByRole("button", { name: "Resume" })).toBeNull();
+    fireEvent.click(within(region).getByRole("button", { name: "Clean up" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Take the dashboard connection off my-wb/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]?.[1]).toEqual(
+      { project: "team-a", runId: "0123456789abcdef", confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
+  });
 });
 

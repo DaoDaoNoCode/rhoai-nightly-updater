@@ -894,3 +894,40 @@ func TestProjectRecipeCleanupPreviewAndConfirmations(t *testing.T) {
 		t.Fatalf("confirmations %v", cw)
 	}
 }
+
+// A Clean up that stopped at the pipeline server's removal (a workbench
+// uses its connection, not confirmed) is finished by Clean up again with
+// the confirmation: the same run resumes with it, and removes what is left.
+func TestProjectRecipeCleanupAgainWithConfirmation(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	startProjectRecipe(t, "project-s3", "project-pipeline-server")
+	f.wait(t)
+	setup := f.record(t)
+	f.mu.Lock()
+	f.result["project-pipeline-server"] = &types.OperationResponse{Success: false, ErrorCode: "validation",
+		Message: "Workbench my-wb uses the dashboard connection and was not confirmed. Review it in the Delete dialog."}
+	f.mu.Unlock()
+	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+setup.ID+`"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
+	}
+	f.wait(t)
+	first := f.record(t)
+	if first.State != types.RecipeRunFailed || !first.ProjectRecipe.Cleanup || first.Steps[0].ID != "project-pipeline-server" {
+		t.Fatalf("first clean up: %s %+v", first.State, first.Steps)
+	}
+	if _, st, _ := statusAs(t, "user:alice"); !slices.Equal(st.Cleanup, []string{"project-s3", "project-pipeline-server"}) && !slices.Equal(st.Cleanup, []string{"project-pipeline-server", "project-s3"}) {
+		t.Fatalf("what is left to clean up: %v", st.Cleanup)
+	}
+	f.mu.Lock()
+	f.result["project-pipeline-server"] = nil
+	f.mu.Unlock()
+	body := `{"project":"team-a","runId":"` + first.ID + `","confirmWorkbenches":{"my-wb":"00000000-0000-0000-0000-000000000007"}}`
+	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", body); w.Code != http.StatusAccepted {
+		t.Fatalf("clean up again: %d %s", w.Code, w.Body.String())
+	}
+	f.wait(t)
+	again := f.record(t)
+	if again.ID != first.ID || again.State != types.RecipeRunSucceeded || again.ProjectRecipe.CleanupOf != setup.ID || again.ProjectRecipe.ConfirmWorkbenches["my-wb"] != "00000000-0000-0000-0000-000000000007" {
+		t.Fatalf("clean up again: %s %s %+v", again.ID, again.State, again.ProjectRecipe)
+	}
+}

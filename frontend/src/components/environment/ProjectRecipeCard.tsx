@@ -151,7 +151,10 @@ export const ProjectRecipeCard: React.FC<{
   const titleOf = (id: string) => status.steps.find((s) => s.id === id)?.title ?? id;
   const ordered = status.steps.map((s) => s.id).filter((id) => chosen.includes(id));
   const disabledWhy = busy ? "Another action of this page is running in this project." : running ? "A recipe runs in this project." : null;
-  const canResume = !!run && !running && run.state !== "succeeded" && status.canControl;
+  // A Clean up that did not finish is offered as Clean up again (the
+  // server's preview of what is left, and the connection confirmation),
+  // never a bare Resume: what it still removes may need confirming anew.
+  const canResume = !!run && !running && run.state !== "succeeded" && status.canControl && !run.projectRecipe?.cleanup;
   return (
     <Card component="section" aria-labelledby="user-env-recipe">
       <CardHeader><CardTitle><Title headingLevel="h2" size="lg" id="user-env-recipe">Run a recipe in this project</Title></CardTitle></CardHeader>
