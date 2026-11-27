@@ -729,6 +729,63 @@ oc get maasmodelref -A; oc get maassubscription,maasauthpolicy -n models-as-a-se
 
 Rollback: **Clean up MaaS** (or Clean up everything). It keeps Connectivity Link, its Kuadrant instance and Authorino TLS, and CloudNativePG, also when this tool installed them (data key `maas`, field `shared`, of ConfigMap `rhoai-nightly-updater-snapshot` lists what it installed): RHOAI's inference gateway authentication uses Kuadrant. Remove them from the OpenShift console only if nothing needs them. By hand, in order: `oc delete maasauthpolicy rhoai-nightly-updater-access maassubscription rhoai-nightly-updater-subscription -n models-as-a-service`, `oc delete maasmodelref <model> -n <project>` for each published model, set `aigateway.modelsAsAService` and `aigateway.managementState` back to the values in data key `maas` (`previousModelsAsAService`, `previousAIGateway`), then `oc delete gateway maas-default-gateway -n openshift-ingress`, `oc delete secret maas-db-config -n $INFRA`, `oc delete cluster.postgresql.cnpg.io maas-db -n $INFRA`, `oc delete namespace $INFRA` if the record's `infraNamespace` names it and nothing else is in it, and remove the `maas` key.
 
+### 10.4.1 Test sign-in (Keycloak)
+
+A test identity provider, not a supported production setup. The MaaS tab offers it to cluster-admins once MaaS's tenant is Ready. Its status is `GET /api/resources/maas/keycloak`; **Check** is `GET .../check?user=<test user>`, **Show password** `GET .../password?user=<test user>` (no-store); Set up and Clean up are `POST /api/resources/maas/keycloak/stream` (`setup`, `teardown`). Every read and change uses your own token. What each step changes: [CLUSTER_CHANGES](docs/CLUSTER_CHANGES.md#maas-test-sign-in-keycloak-cluster-500).
+
+**Set up** (steps `keycloak-check`, `keycloak-operator`, `keycloak-secrets`, `keycloak-database`, `keycloak-server`, `keycloak-realm`, `keycloak-tenant`) waits on what OLM, the RHBK operator and MaaS report: the CSV Succeeded, the database pod ready, Keycloak Ready, the realm import Done, and the gateway's AuthPolicy naming the realm's issuer. A run that stops keeps what it made recorded: Set up again goes on, Clean up removes it.
+
+**Check** gets a password-grant token for one test user and shows its claims next to MaaS's requirements, then the status of `GET /maas-api/v1/models` with that token (200: MaaS accepts the realm; 401: the gateway does not, see below).
+
+**Clean up** (steps `keycloak-check`, `keycloak-keys`, `keycloak-tenant`, `keycloak-tenant-secret`, `keycloak-server`) revokes the test users' API keys before it removes `spec.oidc`: keys made by a Keycloak user keep working after the realm is gone (live spike, RHOAI 3.7.0-ea.1).
+
+```bash
+# The state
+oc get aitenant models-as-a-service -n ai-tenants -o jsonpath='{.spec.oidc}{"\n"}{.metadata.annotations.rhoai-nightly-updater/keycloak-issuer}{"\n"}'
+oc get subscription,csv,keycloak,keycloakrealmimport,statefulset,svc,secret -n rhoai-nightly-updater-keycloak
+oc get authpolicy maas-gateway-auth -n openshift-ingress -o jsonpath='{.spec.defaults.rules.authentication}' | jq 'keys'
+# A test user's password (as Show password)
+oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-admin}' | base64 -d; echo
+# What Clean up keeps, by hand (OLM leaves the CRDs and its ClusterRoles)
+oc delete namespace rhoai-nightly-updater-keycloak
+```
+
+Keys Clean up could not verify as revoked (the run ends with `keys_unverified`, and the MaaS tab lists the users with these commands until you confirm). They never go through the MaaS gateway, where any project with a route on it can read what is sent ([SECURITY.md](SECURITY.md#which-token-is-used-where)), and send no token: maas-api takes the caller from the identity headers its gateway's AuthPolicy sets and checks no bearer token itself (models-as-a-service rhoai-3.7-ea.1 `maas-api/internal/token/handler.go` `ExtractUserInfo`; routes under `/v1`, `maas-api/cmd/main.go`), so through a port-forward you present the test user's own identity: search lists only that user's keys, and DELETE lets the owner revoke. The namespace is the default tenant's `status.infraNamespace` (`redhat-ai-gateway-infra` on RHOAI 3.7, as seen live; the tool reads it as `MaaSInfraNamespace` does), the Service `maas-api` (`deployment/base/maas-api/core/service.yaml`: port 8080 `http`, or 8443 `https` with the TLS overlay, so the commands read the port). A port-forward needs `pods/portforward` in that namespace, which a cluster-admin has.
+
+```bash
+NS=$(oc get maastenantconfig default-tenant -n models-as-a-service -o jsonpath='{.status.infraNamespace}')
+PORT=$(oc get svc maas-api -n "$NS" -o jsonpath='{.spec.ports[0].port}')
+SCHEME=http; [ "$(oc get svc maas-api -n "$NS" -o jsonpath='{.spec.ports[0].name}')" = https ] && SCHEME=https
+oc port-forward -n "$NS" svc/maas-api 18443:"$PORT" >/dev/null & PF=$!; sleep 2
+U=rnu-kc-org-admin   # each test user the run names
+H=(-H "X-MaaS-Username: $U" -H 'X-MaaS-Group: ["system:authenticated","maas-users"]')
+curl -sk "${H[@]}" -H 'Content-Type: application/json' \
+  -d "{\"filters\":{\"username\":\"$U\",\"status\":[\"active\"],\"includeEphemeral\":true}}" "$SCHEME://localhost:18443/v1/api-keys/search"
+curl -sk "${H[@]}" -X DELETE "$SCHEME://localhost:18443/v1/api-keys/<id>"   # each id listed
+kill $PF
+```
+
+Then choose **I revoked them: forget them and clean up** on the MaaS tab (`confirmKeysRevoked`).
+
+**Set up's time.** Its waits are bounded one by one (the operator 10 minutes, PostgreSQL 5, Keycloak 10, the Route 2, the realm import 5, the gateway 3), so on a slow cluster the whole run can exceed the 15-minute limit of an operation and stop. What it made is recorded: **Set up again** goes on from there.
+
+
+| Symptom | Cause and fix |
+|---|---|
+| Set up refused: "Keycloak's host is not this tool's" (Route not admitted, `HostAlreadyClaimed`) | The host `keycloak-ingress-rhoai-nightly-updater-keycloak.<apps domain>` is predictable, and with the router's Strict route admission the first Route for a host wins: someone else's Route has it. MaaS is not pointed at it, and Check and Clean up send no password to it. Find it with `oc get routes -A -o json \| jq -r '.items[] \| select(.spec.host=="<host>") \| .metadata.namespace+"/"+.metadata.name'` |
+| Clean up ends with `keys_unverified` | The test users' keys could not be verified as revoked (the realm no longer accepted, the gateway refused the token, or the list was not maas-api's). Revoke them with the commands above, then confirm on the MaaS tab |
+| Clean up stops: "AuthPolicy still names the realm" | maas-controller has not reconciled the gateway's AuthPolicy yet. Keycloak stays while MaaS trusts it; every Clean up waits for it again. Check `oc get aitenant models-as-a-service -n ai-tenants -o jsonpath='{.status.conditions}'` |
+| Set up refused: "spec.oidc was set by someone else" | Another sign-in setup owns the tenant's OIDC. The tool never changes it; remove it first if it is not needed |
+| Warning: "the issuer's certificate is not trusted with only publicly trusted certificates"; Check gets 401 | Set up checks the realm's discovery document once the realm is imported, with the system's trust only; only a certificate error gives this warning (another answer, such as an HTTP status, is said as it is). The router's default certificate is not signed by a public CA, and `spec.oidc` has no CA field, so the gateway cannot fetch the realm's keys: [RHOAIENG-103684](https://issues.redhat.com/browse/RHOAIENG-103684) (in progress) |
+| Check: `org_id` fails, or the organization admin is not one | MaaS needs `org_id` as a lowercase UUID; `org_name` and `roles` count only with it (`maasauthpolicy_identity.go`). The admin signal `roles: admins` may change ([opendatahub-io/models-as-a-service#1895](https://github.com/opendatahub-io/models-as-a-service/pull/1895)) |
+| The spec.oidc "carries this tool's mark but names another issuer" | Someone changed it after Set up. Clean up leaves it and the client secret's copy; fix or remove it by hand |
+
+Known MaaS gaps at 3.7 (checked in source; none fixed yet):
+
+- Test users' keys bind to the catch-all subscription with organization `null`, also for the organization's users. Organization-scoped usage needs a MaaSSubscription and MaaSAuthPolicy for the test organization, and the key made with that subscription named (`POST /maas-api/v1/api-keys` with `"subscription"`); this version does not set them up.
+- The portal's "My Usage" answers 401 to OIDC users (the tenancy proxy checks OpenShift tokens only); a user without `org_id` gets 401 "organization ID is required" from the usage proxy. Open fixes: [#1895](https://github.com/opendatahub-io/models-as-a-service/pull/1895), [#1897](https://github.com/opendatahub-io/models-as-a-service/pull/1897), [#1917](https://github.com/opendatahub-io/models-as-a-service/pull/1917).
+- Chat with an OIDC token answers 403 ("no matching subscription"): inference still needs an API key, which a test user makes with its token.
+
 ### 10.5 Model registry
 
 The **Model registry** tab creates ModelRegistry `nightly-registry` (`modelregistry.opendatahub.io/v1beta1`) as the dashboard's Create model registry dialog does with the default database, with your own token, in the namespace the DataScienceCluster reports (`status.components.aiHub.instancesNamespace` on RHOAI 3.6, `status.components.modelregistry.registriesNamespace` before). The tool labels it and records its UID in ConfigMap `rhoai-nightly-updater-snapshot` (data key `modelRegistries`); only that registry is ever deleted. Set up streams `check`, `create`, `ready` (the CR's `Available` condition) and `samples`; the status is read with your token (`GET /api/resources/model-registry`).

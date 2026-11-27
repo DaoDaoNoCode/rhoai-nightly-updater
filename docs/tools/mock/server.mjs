@@ -890,6 +890,10 @@ const routes = {
   "GET /api/resources/observability": () => world.observability,
   "GET /api/resources/model-registry": () => reads["GET /api/resources/model-registry"](world),
   "GET /api/resources/maas/groups": (u) => F.maasGroupProblems(u.searchParams.getAll("name")),
+  "GET /api/resources/maas/keycloak": () => world.keycloak,
+  "GET /api/resources/maas/keycloak/check": (u) => F.keycloakCheck(u.searchParams.get("user") || ""),
+  // Made up, like every value here.
+  "GET /api/resources/maas/keycloak/password": (u) => ({ user: u.searchParams.get("user") || "", password: "docs-mock-test-user-password", command: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-admin}' | base64 -d; echo" }),
   // Models routing and one-click prerequisites.
   "GET /api/resources/models/exposures": (u) => F.modelExposures(u.searchParams.get("project") || "", u.searchParams.get("model") || "qwen25-05b-instruct", world.resources.inferenceGateway ?? F.gatewayStates.none, world.routing ?? {}),
   "GET /api/resources/prerequisites": (u) => F.prerequisites({ ...(world.prereq ?? {}), exposure: u.searchParams.get("exposure") ?? "", ...(world.prereq?.models === "missing" && ["default-gateway", "gateway"].includes(u.searchParams.get("exposure") ?? "") ? { models: "missing-routing" } : {}) }),

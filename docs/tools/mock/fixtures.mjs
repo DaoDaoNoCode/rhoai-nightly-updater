@@ -2273,3 +2273,80 @@ export function projectRecipe(project, run = null, canControl = true) {
   return status;
 }
 
+// --- MaaS test sign-in (GET /api/resources/maas/keycloak, serving GetKeycloakStatus) ---
+
+const KC_NS = "rhoai-nightly-updater-keycloak";
+const kcPasswordCommand = (key) => `oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.${key}}' | base64 -d; echo`;
+const KC_USERS = [
+  { username: "rnu-kc-org-admin", kind: "org-admin", description: "In the test organization, with the role admins (MaaS's organization admin)", passwordCommand: kcPasswordCommand("password-org-admin") },
+  { username: "rnu-kc-org-member", kind: "org-member", description: "In the test organization, without a role", passwordCommand: kcPasswordCommand("password-org-member") },
+  { username: "rnu-kc-no-org", kind: "no-org", description: "In no organization: MaaS sees a plain user", passwordCommand: kcPasswordCommand("password-no-org") },
+];
+
+/** The test sign-in: "none" (offered) or "connected" (set up), as the backend reports it. */
+export function keycloakWorld(state = "none", { warning } = {}) {
+  const issuer = `https://keycloak-ingress-${KC_NS}.apps.docs-mock.example.com/realms/rnu-maas-test`;
+  const ready = state === "connected";
+  const part = (id, title, readyMsg, missingMsg) => ({ id, title, state: ready ? "ready" : "missing", message: ready ? readyMsg : missingMsg });
+  return {
+    tenantReady: true, tenantNamespace: "models-as-a-service", recorded: ready, connected: ready, namespace: KC_NS, clientId: "rnu-maas-test",
+    gatewayHost: "maas.apps.docs-mock.example.com", ...(ready ? { issuer } : {}), ...(warning ? { warning } : {}), users: KC_USERS,
+    parts: [
+      part("operator", "Red Hat build of Keycloak operator (rhbk-operator)", `rhbk-operator.v26.6.9-opr.2 in ${KC_NS}`, `Set up installs it from redhat-operators (the catalog's default channel) in ${KC_NS}, for that namespace only`),
+      part("database", "PostgreSQL for Keycloak (StatefulSet keycloak-db, 2Gi)", "Running, with a 2Gi volume that Clean up deletes", "Set up runs PostgreSQL 16 (RHOAI's own image) with a 2Gi volume and a ClusterIP Service"),
+      part("keycloak", "Keycloak server (Keycloak keycloak)", `Serving https://keycloak-ingress-${KC_NS}.apps.docs-mock.example.com`, "Set up creates it with no host name, so the operator names one under the cluster's apps domain (an edge Route on the router's certificate)"),
+      part("realm", "Realm rnu-maas-test with client rnu-maas-test and three test users", `Imported (issuer ${issuer})`, "Set up imports it once, then deletes the import"),
+      part("tenant", "MaaS tenant sign-in (spec.oidc)", `spec.oidc names this realm (${issuer}); OpenShift sign-in keeps working next to it.`, "The tenant has no external OIDC sign-in. Set up sets spec.oidc, which changes sign-in for the whole tenant: every MaaS user can then also sign in with this realm's users."),
+    ],
+    setupPlan: ready ? [] : [
+      `Namespace ${KC_NS}, an OperatorGroup for it and Subscription rhbk-operator (redhat-operators, default channel)`,
+      "Secrets keycloak-db-secret and keycloak-realm-secrets with generated passwords and the client secret",
+      "StatefulSet and Service keycloak-db (PostgreSQL 16, 2Gi volume)",
+      "Keycloak keycloak (one instance)",
+      "KeycloakRealmImport rnu-maas-test: realm rnu-maas-test, client rnu-maas-test (redirect https://maas.apps.docs-mock.example.com/oauth2/callback) and users rnu-kc-org-admin, rnu-kc-org-member, rnu-kc-no-org; deleted once imported",
+      "Secret rhoai-nightly-updater-keycloak-client in models-as-a-service (a copy of the client secret), then AITenant ai-tenants/models-as-a-service: spec.oidc and annotation rhoai-nightly-updater/keycloak-issuer in one merge patch",
+    ],
+    cleanupPlan: ready ? [
+      "Revoke the MaaS API keys of the three test users, each with its own Keycloak token (never your OpenShift token)",
+      "AITenant ai-tenants/models-as-a-service: spec.oidc and this tool's mark removed (one merge patch, only while they are this tool's), then wait for the gateway's AuthPolicy to drop the realm",
+      "Secret rhoai-nightly-updater-keycloak-client in models-as-a-service",
+      "Keycloak keycloak and any realm import left, then StatefulSet keycloak-db with its volume, Service keycloak-db and Secrets keycloak-db-secret and keycloak-realm-secrets: each only with the UID this tool recorded",
+    ] : [],
+    cleanupKept: [`Namespace ${KC_NS} with the RHBK operator (Subscription rhbk-operator), like this tool's other prerequisite operators`, "The CRDs keycloaks.k8s.keycloak.org and keycloakrealmimports.k8s.keycloak.org and OLM's ClusterRoles for them, which OLM always leaves"],
+    cleanupCommands: `# After Clean up: the namespace with the RHBK operator, its Subscription and CSV\noc delete namespace ${KC_NS}`,
+  };
+}
+
+/** A test user's check (GET /api/resources/maas/keycloak/check): claims only. */
+export function keycloakCheck(user) {
+  const org = user !== "rnu-kc-no-org";
+  const claims = [
+    { name: "iss", value: `https://keycloak-ingress-${KC_NS}.apps.docs-mock.example.com/realms/rnu-maas-test`, want: `https://keycloak-ingress-${KC_NS}.apps.docs-mock.example.com/realms/rnu-maas-test`, ok: true },
+    { name: "azp", value: "rnu-maas-test", want: "rnu-maas-test (spec.oidc.clientId)", ok: true },
+    { name: "aud", value: "rnu-maas-test, account", want: "contains rnu-maas-test (spec.oidc.audience)", ok: true },
+    { name: "token_use", value: "access", want: "access (spec.oidc.accessTokenPurpose)", ok: true },
+    { name: "preferred_username", value: user, want: `${user} (MaaS's user name, and the owner of its API keys)`, ok: true },
+    { name: "groups", value: "maas-users", want: "a flat list with maas-users", ok: true },
+    org ? { name: "org_id", value: "7c1e5f0a-2b3d-4e6f-8a9b-0c1d2e3f4a5b", want: "a lowercase UUID", ok: true } : { name: "org_id", value: "(absent)", want: "absent (a user in no organization)", ok: true },
+    { name: "email_verified", value: "true", want: "true (the consumer portal refuses an unverified email)", ok: true },
+  ];
+  return { user, ok: true, claims, modelsStatus: 200, modelsMessage: "MaaS accepted the token and lists 1 model for this user" };
+}
+
+/** After a Clean up that could not verify the test users' keys: the realm is gone, the keys are reported with the commands. */
+export function keycloakUnverified() {
+  const k = keycloakWorld("none");
+  const users = ["rnu-kc-org-member"];
+  return {
+    ...k, recorded: true, keysUnverified: users, setupPlan: [],
+    cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc-org-member (each with its own token), or forget them once you revoked them by hand"],
+    keysCommands: [
+      "# Without the MaaS gateway: a port-forward to maas-api, which takes the caller from these headers (no token is sent)",
+      "NS=redhat-ai-gateway-infra",
+      "PORT=$(oc get svc maas-api -n \"$NS\" -o jsonpath='{.spec.ports[0].port}')",
+      "oc port-forward -n \"$NS\" svc/maas-api 18443:\"$PORT\" >/dev/null & PF=$!; sleep 2",
+      "curl -sk -H 'X-MaaS-Username: rnu-kc-org-member' ... \"$SCHEME://localhost:18443/v1/api-keys/search\"",
+      "kill $PF",
+    ].join("\n"),
+  };
+}

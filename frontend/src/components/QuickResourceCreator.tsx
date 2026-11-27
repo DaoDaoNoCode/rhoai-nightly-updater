@@ -27,6 +27,7 @@ import { useModelRegistryStatus } from "./environment/useModelRegistryStatus";
 import { ModelRegistryTab, modelRegistryConfirm } from "./environment/ModelRegistryTab";
 import { KueueTab, kueueConfirm, kueueTurnBack } from "./environment/KueueTab";
 import { ObservabilityTab, observabilityConfirm, useObservabilityStatus } from "./environment/ObservabilityTab";
+import { keycloakConfirm, useKeycloakStatus } from "./environment/KeycloakSection";
 import { kueueState, useKueueStatus } from "./environment/kueueState";
 import { PipelinesTab, pipelineServerConfirm } from "./environment/PipelinesTab";
 import { StorageTab, storageConfirm } from "./environment/StorageTab";
@@ -142,6 +143,8 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
   const workbenchRead = useWorkbenchStatus(tab === "workbench" ? workbenchProjectParam : null, workbenchRefresh, !!workbenchOp, !readOnly && (tab === "overview" || tab === "workbench" || !!cleanupScope));
   const wb = workbenchRead.data;
   const maasRead = useMaaSStatus(maasRefresh, !!maasOp, tab === "overview" || tab === "maas" || !!cleanupScope);
+  // MaaS's test sign-in: read with the admin's own token on the MaaS tab only.
+  const keycloakRead = useKeycloakStatus(maasRefresh, !!maasOp, !readOnly && tab === "maas");
   const maas = maasRead.data;
   const registryRead = useModelRegistryStatus(modelRegistryRefresh, !!modelRegistryOp, tab === "overview" || tab === "model-registry" || !!cleanupScope);
   const registry = registryRead.data;
@@ -188,7 +191,7 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
     ...((wb?.items ?? []).some((i) => i.namespace === project && i.deployed) ? ["a workbench"] : []),
     ...((pg?.items ?? []).some((i) => i.namespace === project && i.deployed) ? ["a playground"] : []),
   ];
-  const confirmOf = (p: Pending) => storageConfirm(p, minio, legacy, setPending) ?? mlflowConfirm(p, mlflow) ?? pipelineServerConfirm(p, [...pipelineServers, ...(resStatus?.outsidePipelineServers ?? [])]) ?? modelsConfirm(p, resStatus) ?? playgroundConfirm(p, pg) ?? workbenchConfirm(p, wb, setPending) ?? maasConfirm(p, maas, setPending) ?? modelRegistryConfirm(p, registry, setPending) ?? kueueConfirm(p, kueueData, setPending, p.kind === "setup-kueue" ? othersIn(p.project) : []) ?? observabilityConfirm(p, observabilityData) ?? prerequisitesConfirm(p, prereq) ?? samplesConfirm(p);
+  const confirmOf = (p: Pending) => storageConfirm(p, minio, legacy, setPending) ?? mlflowConfirm(p, mlflow) ?? pipelineServerConfirm(p, [...pipelineServers, ...(resStatus?.outsidePipelineServers ?? [])]) ?? modelsConfirm(p, resStatus) ?? playgroundConfirm(p, pg) ?? workbenchConfirm(p, wb, setPending) ?? maasConfirm(p, maas, setPending) ?? modelRegistryConfirm(p, registry, setPending) ?? kueueConfirm(p, kueueData, setPending, p.kind === "setup-kueue" ? othersIn(p.project) : []) ?? observabilityConfirm(p, observabilityData) ?? keycloakConfirm(p, keycloakRead.data) ?? prerequisitesConfirm(p, prereq) ?? samplesConfirm(p);
 
   const runningSomething = !!resAction || migrating || securing || !!run.run?.running || !!checking;
   const busy: Busy = { resAction: securing ? "secure-minio" : resAction, actionProject, migrating, models: modelsOp, playground: playgroundOp, workbench: workbenchOp, maas: maasOp, modelRegistry: modelRegistryOp, kueue: kueueOp, observability: observabilityOp };
@@ -267,7 +270,7 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
 
   const { checkAgain, checkModel, execute, setUp, startSetUp, startCleanup } = environmentActions({
     runs, status: resStatus, latestStatus: env.latestStatus, refreshStatus: env.refreshStatus, fetchResources: env.fetchResources, readFresh: resources.readFresh, restartPolling: env.restartPolling, askCleanupConfirmation: env.askCleanupConfirmation,
-    pg, wb, maas, modelRegistry: registry, kueue: kueueData, observability: observabilityData, othersIn, prereq, confirmOf, setPending, projectNames, onResult: env.onResult,
+    pg, wb, maas, modelRegistry: registry, kueue: kueueData, observability: observabilityData, keycloak: keycloakRead.data, othersIn, prereq, confirmOf, setPending, projectNames, onResult: env.onResult,
   });
 
   // Shared prerequisites block rendered above each feature tab's sections.
@@ -417,7 +420,8 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
               )}
               {tab === "maas" && (
                 <MaaSTab maas={maas} maasError={maasRead.error} onRetry={() => void maasRead.reload()} state={maasNow} busy={busy} baseReason={baseReason} readOnly={readOnly}
-                  setPending={setPending} onSetUp={(setup) => setUp("MaaS", setup)} onModels={() => navigate({ tab: "models" })} onObservability={() => navigate({ tab: "observability" })} />
+                  setPending={setPending} onSetUp={(setup) => setUp("MaaS", setup)} onModels={() => navigate({ tab: "models" })} onObservability={() => navigate({ tab: "observability" })}
+                  keycloak={keycloakRead.data} keycloakError={keycloakRead.error} onKeycloakRetry={() => void keycloakRead.reload()} />
               )}
             </StackItem>
           )}

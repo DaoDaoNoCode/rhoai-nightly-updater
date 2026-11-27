@@ -1,4 +1,4 @@
-import type { ConnectionWorkbench, KueueRequest, KueueStatus, ObservabilityStatus, WorkbenchStatus, MaaSStatus, ModelRegistryStatus, OperationResponse, PlaygroundStatus, PrerequisitesStatus, ResourcesStatus } from "../../types";
+import type { ConnectionWorkbench, KeycloakStatus, KueueRequest, KueueStatus, ObservabilityStatus, WorkbenchStatus, MaaSStatus, ModelRegistryStatus, OperationResponse, PlaygroundStatus, PrerequisitesStatus, ResourcesStatus } from "../../types";
 import {
   trackFeature,
   streamCleanup,
@@ -10,13 +10,14 @@ import {
   streamModelRegistry,
   streamKueue,
   streamObservability,
+  streamKeycloak,
   streamPrerequisites,
   type StreamDoneHandler,
   type StreamDetachHandler,
   type CleanupRequest,
 } from "../../services/api";
 import { errorResult } from "../../outcomes";
-import { type ConfirmSpec, type ModelsPending, type Pending, type PlaygroundPending, type MaaSPending, isMaaSPending, type PrerequisitesPending, isPrerequisitesPending, type ModelRegistryPending, type KueuePending, isKueuePending, type ObservabilityPending, isObservabilityPending, isModelRegistryPending, type SamplePending, isModelsPending, isPlaygroundPending, isSamplePending, type WorkbenchPending, isWorkbenchPending } from "./resourceRow";
+import { type ConfirmSpec, type ModelsPending, type Pending, type PlaygroundPending, type MaaSPending, isMaaSPending, type PrerequisitesPending, isPrerequisitesPending, type ModelRegistryPending, type KueuePending, isKueuePending, type ObservabilityPending, isObservabilityPending, type KeycloakPending, isKeycloakPending, isModelRegistryPending, type SamplePending, isModelsPending, isPlaygroundPending, isSamplePending, type WorkbenchPending, isWorkbenchPending } from "./resourceRow";
 import { workbenchConfirm, workbenchSteps } from "./WorkbenchTab";
 import { modelsConfirm, modelsSteps } from "./modelsConfirm";
 import { playgroundConfirm, playgroundSteps } from "./PlaygroundTab";
@@ -25,6 +26,7 @@ import { modelRegistryConfirm, modelRegistrySteps } from "./ModelRegistryTab";
 import { kueueConfirm, kueueSteps } from "./KueueTab";
 import type { KueueOp } from "./kueueState";
 import { observabilityConfirm, observabilitySteps } from "./ObservabilityTab";
+import { keycloakConfirm, keycloakSteps } from "./KeycloakSection";
 import { type SampleOp, mlflowSampleSteps, samplesConfirm } from "./samples";
 import type { RunState } from "./runState";
 import type { GoalRunStep } from "./useGoalRun";
@@ -67,6 +69,8 @@ export interface EnvironmentActionsContext {
   modelRegistry: ModelRegistryStatus | null;
   kueue: KueueStatus | null;
   observability: ObservabilityStatus | null;
+  /** MaaS's test sign-in (Keycloak); absent where the page does not read it. */
+  keycloak?: KeycloakStatus | null;
   /** What else this page set up in a project (the Kueue setup's warning). */
   othersIn: (project: string) => string[];
   prereq: PrerequisitesStatus | null;
@@ -82,7 +86,7 @@ export interface EnvironmentActionsContext {
  * then checks every part's prerequisites, then runs the missing parts.
  */
 export function environmentActions(ctx: EnvironmentActionsContext) {
-  const { runs, status: resStatus, latestStatus, refreshStatus, fetchResources, readFresh, restartPolling, askCleanupConfirmation, pg, wb, maas, modelRegistry, kueue, observability, othersIn, prereq, confirmOf, setPending, projectNames, onResult } = ctx;
+  const { runs, status: resStatus, latestStatus, refreshStatus, fetchResources, readFresh, restartPolling, askCleanupConfirmation, pg, wb, maas, modelRegistry, kueue, observability, keycloak, othersIn, prereq, confirmOf, setPending, projectNames, onResult } = ctx;
   const {
     setResAction, setActionProject, run, setRunOpen, setupConfirm, setSetupConfirm, setCleanupScope, setCleanupRetry,
     setSampleOp, setSampleRun, setSamplesRefresh, setModelsOp, setModelsRun, setPlaygroundOp, setPlaygroundRun, setPlaygroundRefresh,
@@ -327,6 +331,24 @@ export function environmentActions(ctx: EnvironmentActionsContext) {
       onStep, (success, error, apiError) => { end(); onDone(success, error, apiError); }, (reason) => { end(); onDetach(reason); }), op.action === "setup" ? "setup" : "delete");
   };
 
+  /** A confirmed test sign-in change: one streamed request whose steps the run dialog shows; the MaaS tab reads again after it. */
+  const startKeycloak = (p: KeycloakPending) => {
+    if (run.run?.running) return;
+    const spec = keycloakConfirm(p, keycloak ?? null);
+    const action = p.kind === "setup-keycloak" ? "setup" : "teardown";
+    setPending(null);
+    setSampleRun(null);
+    setModelsRun(null);
+    setPlaygroundRun(null);
+    setRunOpen(true);
+    trackFeature(p.kind);
+    setRunFeature("maas");
+    restartPolling();
+    const end = () => setMaaSRefresh((n) => n + 1);
+    follow(spec?.runTitle ?? spec?.title ?? p.kind, keycloakSteps(p), (onStep, onDone, onDetach) => streamKeycloak(p.kind === "teardown-keycloak" && p.confirmKeysRevoked ? { action, confirmKeysRevoked: true } : { action },
+      onStep, (success, error, apiError) => { end(); onDone(success, error, apiError); }, (reason) => { end(); onDetach(reason); }), action === "setup" ? "setup" : "delete");
+  };
+
   /** A confirmed prerequisites setup: one streamed request whose steps the run dialog shows. */
   const startPrerequisites = (p: PrerequisitesPending) => {
     if (run.run?.running) return;
@@ -418,6 +440,10 @@ export function environmentActions(ctx: EnvironmentActionsContext) {
       startObservability(p);
       return;
     }
+    if (isKeycloakPending(p)) {
+      startKeycloak(p);
+      return;
+    }
     setSampleRun(null);
     setModelsRun(null);
     setPlaygroundRun(null);
@@ -477,7 +503,7 @@ export function environmentActions(ctx: EnvironmentActionsContext) {
     const specs: ConfirmSpec[] = [];
     const steps: GoalRunStep[] = [];
     for (const p of setup) {
-      if (isSamplePending(p) || isModelsPending(p) || isPlaygroundPending(p) || isWorkbenchPending(p) || isMaaSPending(p) || isPrerequisitesPending(p) || isModelRegistryPending(p) || isKueuePending(p) || isObservabilityPending(p) || p.kind === "turn-back-kueue") continue;
+      if (isSamplePending(p) || isModelsPending(p) || isPlaygroundPending(p) || isWorkbenchPending(p) || isMaaSPending(p) || isPrerequisitesPending(p) || isModelRegistryPending(p) || isKueuePending(p) || isObservabilityPending(p) || isKeycloakPending(p) || p.kind === "turn-back-kueue") continue;
       const spec = confirmOf(p);
       if (spec) specs.push(spec);
       const [action, fn, target] = resourceRequest(p);
