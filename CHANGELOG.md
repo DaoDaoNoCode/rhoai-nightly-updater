@@ -619,6 +619,29 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **A hard reset keeps this tool's mark on the fields it keeps.** Live on
+  recipe-e2e4: a hard reset with "Keep the components you turned on" kept
+  `aigateway`, `aigateway.modelsAsAService` and `kueue`, and hours later
+  Clean up everything stopped at the MaaS platform ("aigateway.modelsAsAService
+  ... was set after this tool's setup ... Nothing was deleted"). Clean up and
+  MaaS Remove turn a DataScienceCluster field back only while the field
+  manager that set it still owns it, and the recreated DSC's fields belonged
+  to the create's manager alone. Before the delete, the hard reset now reads
+  which of this tool's field managers (MaaS's `rhoai-nightly-updater-maas-dsc`,
+  the Environment features' `rhoai-nightly-updater-dsc-<component>`) own each
+  field it keeps, records that with the object it creates, and once the new
+  DSC exists (also after **Finish the hard reset**) makes each manager an owner
+  again: a server-side apply as that manager of only the field's current
+  value, not forced, bound to the new DSC's UID and resourceVersion, so no
+  value changes; a field someone set to another value meanwhile stays theirs.
+  It then reads the DSC again and confirms each owner. When that fails, the
+  reset still succeeds and says which fields lost the tool's mark and what
+  that means (for MaaS: Clean up will ask you to turn MaaS off yourself), in
+  its message and the activity log. On a cluster already in this state (a
+  hard reset by an earlier version), the MaaS refusal and Clean up's "Not
+  turned back" now also name a hard reset of this tool as a cause, with the
+  same manual steps. No new permission: the apply is the existing `patch` on
+  DataScienceClusters with the signed-in user's token.
 - **A hard reset no longer hangs on KServe while LLMInferenceServices
   exist.** Live on RHOAI 3.7.0-ea.1, a hard reset that brings `kserve` back
   listed an LLMInferenceService only under what stops working, deleted the
