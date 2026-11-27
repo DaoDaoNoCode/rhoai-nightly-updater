@@ -517,6 +517,12 @@ func PodGroupProblem(c *kube.Client, g podIssueGroup, critical bool) report.Prob
 	case IssueImagePull:
 		p.Title = fmt.Sprintf("%s cannot pull its image (%s)", g.Owner, first.Reason)
 		p.Description = "The node cannot pull the container image. The message below is the registry's answer."
+		// Quay refused the node's login: say so first, in the words of
+		// Update's catalog check (no pull secret named: the pods' nodes and
+		// the control plane are not read here).
+		if robot, rejected := rhoai.QuayLoginRejected(first.Message); rejected {
+			p.Description = rhoai.NodeLoginRejected(robot, "", false) + " " + p.Description
+		}
 		p.Fix = "Check the pull secret and the image mirror (IDMS) in Setup. After changing them, nodes need 2-3 minutes to pick them up."
 	case IssueContainerConfig:
 		p.Title = withCause(fmt.Sprintf("%s cannot start its container", g.Owner))

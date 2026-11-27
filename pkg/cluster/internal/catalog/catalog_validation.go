@@ -13,6 +13,7 @@ import (
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/registry"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 )
 
@@ -142,7 +143,7 @@ func PreflightReinstall(c *kube.Client, image, override string) (Target, error) 
 	defer remove()
 	deadline := kube.Clock().Now().Add(ReadyTimeout + PackageManifestPropagationWait)
 	lastProblem := "the catalog has not reported its state yet"
-	pull := PullFailureWatch{Advice: rhoai.NodePullAdvice}
+	pull := NodePullWatch()
 	for kube.Clock().Now().Before(deadline) {
 		state, err := VerificationState(c, path)
 		if err != nil {
@@ -281,6 +282,10 @@ type catalogImagePullError struct {
 	detail string
 	// advice says which pull secret to check (pullFailureWatch.advice).
 	advice string
+	// lead, when set, is the plain explanation that comes before the
+	// operation's message (WithPullFailureLead): Quay rejected the nodes'
+	// login (PullFailureWatch.LoginLead).
+	lead string
 }
 
 func (e *catalogImagePullError) Error() string {
@@ -296,6 +301,38 @@ func IsImagePullError(err error) bool {
 	return errors.As(err, &pullErr)
 }
 
+// WithPullFailureLead puts the plain explanation of err, a catalog image
+// pull failure whose cause is clear (Quay rejected the nodes' login), before
+// msg, the operation's full message, which follows unchanged as the details.
+// It returns msg alone for any other error.
+func WithPullFailureLead(err error, msg string) string {
+	var pullErr *catalogImagePullError
+	if !errors.As(err, &pullErr) || pullErr.lead == "" {
+		return msg
+	}
+	if msg == "" {
+		return pullErr.lead
+	}
+	return pullErr.lead + " " + strings.ToUpper(msg[:1]) + msg[1:]
+}
+
+// NodePullWatch is the full profile's PullFailureWatch: its advice and lead
+// depend on the control plane, and the lead checks the updater's saved
+// login. The gitops profile, which reads no Secret and not the control
+// plane, sets up its own.
+func NodePullWatch() PullFailureWatch {
+	return PullFailureWatch{Advice: rhoai.NodePullAdvice, LoginLead: nodeLoginLead}
+}
+
+// nodeLoginLead is the full profile's PullFailureWatch.LoginLead. Whether
+// Quay accepts the updater's own saved token is the pull secret check of
+// the Status page (registry.PullSecret: the Secret the updater writes, and
+// Quay's cached verdict on its token).
+func nodeLoginLead(c *kube.Client, robot string) string {
+	ps, err := registry.PullSecret(c)
+	return rhoai.NodeLoginRejected(robot, rhoai.CachedControlPlane(c), err == nil && ps.Valid)
+}
+
 // PullFailureWatch tracks how long a catalog pod has been failing to pull.
 type PullFailureWatch struct {
 	Since time.Time
@@ -305,13 +342,18 @@ type PullFailureWatch struct {
 	// the gitops profile, which passes its own, never reaches the control
 	// plane read (deploy/rbac-gitops.yaml does not grant it).
 	Advice func(*kube.Client) string
+	// LoginLead, when set, words the plain explanation of a pull that Quay
+	// refused to log in (rhoai.QuayLoginRejected) for robot, the username
+	// Quay named ("" for none): nodeLoginLead in the full profile. Without
+	// it the explanation names no pull secret and checks no saved login.
+	LoginLead func(c *kube.Client, robot string) string
 }
 
 // Check reads the pod OLM runs for the CatalogSource (label
 // olm.catalogSource=<name>) and returns an error once its image pull has
 // failed for imagePullGrace, or at once for an invalid image name.
 func (w *PullFailureWatch) Check(c *kube.Client, source, image string) error {
-	reason, detail := catalogPodPullFailure(c, source)
+	reason, detail := PodPullFailure(c, source)
 	if reason == "" {
 		w.Since = time.Time{}
 		return nil
@@ -323,6 +365,13 @@ func (w *PullFailureWatch) Check(c *kube.Client, source, image string) error {
 		err := &catalogImagePullError{image: image, detail: detail}
 		if w.Advice != nil {
 			err.advice = w.Advice(c)
+		}
+		if robot, rejected := rhoai.QuayLoginRejected(detail); rejected {
+			if w.LoginLead != nil {
+				err.lead = w.LoginLead(c, robot)
+			} else {
+				err.lead = rhoai.NodeLoginRejected(robot, "", false)
+			}
 		}
 		return err
 	}
@@ -336,10 +385,12 @@ var imagePullFailureReasons = map[string]bool{
 	"ErrImageNeverPull": true,
 }
 
-// catalogPodPullFailure returns the waiting reason and kubelet message of a
-// catalog pod container that cannot pull its image. Lookup errors are
-// ignored: the caller keeps polling the CatalogSource state.
-func catalogPodPullFailure(c *kube.Client, source string) (string, string) {
+// PodPullFailure returns the waiting reason and kubelet message of a
+// container of the pod OLM runs for the CatalogSource source (label
+// olm.catalogSource=<source>) that cannot pull its image, "" when none
+// fails. Lookup errors are ignored: the caller keeps polling the
+// CatalogSource state.
+func PodPullFailure(c *kube.Client, source string) (string, string) {
 	path := rhoai.NamespacedPath("v1", "pods", rhoai.CatalogNS, "") + "?labelSelector=" + url.QueryEscape("olm.catalogSource="+source)
 	var items []struct {
 		Status struct {

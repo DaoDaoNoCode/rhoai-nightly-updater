@@ -53,7 +53,7 @@ func CheckPull(c *kube.Client, image string) (*types.OperationResponse, error) {
 	logs = append(logs, "Created the temporary CatalogSource "+rhoai.CatalogNS+"/"+name)
 
 	deadline := kube.Clock().Now().Add(catalog.ReadyTimeout)
-	pull := catalog.PullFailureWatch{Advice: rhoai.NodePullAdvice}
+	pull := catalog.NodePullWatch()
 	last := ""
 	for kube.Clock().Now().Before(deadline) {
 		state, err := catalog.VerificationState(c, path)
@@ -71,9 +71,10 @@ func CheckPull(c *kube.Client, image string) (*types.OperationResponse, error) {
 		default:
 			last = "catalog state is " + state
 			if pullErr := pull.Check(c, name, image); pullErr != nil {
-				// "The catalog image ... cannot be pulled (...). <advice>."
+				// "The catalog image ... cannot be pulled (...). <advice>.",
+				// after the plain explanation when Quay rejected the login.
 				text := pullErr.Error()
-				msg := strings.ToUpper(text[:1]) + text[1:] + "."
+				msg := catalog.WithPullFailureLead(pullErr, strings.ToUpper(text[:1])+text[1:]+".")
 				return &types.OperationResponse{Success: false, Message: msg, Logs: append(logs, msg), ErrorCode: "catalog_image_pull"}, nil
 			}
 		}

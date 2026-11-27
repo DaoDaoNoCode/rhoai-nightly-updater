@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/catalog"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dsc"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -965,6 +966,29 @@ func nodePullSecretHealth(c *kube.Client, controlPlane string) CheckOutput {
 		topology = "Infrastructure cluster or the validating webhook configurations could not be read, so the platform is unknown"
 		title = "The nodes may not have the quay.io/rhoai credentials (if this cluster is self-managed)"
 		description = "The updater could not read whether this cluster has a hosted control plane. On a self-managed cluster the nodes pull with the cluster pull secret, openshift-config/pull-secret, not with kube-system/additional-pull-secret, which the updater uses for its own Quay lookups. "
+	}
+	// A nightly catalog pod that Quay refuses to log in shows that the
+	// nodes cannot pull, and why: the same words as Update's catalog check
+	// (catalog.WithPullFailureLead). additional-pull-secret is valid here,
+	// so the updater's own saved token works.
+	if csErr == nil && cs.Exists {
+		if _, detail := catalog.PodPullFailure(c, rhoai.CatalogName); detail != "" {
+			if robot, rejected := rhoai.QuayLoginRejected(detail); rejected {
+				return CheckOutput{
+					Check: report.CheckResult{Name: "Pull secret", Status: "fail", Detail: "additional-pull-secret is valid, but Quay rejects the nodes' login to quay.io/rhoai"},
+					Problems: []report.Problem{{
+						ID:           "node-pull-login-rejected",
+						Severity:     "critical",
+						Title:        "Quay rejects the nodes' login to quay.io/rhoai",
+						Description:  rhoai.NodeLoginRejected(robot, controlPlane, true) + " " + description + "Until the nodes can log in, Update stops at the catalog check with ErrImagePull and changes nothing.",
+						Evidence:     []string{topology, catalogSrc, "The catalog pod's pull: " + kube.TruncateText(detail, 600)},
+						Fix:          fix,
+						LearnMore:    "The nodes pick up the change within a few minutes, without a reboot; oc get mcp shows UPDATED True for every pool when they all have it.",
+						TechnicalCmd: rhoai.NodePullSecretCommand,
+					}},
+				}
+			}
+		}
 	}
 	return CheckOutput{
 		Check: report.CheckResult{Name: "Pull secret", Status: "warn", Detail: "additional-pull-secret is valid; whether the nodes can pull from quay.io/rhoai is not known"},

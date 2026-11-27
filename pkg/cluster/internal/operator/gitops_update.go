@@ -157,11 +157,11 @@ func PendingInstallPlan(c *kube.Client) (name, phase string, err error) {
 // (gitOpsWriteProblem): before the first deletion,
 // and again on the live Subscription before it is deleted.
 //
-// pullAdvice words a catalog image pull failure for the profile
-// (pullFailureWatch.advice).
+// pull words a catalog image pull failure for the profile: a fresh
+// catalog.PullFailureWatch (catalog.NodePullWatch in the full profile).
 func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, currentCSV types.CSVInfo, g argo.OperatorGitOps,
 	recovery *Recovery, logs *[]string, emit func(types.UpdateStepEvent), fail func(msg, code string) (*types.OperationResponse, error),
-	policy func(newSub, restoreSub map[string]any) string, pullAdvice func(*kube.Client) string,
+	policy func(newSub, restoreSub map[string]any) string, pull catalog.PullFailureWatch,
 ) (*types.OperationResponse, error) {
 	stopped := func(msg string) (*types.OperationResponse, error) {
 		return &types.OperationResponse{Success: false, Message: msg, Logs: *logs}, c.Context().Err()
@@ -176,13 +176,13 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 	// --- Steps 4 and 5: wait_catalog_ready, detect_channel ---
 	emit(types.UpdateStepEvent{Step: "wait_catalog_ready", Status: "running", Message: "Waiting for the catalog to serve the build"})
 	*logs = append(*logs, "Waiting for the catalog to serve the build")
-	serving, err := waitForCatalogServing(c, image, target, changedBy, emit, logs, pullAdvice)
+	serving, err := waitForCatalogServing(c, image, target, changedBy, emit, logs, pull)
 	var changed *CatalogImageChangedError
 	switch {
 	case errors.As(err, &changed):
 		return fail("Update stopped: "+changed.Error()+". The operator was not changed.", kube.ErrorCodeGitOpsManaged)
 	case err != nil && catalog.IsImagePullError(err):
-		return fail(err.Error(), "catalog_image_pull")
+		return fail(catalog.WithPullFailureLead(err, err.Error()), "catalog_image_pull")
 	case err != nil:
 		return stopped("Operation stopped while waiting for the CatalogSource")
 	case !serving:

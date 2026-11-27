@@ -680,7 +680,30 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   only "I revoked them, finish clean-up" and "Try to revoke them again", in
   the warning at the top of the section; a revealed test-user password
   leaves the page when a change starts or the realm is disconnected.
-
+- **A catalog pull that Quay refused to log in now says so first.** Live on
+  ROSA Classic, Update stopped with "did not start; nothing was changed" and a
+  wall of text that buried the cause: the nodes' `openshift-config/pull-secret`
+  held an old token of the robot, while the token the updater saved worked.
+  When a node's pull of a quay.io/rhoai image fails because Quay rejects the
+  login (CRI-O's "unable to retrieve auth token: invalid username/password",
+  or Quay's "Could not find robot with username: ..."), the message now starts
+  with "The cluster's nodes could not log in to quay.io/rhoai: Quay rejected
+  the login of robot <name> in the nodes' pull secret", naming
+  `openshift-config/pull-secret` where the nodes use it. Only when Quay accepts
+  the updater's own saved token (the Status page's pull secret check) does a
+  second sentence say that the nodes' copy is out of date or wrong and where to
+  update it (on a self-managed cluster with **Add to the nodes' pull secret**,
+  on ROSA Classic or OpenShift Dedicated with the command; the updater still
+  does not change the pull secret there), then **Check that the nodes can
+  pull**. The full original message follows as the details. The same words
+  lead Update's and Reinstall's catalog checks, **Check that the nodes can pull**,
+  the gitops profile (without a pull secret or saved token, which it does not
+  read), the Diagnostics "Pull secret" check (a new `node-pull-login-rejected`
+  problem, read from the nightly catalog's pod) and Diagnostics' image-pull
+  problems of RHOAI pods. The robot is named only by the username in Quay's
+  answer; no token is read from it. In the UI the "did not start" alert, a
+  failed step and the check's result show that first sentence, with the rest
+  under **Show more**. No new permission.
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed
   "Incomplete in recipe-dev" and its LocalQueue as "Not created yet": an
