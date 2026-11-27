@@ -470,25 +470,37 @@ func ModelState(c *kube.Client, m LLMISvcObject, inspect bool, rec ModelsRecord)
 		if issue, err := envkit.InspectPods(c, m.Metadata.Namespace, modelPodSelector(m.Metadata.Name), ""); err == nil {
 			envkit.ApplyPodIssue(&s.ResourceState, issue)
 			if issue.Reason == "ErrImagePull" || issue.Reason == "ImagePullBackOff" {
-				modelPullState(&s, m, issue)
+				modelPullState(c, &s, m, issue)
 			}
 		}
 	}
 	return s
 }
 
-// modelPullState judges a failing image pull of the model's pods. The
-// failing container is named with its role. A missing image of the runtime
-// (container main) on the preset's image is the preset's missing image,
-// which the newest released image replaces. A missing image of another
-// container is not: the model's image choice does not change it.
-func modelPullState(s *types.ModelState, m LLMISvcObject, issue envkit.PodIssue) {
+// modelPullState judges a failing image pull of the model's pods, as the
+// setup's wait does (waitModelReady). The failing container is named with
+// its role. A pull answered "manifest unknown" while a mirror of the
+// cluster covers its image and the node has not tried that mirror is
+// still pulling (the mirror configuration may not have reached the node
+// yet); otherwise a missing image of the runtime (container main) on the
+// preset's image is the preset's missing image, which the newest released
+// image replaces. A missing image of another container is not: the model's
+// image choice does not change it.
+func modelPullState(c *kube.Client, s *types.ModelState, m LLMISvcObject, issue envkit.PodIssue) {
 	runtime := modelRuntimeContainer(issue.Container, issue.Init)
 	if issue.Container != "" {
 		s.Message = "The image of " + modelContainerWords(issue.Container, issue.Init) + " cannot be pulled: " + s.Message
 	}
 	switch {
 	case ManifestUnknown(issue.Message):
+		if note, ok := modelPullMirrorNote(c, issue); ok {
+			// Not terminal: the node keeps retrying, and pulls through the
+			// mirror once it has it. No pod reason is shown, so that the
+			// state reads as one still starting.
+			s.WaitingReason, s.TerminalError = "", false
+			s.Message = fmt.Sprintf("Pulling the image of %s: the registry answered that it does not exist, and a cluster mirror covers it that may not have reached the node yet.%s Check that the mirror configuration has reached the nodes and that the mirror has the image.", modelContainerWords(issue.Container, issue.Init), note)
+			return
+		}
 		if runtime && s.ImageKind == "preset" {
 			s.PresetImageMissing = true
 			s.TerminalError = true
@@ -497,6 +509,31 @@ func modelPullState(s *types.ModelState, m LLMISvcObject, issue envkit.PodIssue)
 		// Past the longest grace window a setup waits on.
 		s.PresetImageMissing, s.PresetImageUncertain = true, true
 	}
+}
+
+// modelPullMirrorNote is the note on the cluster mirror that covers a
+// failing pull's image and that the node has not tried, as the wait words
+// it (pullMirrorGrace; a project user gets the reason, not the object);
+// ok is false when there is none, when the pull's message does not show
+// which sources the node tried, or when the mirror objects cannot be read
+// (as the wait: then the image is missing).
+func modelPullMirrorNote(c *kube.Client, issue envkit.PodIssue) (string, bool) {
+	if issue.Image == "" {
+		return "", false
+	}
+	// The cluster's mirror objects are cluster facts (the facts client: a
+	// project user may not list them).
+	rules, err := readMirrorRules(c.Facts())
+	if err != nil {
+		kube.LogFactReadFailure("cannot read the image mirrors for a model's failing pull", "image mirrors", err)
+		return "", false
+	}
+	untried, conclusive := untriedPullMirrors(pullMirrorsServing(rules, issue.Image), issue.Message)
+	if !conclusive || len(untried) == 0 {
+		return "", false
+	}
+	_, note := pullMirrorGrace(untried, c.ProjectUser())
+	return note, true
 }
 
 // ModelItems are the catalog's models in the visible projects.

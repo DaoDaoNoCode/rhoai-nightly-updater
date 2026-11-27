@@ -592,6 +592,13 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   Models tab now name the failing container and its role (the model's
   runtime or KServe's storage-initializer), and offer the released image
   only when the runtime's preset image is the missing one.
+- **The Models tab follows the setup's mirror rule for a missing image.** It
+  no longer marks an image as missing when the registry answered "manifest
+  unknown" while a cluster mirror covers the image and the node has not
+  tried it: the model reads as still pulling, with the mirror (a project
+  user gets the reason, not the object) and what to check. The tab reads the
+  mirror objects with the facts client's existing `list` rules; the
+  ServiceAccount gains no permission.
 - **A create that could be neither recorded nor deleted again is no longer
   left as nobody's.** Workbenches and their storage, project S3 storage,
   catalog models and the distributed workloads' queues, samples and hardware
