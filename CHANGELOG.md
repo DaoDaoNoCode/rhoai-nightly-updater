@@ -716,6 +716,10 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   run an image a node had cached, as on that cluster, and a failed check
   turns the card back to "Nodes can't pull" and offers **Add to the nodes'
   pull secret** again. No new permission.
+- **A failed operation step shows one alert.** The progress card added a
+  second alert, titled "operation_complete failed", that repeated the failed
+  step's message. It now shows only the step's alert, or "The operation
+  failed" when no step failed.
 - **Other image pull errors no longer quote the kubelet's message either.**
   A registry's answer can quote a redirect's signed URL. Diagnostics'
   image-pull problems of RHOAI pods, a model's pull progress (its pod and its
