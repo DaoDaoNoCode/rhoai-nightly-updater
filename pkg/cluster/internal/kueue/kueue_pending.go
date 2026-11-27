@@ -9,6 +9,30 @@ import (
 // (record.CreateTracked).
 const PendingPart = "kueue"
 
+// ProfileEditedOutside is the recorded resourceVersion of a hardware profile
+// adopted after a spec change (metadata.generation above 1): it was changed
+// since its create, so the opt-out keeps it as it keeps one changed later.
+const ProfileEditedOutside = "changed-before-it-was-recorded"
+
+// within is what the record is about: one setup on the cluster, in its
+// project with that namespace UID (record.PendingCreate.Within).
+func within(rec Record) string { return rec.Project + "/" + rec.ProjectUID }
+
+// adopt records p's object with change, in one read-change-write, unless
+// the record is about another setup now (another project, or the project
+// made again): record.ErrNotAdoptable.
+func adopt(tc *kube.Client, p record.PendingCreate, change func(r *Record)) error {
+	rec, err := ReadRecord(tc)
+	if err != nil {
+		return err
+	}
+	if within(rec) != p.Within {
+		return record.ErrNotAdoptable
+	}
+	_, err = updateRecord(tc, change)
+	return err
+}
+
 // queuePending is how a pending create of a queue object of kind is read
 // (read, by its project for a LocalQueue) and recorded (its UID field,
 // uid).
@@ -18,9 +42,12 @@ func queuePending(kind string, read func(c *kube.Client, project string) (Queue,
 			q, found, err := read(c, project)
 			return q.Metadata, found, err
 		},
-		Record: func(tc *kube.Client, _, _ string, meta kube.ObjectMeta) error {
-			_, err := updateRecord(tc, func(e *Record) { *uid(e) = meta.UID })
-			return err
+		Record: func(tc *kube.Client, p record.PendingCreate, meta kube.ObjectMeta) error {
+			return adopt(tc, p, func(e *Record) { *uid(e) = meta.UID })
+		},
+		RecordedUID: func(c *kube.Client, _, _ string) (string, error) {
+			rec, err := ReadRecord(c)
+			return *uid(&rec), err
 		},
 	}
 }
@@ -37,28 +64,45 @@ func samplePending(kind string) record.PendingKind {
 			s, found, err := readSample(c, kind, project)
 			return s.Metadata, found, err
 		},
-		Record: func(tc *kube.Client, _, _ string, meta kube.ObjectMeta) error {
-			_, err := updateRecord(tc, func(e *Record) { e.setSampleUID(kind, meta.UID) })
-			return err
+		Record: func(tc *kube.Client, p record.PendingCreate, meta kube.ObjectMeta) error {
+			return adopt(tc, p, func(e *Record) { e.setSampleUID(kind, meta.UID) })
+		},
+		RecordedUID: func(c *kube.Client, _, _ string) (string, error) {
+			rec, err := ReadRecord(c)
+			return rec.SampleUID(kind), err
 		},
 	}
 }
 
 // profilePending is how a pending create of the Queue hardware profile is
-// read and recorded (with the resourceVersion it is recorded at).
+// read and recorded: with the resourceVersion it is recorded at as the
+// opt-out's baseline only while its spec is as created (generation 1,
+// which a create sets; 0 where it is not reported); after a spec change
+// (a generation above 1) as changed outside this tool
+// (ProfileEditedOutside), which the opt-out keeps.
 func profilePending() record.PendingKind {
 	return record.PendingKind{Part: PendingPart, Kind: "HardwareProfile", RecordKey: RecordKey,
 		Read: func(c *kube.Client, apps, _ string) (kube.ObjectMeta, bool, error) {
 			return readProfile(c, apps)
 		},
-		Record: func(tc *kube.Client, apps, _ string, meta kube.ObjectMeta) error {
-			_, err := updateRecord(tc, func(e *Record) {
+		Record: func(tc *kube.Client, p record.PendingCreate, meta kube.ObjectMeta) error {
+			baseline := meta.ResourceVersion
+			if meta.Generation > 1 {
+				baseline = ProfileEditedOutside
+			}
+			return adopt(tc, p, func(e *Record) {
 				if e.OptIn == nil {
 					e.OptIn = &OptIn{}
 				}
-				e.OptIn.ProfileUID, e.OptIn.ProfileNamespace, e.OptIn.ProfileResourceVersion = meta.UID, apps, meta.ResourceVersion
+				e.OptIn.ProfileUID, e.OptIn.ProfileNamespace, e.OptIn.ProfileResourceVersion = meta.UID, p.Project, baseline
 			})
-			return err
+		},
+		RecordedUID: func(c *kube.Client, _, _ string) (string, error) {
+			rec, err := ReadRecord(c)
+			if rec.OptIn == nil {
+				return "", err
+			}
+			return rec.OptIn.ProfileUID, err
 		},
 	}
 }
@@ -102,10 +146,11 @@ func (r *run) resolvePending() {
 }
 
 // createTracked creates obj (send: its create) through
-// record.CreateTracked; project is the object's namespace ("" for a
-// cluster-scoped one), del deletes it again by UID.
-func (r *run) createTracked(kind record.PendingKind, project, name string, obj map[string]any, send func(o map[string]any) (kube.ObjectMeta, error), del func(uid string) error) record.TrackedResult {
-	return record.CreateTracked(r.c, record.TrackedCreate{Kind: kind, Project: project, Name: name, Entry: RecordKey, Object: obj,
+// record.CreateTracked, for the setup the record is about now (rec);
+// project is the object's namespace ("" for a cluster-scoped one), del
+// deletes it again by UID.
+func (r *run) createTracked(kind record.PendingKind, rec Record, project, name string, obj map[string]any, send func(o map[string]any) (kube.ObjectMeta, error), del func(uid string) error) record.TrackedResult {
+	return record.CreateTracked(r.c, record.TrackedCreate{Kind: kind, Project: project, Name: name, Entry: RecordKey, Within: within(rec), Object: obj,
 		Create: func(o map[string]any) (kube.ObjectMeta, bool, error) {
 			meta, err := send(o)
 			return meta, err == nil, err

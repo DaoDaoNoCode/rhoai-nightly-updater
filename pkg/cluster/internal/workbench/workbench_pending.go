@@ -17,10 +17,13 @@ func storagePending() record.PendingKind {
 			pvc, found, err := readStorage(c, project)
 			return pvc.Metadata, found, err
 		},
-		Record: func(tc *kube.Client, project, _ string, meta kube.ObjectMeta) error {
-			return updateRecord(tc, project, func(e *Recorded) {
-				e.StorageUID, e.At, e.By, e.ActorRole, e.ProjectUID = meta.UID, kube.NowRFC3339(), kube.GetUser(tc), record.ActorRole(tc), tc.ProjectUID()
-			})
+		Record: func(tc *kube.Client, p record.PendingCreate, meta kube.ObjectMeta) error {
+			return recordPending(tc, p, func(e *Recorded) { e.StorageUID = meta.UID })
+		},
+		RecordedUID: func(c *kube.Client, project, _ string) (string, error) {
+			rec, err := ReadRecord(c)
+			e, _ := rec.Get(project)
+			return e.StorageUID, err
 		},
 	}
 }
@@ -33,12 +36,33 @@ func notebookPending() record.PendingKind {
 			nb, found, err := readNotebook(c, project)
 			return nb.Metadata, found, err
 		},
-		Record: func(tc *kube.Client, project, _ string, meta kube.ObjectMeta) error {
-			return updateRecord(tc, project, func(e *Recorded) {
-				e.UID, e.At, e.By, e.ActorRole, e.ProjectUID = meta.UID, kube.NowRFC3339(), kube.GetUser(tc), record.ActorRole(tc), tc.ProjectUID()
-			})
+		Record: func(tc *kube.Client, p record.PendingCreate, meta kube.ObjectMeta) error {
+			return recordPending(tc, p, func(e *Recorded) { e.UID = meta.UID })
+		},
+		RecordedUID: func(c *kube.Client, project, _ string) (string, error) {
+			rec, err := ReadRecord(c)
+			e, _ := rec.Get(project)
+			return e.UID, err
 		},
 	}
+}
+
+// recordPending records p's object (set: its UID field) in p's project's
+// entry, as made by p's creator. An entry of the project's earlier
+// namespace (another UID) is not adopted into (record.ErrNotAdoptable).
+func recordPending(tc *kube.Client, p record.PendingCreate, set func(e *Recorded)) error {
+	rec, err := ReadRecord(tc)
+	if err != nil {
+		return err
+	}
+	if cur, ok := rec.Get(p.Project); ok && cur.ProjectUID != "" && p.ProjectUID != "" && cur.ProjectUID != p.ProjectUID {
+		return record.ErrNotAdoptable
+	}
+	o := p.Owner()
+	return updateRecord(tc, p.Project, func(e *Recorded) {
+		set(e)
+		e.At, e.By, e.ActorRole, e.ProjectUID = o.At, o.By, o.ActorRole, o.ProjectUID
+	})
 }
 
 // resolvePending resolves the pending creates of project's workbench and

@@ -114,11 +114,24 @@ func projectS3Pending(kind string) record.PendingKind {
 		Read: func(c *kube.Client, project, _ string) (kube.ObjectMeta, bool, error) {
 			return readProjectS3Object(c, kind, project)
 		},
-		Record: func(tc *kube.Client, project, _ string, meta kube.ObjectMeta) error {
-			return updateProjectStorageRecord(tc, project, func(e *ProjectStorageRecorded) {
+		Record: func(tc *kube.Client, p record.PendingCreate, meta kube.ObjectMeta) error {
+			rec, err := ReadProjectStorageRecord(tc)
+			if err != nil {
+				return err
+			}
+			// An entry of the project's earlier namespace is not adopted into.
+			if cur, ok := rec[projectS3RecordKey(p.Project)]; ok && cur.ProjectUID != "" && p.ProjectUID != "" && cur.ProjectUID != p.ProjectUID {
+				return record.ErrNotAdoptable
+			}
+			o := p.Owner()
+			return updateProjectStorageRecord(tc, p.Project, func(e *ProjectStorageRecorded) {
 				e.setUID(kind, meta.UID)
-				e.At, e.By, e.ActorRole, e.ProjectUID = kube.NowRFC3339(), kube.GetUser(tc), record.ActorRole(tc), tc.ProjectUID()
+				e.At, e.By, e.ActorRole, e.ProjectUID = o.At, o.By, o.ActorRole, o.ProjectUID
 			})
+		},
+		RecordedUID: func(c *kube.Client, project, _ string) (string, error) {
+			rec, err := ReadProjectStorageRecord(c)
+			return rec[projectS3RecordKey(project)].UID(kind), err
 		},
 	}
 }
@@ -613,6 +626,9 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 // namespace with c's facts client for the NetworkPolicy check.
 func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStorageStatus {
 	st := &types.ProjectStorageStatus{Project: project, Name: ProjectS3Deployment, Bucket: s3Bucket, Endpoint: ProjectS3Endpoint(project), DataVolume: ProjectS3PVC, Objects: []types.ProjectStorageObject{}}
+	if c.ActsAsUser() {
+		c = record.SnapshotView(c)
+	}
 	if !c.ActsAsUser() {
 		st.Problem, st.ProblemCode = authz.ErrNotUserClient.Error(), types.ProblemError
 		return st

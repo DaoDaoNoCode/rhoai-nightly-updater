@@ -131,6 +131,9 @@ type ProjectStatus struct {
 	ModelCatalog      []CatalogModel `json:"modelCatalog,omitempty"`
 	ModelsProblem     string         `json:"modelsProblem,omitempty"`
 	ModelsProblemCode string         `json:"modelsProblemCode,omitempty"`
+	// ModelsPending is one neutral line while a model's create in the
+	// project could not be recorded yet (a pending create), "" else.
+	ModelsPending string `json:"modelsPending,omitempty"`
 	// InferenceServices are the project's KServe InferenceServices.
 	InferenceServices            []ProjectInferenceService `json:"inferenceServices"`
 	InferenceServicesProblem     string                    `json:"inferenceServicesProblem,omitempty"`

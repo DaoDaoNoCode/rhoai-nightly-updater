@@ -184,11 +184,14 @@ func SweepGoneProjectRecords(c *kube.Client) {
 		}
 	}
 	// A pending create's object lives in its namespace: an entry whose
-	// namespace is gone records nothing that exists. One whose namespace
-	// was made again stays: its object may live in the new one (the
-	// namespace may have been replaced between a setup's gate and its
-	// create), which the part's next Set up, Delete or Clean up tells.
-	if dropped, err := record.ForgetGonePendingCreates(c, projectGone); err != nil {
+	// namespace is gone, or was made again (another UID than the entry
+	// recorded), records nothing that exists (the old namespace's objects
+	// went with it).
+	pendingGone := func(project, projectUID string) bool {
+		st := namespace(project)
+		return st.gone || projectUID != "" && st.uid != "" && st.uid != projectUID
+	}
+	if dropped, err := record.ForgetGonePendingCreates(c, pendingGone); err != nil {
 		slog.Warn("background check: the pending creates cannot be read or written", "error", err)
 	} else {
 		for _, slot := range dropped {

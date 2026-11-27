@@ -33,3 +33,14 @@ func SetClockForTest(c clock.Clock) (restore func()) {
 func NowRFC3339() string {
 	return time.Now().UTC().Format(time.RFC3339)
 }
+
+// CreateTimeout is the limit a create of record.CreateTracked asks the API
+// server to enforce (the timeout query parameter, CreateTimeoutQuery): a
+// create the server answered with a timeout or a 5xx may still be stored
+// after its answer (the request's storage write runs on while the handler
+// gives up), but not after this limit, plus a margin
+// (record.PendingCreateBound).
+const CreateTimeout = 30 * time.Second
+
+// CreateTimeoutQuery is CreateTimeout as the timeout query parameter.
+func CreateTimeoutQuery() string { return CreateTimeout.String() }

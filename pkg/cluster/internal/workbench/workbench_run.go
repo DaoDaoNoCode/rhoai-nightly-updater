@@ -428,6 +428,8 @@ func create(c *kube.Client, collection string, obj map[string]any, dryRun bool) 
 	query := url.Values{"fieldManager": {envkit.ToolFieldManager}}
 	if dryRun {
 		query.Set("dryRun", "All")
+	} else {
+		query.Set("timeout", kube.CreateTimeoutQuery())
 	}
 	body, _, err := c.Do(http.MethodPost, collection, "application/json", data, query)
 	return body, err

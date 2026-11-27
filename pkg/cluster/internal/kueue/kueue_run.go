@@ -127,6 +127,8 @@ func create(c *kube.Client, collection string, obj map[string]any, dryRun bool) 
 	q := url.Values{"fieldManager": {envkit.ToolFieldManager}}
 	if dryRun {
 		q.Set("dryRun", "All")
+	} else {
+		q.Set("timeout", kube.CreateTimeoutQuery())
 	}
 	body, _, err := c.Do(http.MethodPost, collection, "application/json", data, q)
 	if err != nil {
@@ -328,11 +330,11 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 		if present[o.kind] {
 			continue
 		}
-		ns := ""
+		objNS := ""
 		if o.kind == "LocalQueue" {
-			ns = o.project
+			objNS = o.project
 		}
-		res := r.createTracked(pendingOf(o.kind), ns, o.name, o.manifest,
+		res := r.createTracked(pendingOf(o.kind), Record{Project: project, ProjectUID: ns.Metadata.UID}, objNS, o.name, o.manifest,
 			func(obj map[string]any) (kube.ObjectMeta, error) {
 				return create(c, queueCollection(o.kind, o.project), obj, false)
 			},
@@ -342,7 +344,7 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 			})
 		switch res.Outcome {
 		case record.TrackedNotStarted:
-			return r.fail("queues", fmt.Sprintf("Cannot create %s %s: %v. What was created stays; set up again to continue.", o.kind, o.name, res.Err), record.ErrorCode(res.Err), "pending write failed")
+			return r.fail("queues", fmt.Sprintf("Cannot create %s %s: %s What was created stays; set up again to continue.", o.kind, o.name, record.ErrorSentence(c, res.Err)), record.ErrorCode(res.Err), "pending write failed")
 		case record.TrackedCreateFailed:
 			msg := fmt.Sprintf("Cannot create %s %s: %v. What was created stays; set up again to continue.", o.kind, o.name, res.Err)
 			if res.Kept {
@@ -388,7 +390,7 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 			made = append(made, sampleText(kind)+" (already there)")
 			continue
 		}
-		res := r.createTracked(samplePending(kind), project, sampleName(kind), sampleManifest(kind, project, image),
+		res := r.createTracked(samplePending(kind), Record{Project: project, ProjectUID: ns.Metadata.UID}, project, sampleName(kind), sampleManifest(kind, project, image),
 			func(obj map[string]any) (kube.ObjectMeta, error) {
 				return create(c, sampleCollection(kind, project), obj, false)
 			},
@@ -398,7 +400,7 @@ func (r *run) setup(req types.KueueRequest) (*types.OperationResponse, error) {
 			})
 		switch res.Outcome {
 		case record.TrackedNotStarted:
-			return r.fail("samples", fmt.Sprintf("Cannot create %s: %v. The queues stay; set up again to retry.", sampleText(kind), res.Err), record.ErrorCode(res.Err), "pending write failed")
+			return r.fail("samples", fmt.Sprintf("Cannot create %s: %s The queues stay; set up again to retry.", sampleText(kind), record.ErrorSentence(c, res.Err)), record.ErrorCode(res.Err), "pending write failed")
 		case record.TrackedCreateFailed:
 			msg := fmt.Sprintf("Cannot create %s: %v. The queues stay; set up again to retry.", sampleText(kind), res.Err)
 			if res.Kept {
@@ -454,6 +456,8 @@ func patchLabel(c *kube.Client, project, uid, resourceVersion string, add, dryRu
 	q := url.Values{"fieldManager": {envkit.ToolFieldManager}}
 	if dryRun {
 		q.Set("dryRun", "All")
+	} else {
+		q.Set("timeout", kube.CreateTimeoutQuery())
 	}
 	_, _, err = c.Do(http.MethodPatch, "/api/v1/namespaces/"+project, "application/json-patch+json", body, q)
 	return err
@@ -1064,7 +1068,7 @@ func (r *run) optIn() (*types.OperationResponse, error) {
 		r.step("profile", "success", fmt.Sprintf("Hardware profile %s is there.", ProfileName))
 	} else {
 		r.step("profile", "running", fmt.Sprintf("Creating hardware profile %s", ProfileName))
-		res := r.createTracked(profilePending(), apps, ProfileName, profile,
+		res := r.createTracked(profilePending(), rec, apps, ProfileName, profile,
 			func(obj map[string]any) (kube.ObjectMeta, error) {
 				return create(c, rhoai.NamespacedPath(profileAPI, "hardwareprofiles", apps, ""), obj, false)
 			},
@@ -1074,7 +1078,7 @@ func (r *run) optIn() (*types.OperationResponse, error) {
 			})
 		switch res.Outcome {
 		case record.TrackedNotStarted, record.TrackedCreateFailed:
-			msg := fmt.Sprintf("Cannot create hardware profile %s: %v. The dashboard switch stays; turn the opt-in off to restore it.", ProfileName, res.Err)
+			msg := fmt.Sprintf("Cannot create hardware profile %s: %s The dashboard switch stays; turn the opt-in off to restore it.", ProfileName, record.ErrorSentence(c, res.Err))
 			if res.Kept {
 				msg += record.PendingKeptNote
 			}
@@ -1180,6 +1184,8 @@ func (r *run) restoreOptIn() (string, string) {
 			return fmt.Sprintf("Cannot read hardware profile %s: %v.", ProfileName, err), codeOf(err)
 		case !found || meta.UID != o.ProfileUID:
 			done = append(done, "hardware profile "+ProfileName+" is gone already")
+		case o.ProfileResourceVersion == ProfileEditedOutside:
+			kept = append(kept, fmt.Sprintf("hardware profile %s (someone changed it since this tool created it)", ProfileName))
 		default:
 			if _, err := kube.DeleteWithPreconditions(c, profilePath(o.ProfileNamespace), o.ProfileUID, o.ProfileResourceVersion); err != nil {
 				if !kube.IsK8sConflict(err) {

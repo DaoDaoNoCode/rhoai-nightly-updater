@@ -6,11 +6,14 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 )
@@ -34,16 +37,25 @@ import (
 //  2. It creates the object with the annotation CreateIDAnnotation set to
 //     the nonce.
 //  3. In one UpdateSnapshot change it records the object (the feature's
-//     own entry, its existing schema) and removes the pending entry.
+//     own entry, its existing schema) and removes the pending entry: two
+//     applies, the second conditional on the first, not one atomic write.
 //
-// When the record write fails, the object is deleted again by UID, as
-// before. When that fails too, or the create itself failed (a create that
-// timed out may still have made the object), the object is read by kind
-// and name: a definite 404 drops the entry; an object whose create-id is
-// the entry's nonce is adopted (recorded with its UID); an object without
-// it is someone else's, left alone, and the entry is dropped; a failed
-// read keeps the entry. An entry is never dropped without that
-// observation. ResolvePending does the same at the start of the part's
+// When that change fails, the record is read again (PendingKind.RecordedUID):
+// an object whose UID it holds (the first apply went through) is this
+// tool's, and its pending entry stays for the next resolution to remove; a
+// record that does not hold it has the object deleted again by UID, as
+// before; a record that cannot be read keeps the object and the entry.
+// When the delete fails too, or the create itself failed, the object is
+// read by kind and name: an object whose create-id is the entry's nonce,
+// made within the create's time window, is adopted (recorded with its UID,
+// as made by the entry's creator); another object of that name is someone
+// else's, left alone, and the entry is dropped; a failed read keeps the
+// entry. A 404 drops it only when the create cannot store the object any
+// more: it was refused outright (a 4xx), it went through, or the server's
+// limit for it (kube.CreateTimeout, sent with it) and a margin passed
+// since it started (PendingCreateBound); a timed-out create or a 5xx may
+// still be stored after its answer. An entry is never dropped without
+// that observation. ResolvePending does the same at the start of the part's
 // Set up, Delete and Clean up, under the operation's lock: it adopts or
 // drops, never deletes; deletion goes through the part's own recorded-UID
 // path on the user's token. Status reads only show a neutral line
@@ -84,7 +96,60 @@ type PendingCreate struct {
 	// that entry).
 	RecordKey   string `json:"recordKey,omitempty"`
 	RecordEntry string `json:"recordEntry,omitempty"`
+	// Within is what the part's record must still be about for the object
+	// to be adopted into it (a record of one setup on the cluster, such as
+	// the distributed workloads': its project and namespace UID); "" when
+	// the record is keyed by the object's own project.
+	Within string `json:"within,omitempty"`
 }
+
+// Owner is who an entry records as having made its object: the pending
+// entry's creator for an adopted object, not who resolved it.
+type Owner struct {
+	By, ActorRole, ProjectUID, At string
+}
+
+// Owner is who made e's object.
+func (e PendingCreate) Owner() Owner {
+	return Owner{By: e.By, ActorRole: e.ActorRole, ProjectUID: e.ProjectUID, At: e.StartedAt}
+}
+
+// OwnerOf is c's actor, recording now.
+func OwnerOf(c *kube.Client) Owner {
+	if o, ok := actingAs(c); ok {
+		return o
+	}
+	return Owner{By: kube.GetUser(c), ActorRole: ActorRole(c), ProjectUID: c.ProjectUID(), At: kube.NowRFC3339()}
+}
+
+// actorKey marks the UpdateSnapshot change that records a pending entry's
+// object: the caps of users' records admit it as its creator's
+// (AdmitUserEntryNamed), whoever resolves it.
+type actorKey struct{}
+
+func actingAs(c *kube.Client) (Owner, bool) {
+	if c == nil || c.Context() == nil {
+		return Owner{}, false
+	}
+	o, ok := c.Context().Value(actorKey{}).(Owner)
+	return o, ok
+}
+
+// ErrNotAdoptable is a PendingKind.Record's refusal of an object whose
+// record is about something else now (another project, or the same name
+// made again: another namespace UID): the object is left alone and its
+// entry dropped.
+var ErrNotAdoptable = errors.New("the record is about another setup now")
+
+// PendingCreateBound is how long after its start a create may still store
+// its object: the limit the server enforces for it (kube.CreateTimeout)
+// plus a margin for the clocks and the request's way there.
+const PendingCreateBound = kube.CreateTimeout + time.Minute
+
+// creationMargin is how much earlier than its pending entry's start an
+// adopted object may have been made (the API server's clock against this
+// pod's).
+const creationMargin = time.Minute
 
 // slot is the entry's key in PendingCreatesKey: one per object.
 func (e PendingCreate) slot() string { return pendingSlot(e.Part, e.Kind, e.Project, e.Name) }
@@ -102,18 +167,23 @@ type PendingKind struct {
 	// Read reads the object by its project and name with c (found false
 	// on a 404). Any error keeps a pending entry.
 	Read func(c *kube.Client, project, name string) (kube.ObjectMeta, bool, error)
-	// Record records meta (the object as created or read) as this tool's
-	// with tc, inside the UpdateSnapshot change that also removes the
-	// pending entry (an UpdateSnapshot inside it joins that change).
-	Record func(tc *kube.Client, project, name string, meta kube.ObjectMeta) error
+	// Record records meta (the object as created or read) as this tool's,
+	// made by e.Owner(), with tc, inside the UpdateSnapshot change that also
+	// removes the pending entry (an UpdateSnapshot inside it joins that
+	// change). ErrNotAdoptable refuses an object the record is no longer
+	// about.
+	Record func(tc *kube.Client, e PendingCreate, meta kube.ObjectMeta) error
+	// RecordedUID reads, afresh, the UID the part's record holds for the
+	// object of project and name ("" for none).
+	RecordedUID func(c *kube.Client, project, name string) (string, error)
 }
 
 // TrackedCreate is one create through CreateTracked.
 type TrackedCreate struct {
 	Kind PendingKind
 	// Project and Name are the object's; Entry the name of the part's
-	// entry it is recorded in (for the caps).
-	Project, Name, Entry string
+	// entry it is recorded in (for the caps); Within as in PendingCreate.
+	Project, Name, Entry, Within string
 	// Object is the manifest; CreateTracked sends a copy with
 	// CreateIDAnnotation.
 	Object map[string]any
@@ -207,13 +277,15 @@ func CreateTracked(c *kube.Client, t TrackedCreate) TrackedResult {
 		return TrackedResult{Outcome: TrackedNotStarted, Err: fmt.Errorf("make the create's nonce: %w", err)}
 	}
 	e := PendingCreate{Part: t.Kind.Part, Kind: t.Kind.Kind, Project: t.Project, ProjectUID: c.ProjectUID(), Name: t.Name,
-		By: kube.GetUser(c), ActorRole: ActorRole(c), StartedAt: kube.NowRFC3339(), Nonce: nonce, RecordKey: t.Kind.RecordKey, RecordEntry: t.Entry}
+		By: kube.GetUser(c), ActorRole: ActorRole(c), StartedAt: kube.Clock().Now().UTC().Format(time.RFC3339), Nonce: nonce, RecordKey: t.Kind.RecordKey, RecordEntry: t.Entry, Within: t.Within}
 	if err := writePending(c, e); err != nil {
 		return TrackedResult{Outcome: TrackedNotStarted, Err: err}
 	}
 	meta, created, err := t.Create(withCreateID(t.Object, nonce))
 	if err != nil {
-		res := resolveAfter(after, t.Kind, e)
+		// A refused create stored nothing; one that timed out or failed
+		// on the server may still store the object after its answer.
+		res := resolveAfter(after, t.Kind, e, !createUncertain(err))
 		if res.adopted {
 			return TrackedResult{Outcome: TrackedRecorded, Meta: res.meta}
 		}
@@ -231,6 +303,23 @@ func CreateTracked(c *kube.Client, t TrackedCreate) TrackedResult {
 	if recErr == nil {
 		return TrackedResult{Outcome: TrackedRecorded, Meta: meta}
 	}
+	// The change may have recorded the object before it failed (its first
+	// apply): a fresh read of the record tells, before anything is undone.
+	var recorded string
+	readErr := after(func(ac *kube.Client) error {
+		uid, err := t.Kind.RecordedUID(ac, e.Project, e.Name)
+		recorded = uid
+		return err
+	})
+	switch {
+	case readErr != nil:
+		logPendingStays("whether a created object was recorded cannot be read", e, readErr)
+		return TrackedResult{Outcome: TrackedKept, Err: recErr, UndoErr: readErr, Kept: true}
+	case recorded != "" && recorded == meta.UID:
+		// Recorded: the entry stays until the next resolution adopts the
+		// object again (the same UID) and removes it.
+		return TrackedResult{Outcome: TrackedRecorded, Meta: meta}
+	}
 	undoErr := t.Undo(meta.UID)
 	if undoErr == nil || kube.IsK8sNotFound(undoErr) {
 		// Deleted again (by UID): what was made is going.
@@ -239,7 +328,7 @@ func CreateTracked(c *kube.Client, t TrackedCreate) TrackedResult {
 		}
 		return TrackedResult{Outcome: TrackedUndone, Err: recErr}
 	}
-	res := resolveAfter(after, t.Kind, e)
+	res := resolveAfter(after, t.Kind, e, true)
 	switch {
 	case res.adopted:
 		return TrackedResult{Outcome: TrackedRecorded, Meta: res.meta}
@@ -247,6 +336,18 @@ func CreateTracked(c *kube.Client, t TrackedCreate) TrackedResult {
 		return TrackedResult{Outcome: TrackedUndone, Err: recErr}
 	}
 	return TrackedResult{Outcome: TrackedKept, Err: recErr, UndoErr: undoErr, Kept: true}
+}
+
+// createUncertain reports whether a create that failed with err may still
+// store its object: a 5xx (a timeout included) or 408 from the server, or
+// no answer at all. A 4xx refusal (validation, admission, a name taken, a
+// namespace that is not there) stored nothing.
+func createUncertain(err error) bool {
+	var k8s *kube.K8sError
+	if errors.As(err, &k8s) {
+		return k8s.Status >= 500 || k8s.Status == http.StatusRequestTimeout
+	}
+	return true
 }
 
 // withCreateID is a copy of obj whose metadata.annotations carry nonce.
@@ -277,42 +378,76 @@ type resolution struct {
 	meta                   kube.ObjectMeta
 }
 
-func resolveAfter(after func(func(*kube.Client) error) error, kind PendingKind, e PendingCreate) resolution {
+func resolveAfter(after func(func(*kube.Client) error) error, kind PendingKind, e PendingCreate, settled bool) resolution {
 	res := resolution{kept: true}
 	_ = after(func(ac *kube.Client) error {
-		res = resolveOne(ac, kind, e)
+		res = resolveOne(ac, kind, e, settled)
 		return nil
 	})
 	return res
 }
 
-// resolveOne reads e's object and adopts it (its create-id is e's nonce),
-// or drops e (it is gone, or has no such create-id); a failed read, adopt
-// or drop keeps e. It never deletes anything.
-func resolveOne(c *kube.Client, kind PendingKind, e PendingCreate) resolution {
+// resolveOne reads e's object and adopts it (its create-id is e's nonce
+// and it was made in the create's window), or drops e (another object of
+// that name; or none, once the create cannot store one any more: settled,
+// or PendingCreateBound passed since it started); a failed read, adopt or
+// drop keeps e. It never deletes anything.
+func resolveOne(c *kube.Client, kind PendingKind, e PendingCreate, settled bool) resolution {
 	meta, found, err := kind.Read(c, e.Project, e.Name)
 	if err != nil {
 		logPendingStays("the object of a pending create cannot be read", e, err)
 		return resolution{kept: true}
 	}
-	if found && carriesNonce(meta, e.Nonce) {
-		if err := finalizePending(c, kind, e, meta); err != nil {
+	if !found && !settled && !boundPassed(e) {
+		// The create may still store it.
+		return resolution{kept: true}
+	}
+	if found && carriesNonce(meta, e.Nonce) && madeInWindow(meta, e) {
+		err := finalizePending(c, kind, e, meta)
+		if err == nil {
+			slog.Info("adopted the object of a pending create", "part", e.Part, "kind", e.Kind, "project", e.Project, "name", e.Name)
+			return resolution{adopted: true, meta: meta}
+		}
+		if !errors.Is(err, ErrNotAdoptable) {
 			logPendingStays("the object of a pending create cannot be recorded", e, err)
 			return resolution{kept: true}
 		}
-		slog.Info("adopted the object of a pending create", "part", e.Part, "kind", e.Kind, "project", e.Project, "name", e.Name)
-		return resolution{adopted: true, meta: meta}
+		slog.Info("dropped a pending create: the part's record is about another setup now", "part", e.Part, "kind", e.Kind, "project", e.Project, "name", e.Name)
 	}
-	// Gone, or another object of that name (no nonce, or another one):
+	// Gone, or another object of that name (no nonce, another one, made
+	// outside the create's window, or one the record is no longer about):
 	// left alone.
 	if err := dropPending(c, e); err != nil {
 		logPendingStays("the pending entry of an object that is gone or not this tool's cannot be removed", e, err)
 		return resolution{kept: true}
 	}
 	if found {
-		slog.Info("dropped a pending create: the object of that name does not carry its create-id", "part", e.Part, "kind", e.Kind, "project", e.Project, "name", e.Name)
+		slog.Info("dropped a pending create: the object of that name is not the one it made", "part", e.Part, "kind", e.Kind, "project", e.Project, "name", e.Name)
 	}
 	return resolution{dropped: true, meta: meta}
+}
+
+// boundPassed reports whether e's create can no longer store its object
+// (PendingCreateBound since it started; an unreadable start: not yet).
+func boundPassed(e PendingCreate) bool {
+	start, err := time.Parse(time.RFC3339, e.StartedAt)
+	return err == nil && kube.Clock().Now().After(start.Add(PendingCreateBound))
+}
+
+// madeInWindow reports whether meta was made while e's create could store
+// it: from creationMargin before its start to PendingCreateBound after.
+// An object made earlier or later is another, even with the nonce (copied
+// from the annotation by someone who can read it).
+func madeInWindow(meta kube.ObjectMeta, e PendingCreate) bool {
+	start, err := time.Parse(time.RFC3339, e.StartedAt)
+	if err != nil {
+		return false
+	}
+	made, err := time.Parse(time.RFC3339, meta.CreationTimestamp)
+	if err != nil {
+		return false
+	}
+	return !made.Before(start.Add(-creationMargin)) && !made.After(start.Add(PendingCreateBound))
 }
 
 // carriesNonce reports whether meta's create-id is nonce (never for an
@@ -349,7 +484,7 @@ func ResolvePending(c *kube.Client, project string, kinds ...PendingKind) {
 		if i < 0 {
 			continue
 		}
-		resolveOne(c, kinds[i], e)
+		resolveOne(c, kinds[i], e, false)
 	}
 }
 
@@ -370,7 +505,7 @@ func PendingNote(c *kube.Client, part string, in func(project string) bool) stri
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d %s this tool created %s not recorded yet (pending). The next Set up, Delete or Clean up here records %s as this tool's, or forgets %s if %s gone.",
+	return fmt.Sprintf("%d %s this tool created %s not recorded yet (pending). The next Set up, Delete or Clean up of this part records %s as this tool's, or forgets %s if %s gone.",
 		n, kube.Verb(n, "object", "objects"), kube.Verb(n, "is", "are"), kube.Verb(n, "it", "them"), kube.Verb(n, "it", "them"), kube.Verb(n, "it is", "they are"))
 }
 
@@ -458,12 +593,13 @@ func finalizingSlot(c *kube.Client) string {
 	return s
 }
 
-// finalizePending records meta (kind.Record) and removes e in one
-// UpdateSnapshot change.
+// finalizePending records meta (kind.Record, as made by e's creator) and
+// removes e in one UpdateSnapshot change.
 func finalizePending(c *kube.Client, kind PendingKind, e PendingCreate, meta kube.ObjectMeta) error {
 	return UpdateSnapshot(c, func(tc *kube.Client) error {
-		fc := tc.WithContext(context.WithValue(tc.Context(), finalizingKey{}, e.slot()))
-		if err := kind.Record(fc, e.Project, e.Name, meta); err != nil {
+		ctx := context.WithValue(tc.Context(), finalizingKey{}, e.slot())
+		fc := tc.WithContext(context.WithValue(ctx, actorKey{}, e.Owner()))
+		if err := kind.Record(fc, e, meta); err != nil {
 			return err
 		}
 		return removePendingIn(fc, e)
@@ -485,11 +621,14 @@ func admitPending(c *kube.Client, e PendingCreate, data []byte) error {
 	size := entryBytes(e.slot(), data) + ceiling.bytes
 	var prior *RecordOwner
 	for i, o := range owners {
-		if o.ActorRole == ActorRoleUser {
-			size += o.Bytes
-		}
-		if o.Key == e.RecordKey && o.Name == e.RecordEntry {
+		// The entry it becomes replaces the same entry's old value: the
+		// reserve above holds its largest size.
+		same := slices.Contains(class, o.Key) && (o.Key == e.RecordKey || e.RecordKey == "") && o.Name == e.RecordEntry
+		if same {
 			prior = &owners[i]
+		}
+		if o.ActorRole == ActorRoleUser && !same {
+			size += o.Bytes
 		}
 	}
 	if size > MaxUserRecordBytes {
@@ -560,12 +699,12 @@ func pendingOwners(raw string) ([]RecordOwner, error) {
 	return out, nil
 }
 
-// ForgetGonePendingCreates drops the pending entries whose project is gone
-// (gone answers for a project's name; a cluster-scoped object's entry has
-// none and stays), in one change, and returns their slots. A namespace
-// deleted takes its objects with it; one made again under the same name
-// keeps the entry (its object may live there: ResolvePending tells).
-func ForgetGonePendingCreates(c *kube.Client, gone func(project string) bool) ([]string, error) {
+// ForgetGonePendingCreates drops the pending entries whose namespace is
+// gone (gone answers for a project's name and the namespace UID the entry
+// recorded, "" for none: a namespace made again under the name is another
+// one, and the old one's objects went with it; a cluster-scoped object's
+// entry has no project and stays), in one change, and returns their slots.
+func ForgetGonePendingCreates(c *kube.Client, gone func(project, projectUID string) bool) ([]string, error) {
 	var dropped []string
 	err := UpdateSnapshot(c, func(tc *kube.Client) error {
 		dropped = nil
@@ -574,7 +713,7 @@ func ForgetGonePendingCreates(c *kube.Client, gone func(project string) bool) ([
 			return err
 		}
 		for slot, e := range pending {
-			if e.Project != "" && gone(e.Project) {
+			if e.Project != "" && gone(e.Project, e.ProjectUID) {
 				delete(pending, slot)
 				dropped = append(dropped, slot)
 			}

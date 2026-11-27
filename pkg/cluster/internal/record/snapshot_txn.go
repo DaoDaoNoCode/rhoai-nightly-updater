@@ -64,6 +64,47 @@ const snapshotConflictRetries = 8
 // conditional on it. Errors are the read's own (kube.IsDecodeError tells a
 // parse error).
 func ReadSnapshotData(c *kube.Client) (map[string]string, bool, error) {
+	if v := viewOf(c); v != nil && txnOf(c) == nil {
+		if !v.done {
+			v.data, v.found, v.err = readSnapshotData(c)
+			v.done = true
+		}
+		return v.data, v.found, v.err
+	}
+	return readSnapshotData(c)
+}
+
+// snapshotViewKey marks a client whose reads of the snapshot ConfigMap
+// all answer from its first one (SnapshotView).
+type snapshotViewKey struct{}
+
+type snapshotView struct {
+	done  bool
+	data  map[string]string
+	found bool
+	err   error
+}
+
+func viewOf(c *kube.Client) *snapshotView {
+	if c == nil || c.Context() == nil {
+		return nil
+	}
+	v, _ := c.Context().Value(snapshotViewKey{}).(*snapshotView)
+	return v
+}
+
+// SnapshotView is c whose reads of the snapshot ConfigMap (outside an
+// UpdateSnapshot change) are one read, made at the first of them: for a
+// status, which reads several keys and writes none.
+func SnapshotView(c *kube.Client) *kube.Client {
+	ctx := c.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return c.WithContext(context.WithValue(ctx, snapshotViewKey{}, &snapshotView{}))
+}
+
+func readSnapshotData(c *kube.Client) (map[string]string, bool, error) {
 	var cm struct {
 		Metadata kube.ObjectMeta   `json:"metadata"`
 		Data     map[string]string `json:"data"`

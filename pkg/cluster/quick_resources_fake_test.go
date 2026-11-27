@@ -501,7 +501,9 @@ func (f *resourceFake) serve(w http.ResponseWriter, r *http.Request) {
 		f.nextID++
 		meta["uid"] = fmt.Sprintf("uid-%d", f.nextID)
 		meta["resourceVersion"] = "1"
-		now := time.Now().UTC().Format(time.RFC3339)
+		// The API server's clock is the injected one (kube.Clock), as this
+		// tool's own: a create's time is compared with when it started.
+		now := kube.Clock().Now().UTC().Format(time.RFC3339)
 		meta["creationTimestamp"] = now
 		// As the API server names a write's manager: its fieldManager, else
 		// its User-Agent up to the first "/" (Go's default without one).

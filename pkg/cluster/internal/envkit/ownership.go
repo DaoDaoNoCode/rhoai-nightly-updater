@@ -112,7 +112,9 @@ func EnsureToolObject(c *kube.Client, desc, path, createPath string, obj map[str
 	if err != nil {
 		return "", current, found, err
 	}
-	var query url.Values
+	// A create asks the server to bound it (kube.CreateTimeout): a create
+	// answered with a timeout cannot store its object after that.
+	query := url.Values{"timeout": {kube.CreateTimeoutQuery()}}
 	if dryRun {
 		query = url.Values{"dryRun": {"All"}}
 	}

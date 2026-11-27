@@ -341,14 +341,20 @@ func AdmitUserEntryFor(c *kube.Client, key, project string, prior *RecordOwner, 
 // one that stays theirs too (it may grow): the entry's old value, if any,
 // is replaced by its new name and value.
 func AdmitUserEntryNamed(c *kube.Client, key, name, project string, prior *RecordOwner, entryJSON []byte) error {
-	if !c.ProjectUser() {
+	// The recording of a pending create's object is admitted as its
+	// creator's (finalizePending), whoever resolves it.
+	actor, adopting := actingAs(c)
+	if adopting && actor.ActorRole != ActorRoleUser || !adopting && !c.ProjectUser() {
 		return nil
+	}
+	if !adopting {
+		actor = Owner{By: kube.GetUser(c), ProjectUID: c.ProjectUID()}
 	}
 	ceiling, class := ceilingOf(key)
 	if len(entryJSON) > ceiling.bytes {
 		return &RecordsFullError{Msg: fmt.Sprintf("This tool's record of the setup would take %d bytes, more than the %d it keeps for one user's entry.", len(entryJSON), ceiling.bytes)}
 	}
-	entry := RecordOwner{Project: project, ProjectUID: c.ProjectUID(), By: kube.GetUser(c), ActorRole: ActorRoleUser}
+	entry := RecordOwner{Project: project, ProjectUID: actor.ProjectUID, By: actor.By, ActorRole: ActorRoleUser}
 	stays := prior != nil && prior.ActorRole == ActorRoleUser && prior.By == entry.By && prior.ProjectUID == entry.ProjectUID
 	if stays && entryJSON == nil {
 		return nil
