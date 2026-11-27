@@ -55,8 +55,8 @@ type dashboardDevFixture struct {
 	// workloadPatchRVs records the resourceVersion each one was bound to.
 	workloadConflicts int
 	workloadPatchRVs  []string
-	pods         []map[string]any
-	podListCalls int
+	pods              []map[string]any
+	podListCalls      int
 	// failOperatorPatch makes every dashboard-operator patch fail with this status.
 	failOperatorPatch int
 	// operatorConflicts makes the next N dashboard-operator patches conflict.

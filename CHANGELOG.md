@@ -630,8 +630,17 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   the workbench state, and Diagnostics' pods stuck creating whose newest
   Warning event is a failed pull. They now say the reason, the image, the
   kind of error and `oc describe pod <pod> -n <namespace>` for the full
-  answer. A test now fails when code starts decoding a container's waiting
-  or terminated message, or reading events, until that reader is reviewed.
+  answer (the copy Job's, whose pod is deleted, without the command). The
+  same now holds for every image reason the kubelet sets, not only
+  ErrImagePull, ImagePullBackOff, InvalidImageName and ErrImageNeverPull:
+  ImageInspectError, the container runtime's RegistryUnavailable and
+  SignatureValidationFailed, and the security profile pulls of newer
+  Kubernetes; and for a FailedCreatePodSandBox event of a sandbox image
+  that could not be pulled (Diagnostics, a model's progress). A long image
+  reference no longer cuts the command off. A test now fails when code
+  starts decoding a container's waiting or terminated message, calling a
+  function that returns one, or reading events, until that reader is
+  reviewed.
 
 - **Dashboard Dev leaves a dashboard workload's own opt-out alone.** Deploy
   and Revert removed `opendatahub.io/managed` from every Dashboard-owned
@@ -648,7 +657,17 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   command that removes the
   opt-out; otherwise Deploy and Revert note it. Such an opt-out alone no
   longer reads as an active Dashboard Dev session, and the log no longer
-  blames "an older version" for it.
+  blames "an older version" for it. Revert, and an RHOAI operation that
+  reverts first, stop while such an opt-out keeps a Deployment on a
+  Dashboard Dev build (the session stays; the message names it and the
+  command), and the same opt-out left by the PR flow of early October,
+  before the record existed, reads as an active override. A Revert without
+  a session that restored or kept a workload's opt-out reports success
+  only once the release images are back. Deploy reads the workloads again
+  right before its first change and refuses when one changed during the
+  registry lookups; the restore is bound to the resourceVersion it was
+  decided on. A record without an explicit `present` (and `value`) is
+  unreadable and keeps the current value, instead of reading as "absent".
 
 - **A hard reset no longer hangs on KServe while LLMInferenceServices
   exist.** Live on RHOAI 3.7.0-ea.1, a hard reset that brings `kserve` back
