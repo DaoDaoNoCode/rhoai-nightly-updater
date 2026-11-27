@@ -3,6 +3,7 @@ package cluster
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -49,13 +50,19 @@ func fieldsOf(paths ...string) map[string]any {
 // and Environment Kueue setup leave it (aigateway, modelsAsAService and
 // kueue owned by their managers), mlflowoperator also set by this tool
 // (on in the release default too, so not kept), sparkoperator turned on by
-// the operator's manager (kept, no tool manager), and the MaaS record.
+// the operator's manager (kept, no tool manager), the MaaS portal turned
+// on by the MaaS tab (its annotation mark, "Removed" before), and the MaaS
+// record.
 func ownedFieldsWorld(t *testing.T) (*resourceFake, *Client) {
 	t.Helper()
 	f, c := managerWorld(t, func(obj map[string]any) {
 		setPath(t, obj, "spec.components.kueue.managementState", "Unmanaged")
 		setPath(t, obj, "spec.components.sparkoperator.managementState", "Managed")
+		setPath(t, obj, "spec.components.dashboard.maasPortal.managementState", "Managed")
+		ensureMap(obj, "metadata")["annotations"] = map[string]any{serving.MaaSPortalAnnotation: "Removed"}
 		ensureMap(obj, "metadata")["managedFields"] = []any{
+			map[string]any{"manager": serving.MaaSPortalManager, "operation": "Update",
+				"fieldsV1": fieldsOf("spec.components.dashboard.maasPortal.managementState", "metadata.annotations."+serving.MaaSPortalAnnotation)},
 			map[string]any{"manager": "manager", "operation": "Update", "fieldsV1": fieldsOf("spec.components.sparkoperator.managementState")},
 			map[string]any{"manager": serving.MaaSDSCManager, "operation": "Update", "fieldsV1": fieldsOf("spec.components.aigateway.managementState", maasState)},
 			map[string]any{"manager": kueueManager, "operation": "Update", "fieldsV1": fieldsOf("spec.components.kueue.managementState")},
@@ -273,6 +280,42 @@ func assertOwnersBack(t *testing.T, f *resourceFake) {
 	if s, _ := components.LookupState(comps(created), []string{"kueue"}); s != "Unmanaged" {
 		t.Errorf("kueue = %s", s)
 	}
+	// The portal's mark: the annotation, with the state before.
+	if meta.Annotations[serving.MaaSPortalAnnotation] != "Removed" {
+		t.Errorf("portal mark = %v", meta.Annotations)
+	}
+	if s, _ := components.LookupState(comps(created), []string{"dashboard", "maasPortal"}); s != "Managed" {
+		t.Errorf("maasPortal = %s", s)
+	}
+}
+
+// markPatches returns the merge patches of the DSC that set the portal's
+// mark.
+func markPatches(f *resourceFake) []fakeCall {
+	var out []fakeCall
+	for _, c := range f.callsTo(http.MethodPatch, dscV3Path) {
+		if strings.HasPrefix(c.ContentType, "application/merge-patch") && strings.Contains(c.Body, serving.MaaSPortalAnnotation) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// assertMarkPatch checks the patch that set the portal's mark: only that
+// annotation, as the portal's field manager, bound to the new DSC.
+func assertMarkPatch(t *testing.T, f *resourceFake) {
+	t.Helper()
+	p := markPatches(f)
+	if len(p) != 1 || p[0].Query.Get("fieldManager") != serving.MaaSPortalManager {
+		t.Fatalf("mark patches = %+v", p)
+	}
+	var body map[string]any
+	_ = json.Unmarshal([]byte(p[0].Body), &body)
+	meta := ensureMap(body, "metadata")
+	if len(body) != 1 || meta["uid"] == nil || meta["uid"] == liveDSCUID || meta["resourceVersion"] == nil ||
+		!reflect.DeepEqual(meta["annotations"], map[string]any{serving.MaaSPortalAnnotation: "Removed"}) {
+		t.Fatalf("mark patch = %s", p[0].Body)
+	}
 }
 
 func fieldsV1Keys(dotted string) []string {
@@ -346,6 +389,11 @@ func TestHardResetKeepsTheToolsFieldOwners(t *testing.T) {
 	if got := ownersOf(recorded.FieldOwners); !slices.Equal(got, want) {
 		t.Fatalf("recorded owners = %v, want %v", got, want)
 	}
+	if m := recorded.AnnotationMarks; len(m) != 1 || m[0].Annotation != serving.MaaSPortalAnnotation || m[0].Value != "Removed" ||
+		m[0].Manager != serving.MaaSPortalManager || strings.Join(m[0].Path, ".") != "spec.components.dashboard.maasPortal.managementState" {
+		t.Fatalf("recorded marks = %+v", m)
+	}
+	assertMarkPatch(t, f)
 	if len(appliesTo(f)) != 3 { // MaaS twice (the first one conflicted), Kueue once
 		t.Fatalf("applies = %+v", appliesTo(f))
 	}
@@ -355,7 +403,8 @@ func TestHardResetKeepsTheToolsFieldOwners(t *testing.T) {
 		t.Fatalf("steps = %s", got)
 	}
 	if !slices.ContainsFunc(res.Logs, func(l string) bool {
-		return strings.Contains(l, "own the fields it kept again") && strings.Contains(l, "kueue.managementState ("+kueueManager+")")
+		return strings.Contains(l, "marks on the fields it kept are back") && strings.Contains(l, "kueue.managementState ("+kueueManager+")") &&
+			strings.Contains(l, "annotation "+serving.MaaSPortalAnnotation+"=Removed ("+serving.MaaSPortalManager+")")
 	}) {
 		t.Fatalf("logs = %v", res.Logs)
 	}
@@ -374,6 +423,13 @@ func TestHardResetKeepsTheToolsFieldOwners(t *testing.T) {
 	if s, _ := components.LookupState(after, []string{"aigateway"}); s != "Removed" {
 		t.Fatalf("aigateway = %s after Clean up (dscAIGatewayOwned): %+v", s, out)
 	}
+	// The portal is put back as before the reset: off, its mark gone.
+	if s, _ := components.LookupState(after, []string{"dashboard", "maasPortal"}); s != "Removed" {
+		t.Fatalf("maasPortal = %s after Clean up: %+v", s, out)
+	}
+	if _, ok := dscMeta(t, f.get(dscV3Path)).Annotations[serving.MaaSPortalAnnotation]; ok {
+		t.Fatal("the portal's mark is left after Clean up")
+	}
 }
 
 // Finish the hard reset after a stop restores the owners the reset
@@ -385,10 +441,10 @@ func TestFinishHardResetRestoresTheRecordedFieldOwners(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 	var rec types.DSCHardResetRecord
-	if err := json.Unmarshal([]byte(hardResetRecordOf(t, f)), &rec); err != nil || len(rec.FieldOwners) != 3 {
+	if err := json.Unmarshal([]byte(hardResetRecordOf(t, f)), &rec); err != nil || len(rec.FieldOwners) != 3 || len(rec.AnnotationMarks) != 1 {
 		t.Fatalf("record = %+v, %v", rec, err)
 	}
-	if len(appliesTo(f)) != 0 {
+	if len(appliesTo(f))+len(markPatches(f)) != 0 {
 		t.Fatal("applied before the create")
 	}
 	// The operator removes the old DSC later; the tool restarted meanwhile
@@ -409,6 +465,7 @@ func TestFinishHardResetRestoresTheRecordedFieldOwners(t *testing.T) {
 		t.Fatalf("finish = %+v", fin)
 	}
 	assertApplies(t, f)
+	assertMarkPatch(t, f)
 	assertOwnersBack(t, f)
 }
 
@@ -418,9 +475,10 @@ func TestFinishHardResetRestoresTheRecordedFieldOwners(t *testing.T) {
 // right after the create is not applied at all.
 func TestHardResetWarnsWhenTheOwnersAreNotRestored(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		serve func(f *resourceFake)
-		want  []string
+		name     string
+		serve    func(f *resourceFake)
+		want     []string
+		activity string
 	}{
 		{"refused", func(f *resourceFake) {
 			f.intercept = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
@@ -433,7 +491,7 @@ func TestHardResetWarnsWhenTheOwnersAreNotRestored(t *testing.T) {
 		}, []string{
 			"aigateway.modelsAsAService.managementState (the API server refused the apply: forbidden): Clean up of MaaS will then ask you to turn MaaS off yourself",
 			"kueue.managementState (the API server refused the apply: forbidden): Clean up will then not turn kueue back",
-		}},
+		}, "kueue.managementState (" + kueueManager + ")"},
 		{"changed after the create", func(f *resourceFake) {
 			serveDSCApply(f, nil)
 			prev := f.onGet
@@ -446,7 +504,19 @@ func TestHardResetWarnsWhenTheOwnersAreNotRestored(t *testing.T) {
 					setPath(t, obj, "spec.components.kueue.managementState", "Removed")
 				}
 			}
-		}, []string{"kueue.managementState (it was set to another value after the create): Clean up will then not turn kueue back"}},
+		}, []string{"kueue.managementState (it was set to another value after the create): Clean up will then not turn kueue back"}, "kueue.managementState (" + kueueManager + ")"},
+		{"the portal's mark refused", func(f *resourceFake) {
+			serveDSCApply(f, nil)
+			applies := f.intercept
+			f.intercept = func(w http.ResponseWriter, r *http.Request, body []byte) bool {
+				if r.Method == http.MethodPatch && r.URL.Path == dscV3Path && strings.HasPrefix(r.Header.Get("Content-Type"), "application/merge-patch") && strings.Contains(string(body), serving.MaaSPortalAnnotation) {
+					f.status(w, http.StatusForbidden, "forbidden")
+					return true
+				}
+				return applies(w, r, body)
+			}
+		}, []string{"annotation " + serving.MaaSPortalAnnotation + " (the API server refused the patch: forbidden): Clean up of MaaS will then leave the MaaS portal on"},
+			"annotation " + serving.MaaSPortalAnnotation + " (" + serving.MaaSPortalManager + ")"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, c := ownedFieldsWorld(t)
@@ -470,7 +540,7 @@ func TestHardResetWarnsWhenTheOwnersAreNotRestored(t *testing.T) {
 			if !strings.Contains(create, "lost this tool's mark") {
 				t.Errorf("create step = %q", create)
 			}
-			if !activityNames(f, "kept fields lost this tool's mark: ", "kueue.managementState ("+kueueManager+")") {
+			if !activityNames(f, "kept fields lost this tool's mark: ", tc.activity) {
 				t.Error("no activity entry names the fields")
 			}
 			if tc.name == "changed after the create" {
@@ -487,7 +557,8 @@ func TestHardResetWarnsWhenTheOwnersAreNotRestored(t *testing.T) {
 // A field the reset keeps that no tool manager owns (sparkoperator, the
 // operator's) and a field a tool manager owns that the reset does not keep
 // (mlflowoperator, on in the release default too) get no apply; without
-// keepEnabled nothing is kept, so nothing is recorded or applied.
+// keepEnabled nothing is kept, so nothing is recorded or applied, and the
+// portal's mark is dropped.
 func TestHardResetReassertsOnlyKeptToolOwnedFields(t *testing.T) {
 	for _, keep := range []bool{true, false} {
 		f, c := ownedFieldsWorld(t)
@@ -511,8 +582,13 @@ func TestHardResetReassertsOnlyKeptToolOwnedFields(t *testing.T) {
 		if s, _ := components.LookupState(comps(created), []string{"sparkoperator"}); keep && s != "Managed" {
 			t.Fatalf("sparkoperator = %s", s)
 		}
-		if !keep && len(appliesTo(f)) != 0 {
-			t.Fatalf("applied without keeping: %+v", appliesTo(f))
+		if !keep && len(appliesTo(f))+len(markPatches(f)) != 0 {
+			t.Fatalf("applied without keeping: %+v %+v", appliesTo(f), markPatches(f))
+		}
+		// The portal is the release default's (Removed) without keeping:
+		// its mark is dropped, as Clean up must not turn it "back".
+		if _, ok := dscMeta(t, created).Annotations[serving.MaaSPortalAnnotation]; ok == !keep {
+			t.Fatalf("keep %v: portal mark on the new DSC = %v", keep, ok)
 		}
 		if keep && len(appliesTo(f)) != 2 {
 			t.Fatalf("applies = %+v", appliesTo(f))

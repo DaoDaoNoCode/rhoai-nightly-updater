@@ -94,6 +94,14 @@ const (
 	// restores it only while nobody has set it since. A hard reset that
 	// keeps the field makes it its owner again (dsc.restoreFieldOwners).
 	MaaSDSCManager = "rhoai-nightly-updater-maas-dsc"
+	// MaaSPortalAnnotation, on the DataScienceCluster, is this tool's mark
+	// that it turned the MaaS portal on (spec.components.dashboard.<one of
+	// MaaSPortalKeys>), with the state before as its value; the MaaS tab
+	// writes it, and the portal, as field manager MaaSPortalManager. A hard
+	// reset that keeps the portal carries it to the new DataScienceCluster
+	// (dsc.restoreFieldOwners).
+	MaaSPortalAnnotation = "rhoai-nightly-updater/maas-portal-previous"
+	MaaSPortalManager    = "rhoai-nightly-updater-maas-portal"
 	// MaaSModelFinalizer is maas-controller's on a MaaSModelRef
 	// (maasmodelref_controller.go).
 	MaaSModelFinalizer = "maas.opendatahub.io/model-cleanup"
@@ -104,6 +112,12 @@ const (
 	CNPGGroup        = "postgresql.cnpg.io"
 	maasDocsBase     = "https://github.com/opendatahub-io/models-as-a-service/blob/main/docs/content/"
 )
+
+// MaaSPortalKeys are the MaaS portal's keys under
+// spec.components.dashboard: maasPortal (DataScienceCluster v3) and
+// maasConsumerPortal (v2; dashboard_types.go L38-40, see
+// observability's portalKey).
+var MaaSPortalKeys = []string{"maasPortal", "maasConsumerPortal"}
 
 var (
 	// maasDatabaseTimeout bounds the wait for the database to run.

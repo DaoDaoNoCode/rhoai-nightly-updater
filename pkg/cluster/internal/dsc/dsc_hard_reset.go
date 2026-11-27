@@ -339,13 +339,16 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	if refusal != "" {
 		return r.fail("check", "A hard reset is not possible: "+refusal+". Nothing was changed.", "prerequisites"), nil
 	}
-	// The kept fields this tool's field managers own, read from the DSC the
-	// delete is bound to below (its spec is the one checked; a field's owner
-	// changes only with its value, or by an apply that adds a co-owner).
-	owners := v.keptFieldOwners(p.plan.Kept, obj)
+	// The kept fields this tool's field managers own, and its annotation
+	// marks on kept fields, read from the DSC the delete is bound to below
+	// (its spec is the one checked; a field's owner changes only with its
+	// value, or by an apply that adds a co-owner; the portal's mark goes
+	// without a spec change only while the portal is off, and then it is
+	// not kept).
+	owners, marks := v.keptFieldOwners(p.plan.Kept, obj), v.keptAnnotationMarks(p.plan.Kept, obj)
 	rec := &types.DSCHardResetRecord{Name: v.name, OldUID: v.uid, APIVersion: v.apiVersion, Object: string(objJSON), YAML: createYAML,
 		OperatorCSV: v.op.Name, OperatorVersion: v.op.Version, User: kube.GetUser(c), StartedAt: kube.Clock().Now().UTC().Format(time.RFC3339),
-		FieldOwners: owners}
+		FieldOwners: owners, AnnotationMarks: marks}
 	for _, o := range ops {
 		rec.ModuleOperators = append(rec.ModuleOperators, o.Record())
 	}
@@ -396,10 +399,10 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	record.Action(c, "hard-reset-dsc", v.name+": the release default of operator "+v.op.Version+" created", true)
 	created := "Created the release default DataScienceCluster " + v.name
 	var warning string
-	if len(owners) > 0 {
-		r.step("create", "running", fmt.Sprintf("%s; making this tool's field managers owners again of the %d kept %s they owned", created, len(owners), kube.Verb(len(owners), "field", "fields")))
+	if n := len(owners) + len(marks); n > 0 {
+		r.step("create", "running", fmt.Sprintf("%s; putting back this tool's %d %s on the fields it kept", created, n, kube.Verb(n, "mark", "marks")))
 		var logs []string
-		logs, warning = restoreOwners(c, "hard-reset-dsc", v.name, path, uid, obj, owners)
+		logs, warning = restoreOwners(c, "hard-reset-dsc", v.name, path, uid, obj, owners, marks)
 		r.logs = append(r.logs, logs...)
 	}
 	r.step("create", "success", strings.TrimSpace(created+". "+warning))
@@ -743,7 +746,7 @@ func FinishHardReset(c *kube.Client, req types.DSCFinishRequest) (*types.Operati
 	record.Action(c, "finish-hard-reset-dsc", rec.Name+": the release default of operator "+rec.OperatorVersion+" created (hard reset finished)", true)
 	// The kept fields' owners the reset recorded, as the reset itself does
 	// after its create.
-	logs, warning := restoreOwners(c, "finish-hard-reset-dsc", rec.Name, dscObjectPath(version, rec.Name), uid, obj, rec.FieldOwners)
+	logs, warning := restoreOwners(c, "finish-hard-reset-dsc", rec.Name, dscObjectPath(version, rec.Name), uid, obj, rec.FieldOwners, rec.AnnotationMarks)
 	slog.Info("dsc hard reset finished", "dsc", rec.Name, "user", kube.GetUser(c))
 	message := fmt.Sprintf("Created DataScienceCluster %s: the hard reset is finished. The operator brings the components up; this page shows each as it comes up.", rec.Name)
 	if warning != "" {

@@ -663,6 +663,22 @@ type DSCHardResetRecord struct {
 	// an owner again once the new DSC exists, so the tool still knows the
 	// value as its own. A record from before they were kept has none.
 	FieldOwners []DSCFieldOwner `json:"fieldOwners,omitempty"`
+	// AnnotationMarks are this tool's annotations on the old DSC that mark
+	// a field the new DSC keeps (with the same value) as this tool's: the
+	// reset sets each on the new DSC once it exists. One for a field it
+	// does not keep is dropped.
+	AnnotationMarks []DSCAnnotationMark `json:"annotationMarks,omitempty"`
+}
+
+// DSCAnnotationMark is an annotation this tool keeps on a
+// DataScienceCluster as its mark on a field.
+type DSCAnnotationMark struct {
+	Annotation string `json:"annotation"`
+	Value      string `json:"value"`
+	// Manager is the field manager that writes the annotation.
+	Manager string `json:"manager"`
+	// Path is the field it marks, as DSCFieldOwner.Path.
+	Path []string `json:"path"`
 }
 
 // DSCFieldOwner is one field of a DataScienceCluster and a field manager

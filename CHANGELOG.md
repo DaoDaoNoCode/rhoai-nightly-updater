@@ -634,7 +634,13 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   again: a server-side apply as that manager of only the field's current
   value, not forced, bound to the new DSC's UID and resourceVersion, so no
   value changes; a field someone set to another value meanwhile stays theirs.
-  It then reads the DSC again and confirms each owner. When that fails, the
+  It then reads the DSC again and confirms each owner. The MaaS portal's
+  mark, the annotation `rhoai-nightly-updater/maas-portal-previous` on the
+  DSC, is carried the same way when the reset keeps the portal on (a merge
+  patch of only that annotation as `rhoai-nightly-updater-maas-portal`, bound
+  to the new DSC's UID and resourceVersion), so Clean up of MaaS turns the
+  portal back off as before; when the reset does not keep it, the mark is
+  dropped. When that fails, the
   reset still succeeds and says which fields lost the tool's mark and what
   that means (for MaaS: Clean up will ask you to turn MaaS off yourself), in
   its message and the activity log. On a cluster already in this state (a
