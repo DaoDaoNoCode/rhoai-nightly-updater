@@ -349,7 +349,9 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   recipe" and the parts after it "Waiting for the recipe"; a cancel shows
   Cancelling at once. The Clean up dialog says exactly what stays (the
   workbench's storage, the S3 data volume) and what goes with a part (the
-  pipeline server's run history). The parts' removals use the secondary danger style, a part's
+  pipeline server's run history). The card's run and step labels use the app's
+  run vocabulary (the Recipes page's: Cancelled is grey with a ban icon, and
+  Cancelling and Will not run join it). The parts' removals use the secondary danger style, a part's
   permission refusals are said under its buttons with a lock, model
   addresses are copyable, the S3 storage card's long text and the sample
   pipeline how-to fold away, the cluster-admin note is an expandable alert
