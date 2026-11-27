@@ -19,7 +19,8 @@ import {
   Tooltip,
 } from "@patternfly/react-core";
 import { Table, Tbody, Td, Th, Thead, Tr } from "@patternfly/react-table";
-import type { MaaSGroupProblem, MaaSModel, MaaSPart, MaaSPriorityTie, MaaSRequest, MaaSStatus, MaaSSubscriptionPriority } from "../../types";
+import type { KeycloakStatus, MaaSGroupProblem, MaaSModel, MaaSPart, MaaSPriorityTie, MaaSRequest, MaaSStatus, MaaSSubscriptionPriority } from "../../types";
+import { KeycloakSection } from "./KeycloakSection";
 import { AudienceFields, DatabaseChoice, KeysLostCheck, LimitFields } from "./MaaSDialogFields";
 import {
   audienceProblem, audienceRequest, audienceText, createdDatabaseInSentence, databaseLabel, databaseProblem, databaseRequest, defaultAudienceForm, defaultDatabaseForm,
@@ -105,6 +106,10 @@ export interface MaaSTabProps {
   onModels: () => void;
   /** Opens the Observability tab. */
   onObservability?: () => void;
+  /** The test sign-in (Keycloak), offered to admins once the tenant is Ready. */
+  keycloak?: KeycloakStatus | null;
+  keycloakError?: string | null;
+  onKeycloakRetry?: () => void;
 }
 
 /** This tool's MaaSSubscription and the display name it writes on it (pkg/cluster maas_subscription.go), as the dashboard lists it. */
@@ -409,6 +414,8 @@ export const MaaSTab: React.FC<MaaSTabProps> = (props) => {
   const setupLabel = maas?.platform.managedByTool || maas?.platform.deployed ? "Finish setting up MaaS" : "Set up MaaS";
   const partReason = readOnly ? READ_ONLY_SETUP : baseReason;
   const showUse = !!maas && state.status === "ready" && published;
+  // The test sign-in needs MaaS's tenant: offered only once it is Ready.
+  const tenantReady = (maas?.parts ?? []).some((p) => p.id === "tenant" && p.state === "ready");
   return (
     <Stack hasGutter>
       <StackItem><FeatureHeader title="MaaS" purpose={FEATURE_PURPOSE.maas} state={state} /></StackItem>
@@ -450,6 +457,11 @@ export const MaaSTab: React.FC<MaaSTabProps> = (props) => {
         </StackItem>
       )}
       {(maas || !maasError) && <StackItem><PublishedModels {...props} /></StackItem>}
+      {!readOnly && tenantReady && (
+        <StackItem>
+          <KeycloakSection keycloak={props.keycloak ?? null} keycloakError={props.keycloakError ?? null} onRetry={() => props.onKeycloakRetry?.()} baseReason={baseReason} readOnly={readOnly} setPending={setPending} />
+        </StackItem>
+      )}
       {showUse && <StackItem><UseMaaS maas={maas} readOnly={readOnly} reason={partReason} setPending={setPending} /></StackItem>}
       {/* Without Use it (the platform not ready, or nothing published), the warning still shows. */}
       {maas && !showUse && maas.subscriptionPriority?.fix && (

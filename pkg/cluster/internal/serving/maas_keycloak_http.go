@@ -324,7 +324,11 @@ func keycloakModelsCall(ctx context.Context, host, token string) (int, string) {
 			Data []json.RawMessage `json:"data"`
 		}
 		_ = json.Unmarshal(body, &list)
-		return status, fmt.Sprintf("MaaS accepted the token and lists %d models for this user", len(list.Data))
+		noun := "models"
+		if len(list.Data) == 1 {
+			noun = "model"
+		}
+		return status, fmt.Sprintf("MaaS accepted the token and lists %d %s for this user", len(list.Data), noun)
 	case http.StatusUnauthorized:
 		return status, "MaaS refused the token (401): its gateway does not accept this issuer yet, or cannot fetch its keys (" + KeycloakTrustTicket + " when the certificate is not publicly trusted)"
 	case http.StatusForbidden:

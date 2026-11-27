@@ -1,6 +1,6 @@
 /** Environment page coverage: S3 storage, pipeline servers, MLflow, models, playground, MaaS, samples, prerequisites, and clean-up. */
 
-import { OperationResponse, ProjectPipelineServerRequest, ProjectStorageRequest, ProjectStorageStatus, ProjectStatus, ResourcesStatus, UpdateStep, MLflowSamplesStatus, MLflowSampleAction, MLflowSampleId, PipelineSampleSpec, ModelsRequest, ProjectModelRequest, PlaygroundRequest, PlaygroundStatus, WorkbenchRequest, WorkbenchStatus, MaaSGroupProblem, MaaSRequest, MaaSStatus, ModelRegistryRequest, ModelRegistryStatus, KueueRequest, KueueStatus, ObservabilityRequest, ObservabilityStatus, ModelExposures, ModelExposureKind, PrerequisitesStatus, PrerequisitesRequest, ProjectCapabilities } from '../../types';
+import { OperationResponse, ProjectPipelineServerRequest, ProjectStorageRequest, ProjectStorageStatus, ProjectStatus, ResourcesStatus, UpdateStep, MLflowSamplesStatus, MLflowSampleAction, MLflowSampleId, PipelineSampleSpec, ModelsRequest, ProjectModelRequest, PlaygroundRequest, PlaygroundStatus, WorkbenchRequest, WorkbenchStatus, MaaSGroupProblem, MaaSRequest, MaaSStatus, ModelRegistryRequest, ModelRegistryStatus, KueueRequest, KueueStatus, ObservabilityRequest, ObservabilityStatus, ModelExposures, ModelExposureKind, PrerequisitesStatus, PrerequisitesRequest, ProjectCapabilities, KeycloakStatus, KeycloakCheck, KeycloakPassword, KeycloakRequest } from '../../types';
 import { request } from './client';
 import { StreamDoneHandler, StreamDetachHandler, streamSSE } from './stream';
 
@@ -447,4 +447,37 @@ export function streamObservability(
  */
 export function getProjectCapabilities(project: string, signal?: AbortSignal): Promise<ProjectCapabilities> {
   return request(`/api/resources/projects/capabilities?project=${encodeURIComponent(project)}`, { signal });
+}
+
+// --- MaaS test sign-in (Keycloak) ---
+
+/** The MaaS tab's test sign-in (GET /api/resources/maas/keycloak), read with the admin's own token. */
+export function getKeycloak(signal?: AbortSignal): Promise<KeycloakStatus> {
+  return request('/api/resources/maas/keycloak', { signal });
+}
+
+/** A test user's token claims next to MaaS's requirements, and the models call's status (never the token). */
+export function checkKeycloakUser(user: string): Promise<KeycloakCheck> {
+  return request(`/api/resources/maas/keycloak/check?user=${encodeURIComponent(user)}`, { cache: 'no-store' });
+}
+
+/** A test user's password, read on request and never cached. */
+export function getKeycloakPassword(user: string): Promise<KeycloakPassword> {
+  return request(`/api/resources/maas/keycloak/password?user=${encodeURIComponent(user)}`, { cache: 'no-store' });
+}
+
+/**
+ * Sets up ("keycloak-check", "keycloak-operator", "keycloak-secrets",
+ * "keycloak-database", "keycloak-server", "keycloak-realm",
+ * "keycloak-tenant") or cleans up ("keycloak-check", "keycloak-keys",
+ * "keycloak-tenant", "keycloak-tenant-secret", "keycloak-server") the
+ * test sign-in.
+ */
+export function streamKeycloak(
+  req: KeycloakRequest,
+  onStep: (step: UpdateStep) => void,
+  onDone: StreamDoneHandler,
+  onConnectionDrop?: StreamDetachHandler,
+): AbortController {
+  return streamSSE('/api/resources/maas/keycloak/stream', req, onStep, onDone, onConnectionDrop);
 }

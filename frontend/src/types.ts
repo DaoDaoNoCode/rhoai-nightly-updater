@@ -2626,3 +2626,68 @@ export interface ProjectCapabilities {
   /** By action ID: "workbench.setup", "playground.teardown", "mlflow-samples.add", ... */
   actions: Record<string, ProjectCapability>;
 }
+
+/** The MaaS tab's test sign-in (GET /api/resources/maas/keycloak, pkg/types KeycloakStatus), read with the admin's own token. */
+export interface KeycloakStatus {
+  tenantReady: boolean;
+  tenantMessage?: string;
+  tenantNamespace?: string;
+  recorded: boolean;
+  connected: boolean;
+  foreignOidc?: string;
+  drifted?: string;
+  issuer?: string;
+  clientId?: string;
+  gatewayHost?: string;
+  namespace: string;
+  parts: KeycloakPart[];
+  users: KeycloakUser[];
+  warning?: string;
+  setupBlockedReason?: string;
+  setupPlan: string[];
+  cleanupPlan: string[];
+  cleanupKept: string[];
+  cleanupCommands: string;
+  readProblem?: string;
+}
+
+export interface KeycloakPart {
+  id: "operator" | "database" | "keycloak" | "realm" | "tenant";
+  title: string;
+  state: "ready" | "waiting" | "missing" | "problem" | "unknown";
+  message?: string;
+}
+
+export interface KeycloakUser {
+  username: string;
+  kind: "org-admin" | "org-member" | "no-org";
+  description: string;
+}
+
+export interface KeycloakRequest {
+  action: "setup" | "teardown";
+}
+
+/** GET /api/resources/maas/keycloak/check?user=: decoded claims only, never the token. */
+export interface KeycloakCheck {
+  user: string;
+  ok: boolean;
+  tokenProblem?: string;
+  claims: KeycloakClaim[];
+  modelsStatus: number;
+  modelsMessage?: string;
+}
+
+export interface KeycloakClaim {
+  name: string;
+  value: string;
+  want: string;
+  ok: boolean;
+}
+
+/** GET /api/resources/maas/keycloak/password?user= (no-store). */
+export interface KeycloakPassword {
+  user: string;
+  password: string;
+  command: string;
+}

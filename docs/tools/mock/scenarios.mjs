@@ -29,6 +29,8 @@ export function baseWorld() {
     observability: F.observabilityWorld("none"),
     // Models as a Service (GET /api/resources/maas).
     maas: F.maasWorld("none"),
+    // MaaS's test sign-in (GET /api/resources/maas/keycloak).
+    keycloak: F.keycloakWorld("none"),
     // This tool's model registry (GET /api/resources/model-registry).
     modelRegistry: F.modelRegistryStates.absent,
     // Sample states by project; a project not named has none of the samples.
@@ -493,6 +495,9 @@ export const scenarios = {
   // With this tool's embedding model, which Set up adds as one.
   "env-playground-none": (w) => { scenarios["env-models-several"](w); w.playground.modelsByProject["dev-project"] = [F.playgroundModels.qwen, F.playgroundModels.granite, F.playgroundModels.maas, F.playgroundModels.opt]; },
   // MaaS: the platform and this tool's model in dev-project.
+  // The MaaS tab's test sign-in (Keycloak): offered, and set up.
+  "env-maas-keycloak": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready", { items: [F.maasModel(false)] }); w.keycloak = F.keycloakWorld("none"); },
+  "env-maas-keycloak-connected": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready", { items: [F.maasModel(false)] }); w.keycloak = F.keycloakWorld("connected"); },
   "env-maas-none": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("none", { items: [F.maasModel(false)] }); },
   // Set up MaaS step by step: each step waits for /__docs/advance (leave the page mid-run and come back).
   "env-maas-flow": (w) => { scenarios["env-maas-none"](w); w.gated = true; },
