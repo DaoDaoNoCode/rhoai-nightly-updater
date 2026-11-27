@@ -563,6 +563,26 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **A model's image pull that answers "manifest unknown" while a new image
+  mirror has not reached the node is waited on, not failed at once.** Live on
+  a fresh ROSA HCP cluster, a model's setup started two minutes after the
+  cluster's ImageDigestMirrorSet (`registry.redhat.io/rhoai` to
+  `quay.io/rhoai`) was made; its storage-initializer image failed with
+  "manifest unknown" from `registry.redhat.io` alone, and the same pod ran a
+  few minutes later. When an ImageDigestMirrorSet or
+  ImageContentSourcePolicy (an ImageTagMirrorSet for a pull by tag) covers
+  the failing image, the model setup and a project's model action now give
+  that pull the same grace as other failing pulls while at least one
+  applicable mirror is still untried (the pull's error does not name it as
+  a source it tried), eight minutes when the mirror object is less than 15
+  minutes old, then fail with the last pull error and the mirror. With no
+  mirror covering the image, once the node tried every applicable mirror,
+  when the error's form is not recognized, or when the mirror objects cannot
+  be read, they fail at once as before; another pod's crash loop or missing
+  image still fails the setup at once, and the window belongs to the
+  failing image only. The mirror objects are read with the ServiceAccount's
+  existing `list` rules (ImageContentSourcePolicies are a new fact of the
+  facts client); a project user is told the reason, not the object.
 - **A create that could be neither recorded nor deleted again is no longer
   left as nobody's.** Workbenches and their storage, project S3 storage,
   catalog models and the distributed workloads' queues, samples and hardware

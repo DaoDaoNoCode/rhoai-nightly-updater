@@ -1779,7 +1779,12 @@ func (e ModelEvent) when() string { return kube.FirstNonEmpty(e.LastTimestamp, e
 // registry does not have the image.
 type modelProgress struct {
 	Message, Problem string
-	ImageMissing     bool
+	// ImageMissing: the pull's sources answered "manifest unknown"
+	// (ManifestUnknown). Its PullFailure, Node, image and pullMessage are
+	// set too: the wait takes it as a pull failure while a mirror of the
+	// cluster that covers the image has not been tried by the node
+	// (untriedPullMirrors).
+	ImageMissing bool
 	// PullFailure is an image pull that keeps failing for a reason other
 	// than a missing image (credentials, network), in words; node is the
 	// pod's node. The wait gives it a grace window (modelPullGrace).
@@ -1787,12 +1792,24 @@ type modelProgress struct {
 	// mentionsMissing: a source of that pull answered "manifest unknown"
 	// (manifestUnknownMentioned).
 	mentionsMissing bool
+	// image is the image of the container whose pull fails, pullMessage
+	// the kubelet's message (whole, with every source it tried).
+	image, pullMessage string
+	// mirrorGrace and mirrorNote are set on a missing-image pull that a
+	// mirror the node has not tried may serve (the wait's classification):
+	// its window and what to say about the mirror.
+	mirrorGrace time.Duration
+	mirrorNote  string
 }
 
 // readModelProgress reads the progress of the model's pods of the current
 // revision (w.current): a pod of the previous one, still failing or still
 // serving during a change, says nothing about the change.
-func readModelProgress(c *kube.Client, project, name string, w modelWorkload) (modelProgress, error) {
+//
+// waitable, when set, is given each pod's missing-image pull (ImageMissing)
+// before the pods' result is chosen: it clears the Problem of one that is
+// to be waited on, so that a terminal problem of another pod still wins.
+func readModelProgress(c *kube.Client, project, name string, w modelWorkload, waitable func(*modelProgress)) (modelProgress, error) {
 	body, _, err := c.Get(rhoai.NamespacedPath("v1", "pods", project, "") + "?labelSelector=" + url.QueryEscape(modelPodSelector(name)))
 	if err != nil {
 		return modelProgress{}, err
@@ -1826,13 +1843,19 @@ func readModelProgress(c *kube.Client, project, name string, w modelWorkload) (m
 			}
 		}
 	}
-	return DescribeModelPods(current, newest), nil
+	return describeModelPods(current, newest, waitable), nil
 }
 
 // DescribeModelPods turns pods and their newest event into progress. Every
 // live pod is judged: the first problem found is the result, else the
 // first pod's progress.
 func DescribeModelPods(pods []ModelPod, newest *ModelEvent) modelProgress {
+	return describeModelPods(pods, newest, nil)
+}
+
+// describeModelPods is DescribeModelPods with readModelProgress's
+// waitable.
+func describeModelPods(pods []ModelPod, newest *ModelEvent, waitable func(*modelProgress)) modelProgress {
 	event := ""
 	if newest != nil && newest.Reason != "" {
 		event = fmt.Sprintf(" (%s: %s)", newest.Reason, kube.TruncateText(newest.Message, 300))
@@ -1843,6 +1866,9 @@ func DescribeModelPods(pods []ModelPod, newest *ModelEvent) modelProgress {
 			continue
 		}
 		pr := DescribeModelPod(p, event)
+		if pr.ImageMissing && waitable != nil {
+			waitable(&pr)
+		}
 		if pr.Problem != "" {
 			return pr
 		}
@@ -1865,17 +1891,20 @@ func DescribeModelPod(p ModelPod, event string) modelProgress {
 		if w := s.State.Waiting; w != nil {
 			switch w.Reason {
 			case "ErrImagePull", "ImagePullBackOff":
-				if ManifestUnknown(w.Message) {
-					return modelProgress{Problem: fmt.Sprintf("%s: %s", w.Reason, kube.TruncateText(w.Message, 300)), ImageMissing: true}, true
-				}
 				// Credentials can reach a new node a few minutes after it
 				// joins (ROSA HCP, seen live): the wait gives it time.
-				return modelProgress{
+				pr := modelProgress{
 					Message:         fmt.Sprintf("Pulling the image of %s failed (%s: %s); the node keeps retrying.", s.Name, w.Reason, kube.TruncateText(w.Message, 300)),
 					PullFailure:     fmt.Sprintf("the image of container %s cannot be pulled (%s: %s)", s.Name, w.Reason, kube.TruncateText(w.Message, 300)),
 					Node:            p.Spec.NodeName,
 					mentionsMissing: manifestUnknownMentioned(w.Message),
-				}, true
+					image:           s.Image,
+					pullMessage:     w.Message,
+				}
+				if ManifestUnknown(w.Message) {
+					pr.Problem, pr.ImageMissing = fmt.Sprintf("%s: %s", w.Reason, kube.TruncateText(w.Message, 300)), true
+				}
+				return pr, true
 			case "CrashLoopBackOff":
 				last := ""
 				if t := s.LastState.Terminated; t != nil {
@@ -2025,7 +2054,9 @@ func readModelWorkload(c *kube.Client, project, name string) (modelWorkload, err
 // waitModelReady waits (bounded) until the model reports Ready, reporting
 // progress from its conditions, pods and events. A pull of the preset's
 // image that the registry does not have stops the wait at once
-// (ImageMissing): retrying cannot help.
+// (ImageMissing): retrying cannot help, unless a mirror of the cluster
+// covers the image and the node has not tried it yet (untriedPullMirrors),
+// which is waited on like any failing pull.
 //
 // workloadOnly: ready once the workload has rolled out, whatever the
 // model's Ready condition says (a model reached through MaaS becomes Ready
@@ -2041,6 +2072,20 @@ func waitModelReady(c *kube.Client, project, name string, presetImage, workloadO
 	var pullSince time.Time
 	var pullGrace time.Duration
 	pullNote := ""
+	// pullImage is the image whose failing pull pullSince times: another
+	// image's failure starts its own window.
+	pullImage := ""
+	// The cluster's mirror rules, unfiltered, read at the first pull that
+	// answers "manifest unknown"; each failing image is matched to them
+	// anew. mirrorWaits keeps, per image, the window and note fixed when
+	// its pull first waited on a mirror.
+	var mirrorRules []pullMirror
+	mirrorRulesRead := false
+	type mirrorWait struct {
+		grace time.Duration
+		note  string
+	}
+	mirrorWaits := map[string]mirrorWait{}
 	say := func(msg string) {
 		if msg != "" && msg != last {
 			last = msg
@@ -2095,7 +2140,36 @@ func waitModelReady(c *kube.Client, project, name string, presetImage, workloadO
 		// Only the current revision's pods count, in both cases: an old pod
 		// still failing does not fail the change, and a new pod failing
 		// while the old one keeps the model Ready does.
-		pr, err := readModelProgress(cc, project, name, w)
+		// A pull that answered "manifest unknown" is waited on while a
+		// mirror of the cluster that serves its image has not been tried
+		// by the node; with none, or when the rules cannot be read, the
+		// image is missing.
+		waitable := func(pr *modelProgress) {
+			if pr.image == "" {
+				return
+			}
+			if !mirrorRulesRead {
+				mirrorRulesRead = true
+				// The cluster's mirror objects are cluster facts (the
+				// facts client: a project user may not list them).
+				var err error
+				if mirrorRules, err = readMirrorRules(cc.Facts()); err != nil {
+					mirrorRules = nil
+					kube.LogFactReadFailure("cannot read the image mirrors for a model's failing pull", "image mirrors", err)
+				}
+			}
+			untried, conclusive := untriedPullMirrors(pullMirrorsServing(mirrorRules, pr.image), pr.pullMessage)
+			if !conclusive || len(untried) == 0 {
+				return
+			}
+			mw, ok := mirrorWaits[pr.image]
+			if !ok {
+				mw.grace, mw.note = pullMirrorGrace(untried, cc.ProjectUser())
+				mirrorWaits[pr.image] = mw
+			}
+			pr.Problem, pr.mirrorGrace, pr.mirrorNote = "", mw.grace, mw.note
+		}
+		pr, err := readModelProgress(cc, project, name, w, waitable)
 		if err != nil {
 			return false, err
 		}
@@ -2105,8 +2179,8 @@ func waitModelReady(c *kube.Client, project, name string, presetImage, workloadO
 			return true, nil
 		}
 		if pr.PullFailure != "" {
-			if pullSince.IsZero() {
-				pullSince = kube.Clock().Now()
+			if pullSince.IsZero() || pr.image != pullImage {
+				pullSince, pullImage = kube.Clock().Now(), pr.image
 				// The node's age is a cluster fact (the facts client: a
 				// project user may not read nodes); the node is the one
 				// the model's own pod names.
@@ -2117,16 +2191,24 @@ func waitModelReady(c *kube.Client, project, name string, presetImage, workloadO
 					pullNote = " The model's node joined the cluster a few minutes ago: a new node can get its pull credentials a few minutes after it joins."
 				}
 			}
-			if kube.Clock().Since(pullSince) >= pullGrace {
-				res.problem = fmt.Sprintf("%s, for %s.%s Check that the cluster's pull secret can read it (on ROSA, the additional pull secret), that a mirror covers its registry if the cluster uses one, and that the image exists.", pr.PullFailure, ClockText(pullGrace), pullNote)
+			// A mirror not yet on the node widens the window only while
+			// this failure is waiting on it.
+			grace := pullGrace
+			note, check := pullNote, " Check that the cluster's pull secret can read it (on ROSA, the additional pull secret), that a mirror covers its registry if the cluster uses one, and that the image exists."
+			if pr.mirrorNote != "" {
+				grace = max(pullGrace, pr.mirrorGrace)
+				note, check = pr.mirrorNote+pullNote, " Check that the mirror configuration has reached the nodes and that the mirror has the image."
+			}
+			if kube.Clock().Since(pullSince) >= grace {
+				res.problem = fmt.Sprintf("%s, for %s.%s%s", pr.PullFailure, ClockText(grace), note, check)
 				res.imageMaybeMissing = pr.mentionsMissing && presetImage
 				return true, nil
 			}
-			res.pulling = fmt.Sprintf("%s.%s Check that the cluster's pull secret can read it (on ROSA, the additional pull secret), that a mirror covers its registry if the cluster uses one, and that the image exists.", pr.PullFailure, pullNote)
-			say(fmt.Sprintf("%s%s Waiting up to %s for it to succeed", pr.Message, pullNote, ClockText(pullGrace)))
+			res.pulling = fmt.Sprintf("%s.%s%s", pr.PullFailure, note, check)
+			say(fmt.Sprintf("%s%s Waiting up to %s for it to succeed", pr.Message, note, ClockText(grace)))
 			return false, nil
 		}
-		pullSince, res.pulling = time.Time{}, ""
+		pullSince, pullImage, res.pulling = time.Time{}, "", ""
 		if ready {
 			say(w.message)
 		} else {
