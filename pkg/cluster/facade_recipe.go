@@ -88,6 +88,6 @@ func ProjectRecipeCleanup(run *types.RecipeRun) (types.ProjectRecipe, bool) {
 }
 
 // ProjectRecipeResolvePending is recipe.ResolvePendingParts.
-func ProjectRecipeResolvePending(c *Client, run *types.RecipeRun, spec *types.ProjectRecipe) {
-	recipe.ResolvePendingParts(c, run, spec)
+func ProjectRecipeResolvePending(c *Client, run *types.RecipeRun, spec *types.ProjectRecipe) map[string]string {
+	return recipe.ResolvePendingParts(c, run, spec)
 }

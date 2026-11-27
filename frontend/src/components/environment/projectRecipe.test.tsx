@@ -121,6 +121,23 @@ describe("a project recipe", () => {
     ]));
   });
 
+  it("says a part the run may have made cannot be checked now, and keeps Clean up until it can", async () => {
+    const api = stubUserApi({
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: recordedRun("failed"), cleanup: ["workbench"] })),
+      "POST /api/recipes/project/cleanup": (_url: string, init?: RequestInit) => isPreview(init)
+        ? jsonResponse({ remove: [], unresolved: { workbench: "whether the run made it cannot be checked now (HTTP 500); try again" } })
+        : jsonResponse({ runId: "1123456789abcdef" }, 202),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    fireEvent.click(await within(region).findByRole("button", { name: "Clean up" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Cannot check now whether the run made some parts")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Workbench: whether the run made it cannot be checked now \(HTTP 500\); try again\. Clean up waits/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Clean up" })).toBeDisabled();
+    expect(api.bodies["POST /api/recipes/project/cleanup"]).toEqual([{ project: "team-a", runId: "0123456789abcdef", preview: true }]);
+  });
+
   it("defaults the model to one the user may deploy, and keeps the choice of model when the default is denied", async () => {
     const catalog = [
       { name: "qwen3-1-7b", displayName: "Qwen3 1.7B", default: true },

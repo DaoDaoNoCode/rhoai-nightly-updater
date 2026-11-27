@@ -575,16 +575,21 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   queue objects. The other admin tabs (pipelines, workbench, models,
   playground) list what is in live projects only, so they name no project
   that is gone.
-- **A project recipe's Clean up now finds a part its step made through a
-  create that was left pending.** When a project recipe step's create of the
-  project S3 storage, the workbench or the model could be neither recorded
-  nor deleted again, the object stays a pending create that a later Set up,
-  Delete or Clean up of that part adopts, and the run never learnt it made
-  it. The run now remembers such a step (who ran it and when), offers its
-  step to Clean up, and Clean up (and its preview) counts the part as the
-  run's only when the part's record holds the object the tool owns,
-  recorded by who ran the step, at a time inside the step's run. Anything
-  else is left unchanged, as before.
+- **A project recipe run now knows the parts its steps made even when it
+  could not record them.** A step's create of the project S3 storage, the
+  workbench or the model could be left pending (neither recorded nor deleted
+  again, adopted later by a Set up, Delete or Clean up of that part), or the
+  updater could stop right after the create (seen live: a model made by an
+  attempt whose pod was killed was skipped by Resume and never became the
+  run's). Each such step now plans its create's create-id
+  (`rhoai-nightly-updater/create-id`) and writes it to the run's record
+  before its action runs. Resume claims a part already there as the run's,
+  and Clean up (and its preview) counts one, only when the object carries
+  that create-id and the part's record holds its UID; a separate setup, even
+  by the same user at the same moment, is never counted. When the object or
+  the record cannot be read, the preview says the part cannot be checked now
+  and Clean up refuses, keeping the run's record for a retry. No API answer
+  carries the create-id.
 - **A model's image pull that answers "manifest unknown" while a new image
   mirror has not reached the node is waited on, not failed at once.** Live on
   a fresh ROSA HCP cluster, a model's setup started two minutes after the

@@ -791,8 +791,20 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 		return
 	}
 	// The parts a step left pending that it made after all (adopted since):
-	// read under the lock, as the steps read them.
-	resolveProjectRecipePending(cleanupReadClient(st.runCtx, st.scope, st.caller.admin), prior, &cleanup)
+	// read under the lock, as the steps read them. One that cannot be
+	// checked now refuses the Clean up, so the run's record (its evidence)
+	// stays for a Clean up again.
+	if unresolved := resolveProjectRecipePending(cleanupReadClient(st.runCtx, st.scope, st.caller.admin), prior, &cleanup); len(unresolved) > 0 {
+		var problems []types.RecipeProblem
+		for _, s := range projectRecipeSteps(cleanup) {
+			if why := unresolved[s.ID]; why != "" {
+				problems = append(problems, types.RecipeProblem{Field: "steps", Message: s.Title + ": " + why + "."})
+			}
+		}
+		w.Header().Set("Retry-After", "30")
+		writeRecipeRefusal(w, http.StatusServiceUnavailable, "unknown", fmt.Sprintf("Cannot check now whether the last project recipe run in %s made some of its parts. Nothing was changed; try again.", req.Project), problems, nil)
+		return
+	}
 	spec, problems := recordedSpec(cleanup)
 	if len(problems) > 0 {
 		writeRecipeRefusal(w, http.StatusUnprocessableEntity, "validation", "The recorded project recipe is not valid for this updater. Nothing was changed.", problems, nil)
@@ -838,8 +850,15 @@ func projectRecipeCleanupPreview(w http.ResponseWriter, r *http.Request, usernam
 	c := cleanupReadClient(r.Context(), scope, caller.admin)
 	out := types.ProjectRecipeCleanupPreview{Remove: []string{}}
 	if spec, found := cluster.ProjectRecipeCleanup(run); found {
-		resolveProjectRecipePending(c, run, &spec)
+		unresolved := resolveProjectRecipePending(c, run, &spec)
 		for _, s := range projectRecipeSteps(spec) {
+			if why := unresolved[s.ID]; why != "" {
+				if out.Unresolved == nil {
+					out.Unresolved = map[string]string{}
+				}
+				out.Unresolved[s.ID] = sanitizeRunText(why)
+				continue
+			}
 			chk, err := s.Check(c, &cluster.RecipeState{})
 			if err != nil || !chk.Done {
 				out.Remove = append(out.Remove, s.ID)
@@ -969,6 +988,8 @@ func projectRecipeStatus(c *cluster.Client, project, uid, user string, admin boo
 		return out
 	}
 	run := copyRecipeRun(st.Run)
+	// The pending creates' nonces stay in the record: no answer carries them.
+	run.PendingParts = nil
 	out.CanControl = admin || run.User == user
 	out.Running, out.Remote, out.Interrupted = st.Running, st.Remote, st.Interrupted
 	out.StopRequested, out.Ending = st.StopRequested, st.Ending
@@ -979,7 +1000,7 @@ func projectRecipeStatus(c *cluster.Client, project, uid, user string, admin boo
 	}
 	out.Run, out.Progress = run, st.Progress
 	if !out.Running {
-		out.Cleanup = cluster.ProjectRecipeCreatedSteps(run)
+		out.Cleanup = cluster.ProjectRecipeCreatedSteps(st.Run)
 	}
 	return out
 }

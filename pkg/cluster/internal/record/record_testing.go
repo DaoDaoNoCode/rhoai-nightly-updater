@@ -3,7 +3,17 @@ package record
 import (
 	"testing"
 	"time"
+
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 )
+
+// PlannedCreateIDForTest is the nonce c's context planned for a create of
+// part and kind (WithCreateID), for a fake action that creates as
+// CreateTracked does. It panics outside a test binary.
+func PlannedCreateIDForTest(c *kube.Client, part, kind string) string {
+	mustBeTest("PlannedCreateIDForTest")
+	return plannedNonce(c, part, kind)
+}
 
 // SetActivityWriteTimeoutForTest makes d the bound of one Activity
 // call and returns the function that puts the previous one back. It panics

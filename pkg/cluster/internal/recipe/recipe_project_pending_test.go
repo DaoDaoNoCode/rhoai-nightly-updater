@@ -5,188 +5,297 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/storage"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/workbench"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
-// pendingEntries fakes the parts' record entries (who recorded each part
-// when), on top of installProjectSeams' objects.
-type pendingEntries struct {
-	by, at map[string]string
-	err    error
+// partWorld fakes each tracked part's object as it is now (its UID and
+// create-id, found or not, a read that fails) and the UID its part's
+// record holds, for ResolvePendingParts.
+type partWorld struct {
+	uid, createID, recorded map[string]string
+	readErr, recordErr      map[string]error
+	reads                   int
 }
 
-func installPendingEntries(t *testing.T, f *projectSeams) *pendingEntries {
+func installPartWorld(t *testing.T) *partWorld {
 	t.Helper()
-	e := &pendingEntries{by: map[string]string{}, at: map[string]string{}}
-	savedS3, savedWB, savedModels := projectS3Record, workbenchRecord, modelsRecord
-	t.Cleanup(func() { projectS3Record, workbenchRecord, modelsRecord = savedS3, savedWB, savedModels })
+	w := &partWorld{uid: map[string]string{}, createID: map[string]string{}, recorded: map[string]string{}, readErr: map[string]error{}, recordErr: map[string]error{}}
+	saved := []any{projectS3Deployment, notebookMeta, toolModel, projectS3Record, workbenchRecord, modelsRecord}
+	t.Cleanup(func() {
+		projectS3Deployment, notebookMeta = saved[0].(func(*kube.Client, string) (kube.ObjectMeta, bool, error)), saved[1].(func(*kube.Client, string) (kube.ObjectMeta, bool, error))
+		toolModel = saved[2].(func(*kube.Client, string, string) (serving.LLMISvcObject, bool, error))
+		projectS3Record, workbenchRecord = saved[3].(func(*kube.Client) (storage.ProjectStorageRecord, error)), saved[4].(func(*kube.Client) (workbench.Record, error))
+		modelsRecord = saved[5].(func(*kube.Client) (serving.ModelsRecord, error))
+	})
+	object := func(id string) (kube.ObjectMeta, bool, error) {
+		w.reads++
+		if err := w.readErr[id]; err != nil {
+			return kube.ObjectMeta{}, false, err
+		}
+		uid := w.uid[id]
+		meta := kube.ObjectMeta{UID: uid}
+		if n := w.createID[id]; n != "" {
+			meta.Annotations = map[string]string{record.CreateIDAnnotation: n}
+		}
+		return meta, uid != "", nil
+	}
+	projectS3Deployment = func(*kube.Client, string) (kube.ObjectMeta, bool, error) { return object(StepProjectS3) }
+	notebookMeta = func(*kube.Client, string) (kube.ObjectMeta, bool, error) { return object(StepWorkbench) }
+	toolModel = func(_ *kube.Client, project, name string) (serving.LLMISvcObject, bool, error) {
+		meta, found, err := object(StepModel)
+		meta.Namespace, meta.Name = project, name
+		return serving.LLMISvcObject{Metadata: meta}, found, err
+	}
 	projectS3Record = func(*kube.Client) (storage.ProjectStorageRecord, error) {
-		return storage.ProjectStorageRecord{"p/" + storage.ProjectS3Deployment: {DeploymentUID: f.uid[StepProjectS3], By: e.by[StepProjectS3], At: e.at[StepProjectS3]}}, e.err
+		return storage.ProjectStorageRecord{"p/" + storage.ProjectS3Deployment: {DeploymentUID: w.recorded[StepProjectS3]}}, w.recordErr[StepProjectS3]
 	}
 	workbenchRecord = func(*kube.Client) (workbench.Record, error) {
-		return workbench.Record{"p/" + workbench.Name: {UID: f.uid[StepWorkbench], By: e.by[StepWorkbench], At: e.at[StepWorkbench]}}, e.err
+		return workbench.Record{"p/" + workbench.Name: {UID: w.recorded[StepWorkbench]}}, w.recordErr[StepWorkbench]
 	}
 	modelsRecord = func(*kube.Client) (serving.ModelsRecord, error) {
-		if uid := f.uid[StepModel]; uid != "foreign" {
-			return serving.ModelsRecord{"p/qwen3-1-7b": {UID: uid, By: e.by[StepModel], At: e.at[StepModel]}}, nil
-		}
-		return serving.ModelsRecord{}, nil
+		return serving.ModelsRecord{"p/qwen3-1-7b": {UID: w.recorded[StepModel]}}, w.recordErr[StepModel]
 	}
-	return e
+	return w
 }
 
-func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-
-// A step whose create may have been left pending (its action did not
-// succeed and the tool owns no object of the part afterwards) records the
-// part as pending, with who ran the action and when; never a UID. A part
-// whose creates are not tracked (the playground), a setup that succeeded
-// and a part the run made are not pending.
-func TestProjectRecipe_RecordsPendingParts(t *testing.T) {
+// A tracked step plans its create-id before it starts (Prepare, which the
+// runner records first) and its action's create of the part's object uses
+// it (the workbench's Notebook, not its storage); every attempt of the
+// step uses the same one, and no UID is recorded for an object the tool
+// does not own. A step whose creates are not tracked (the playground)
+// plans none.
+func TestProjectRecipe_PlansCreateIDs(t *testing.T) {
 	f := installProjectSeams(t)
 	c := testClient()
-	c.SetUsername("alice")
-	setup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{"project-s3", "workbench", "model", "playground"}, Model: "qwen3-1-7b"})
-	f.result = &types.OperationResponse{Success: false, Message: "Failed to create the workbench.", ErrorCode: "server_error"}
-	for _, id := range []string{StepProjectS3, StepWorkbench, StepModel} {
-		st := &State{}
-		before := time.Now().UTC().Truncate(time.Second)
-		if _, err := projectStepOf(t, setup, id).Run(c, st, func(types.UpdateStepEvent) {}); err != nil {
-			t.Fatal(err)
-		}
-		if len(st.Created) != 0 || len(st.Pending) != 1 {
-			t.Fatalf("%s: created %v, pending %v", id, st.Created, st.Pending)
-		}
-		p := st.Pending[0]
-		since, _ := time.Parse(time.RFC3339, p.Since)
-		until, _ := time.Parse(time.RFC3339, p.Until)
-		if p.Part != id || p.By != "alice" || since.Before(before) || until.Before(since) {
-			t.Fatalf("%s: pending %+v", id, p)
-		}
+	seen := map[string][]string{}
+	fakeWorkbench, fakeModel, fakePlayground := runWorkbench, runProjectModel, runPlayground
+	runWorkbench = func(c *kube.Client, r types.WorkbenchRequest, e func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+		seen["pvc"] = append(seen["pvc"], record.PlannedCreateIDForTest(c, workbench.PendingPart, "PersistentVolumeClaim"))
+		seen[StepWorkbench] = append(seen[StepWorkbench], record.PlannedCreateIDForTest(c, workbench.PendingPart, "Notebook"))
+		return fakeWorkbench(c, r, e)
 	}
+	runProjectModel = func(c *kube.Client, r types.ProjectModelRequest, e func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+		seen[StepModel] = append(seen[StepModel], record.PlannedCreateIDForTest(c, serving.ModelsPendingPart, "LLMInferenceService"))
+		return fakeModel(c, r, e)
+	}
+	t.Cleanup(func() { runWorkbench, runProjectModel, runPlayground = fakeWorkbench, fakeModel, fakePlayground })
+	f.result = &types.OperationResponse{Success: false, Message: "The workbench could not be recorded.", ErrorCode: "internal"}
+	steps := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{"workbench", "model", "playground"}, Model: "qwen3-1-7b"})
 	st := &State{}
-	if _, err := projectStepOf(t, setup, StepPlayground).Run(c, st, func(types.UpdateStepEvent) {}); err != nil || len(st.Pending) != 0 {
-		t.Fatalf("the playground's creates are not tracked: %v %v", st.Pending, err)
+	for _, s := range steps {
+		if (s.Prepare != nil) == (s.ID == StepPlayground) {
+			t.Fatalf("%s: prepare %v", s.ID, s.Prepare != nil)
+		}
+		if s.Prepare != nil {
+			s.Prepare(st)
+			s.Prepare(st) // once per run
+		}
 	}
-	f.result = nil
-	st = &State{}
-	if _, err := projectStepOf(t, setup, StepWorkbench).Run(c, st, func(types.UpdateStepEvent) {}); err != nil || len(st.Pending) != 0 {
-		t.Fatalf("a setup that succeeded is not pending: %v %v", st.Pending, err)
+	if len(st.Pending) != 2 || st.Pending[0].Part != StepWorkbench || st.Pending[1].Part != StepModel || len(st.Pending[0].Nonce) != 32 || st.Pending[0].Nonce == st.Pending[1].Nonce {
+		t.Fatalf("planned %v", st.Pending)
 	}
-	f.result = &types.OperationResponse{Success: false, Message: "The model did not become ready.", ErrorCode: "timeout"}
-	f.afterRun = func() { f.uid[StepModel] = "model-uid" }
-	st = &State{}
-	if _, err := projectStepOf(t, setup, StepModel).Run(c, st, func(types.UpdateStepEvent) {}); err != nil || len(st.Pending) != 0 || len(st.Created) != 1 {
-		t.Fatalf("a part the run made is not pending: %v %v %v", st.Created, st.Pending, err)
+	planned := slices.Clone(st.Pending)
+	for range 2 { // two attempts
+		for _, s := range steps {
+			if _, err := s.Run(c, st, func(types.UpdateStepEvent) {}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	// A later attempt replaces the part's earlier window.
+	if !slices.Equal(st.Pending, planned) || len(st.Created) != 0 {
+		t.Fatalf("pending %v (planned %v), created %v", st.Pending, planned, st.Created)
+	}
+	if !slices.Equal(seen[StepWorkbench], []string{planned[0].Nonce, planned[0].Nonce}) || !slices.Equal(seen[StepModel], []string{planned[1].Nonce, planned[1].Nonce}) || !slices.Equal(seen["pvc"], []string{"", ""}) {
+		t.Fatalf("the actions' create-ids %v", seen)
+	}
+	// A step run without Prepare (its runner did not plan) plans its own.
 	st = &State{}
-	st.AddPending(types.RecipePendingPart{Part: StepWorkbench, By: "alice", Since: "a", Until: "b"})
-	st.AddPending(types.RecipePendingPart{Part: StepWorkbench, By: "alice", Since: "c", Until: "d"})
-	if len(st.Pending) != 1 || st.Pending[0].Since != "c" {
+	if _, err := projectStepOf(t, steps, StepWorkbench).Run(c, st, func(types.UpdateStepEvent) {}); err != nil || len(st.Pending) != 1 || seen[StepWorkbench][2] != st.Pending[0].Nonce {
+		t.Fatalf("pending %v %v", st.Pending, err)
+	}
+	st.AddPending(types.RecipePendingPart{Part: StepWorkbench, Nonce: ""})
+	if len(st.Pending) != 1 {
+		t.Fatalf("a create-id without a nonce: %v", st.Pending)
+	}
+	for i := range maxPendingPerPart + 2 {
+		st.AddPending(types.RecipePendingPart{Part: StepWorkbench, Nonce: string(rune('a' + i))})
+	}
+	if len(st.Pending) != maxPendingPerPart || !slices.Contains(st.Pending, types.RecipePendingPart{Part: StepWorkbench, Nonce: string(rune('a' + maxPendingPerPart + 1))}) {
 		t.Fatalf("pending %v", st.Pending)
 	}
 }
 
-// Clean up of a run with a pending part offers its step and counts the
-// part as the run's (with the UID its record holds now) only on the
-// record's own evidence: the object the tool owns is the one the record
-// holds, recorded by who ran the step's action, inside the step's window.
-// Anything else leaves the part to Clean up as one it leaves unchanged.
-func TestProjectRecipe_CleanupResolvesPendingParts(t *testing.T) {
+// Resume after the updater stopped right after a step's create: a part
+// the record holds whose object carries the run's planned create-id is
+// claimed as the run's (the step is skipped, its part recorded); one the
+// record does not hold yet (its create still pending) is set up, not
+// blocked, so its setup adopts it. Another object (another create-id, or
+// none) is left as the check says: not claimed.
+func TestProjectRecipe_ResumeClaimsByCreateID(t *testing.T) {
 	f := installProjectSeams(t)
-	e := installPendingEntries(t, f)
+	w := installPartWorld(t)
 	c := testClient()
-	t0 := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
-	window := types.RecipePendingPart{By: "alice", Since: stamp(t0), Until: stamp(t0.Add(2 * time.Minute))}
 	for _, id := range []string{StepProjectS3, StepWorkbench, StepModel} {
-		pending := window
-		pending.Part = id
+		step := projectStepOf(t, ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{id}, Model: "qwen3-1-7b"}), id)
+		for _, tc := range []struct {
+			name, createID, owned string
+			done, blocked, claim  bool
+		}{
+			{"recorded, the run's create-id", "run-nonce", "made", true, false, true},
+			{"recorded, another create-id", "other-nonce", "made", true, false, false},
+			{"recorded, no create-id", "", "made", true, false, false},
+			{"not recorded yet, the run's create-id", "run-nonce", "", false, false, false},
+			{"not recorded, another create-id", "other-nonce", "", false, true, false},
+		} {
+			st := &State{Pending: []types.RecipePendingPart{{Part: id, Nonce: "run-nonce"}}}
+			if tc.owned != "" {
+				f.uid = map[string]string{id: tc.owned}
+			} else {
+				f.uid = map[string]string{id: "foreign"}
+			}
+			w.uid, w.createID, w.recorded = map[string]string{id: "made"}, map[string]string{id: tc.createID}, map[string]string{id: tc.owned}
+			chk, err := step.Check(c, st)
+			claimed := slices.Contains(st.Created, types.RecipeCreatedPart{Part: id, UID: "made"})
+			if err != nil || chk.Done != tc.done || (chk.Blocked != "") != tc.blocked || claimed != tc.claim {
+				t.Errorf("%s %s: %+v %v, created %v", id, tc.name, chk, err, st.Created)
+			}
+		}
+	}
+}
+
+// Clean up counts a part the run did not record as the run's only on
+// exact evidence: the object there now carries the create-id the run
+// planned for the step, and the part's record holds that object's UID. A
+// separate setup by the same user (another create, another create-id) is
+// never counted, whenever it ran; nor an object still pending, one the
+// record does not hold, or none.
+func TestProjectRecipe_CleanupResolvesPendingByCreateID(t *testing.T) {
+	installProjectSeams(t)
+	w := installPartWorld(t)
+	c := testClient()
+	for _, id := range []string{StepProjectS3, StepWorkbench, StepModel} {
 		run := &types.RecipeRun{ID: "r1", User: "alice", ProjectRecipe: &types.ProjectRecipe{Project: "p", ProjectUID: "u", Steps: []string{id, StepPlayground}, Model: "qwen3-1-7b"},
-			PendingParts: []types.RecipePendingPart{pending}}
+			PendingParts: []types.RecipePendingPart{{Part: id, Nonce: "run-nonce"}}}
 		if got := ProjectCreatedSteps(run); !slices.Equal(got, []string{id}) {
 			t.Fatalf("%s: clean up offers %v", id, got)
 		}
 		for _, tc := range []struct {
-			name, uid, by, at string
-			err               error
-			want              bool
+			name, uid, createID, recorded string
+			want                          bool
 		}{
-			{"adopted in the window", "made", "alice", stamp(t0.Add(30 * time.Second)), nil, true},
-			{"at the window's ends", "made", "alice", stamp(t0), nil, true},
-			{"another creator", "made", "bob", stamp(t0.Add(30 * time.Second)), nil, false},
-			{"recorded before the step", "made", "alice", stamp(t0.Add(-time.Second)), nil, false},
-			{"recorded again since", "made", "alice", stamp(t0.Add(3 * time.Minute)), nil, false},
-			{"no time recorded", "made", "alice", "", nil, false},
-			{"not there", "", "alice", stamp(t0.Add(30 * time.Second)), nil, false},
-			{"not the tool's", "foreign", "alice", stamp(t0.Add(30 * time.Second)), nil, false},
-			{"record unreadable", "made", "alice", stamp(t0.Add(30 * time.Second)), errors.New("boom"), false},
+			{"adopted since", "made", "run-nonce", "made", true},
+			{"a separate setup by the same user", "other", "other-nonce", "other", false},
+			{"an object without a create-id", "other", "", "other", false},
+			{"still pending, not recorded", "made", "run-nonce", "", false},
+			{"the record holds another object", "made", "run-nonce", "another", false},
+			{"not there", "", "", "", false},
 		} {
-			if id == StepModel && tc.err != nil {
-				continue // the model's record read is the probe's too
-			}
-			f.uid = map[string]string{id: tc.uid}
-			e.by, e.at, e.err = map[string]string{id: tc.by}, map[string]string{id: tc.at}, tc.err
+			w.uid, w.createID, w.recorded = map[string]string{id: tc.uid}, map[string]string{id: tc.createID}, map[string]string{id: tc.recorded}
 			spec, ok := ProjectCleanup(run)
 			if !ok || !slices.Equal(spec.Steps, []string{id}) || len(spec.Parts) != 0 {
 				t.Fatalf("%s %s: clean up %+v %v", id, tc.name, spec, ok)
 			}
-			ResolvePendingParts(c, run, &spec)
-			want := []types.RecipeCreatedPart(nil)
+			if unresolved := ResolvePendingParts(c, run, &spec); len(unresolved) != 0 {
+				t.Fatalf("%s %s: unresolved %v", id, tc.name, unresolved)
+			}
+			var want []types.RecipeCreatedPart
 			if tc.want {
 				want = []types.RecipeCreatedPart{{Part: id, UID: "made"}}
 			}
 			if !slices.Equal(spec.Parts, want) {
 				t.Errorf("%s %s: parts %v, want %v", id, tc.name, spec.Parts, want)
-				continue
-			}
-			// The removal acts on the very object only when it was counted.
-			chk, err := projectStepOf(t, ProjectSteps(spec), id).Check(c, &State{})
-			if err != nil || chk.Done == tc.want && tc.uid != "" {
-				t.Errorf("%s %s: removal check %+v %v", id, tc.name, chk, err)
 			}
 		}
 	}
 }
 
-// What ResolvePendingParts leaves alone: a part the run recorded already
-// (its own UID kept), a Clean up's own run, and a pending part whose step
-// is not one of the Clean up's.
-func TestProjectRecipe_ResolvePendingPartsLeavesOthers(t *testing.T) {
-	f := installProjectSeams(t)
-	e := installPendingEntries(t, f)
+// A read that fails leaves the part unresolved, with why, and counts
+// nothing: the caller does not clean up as if it were not there. The next
+// try, once the reads work, resolves it.
+func TestProjectRecipe_PendingReadFailureIsUnresolved(t *testing.T) {
+	installProjectSeams(t)
+	w := installPartWorld(t)
 	c := testClient()
-	now := time.Now().UTC()
-	pending := types.RecipePendingPart{Part: StepWorkbench, By: "alice", Since: stamp(now.Add(-time.Minute)), Until: stamp(now.Add(time.Minute))}
-	f.uid = map[string]string{StepWorkbench: "made"}
-	e.by, e.at = map[string]string{StepWorkbench: "alice"}, map[string]string{StepWorkbench: stamp(now)}
 	run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{StepWorkbench}},
-		CreatedParts: []types.RecipeCreatedPart{{Part: StepWorkbench, UID: "earlier"}}, PendingParts: []types.RecipePendingPart{pending}}
+		PendingParts: []types.RecipePendingPart{{Part: StepWorkbench, Nonce: "run-nonce"}}}
+	w.uid, w.createID, w.recorded = map[string]string{StepWorkbench: "made"}, map[string]string{StepWorkbench: "run-nonce"}, map[string]string{StepWorkbench: "made"}
+	for _, fail := range []func(){
+		func() { w.readErr[StepWorkbench] = &kube.K8sError{Status: 500} },
+		func() { w.recordErr[StepWorkbench] = errors.New("connection refused") },
+	} {
+		w.readErr, w.recordErr = map[string]error{}, map[string]error{}
+		fail()
+		spec, _ := ProjectCleanup(run)
+		unresolved := ResolvePendingParts(c, run, &spec)
+		if why := unresolved[StepWorkbench]; why == "" || len(spec.Parts) != 0 {
+			t.Fatalf("unresolved %v, parts %v", unresolved, spec.Parts)
+		} else if strings.Contains(why, "run-nonce") {
+			t.Fatalf("the reason names the nonce: %q", why)
+		}
+	}
+	w.readErr, w.recordErr = map[string]error{}, map[string]error{}
+	spec, _ := ProjectCleanup(run)
+	if unresolved := ResolvePendingParts(c, run, &spec); len(unresolved) != 0 || !slices.Equal(spec.Parts, []types.RecipeCreatedPart{{Part: StepWorkbench, UID: "made"}}) {
+		t.Fatalf("retry: unresolved %v, parts %v", unresolved, spec.Parts)
+	}
+	// A part the run recorded keeps its UID when the read fails: its
+	// removal reads again.
+	recorded := *run
+	recorded.CreatedParts = []types.RecipeCreatedPart{{Part: StepWorkbench, UID: "made"}}
+	w.readErr[StepWorkbench] = &kube.K8sError{Status: 500}
+	spec, _ = ProjectCleanup(&recorded)
+	if unresolved := ResolvePendingParts(c, &recorded, &spec); len(unresolved) != 0 || !slices.Equal(spec.Parts, []types.RecipeCreatedPart{{Part: StepWorkbench, UID: "made"}}) {
+		t.Fatalf("recorded: unresolved %v, parts %v", unresolved, spec.Parts)
+	}
+}
+
+// A part the run recorded in an earlier attempt (UID old) whose object was
+// made again by a later attempt's create, left pending and adopted since:
+// the later attempt's create-id decides, and the part's UID is the new
+// object's. While the old object is there, the old UID stays.
+func TestProjectRecipe_PendingLaterAttemptReplacesAnOldUID(t *testing.T) {
+	installProjectSeams(t)
+	w := installPartWorld(t)
+	c := testClient()
+	run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{StepWorkbench}},
+		CreatedParts: []types.RecipeCreatedPart{{Part: StepWorkbench, UID: "old"}},
+		PendingParts: []types.RecipePendingPart{{Part: StepWorkbench, Nonce: "first-nonce"}, {Part: StepWorkbench, Nonce: "second-nonce"}}}
+	w.uid, w.createID, w.recorded = map[string]string{StepWorkbench: "new"}, map[string]string{StepWorkbench: "second-nonce"}, map[string]string{StepWorkbench: "new"}
 	spec, _ := ProjectCleanup(run)
 	ResolvePendingParts(c, run, &spec)
-	if !slices.Equal(spec.Parts, []types.RecipeCreatedPart{{Part: StepWorkbench, UID: "earlier"}}) {
-		t.Fatalf("a recorded part was looked at again: %v", spec.Parts)
+	if !slices.Equal(spec.Parts, []types.RecipeCreatedPart{{Part: StepWorkbench, UID: "new"}}) {
+		t.Fatalf("parts %v", spec.Parts)
 	}
-	cleanupRun := &types.RecipeRun{ID: "r2", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{StepWorkbench}, Cleanup: true, CleanupOf: "r1"},
-		Steps: []types.RecipeRunStep{{ID: StepWorkbench, Status: types.RecipeStepFailed}}, PendingParts: []types.RecipePendingPart{pending}}
-	spec, _ = ProjectCleanup(cleanupRun)
-	ResolvePendingParts(c, cleanupRun, &spec)
-	if len(spec.Parts) != 0 {
-		t.Fatalf("a Clean up's own run resolved parts: %v", spec.Parts)
-	}
-	spec = types.ProjectRecipe{Project: "p", Steps: []string{StepModel}, Cleanup: true}
-	run.CreatedParts = nil
+	w.uid, w.createID, w.recorded = map[string]string{StepWorkbench: "old"}, map[string]string{StepWorkbench: "old-nonce"}, map[string]string{StepWorkbench: "old"}
+	spec, _ = ProjectCleanup(run)
 	ResolvePendingParts(c, run, &spec)
-	if len(spec.Parts) != 0 {
-		t.Fatalf("a part outside the Clean up's steps: %v", spec.Parts)
+	if !slices.Equal(spec.Parts, []types.RecipeCreatedPart{{Part: StepWorkbench, UID: "old"}}) {
+		t.Fatalf("parts %v", spec.Parts)
 	}
-	if !strings.Contains(strings.Join(ProjectCreatedSteps(run), ","), StepWorkbench) {
-		t.Fatal("a pending part's step is not offered")
+}
+
+// What ResolvePendingParts leaves alone: a Clean up's own run, and a
+// pending create whose step is not one of the Clean up's (nothing read).
+func TestProjectRecipe_ResolvePendingPartsLeavesOthers(t *testing.T) {
+	installProjectSeams(t)
+	w := installPartWorld(t)
+	c := testClient()
+	w.uid, w.createID, w.recorded = map[string]string{StepWorkbench: "made"}, map[string]string{StepWorkbench: "n"}, map[string]string{StepWorkbench: "made"}
+	pending := []types.RecipePendingPart{{Part: StepWorkbench, Nonce: "n"}}
+	cleanupRun := &types.RecipeRun{ID: "r2", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{StepWorkbench}, Cleanup: true, CleanupOf: "r1"},
+		Steps: []types.RecipeRunStep{{ID: StepWorkbench, Status: types.RecipeStepFailed}}, PendingParts: pending}
+	spec, _ := ProjectCleanup(cleanupRun)
+	ResolvePendingParts(c, cleanupRun, &spec)
+	run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{StepWorkbench}}, PendingParts: pending}
+	other := types.ProjectRecipe{Project: "p", Steps: []string{StepModel}, Cleanup: true}
+	ResolvePendingParts(c, run, &other)
+	if len(spec.Parts) != 0 || len(other.Parts) != 0 || w.reads != 0 {
+		t.Fatalf("parts %v %v, %d reads", spec.Parts, other.Parts, w.reads)
 	}
 }

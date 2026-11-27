@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -61,12 +62,14 @@ import (
 // path on the user's token. Status reads only show a neutral line
 // (PendingNote).
 //
-// The nonce is written only to this ConfigMap and to the object's
-// annotation: never logged, never returned by an API. Someone who may
-// read the object can read the annotation; one who may also delete it and
-// make another of the same kind and name could copy it onto theirs, which
-// this tool would then adopt and manage as its own: only their own object,
-// in a project where they could already change it (SECURITY.md).
+// The nonce is written only to this ConfigMap, to the object's annotation
+// and, for a project recipe step's create, to that run's record in the
+// operation ConfigMap (WithCreateID): never logged, never returned by an
+// API. Someone who may read the object can read the annotation; one who
+// may also delete it and make another of the same kind and name could
+// copy it onto theirs, which this tool would then adopt and manage as its
+// own: only their own object, in a project where they could already
+// change it (SECURITY.md).
 const (
 	PendingCreatesKey     = "pendingCreates"
 	pendingCreatesManager = "rhoai-nightly-updater-pending-creates"
@@ -255,6 +258,46 @@ func ErrorSentence(c *kube.Client, err error) string {
 // could not be read.
 const PendingKeptNote = " Whether the create made it cannot be read now: this tool remembers the create, and the next Set up, Delete or Clean up of this part records the object as this tool's if it was made."
 
+// A project recipe step plans the nonce of its part's create before the
+// step runs, and records it in the run's record first, so a run that ends
+// at any point after the create (a crash included) can still tell the
+// object it made (WithCreateID). The planned nonce is a NewCreateID.
+
+type plannedCreateIDKey struct{}
+
+type plannedCreateID struct{ part, kind, nonce string }
+
+// NewCreateID is a new create-id nonce, as CreateTracked makes one.
+func NewCreateID() (string, error) { return newNonce() }
+
+// WithCreateID is ctx whose create of an object of part and kind through
+// CreateTracked uses nonce (a NewCreateID) as its create-id, instead of a
+// new one. Other creates are unchanged.
+func WithCreateID(ctx context.Context, part, kind, nonce string) context.Context {
+	return context.WithValue(ctx, plannedCreateIDKey{}, plannedCreateID{part: part, kind: kind, nonce: nonce})
+}
+
+// plannedNonce is the nonce c's context planned for a create of part and
+// kind ("" for none, or one that is not a nonce).
+func plannedNonce(c *kube.Client, part, kind string) string {
+	if c == nil || c.Context() == nil {
+		return ""
+	}
+	p, ok := c.Context().Value(plannedCreateIDKey{}).(plannedCreateID)
+	if !ok || p.part != part || p.kind != kind || !nonceShape.MatchString(p.nonce) {
+		return ""
+	}
+	return p.nonce
+}
+
+// nonceShape is a newNonce: 128 bits in lowercase hex.
+var nonceShape = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// CarriesCreateID reports whether meta's create-id annotation is nonce (a
+// create's, as WithCreateID planned it): the object is the one that create
+// made. Never for an empty nonce.
+func CarriesCreateID(meta kube.ObjectMeta, nonce string) bool { return carriesNonce(meta, nonce) }
+
 // newNonce is a pending entry's nonce: 128 random bits.
 var newNonce = func() (string, error) {
 	b := make([]byte, 16)
@@ -273,6 +316,9 @@ func CreateTracked(c *kube.Client, t TrackedCreate) TrackedResult {
 		after = func(fn func(*kube.Client) error) error { return fn(c) }
 	}
 	nonce, err := newNonce()
+	if planned := plannedNonce(c, t.Kind.Part, t.Kind.Kind); planned != "" {
+		nonce, err = planned, nil
+	}
 	if err != nil {
 		return TrackedResult{Outcome: TrackedNotStarted, Err: fmt.Errorf("make the create's nonce: %w", err)}
 	}

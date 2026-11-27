@@ -629,6 +629,16 @@ func projectAppsNamespace(c *kube.Client) (string, error) {
 // kind with c, the signed-in user's own token: never the ServiceAccount's,
 // which may not read these objects (Secret nightly-s3-credentials holds
 // the project's root key).
+// ProjectS3DeploymentKind is the kind of the project S3 storage's object a
+// project recipe records as the part (its server's Deployment).
+const ProjectS3DeploymentKind = kindDeployment
+
+// ReadProjectS3Deployment reads the metadata of the storage's Deployment
+// in project with the user's client u (found false on a 404).
+func ReadProjectS3Deployment(u *kube.Client, project string) (kube.ObjectMeta, bool, error) {
+	return readProjectS3Object(u, kindDeployment, project)
+}
+
 func readProjectS3Object(c *kube.Client, kind, project string) (kube.ObjectMeta, bool, error) {
 	if !c.ActsAsUser() {
 		return kube.ObjectMeta{}, false, authz.ErrNotUserClient

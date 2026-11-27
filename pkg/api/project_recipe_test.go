@@ -47,8 +47,12 @@ type projectRecipeFake struct {
 	revoked          atomic.Bool
 	// playground are the models the playground can use (its status).
 	playground []types.PlaygroundModel
-	// pending: the step's Run leaves its part pending (no created part).
+	// pending: the step's Run leaves its part's create pending (no created
+	// part; the create-id the runner planned stays the evidence).
 	pending map[string]bool
+	// needsPart: a Clean up step's Check finds its part only when the
+	// Clean up carries a UID for it (as removalCheck does).
+	needsPart bool
 }
 
 // newProjectRecipeFake: users alice and bob are editors of team-a and
@@ -81,8 +85,10 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 		return out, nil
 	}
 	origSteps, origSave, origRead, origRunners, origEnded := projectRecipeSteps, saveProjectRecipeRun, readProjectRecipeRun, projectRunners, projectRecipeEnded
-	origPlayground := projectPlaygroundModels
-	t.Cleanup(func() { projectPlaygroundModels = origPlayground })
+	origPlayground, origResolve := projectPlaygroundModels, resolveProjectRecipePending
+	t.Cleanup(func() { projectPlaygroundModels, resolveProjectRecipePending = origPlayground, origResolve })
+	// No part is left pending unless a test says so.
+	resolveProjectRecipePending = func(*cluster.Client, *types.RecipeRun, *types.ProjectRecipe) map[string]string { return nil }
 	f.playground = []types.PlaygroundModel{{Name: "gw-model", Source: "namespace", Ready: true, Chat: true}}
 	projectPlaygroundModels = func(_, u *cluster.Client, _ string) ([]types.PlaygroundModel, error) {
 		if u.BearerToken() == "" {
@@ -135,6 +141,9 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 			steps[i].Check = func(*cluster.Client, *cluster.RecipeState) (cluster.RecipeCheck, error) {
 				f.mu.Lock()
 				defer f.mu.Unlock()
+				if f.needsPart && spec.Cleanup && !slices.ContainsFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == id && p.UID != "" }) {
+					return cluster.RecipeCheck{Done: true, Reason: "it is not the one the run created."}, nil
+				}
 				return cluster.RecipeCheck{Done: f.done[id], Reason: id + " is there"}, f.checkErr[id]
 			}
 			steps[i].Run = func(c *cluster.Client, st *cluster.RecipeState, _ func(cluster.UpdateStepEvent)) (*types.OperationResponse, error) {
@@ -158,7 +167,6 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 				}
 				switch {
 				case pending:
-					st.AddPending(types.RecipePendingPart{Part: id, By: c.Username(), Since: "2026-11-27T10:00:00Z", Until: "2026-11-27T10:01:00Z"})
 				case !spec.Cleanup:
 					st.AddCreated(types.RecipeCreatedPart{Part: id, UID: fmt.Sprintf("00000000-0000-0000-0000-%012d", len(id))})
 				}
@@ -937,31 +945,50 @@ func TestProjectRecipeCleanupAgainWithConfirmation(t *testing.T) {
 	}
 }
 
-// A step that left its part pending (its create may have made it, the run
-// could not tell) is kept in the run's record and offered to Clean up;
-// Clean up and its preview resolve it (under the lock for Clean up, with
-// a project-scoped client of the caller's token), and a part resolved
-// there is the Clean up's to remove, by its UID.
+// A step that left its part's create pending (it may have made it, the run
+// could not tell) keeps the create's nonce in the run's record only: no
+// status answer carries it, to its starter or to another member. Clean up
+// is offered for the step; its preview and Clean up resolve it with a
+// project-scoped client of the caller's token. A part that cannot be
+// checked yet is shown as such in the preview and refuses Clean up, the
+// run's record kept; once it can, the preview lists the resolved part to
+// remove and Clean up removes it and succeeds.
 func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 	f := newProjectRecipeFake(t)
 	f.mu.Lock()
 	f.pending["workbench"] = true
-	f.result["workbench"] = &types.OperationResponse{Success: false, ErrorCode: "server_error", Message: "The workbench could not be recorded."}
+	f.needsPart = true
+	f.result["workbench"] = &types.OperationResponse{Success: false, ErrorCode: "internal", Message: "The workbench could not be recorded."}
 	f.mu.Unlock()
+	started, release := f.hold()
 	startProjectRecipe(t, "workbench")
+	<-started
+	// The step's create-id is in the record before its action runs: an
+	// updater that stops from here on leaves it.
+	planned := f.record(t).PendingParts
+	close(release)
 	f.wait(t)
 	setup := f.record(t)
-	if len(setup.CreatedParts) != 0 || len(setup.PendingParts) != 1 || setup.PendingParts[0].Part != "workbench" || setup.PendingParts[0].By != "alice" {
-		t.Fatalf("created %v, pending %v", setup.CreatedParts, setup.PendingParts)
+	if len(planned) != 1 || planned[0].Part != "workbench" || len(planned[0].Nonce) != 32 || len(setup.CreatedParts) != 0 || !slices.Equal(setup.PendingParts, planned) {
+		t.Fatalf("planned %v; created %v, pending %v", planned, setup.CreatedParts, setup.PendingParts)
 	}
-	if st := projectRecipeStatus(nil, "team-a", "uid-team-a", "alice", false); !slices.Equal(st.Cleanup, []string{"workbench"}) {
-		t.Fatalf("clean up offers %v", st.Cleanup)
+	pendingNonce := planned[0].Nonce
+	for _, token := range []string{"user:alice", "user:bob", "user:admin"} {
+		code, st, body := statusAs(t, token)
+		if code != http.StatusOK || strings.Contains(body, pendingNonce) || strings.Contains(body, "pendingParts") {
+			t.Fatalf("%s's status: %d %s", token, code, body)
+		}
+		if token == "user:alice" && !slices.Equal(st.Cleanup, []string{"workbench"}) {
+			t.Fatalf("clean up offers %v", st.Cleanup)
+		}
 	}
 	const made = "00000000-0000-0000-0000-0000000000aa"
 	var calls atomic.Int32
+	var unreadable atomic.Bool
+	unreadable.Store(true)
 	orig := resolveProjectRecipePending
 	t.Cleanup(func() { resolveProjectRecipePending = orig })
-	resolveProjectRecipePending = func(c *cluster.Client, run *types.RecipeRun, spec *types.ProjectRecipe) {
+	resolveProjectRecipePending = func(c *cluster.Client, run *types.RecipeRun, spec *types.ProjectRecipe) map[string]string {
 		calls.Add(1)
 		if c.BearerToken() != "user:alice" || !c.ProjectScoped() || !c.ProjectUser() {
 			t.Error("the pending parts were not read with alice's project-scoped client")
@@ -969,18 +996,48 @@ func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 		if run.ID != setup.ID || len(run.PendingParts) != 1 || !spec.Cleanup || !slices.Equal(spec.Steps, []string{"workbench"}) {
 			t.Errorf("resolved %s %v for %+v", run.ID, run.PendingParts, spec)
 		}
+		if unreadable.Load() {
+			return map[string]string{"workbench": "whether the run made it cannot be checked now (HTTP 500); try again"}
+		}
 		spec.Parts = append(spec.Parts, types.RecipeCreatedPart{Part: "workbench", UID: made})
+		return nil
 	}
-	preview := `{"project":"team-a","runId":"` + setup.ID + `","preview":true}`
-	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", preview); w.Code != http.StatusOK || calls.Load() != 1 {
-		t.Fatalf("preview: %d %s (resolved %d times)", w.Code, w.Body.String(), calls.Load())
+	preview := func() types.ProjectRecipeCleanupPreview {
+		t.Helper()
+		w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+setup.ID+`","preview":true}`)
+		var p types.ProjectRecipeCleanupPreview
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &p) != nil || strings.Contains(w.Body.String(), pendingNonce) {
+			t.Fatalf("preview: %d %s", w.Code, w.Body.String())
+		}
+		return p
 	}
-	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+setup.ID+`"}`); w.Code != http.StatusAccepted {
+	if p := preview(); len(p.Remove) != 0 || len(p.Unchanged) != 0 || !strings.Contains(p.Unresolved["workbench"], "cannot be checked now") {
+		t.Fatalf("preview while unreadable %+v", p)
+	}
+	cleanup := `{"project":"team-a","runId":"` + setup.ID + `"}`
+	w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", cleanup)
+	if w.Code != http.StatusServiceUnavailable || decodeError(t, w)["errorCode"] != "unknown" || !strings.Contains(w.Body.String(), "cannot be checked now") {
+		t.Fatalf("clean up while unreadable: %d %s", w.Code, w.Body.String())
+	}
+	if run := f.record(t); run.ID != setup.ID || run.ProjectRecipe.Cleanup || len(run.PendingParts) != 1 || locks.projectOp("uid-team-a") != "" {
+		t.Fatalf("the refused clean up changed the record (%s %+v) or kept the lock", run.ID, run.ProjectRecipe)
+	}
+	unreadable.Store(false)
+	if p := preview(); !slices.Equal(p.Remove, []string{"workbench"}) || len(p.Unresolved) != 0 {
+		t.Fatalf("preview %+v", p)
+	}
+	f.mu.Lock()
+	f.result["workbench"] = nil
+	f.mu.Unlock()
+	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", cleanup); w.Code != http.StatusAccepted {
 		t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
 	}
 	f.wait(t)
 	run := f.record(t)
-	if calls.Load() != 2 || !run.ProjectRecipe.Cleanup || !slices.Equal(run.ProjectRecipe.Parts, []types.RecipeCreatedPart{{Part: "workbench", UID: made}}) {
+	if calls.Load() != 4 || run.State != types.RecipeRunSucceeded || !run.ProjectRecipe.Cleanup || !slices.Equal(run.ProjectRecipe.Parts, []types.RecipeCreatedPart{{Part: "workbench", UID: made}}) {
 		t.Fatalf("clean up %s: parts %v (resolved %d times)", run.State, run.ProjectRecipe.Parts, calls.Load())
+	}
+	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench", "workbench"}) {
+		t.Fatalf("ran %v: the removal did not run", ran)
 	}
 }

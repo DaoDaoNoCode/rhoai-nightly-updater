@@ -769,6 +769,14 @@ func (x *recipeExec) startSteps(l *recipeLoop, results chan<- stepResult) bool {
 		x.halt(l, halt)
 		return false
 	}
+	// What a step plans before it starts (a project step's create-id) is
+	// in the same write that marks it running: before its action runs.
+	for _, i := range batch {
+		if prepare := x.steps[i].Prepare; prepare != nil {
+			prepare(&x.state)
+		}
+	}
+	x.runner().update(func(run *types.RecipeRun) { run.PendingParts = slices.Clone(x.state.Pending) })
 	for _, i := range batch {
 		x.stepStarted(i)
 	}
@@ -1179,6 +1187,12 @@ func recipeRunStatus(c, u *cluster.Client) types.RecipeRunStatus {
 	}
 	if st.Run == nil {
 		return st
+	}
+	if len(st.Run.PendingParts) > 0 {
+		// The pending creates' nonces stay in the record: no answer carries them.
+		run := copyRecipeRun(st.Run)
+		run.PendingParts = nil
+		st.Run = run
 	}
 	created := map[string]bool{}
 	if !st.Running {

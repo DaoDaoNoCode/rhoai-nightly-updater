@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/authz"
-	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
@@ -767,7 +766,7 @@ func TestKeycloakPendingCreateKeptThenAdopted(t *testing.T) {
 	clearFailures(k.f)
 	k.f.beforeRequest = nil
 	crUID := k.f.get(kcCR)["metadata"].(map[string]any)["uid"]
-	if annotationOf(k.f.get(kcCR), record.CreateIDAnnotation) == "" {
+	if createIDOf(k.f.get(kcCR)) == "" {
 		t.Fatal("the Keycloak CR has no create-id")
 	}
 	if st, err := GetKeycloakStatus(k.u); err != nil || !strings.Contains(st.Pending, "not recorded yet") {

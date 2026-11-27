@@ -438,12 +438,13 @@ type RecipeRun struct {
 	// attempts) created: they were not this tool's before its step. Its
 	// Clean up offers those still this tool's, never anything else.
 	CreatedParts []RecipeCreatedPart `json:"createdParts,omitempty"`
-	// PendingParts are the project parts a step of this run (any of its
-	// attempts) may have made without the run learning it: the step's
-	// action ended without success (a create left pending: the part's
-	// record holds no UID yet) or what it made could not be read. Clean up
-	// counts one as the run's only on its part's record's own evidence
-	// (a project recipe's Clean up, internal/recipe ResolvePendingParts).
+	// PendingParts are the create-ids the project steps of this run planned
+	// for their parts' creates, written to the record before each step's
+	// action runs: a part the run could not record (its create left pending,
+	// or the updater stopped first) is the run's only when its object
+	// carries one of them and its part's record holds its UID (Resume and
+	// Clean up). Kept in the run's record only: every API answer leaves it
+	// out.
 	PendingParts []RecipePendingPart `json:"pendingParts,omitempty"`
 	// Components are the DataScienceCluster components this run (any of
 	// its attempts) turned on (the keys its prerequisite steps added to
@@ -482,14 +483,13 @@ type RecipeCreatedPart struct {
 	UID  string `json:"uid,omitempty"`
 }
 
-// RecipePendingPart is a part a step's action may have made without the
-// run learning it: the step (Part), who ran the action (By) and when, from
-// Since to Until (RFC 3339, this updater's clock).
+// RecipePendingPart is the create-id a project recipe step planned for its
+// part's create: the step (Part) and the nonce (record.CreateTracked's, the
+// value of the object's rhoai-nightly-updater/create-id annotation). The
+// nonce is never logged nor returned by an API.
 type RecipePendingPart struct {
 	Part  string `json:"part"`
-	By    string `json:"by,omitempty"`
-	Since string `json:"since"`
-	Until string `json:"until"`
+	Nonce string `json:"nonce"`
 }
 
 // RecipeRunStep is one step of a run.

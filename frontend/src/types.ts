@@ -2497,6 +2497,8 @@ export interface ProjectRecipe {
 export interface ProjectRecipeCleanupPreview {
   remove: string[];
   unchanged?: Record<string, string>;
+  /** Steps whose part the run may have made that cannot be checked now, with why: Clean up waits until they can. */
+  unresolved?: Record<string, string>;
 }
 
 /** A step a project recipe offers (pkg/types ProjectRecipeStep): action is the project action, its capability. */
