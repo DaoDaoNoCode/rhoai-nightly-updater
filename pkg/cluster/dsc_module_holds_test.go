@@ -18,9 +18,10 @@ const (
 	kserveHangText  = "in use by LLMInferenceService recipe-dev/qwen25-05b-instruct, so its removal would hang; delete those models first"
 )
 
-// putLLMISvc stores an LLMInferenceService; deleting sets its
-// deletionTimestamp.
-func putLLMISvc(f *resourceFake, ns, name string, deleting bool) {
+// putLLMISvc stores LLMInferenceService recipe-dev/qwen25-05b-instruct, the
+// live case's; deleting sets its deletionTimestamp.
+func putLLMISvc(f *resourceFake, deleting bool) {
+	const ns, name = "recipe-dev", "qwen25-05b-instruct"
 	meta := map[string]any{"name": name, "namespace": ns}
 	if deleting {
 		meta["deletionTimestamp"] = "2026-11-27T10:00:00Z"
@@ -52,7 +53,7 @@ func blockOf(plan *types.DSCPlan, component string) []string {
 func TestHardResetBlocksKServeWhileLLMInferenceServicesExist(t *testing.T) {
 	for _, keep := range []bool{true, false} {
 		f, c := managerWorld(t, nil)
-		putLLMISvc(f, "recipe-dev", "qwen25-05b-instruct", false)
+		putLLMISvc(f, false)
 		putISvc(f, "team", "predictive")
 		plan := mustPlan(t, c, "hard-reset", "", "", keep)
 		if got := blockOf(plan, "kserve"); !reflect.DeepEqual(got, []string{kserveHangText}) {
@@ -75,7 +76,7 @@ func TestHardResetBlocksKServeWhileLLMInferenceServicesExist(t *testing.T) {
 // too, with what to do.
 func TestHardResetBlocksKServeWhileAnLLMInferenceServiceIsBeingDeleted(t *testing.T) {
 	f, c := managerWorld(t, nil)
-	putLLMISvc(f, "recipe-dev", "qwen25-05b-instruct", true)
+	putLLMISvc(f, true)
 	plan := mustPlan(t, c, "hard-reset", "", "", true)
 	want := []string{"in use by LLMInferenceService recipe-dev/qwen25-05b-instruct (being deleted; wait until it is gone), so its removal would hang; delete those models first"}
 	if got := blockOf(plan, "kserve"); !reflect.DeepEqual(got, want) {
@@ -120,7 +121,7 @@ func TestHardResetRunRefusesWhileAnLLMInferenceServiceExists(t *testing.T) {
 	if len(plan.Blocked) != 0 {
 		t.Fatalf("blocked = %+v", plan.Blocked)
 	}
-	putLLMISvc(f, "recipe-dev", "qwen25-05b-instruct", false)
+	putLLMISvc(f, false)
 	res, _ := runHardReset(t, c, nil)
 	if res.Success || res.ErrorCode != "prerequisites" || !strings.Contains(res.Message, kserveHangText) {
 		t.Fatalf("result = %+v", res)
@@ -136,7 +137,7 @@ func TestHardResetRunRefusesWhileAnLLMInferenceServiceExists(t *testing.T) {
 // remove the InferenceServices as before.
 func TestKServeToggleNamesTheModelsThatWouldHangItsRemoval(t *testing.T) {
 	f, c := managerWorld(t, nil)
-	putLLMISvc(f, "recipe-dev", "qwen25-05b-instruct", false)
+	putLLMISvc(f, false)
 	putISvc(f, "team", "predictive")
 	plan := mustPlan(t, c, "toggle", "kserve", "Removed", false)
 	got := blockOf(plan, "kserve")

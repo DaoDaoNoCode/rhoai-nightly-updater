@@ -571,6 +571,23 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **A hard reset no longer hangs on KServe while LLMInferenceServices
+  exist.** Live on RHOAI 3.7.0-ea.1, a hard reset that brings `kserve` back
+  listed an LLMInferenceService only under what stops working, deleted the
+  DataScienceCluster, then failed after 10 minutes: the Kserve module CR
+  stayed deleting (Degraded, `DeletionBlocked`), because the kserve module
+  operator keeps its finalizer while any LLMInferenceService references its
+  well-known LLMInferenceServiceConfigs, which every LLMInferenceService
+  does. The hard reset, the soft reset and setting `kserve` to Removed now
+  refuse before changing anything while an LLMInferenceService exists
+  ("in use by LLMInferenceService <ns>/<name>, so its removal would hang;
+  delete those models first"); one being deleted refuses until it is gone,
+  and so does an MLflow CR being deleted for `mlflowoperator`. A list that
+  fails refuses too. InferenceServices still only stop working while KServe
+  is down. Diagnostics (Platform modules) now shows, for a module CR stuck
+  deleting, the condition in which it says why (a reason naming a deletion,
+  or Ready False with a message) and says to remove what it names, and a
+  hard reset that times out on such a CR includes it.
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed
   "Incomplete in recipe-dev" and its LocalQueue as "Not created yet": an
