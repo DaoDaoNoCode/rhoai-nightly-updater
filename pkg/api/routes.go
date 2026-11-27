@@ -114,6 +114,14 @@ var routes = []Route{
 	{"POST /api/recipes/resume", HandleRecipeResume},
 	{"POST /api/recipes/stop", HandleRecipeStop},
 	{"GET /api/recipes/run", HandleRecipeRunStatus},
+	// Project recipes (project_recipe.go): a run of project actions in one
+	// project, behind the project actions' gate, holding the project's
+	// lock; stop takes no lock.
+	{"POST /api/recipes/project/run", HandleProjectRecipeRun},
+	{"POST /api/recipes/project/resume", HandleProjectRecipeResume},
+	{"POST /api/recipes/project/cleanup", HandleProjectRecipeCleanup},
+	{"POST /api/recipes/project/stop", HandleProjectRecipeStop},
+	{"GET /api/recipes/project/run", HandleProjectRecipeStatus},
 	{"POST /api/pageview", HandlePageView},
 }
 
@@ -233,6 +241,11 @@ var gitOpsRefused = map[string]string{
 	"POST /api/recipes/resume":                           "Environment recipes",
 	"POST /api/recipes/stop":                             "Environment recipes",
 	"GET /api/recipes/run":                               "Environment recipes",
+	"POST /api/recipes/project/run":                      "Project recipes",
+	"POST /api/recipes/project/resume":                   "Project recipes",
+	"POST /api/recipes/project/cleanup":                  "Project recipes",
+	"POST /api/recipes/project/stop":                     "Project recipes",
+	"GET /api/recipes/project/run":                       "Project recipes",
 }
 
 // Register adds the API endpoints of the active profile to mux. In the

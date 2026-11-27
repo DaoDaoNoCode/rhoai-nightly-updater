@@ -67,6 +67,9 @@ var getRouteTiers = map[string]readTier{
 	"GET /api/resources/s3/admin-password": tierAdmin,
 	// The recipe run: who runs it, its recipe, project and build.
 	"GET /api/recipes/run": tierAdmin,
+	// The project's run, for its members: per role, the project checked
+	// with the user's token first (project_recipe.go).
+	"GET /api/recipes/project/run": tierPerRole,
 
 	"GET /api/summary":                 tierSummary,
 	"GET /api/build-explorer/tags":     tierSummary,

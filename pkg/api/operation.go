@@ -379,6 +379,12 @@ var operationTypes = map[string][2]string{
 	"/api/recipes/resume": {"recipe", "Environment recipe"},
 	// Stop takes no lock (it asks the running run to stop after its step).
 	"/api/recipes/stop": {"recipe-stop", "Stop an environment recipe"},
+	// A project recipe run holds its project's lock for all its steps
+	// (project_recipe.go); Stop takes no lock.
+	"/api/recipes/project/run":     {"project-recipe", projectRecipeLabel},
+	"/api/recipes/project/resume":  {"project-recipe", projectRecipeLabel},
+	"/api/recipes/project/cleanup": {"project-recipe", projectRecipeLabel},
+	"/api/recipes/project/stop":    {"project-recipe-stop", "Stop a project recipe"},
 	// Cancel takes no lock (it asks a running project action to stop at
 	// its next safe point).
 	"/api/operation/cancel": {"cancel-project-action", "Cancel a project action"},
