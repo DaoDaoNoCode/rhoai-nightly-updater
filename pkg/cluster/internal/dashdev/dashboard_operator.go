@@ -1031,15 +1031,62 @@ func restoreWorkloadManagedAnnotations(c *kube.Client, ns, operatorName string) 
 		if _, saved := d.Metadata.Annotations[LegacyOriginalManagedAnnotation]; !saved {
 			continue
 		}
-		annotations, what := legacyManagedRestorePatch(d.Metadata.Annotations)
-		patch := map[string]any{"metadata": map[string]any{"uid": d.Metadata.UID, "annotations": annotations}}
-		if err := c.PatchJSON(rhoai.NamespacedPath("apps/v1", "deployments", ns, d.Metadata.Name), patch); err != nil && !kube.IsK8sNotFound(err) {
+		what, err := restoreWorkloadManaged(c, ns, d)
+		switch {
+		case err != nil:
 			failures = append(failures, d.Metadata.Name+": "+err.Error())
-			continue
+		case what != "":
+			done = append(done, d.Metadata.Name+": "+what)
 		}
-		done = append(done, d.Metadata.Name+": "+what)
 	}
 	return done, kept, failures
+}
+
+// restoreWorkloadManaged applies the legacy record on d, bound to the
+// resourceVersion it was decided on; after a conflict it reads the
+// workloads again (the list the caller made) and decides once more, at
+// most three times. what is "" when the record is gone meanwhile.
+func restoreWorkloadManaged(c *kube.Client, ns string, d Deployment) (what string, err error) {
+	for attempt := 0; ; attempt++ {
+		annotations, w := legacyManagedRestorePatch(d.Metadata.Annotations)
+		patch := map[string]any{"metadata": map[string]any{"uid": d.Metadata.UID, "resourceVersion": d.Metadata.ResourceVersion, "annotations": annotations}}
+		err = c.PatchJSON(rhoai.NamespacedPath("apps/v1", "deployments", ns, d.Metadata.Name), patch)
+		switch {
+		case err == nil:
+			return w, nil
+		case kube.IsK8sNotFound(err):
+			return "", nil
+		case !kube.IsK8sConflict(err) || attempt >= 2:
+			return "", err
+		}
+		items, lerr := listDashboardNamespaceDeployments(c, ns)
+		if lerr != nil {
+			return "", lerr
+		}
+		found := false
+		for _, current := range items {
+			if current.Metadata.UID == d.Metadata.UID {
+				d, found = current, true
+			}
+		}
+		if _, saved := d.Metadata.Annotations[LegacyOriginalManagedAnnotation]; !found || !saved {
+			return "", nil
+		}
+	}
+}
+
+// workloadsDecidedOn is what a deploy decides on per dashboard container:
+// the workload, its image and its opt-out (opendatahub.io/managed and the
+// legacy record), as a comparable text.
+func workloadsDecidedOn(images []types.DashboardDevImage, workloads map[string]Deployment) map[string]string {
+	out := map[string]string{}
+	for _, image := range images {
+		a := workloads[image.Deployment].Metadata.Annotations
+		managed, set := a[ManagedAnnotation]
+		record, saved := a[LegacyOriginalManagedAnnotation]
+		out[image.Deployment+"/"+image.Container] = fmt.Sprintf("%s %s managed=%q/%v record=%q/%v", image.WorkloadUID, image.CurrentImage, managed, set, record, saved)
+	}
+	return out
 }
 
 // managedAfterRestore is the opendatahub.io/managed value a Deployment keeps

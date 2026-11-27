@@ -51,6 +51,10 @@ type dashboardDevFixture struct {
 	platforms    []map[string]any // more Platforms in the list
 	writes       []string
 	failWorkload string
+	// workloadConflicts makes the next N workload patches conflict;
+	// workloadPatchRVs records the resourceVersion each one was bound to.
+	workloadConflicts int
+	workloadPatchRVs  []string
 	pods         []map[string]any
 	podListCalls int
 	// failOperatorPatch makes every dashboard-operator patch fail with this status.
@@ -459,6 +463,13 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 		panic("Dashboard Dev patched a workload's spec: the operator renders workloads")
 	}
 	if uid, ok := metadata["uid"].(string); ok && uid != d.Metadata.UID {
+		writeStatus(w, http.StatusConflict, "Conflict")
+		return
+	}
+	rv, _ := metadata["resourceVersion"].(string)
+	f.workloadPatchRVs = append(f.workloadPatchRVs, rv)
+	if f.workloadConflicts > 0 {
+		f.workloadConflicts--
 		writeStatus(w, http.StatusConflict, "Conflict")
 		return
 	}

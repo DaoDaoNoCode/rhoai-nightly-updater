@@ -38,6 +38,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -718,6 +720,28 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 		return fail("Cannot record the session: "+err.Error(), "internal")
 	}
 	action, _ := json.Marshal(types.DashboardDevAction{Action: "deploy-" + mode, By: user, At: now, Detail: "Deploying " + label})
+	// The registry lookups took a while: what the deploy was decided on
+	// (the workloads, their images and opt-outs) is read again right
+	// before the first write, and a change refuses it.
+	again, againWorkloads, err := discoverDashboardWorkloads(c, operator, session)
+	if err != nil {
+		return fail("Cannot read the dashboard workloads again before changing them: "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
+	}
+	if before, now := workloadsDecidedOn(images, workloads), workloadsDecidedOn(again, againWorkloads); !maps.Equal(before, now) {
+		var changed []string
+		for key := range now {
+			if before[key] != now[key] {
+				changed = append(changed, key)
+			}
+		}
+		for key := range before {
+			if _, ok := now[key]; !ok {
+				changed = append(changed, key)
+			}
+		}
+		sort.Strings(changed)
+		return fail("The dashboard workloads changed while the deploy checked the builds ("+strings.Join(changed, ", ")+": a workload, its image or its opendatahub.io/managed). No changes were made; deploy again.", "conflict")
+	}
 	// 0. opendatahub.io/managed that this tool's legacy PR flow set on a
 	// Dashboard-owned workload (it carries the flow's record): the operator
 	// skips such a workload, so it would never run the build. Revert

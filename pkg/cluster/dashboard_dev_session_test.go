@@ -53,6 +53,9 @@ type dashboardTagMock struct {
 	labels    map[string]map[string]string // digest -> config labels (none: a config without labels)
 	heads     map[string]int               // HEAD requests per "repo:tag"
 	stalled   map[string]bool              // repos whose requests are never answered
+	// onRequest runs before each registry request is answered (the cluster
+	// changing while a deploy checks the builds).
+	onRequest func()
 }
 
 // mockDashboardTags publishes exactly the given "repo:tag" builds (repo
@@ -85,6 +88,12 @@ func mockDashboardTags(t *testing.T, published ...string) *dashboardTagMock {
 }
 
 func (m *dashboardTagMock) RoundTrip(r *http.Request) (*http.Response, error) {
+	m.mu.Lock()
+	onRequest := m.onRequest
+	m.mu.Unlock()
+	if onRequest != nil {
+		onRequest()
+	}
 	m.mu.Lock()
 	stalled := false
 	for repo := range m.stalled {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
@@ -499,6 +500,48 @@ func TestDashboardPreRecordPRDeployIsAnUnresolvedOverride(t *testing.T) {
 	f.workloads["notebooks-ui"] = d
 	if active, err := dashdev.Active(c); err != nil || active {
 		t.Fatalf("active=%v err=%v", active, err)
+	}
+}
+
+// Deploy decides on the workloads read before the registry lookups: an
+// opt-out added meanwhile refuses it before the first write.
+func TestDashboardDeployRefusesWhenTheWorkloadsChangeDuringTheLookups(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	m := mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
+	var once sync.Once
+	m.onRequest = func() {
+		once.Do(func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			d := f.workloads["notebooks-ui"]
+			d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
+			f.workloads["notebooks-ui"] = d
+		})
+	}
+	result, err := dashdev.DeployBuild(c, "pr", 5, "")
+	if err != nil || result.Success || result.ErrorCode != "conflict" || !strings.Contains(result.Message, "changed while the deploy checked the builds (notebooks-ui/notebooks-ui") || !strings.Contains(result.Message, "No changes were made") {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if len(f.writes) != 0 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" {
+		t.Fatalf("writes %v", f.writes)
+	}
+}
+
+// The restore of a legacy opt-out is bound to the resourceVersion it was
+// decided on, and decided again after a conflict.
+func TestDashboardLegacyOptOutRestoreRetriesAConflict(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	d := f.workloads["notebooks-ui"]
+	d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}
+	f.workloads["notebooks-ui"] = d
+	f.workloadConflicts = 1
+	mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
+	mustDeploy(t, c, "pr", 5, "")
+	if len(f.workloads["notebooks-ui"].Metadata.Annotations) != 0 || !strings.Contains(fixtureImage(f, "notebooks-ui"), ":odh-pr-5@") {
+		t.Fatalf("notebooks-ui = %+v", f.workloads["notebooks-ui"])
+	}
+	if len(f.workloadPatchRVs) != 2 || f.workloadPatchRVs[0] == "" || f.workloadPatchRVs[1] == "" {
+		t.Fatalf("patches bound to %q", f.workloadPatchRVs)
 	}
 }
 
