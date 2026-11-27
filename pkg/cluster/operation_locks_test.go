@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/juntwang/rhoai-nightly-updater/pkg/clock/clocktest"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
@@ -544,12 +545,20 @@ func TestRenewalDoesNotWaitForTheWriter(t *testing.T) {
 
 // An activity entry's write budget starts once this process's previous
 // entry is written, not while it waits for it: an entry queued behind a
-// slow one is still written. The second entry starts once the first is
-// writing; the first write then takes longer than a whole budget, after
-// the second began to wait.
+// slow one is still written. The test moves a clock of its own, which
+// nothing else moves: the first entry's write is not answered until its
+// whole budget has passed while the second entry waits; the second's write
+// then takes nearly a whole budget more, and is written.
 func TestActivityBudgetStartsAfterTheWait(t *testing.T) {
 	t.Setenv("NAMESPACE", "test-ns")
-	t.Cleanup(record.SetActivityWriteTimeoutForTest(time.Second))
+	const budget = time.Second
+	t.Cleanup(record.SetActivityWriteTimeoutForTest(budget))
+	// Not the package's clock that moves when the code sleeps: a sleep of
+	// the fake server there moves the time in one step, and the second
+	// entry's budget, started in the middle of that step, could end in it
+	// too (CI failed so under -race on 2 CPUs).
+	clk := clocktest.NewFake()
+	t.Cleanup(kube.SetClockForTest(clk))
 	firstWriting := make(chan struct{})
 	secondWaiting := make(chan struct{}, 1)
 	t.Cleanup(record.SetBeforeActivityWaitForTest(func() {
@@ -559,18 +568,34 @@ func TestActivityBudgetStartsAfterTheWait(t *testing.T) {
 		default:
 		}
 	}))
+	secondReading, releaseSecond := make(chan struct{}), make(chan struct{})
+	var firstWrite, secondRead atomic.Bool
 	var mu sync.Mutex
 	var details []string
 	rv := 0
-	var first sync.Once
+	stop := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost || r.Method == http.MethodPut {
-			first.Do(func() {
-				close(firstWriting)
-				<-secondWaiting // the second entry waits for this one now
-				// This write takes longer than an entry's whole budget.
-				kube.Clock().Sleep(context.Background(), 2*time.Second)
-			})
+		write := r.Method == http.MethodPost || r.Method == http.MethodPut
+		if write && firstWrite.CompareAndSwap(false, true) {
+			// The first entry's write is never answered: its budget
+			// ends it, and it is not stored.
+			_, _ = io.Copy(io.Discard, r.Body)
+			close(firstWriting)
+			select {
+			case <-r.Context().Done():
+			case <-stop:
+			}
+			return
+		}
+		if !write && firstWrite.Load() && secondRead.CompareAndSwap(false, true) {
+			// The second entry's read: held while the test moves the
+			// clock.
+			close(secondReading)
+			select {
+			case <-releaseSecond:
+			case <-stop:
+				return
+			}
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -604,22 +629,39 @@ func TestActivityBudgetStartsAfterTheWait(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
+	// Registered after srv.Close, so it runs first: a test that ends early
+	// (t.Fatal) lets the held requests go, and the server closes.
+	t.Cleanup(func() { close(stop) })
 	c := newTestClient(testClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client(), Ctx: context.Background()})
-	done := make(chan struct{})
+	firstDone, secondDone := make(chan struct{}), make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(firstDone)
 		record.Activity(c, types.ActivityEntry{Timestamp: "2026-11-25T10:00:00Z", User: "u", Action: "update", Detail: "first", Success: true})
 	}()
 	<-firstWriting
-	record.Activity(c, types.ActivityEntry{Timestamp: "2026-11-25T10:00:01Z", User: "u", Action: "update", Detail: "second", Success: true})
-	<-done
+	go func() {
+		defer close(secondDone)
+		record.Activity(c, types.ActivityEntry{Timestamp: "2026-11-25T10:00:01Z", User: "u", Action: "update", Detail: "second", Success: true})
+	}()
+	<-secondWaiting // the second entry waits for the first now
+	// The first write takes its whole budget: the first entry gives up.
+	// The clock stays at its end until the test moves it again, so the
+	// second entry's budget starts there at the earliest.
+	clk.Advance(budget)
+	<-firstDone
+	select {
+	case <-secondReading: // the second entry writes: its budget runs
+	case <-secondDone:
+		t.Fatal("the queued entry gave up before it wrote")
+	}
+	// Nearly a whole budget more: a budget that started while the entry
+	// waited has run out by now.
+	clk.Advance(budget - time.Millisecond)
+	close(releaseSecond)
+	<-secondDone
 	mu.Lock()
 	defer mu.Unlock()
-	found := false
-	for _, d := range details {
-		found = found || d == "second"
-	}
-	if !found {
+	if len(details) != 1 || details[0] != "second" {
 		t.Fatalf("the queued entry was not written: %v", details)
 	}
 }
