@@ -20,7 +20,7 @@ import {
 } from "@patternfly/react-core";
 import { Table, Tbody, Td, Th, Thead, Tr } from "@patternfly/react-table";
 import type { KeycloakStatus, MaaSGroupProblem, MaaSModel, MaaSPart, MaaSPriorityTie, MaaSRequest, MaaSStatus, MaaSSubscriptionPriority } from "../../types";
-import { KeycloakSection } from "./KeycloakSection";
+import { KeycloakSection, keycloakVisible } from "./KeycloakSection";
 import { AudienceFields, DatabaseChoice, KeysLostCheck, LimitFields } from "./MaaSDialogFields";
 import {
   audienceProblem, audienceRequest, audienceText, createdDatabaseInSentence, databaseLabel, databaseProblem, databaseRequest, defaultAudienceForm, defaultDatabaseForm,
@@ -457,7 +457,7 @@ export const MaaSTab: React.FC<MaaSTabProps> = (props) => {
         </StackItem>
       )}
       {(maas || !maasError) && <StackItem><PublishedModels {...props} /></StackItem>}
-      {!readOnly && tenantReady && (
+      {!readOnly && keycloakVisible(tenantReady, props.keycloak ?? null) && (
         <StackItem>
           <KeycloakSection keycloak={props.keycloak ?? null} keycloakError={props.keycloakError ?? null} onRetry={() => props.onKeycloakRetry?.()} baseReason={baseReason} readOnly={readOnly} setPending={setPending} />
         </StackItem>

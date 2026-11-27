@@ -3,12 +3,12 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeycloakStatus } from "../../types";
 import * as api from "../../services/api";
-import { KEYCLOAK_LABEL, KeycloakSection, keycloakConfirm, keycloakSteps } from "./KeycloakSection";
+import { KEYCLOAK_LABEL, KeycloakSection, keycloakConfirm, keycloakSteps, keycloakVisible } from "./KeycloakSection";
 
 const users: KeycloakStatus["users"] = [
-  { username: "rnu-kc-org-admin", kind: "org-admin", description: "In the test organization, with the role admins" },
-  { username: "rnu-kc-org-member", kind: "org-member", description: "In the test organization, without a role" },
-  { username: "rnu-kc-no-org", kind: "no-org", description: "In no organization" },
+  { username: "rnu-kc-org-admin", kind: "org-admin", description: "In the test organization, with the role admins", passwordCommand: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-admin}' | base64 -d; echo" },
+  { username: "rnu-kc-org-member", kind: "org-member", description: "In the test organization, without a role", passwordCommand: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-member}' | base64 -d; echo" },
+  { username: "rnu-kc-no-org", kind: "no-org", description: "In no organization", passwordCommand: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-no-org}' | base64 -d; echo" },
 ];
 
 const fresh: KeycloakStatus = {
@@ -83,6 +83,34 @@ describe("MaaS test sign-in (Keycloak)", () => {
     expect(screen.getByText(/not recorded yet \(pending\)/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Set up to record it" }));
     expect(setPending).toHaveBeenCalledWith({ kind: "setup-keycloak" });
+  });
+
+  it("the CLI commands read each user's own password", () => {
+    renderSection(connected);
+    fireEvent.click(screen.getByRole("button", { name: "Read a password from the CLI instead" }));
+    const code = document.getElementById("keycloak-password-command-code")?.textContent ?? "";
+    expect(code).toContain("# rnu-kc-org-member\noc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-member}'");
+    expect(code).toContain("{.data.password-no-org}");
+  });
+
+  it("keys that Clean up could not verify: the commands and the confirmation", () => {
+    const { setPending } = renderSection({ ...connected, recorded: true, connected: false, keysUnverified: ["rnu-kc-org-member"], keysCommands: "oc port-forward -n redhat-ai-gateway-infra svc/maas-api 18443:8443" });
+    expect(screen.getByText("Test users' MaaS API keys may still work")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "I revoked them: forget them and clean up" }));
+    expect(setPending).toHaveBeenCalledWith({ kind: "teardown-keycloak", confirmKeysRevoked: true });
+    expect(keycloakConfirm({ kind: "teardown-keycloak", confirmKeysRevoked: true }, { ...connected, keysUnverified: ["rnu-kc-org-member"] })?.title).toBe("Forget the unverified keys and clean up?");
+  });
+
+  it("shows with Clean up while something is owed, also when the tenant is not Ready; Set up only when it is", () => {
+    expect(keycloakVisible(false, null)).toBe(false);
+    expect(keycloakVisible(true, null)).toBe(true);
+    expect(keycloakVisible(false, { ...fresh, tenantReady: false, staleMark: true })).toBe(true);
+    expect(keycloakVisible(false, { ...fresh, tenantReady: false, pending: "1 object" })).toBe(true);
+    expect(keycloakVisible(false, { ...fresh, tenantReady: false, recorded: true })).toBe(true);
+    renderSection({ ...fresh, tenantReady: false, staleMark: true, gatewayNamesRealm: true });
+    expect(screen.queryByRole("button", { name: "Set up the test sign-in" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Clean up the test sign-in" })).toBeInTheDocument();
+    expect(screen.getByText("The MaaS gateway still accepts the realm")).toBeInTheDocument();
   });
 
   it("Clean up is offered once something is recorded", () => {

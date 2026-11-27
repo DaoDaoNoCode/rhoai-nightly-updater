@@ -345,7 +345,7 @@ export function environmentActions(ctx: EnvironmentActionsContext) {
     setRunFeature("maas");
     restartPolling();
     const end = () => setMaaSRefresh((n) => n + 1);
-    follow(spec?.runTitle ?? spec?.title ?? p.kind, keycloakSteps(p), (onStep, onDone, onDetach) => streamKeycloak({ action },
+    follow(spec?.runTitle ?? spec?.title ?? p.kind, keycloakSteps(p), (onStep, onDone, onDetach) => streamKeycloak(p.kind === "teardown-keycloak" && p.confirmKeysRevoked ? { action, confirmKeysRevoked: true } : { action },
       onStep, (success, error, apiError) => { end(); onDone(success, error, apiError); }, (reason) => { end(); onDetach(reason); }), action === "setup" ? "setup" : "delete");
   };
 

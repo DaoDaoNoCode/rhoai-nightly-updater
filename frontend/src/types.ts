@@ -2651,6 +2651,13 @@ export interface KeycloakStatus {
   readProblem?: string;
   /** A create that could not be recorded yet (pkg/cluster record.PendingNote); Set up or Clean up records or forgets it. */
   pending?: string;
+  /** The tenant carries this tool's mark without spec.oidc: Clean up removes it. */
+  staleMark?: boolean;
+  /** The MaaS gateway's AuthPolicy still names the realm after spec.oidc was removed. */
+  gatewayNamesRealm?: boolean;
+  /** Test users whose MaaS API keys Clean up could not verify as revoked, and the commands that revoke them without the gateway. */
+  keysUnverified?: string[];
+  keysCommands?: string;
 }
 
 export interface KeycloakPart {
@@ -2664,10 +2671,14 @@ export interface KeycloakUser {
   username: string;
   kind: "org-admin" | "org-member" | "no-org";
   description: string;
+  /** Reads this user's password with oc. */
+  passwordCommand: string;
 }
 
 export interface KeycloakRequest {
   action: "setup" | "teardown";
+  /** Teardown: the admin revoked by hand the keys Clean up could not verify. */
+  confirmKeysRevoked?: boolean;
 }
 
 /** GET /api/resources/maas/keycloak/check?user=: decoded claims only, never the token. */

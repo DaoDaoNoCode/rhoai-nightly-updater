@@ -23,7 +23,20 @@ export const KEYCLOAK_ORG_GAP =
   "MaaS API keys a test user makes bind to the catch-all subscription with organization null, also for the organization's users: this tool sets up no MaaSSubscription or MaaSAuthPolicy for the test organization. RUNBOOK.md, \"Test sign-in (Keycloak)\", has the manual steps.";
 
 export function keycloakSettling(k: KeycloakStatus | null): boolean {
-  return !!k && k.parts.some((p) => p.state === "waiting");
+  return !!k && (k.parts.some((p) => p.state === "waiting") || !!k.gatewayNamesRealm);
+}
+
+/** What Clean up still owes: something recorded, pending, a stale mark, or keys not verified. */
+export function keycloakOwes(k: KeycloakStatus | null): boolean {
+  return !!k && (k.recorded || !!k.pending || !!k.staleMark || (k.keysUnverified ?? []).length > 0);
+}
+
+/**
+ * The section shows once MaaS's tenant is Ready (Set up), and whenever
+ * Clean up still owes something, also when the tenant is not Ready.
+ */
+export function keycloakVisible(tenantReady: boolean, k: KeycloakStatus | null): boolean {
+  return tenantReady || keycloakOwes(k);
 }
 
 /**
@@ -164,7 +177,7 @@ const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
       ))}
       {Object.values(checks).map((c) => <CheckResult key={c.user} c={c} />)}
       <FeatureSection title="Read a password from the CLI instead">
-        <CopyableCode id="keycloak-password-command" label="the command" code={`oc get secret keycloak-realm-secrets -n ${k.namespace} -o jsonpath='{.data.password-org-admin}' | base64 -d; echo`} />
+        <CopyableCode id="keycloak-password-command" label="the commands" code={k.users.map((u) => `# ${u.username}\n${u.passwordCommand}`).join("\n")} />
       </FeatureSection>
     </Stack>
   );
@@ -216,12 +229,30 @@ export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, k
         </PartList>
       ) : keycloakError ? <LoadFailed title="Cannot read the test sign-in" error={keycloakError} onRetry={onRetry} />
         : <PartsSkeleton aria-label="What the test sign-in needs" what="what the test sign-in needs" count={5} />}
-      {k && k.setupPlan.length > 0 && (
+      {k?.gatewayNamesRealm && (
+        <Alert variant="info" isInline component="p" title="The MaaS gateway still accepts the realm">
+          The tenant no longer names the realm, but maas-controller has not updated the gateway&apos;s AuthPolicy yet. Clean up waits for it before it deletes Keycloak.
+        </Alert>
+      )}
+      {k && (k.keysUnverified ?? []).length > 0 && (
+        <Alert variant="warning" isInline component="div" title="Test users' MaaS API keys may still work">
+          <Content component="p">
+            Clean up could not verify that the keys of {(k.keysUnverified ?? []).join(", ")} are revoked, and keys outlive the realm. Revoke them with these commands:
+            they reach maas-api through a port-forward, never through the MaaS gateway, and send no token.
+          </Content>
+          {k.keysCommands && <CopyableCode id="keycloak-keys-commands" label="the commands" code={k.keysCommands} />}
+          {!readOnly && (
+            <Button variant="link" isInline isDisabled={!!baseReason} onClick={() => setPending({ kind: "teardown-keycloak", confirmKeysRevoked: true })}>I revoked them: forget them and clean up</Button>
+          )}
+        </Alert>
+      )}
+      {k && k.tenantReady && k.setupPlan.length > 0 && (
         <PrimaryAction label={k.recorded ? "Finish setting up the test sign-in" : "Set up the test sign-in"} variant="secondary" onClick={() => setPending({ kind: "setup-keycloak" })}
           reason={baseReason ?? k.setupBlockedReason ?? null} />
       )}
-      {k && k.recorded && <TestUsers k={k} />}
-      {k && k.recorded && <Content component="p">{KEYCLOAK_ORG_GAP}</Content>}
+      {/* The users, Check and Show password only while the realm is connected. */}
+      {k && k.connected && <TestUsers k={k} />}
+      {k && k.connected && <Content component="p">{KEYCLOAK_ORG_GAP}</Content>}
       <FeatureSection title="What this creates">
         <CreatesList items={[
           <>Namespace <code>{k?.namespace ?? "rhoai-nightly-updater-keycloak"}</code> with the Red Hat build of Keycloak operator from <code>redhat-operators</code> (the catalog&apos;s default channel). Both stay after Clean up, like this tool&apos;s other prerequisite operators</>,
@@ -229,7 +260,7 @@ export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, k
           <>A copy of the client secret in the tenant namespace, and the tenant&apos;s <code>spec.oidc</code> with this tool&apos;s mark (one merge patch). Set up refuses when someone else set <code>spec.oidc</code></>,
         ]} />
       </FeatureSection>
-      {k?.recorded && (
+      {keycloakOwes(k) && (
         <PrimaryAction label="Clean up the test sign-in" variant="secondary" isDanger onClick={() => setPending({ kind: "teardown-keycloak" })} reason={baseReason} />
       )}
     </TabSection>
@@ -260,6 +291,18 @@ export function keycloakSteps(p: KeycloakPending): { id: string; title: string }
 
 /** The confirmation of a test sign-in change. */
 export function keycloakConfirm(p: Pending, k: KeycloakStatus | null): ConfirmSpec | null {
+  if (p.kind === "teardown-keycloak" && p.confirmKeysRevoked) {
+    return {
+      title: "Forget the unverified keys and clean up?",
+      confirm: "Forget and clean up",
+      danger: true,
+      titleIcon: "warning",
+      summary: <>Only after you revoked the MaaS API keys of {(k?.keysUnverified ?? []).join(", ")} with the commands shown: this tool then stops reporting them, and Clean up removes what is left.</>,
+      changes: (k?.cleanupPlan ?? []).map((line) => <>{line}</>),
+      changesOpen: true,
+      runTitle: "Clean up the test sign-in",
+    };
+  }
   if (p.kind === "setup-keycloak") {
     return {
       title: "Set up the test sign-in (Keycloak)",

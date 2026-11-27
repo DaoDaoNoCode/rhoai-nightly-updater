@@ -498,6 +498,12 @@ export const scenarios = {
   // The MaaS tab's test sign-in (Keycloak): offered, and set up.
   "env-maas-keycloak": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready", { items: [F.maasModel(false)] }); w.keycloak = F.keycloakWorld("none"); },
   "env-maas-keycloak-connected": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready", { items: [F.maasModel(false)] }); w.keycloak = F.keycloakWorld("connected"); },
+  // Clean up could not verify the test users' key revocation (the realm is gone).
+  "env-maas-keycloak-unverified": (w) => {
+    scenarios["env-models-ready"](w);
+    w.maas = F.maasWorld("ready", { items: [F.maasModel(false)] });
+    w.keycloak = F.keycloakUnverified();
+  },
   "env-maas-none": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("none", { items: [F.maasModel(false)] }); },
   // Set up MaaS step by step: each step waits for /__docs/advance (leave the page mid-run and come back).
   "env-maas-flow": (w) => { scenarios["env-maas-none"](w); w.gated = true; },

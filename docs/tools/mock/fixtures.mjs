@@ -2276,10 +2276,11 @@ export function projectRecipe(project, run = null, canControl = true) {
 // --- MaaS test sign-in (GET /api/resources/maas/keycloak, serving GetKeycloakStatus) ---
 
 const KC_NS = "rhoai-nightly-updater-keycloak";
+const kcPasswordCommand = (key) => `oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.${key}}' | base64 -d; echo`;
 const KC_USERS = [
-  { username: "rnu-kc-org-admin", kind: "org-admin", description: "In the test organization, with the role admins (MaaS's organization admin)" },
-  { username: "rnu-kc-org-member", kind: "org-member", description: "In the test organization, without a role" },
-  { username: "rnu-kc-no-org", kind: "no-org", description: "In no organization: MaaS sees a plain user" },
+  { username: "rnu-kc-org-admin", kind: "org-admin", description: "In the test organization, with the role admins (MaaS's organization admin)", passwordCommand: kcPasswordCommand("password-org-admin") },
+  { username: "rnu-kc-org-member", kind: "org-member", description: "In the test organization, without a role", passwordCommand: kcPasswordCommand("password-org-member") },
+  { username: "rnu-kc-no-org", kind: "no-org", description: "In no organization: MaaS sees a plain user", passwordCommand: kcPasswordCommand("password-no-org") },
 ];
 
 /** The test sign-in: "none" (offered) or "connected" (set up), as the backend reports it. */
@@ -2330,4 +2331,22 @@ export function keycloakCheck(user) {
     { name: "email_verified", value: "true", want: "true (the consumer portal refuses an unverified email)", ok: true },
   ];
   return { user, ok: true, claims, modelsStatus: 200, modelsMessage: "MaaS accepted the token and lists 1 model for this user" };
+}
+
+/** After a Clean up that could not verify the test users' keys: the realm is gone, the keys are reported with the commands. */
+export function keycloakUnverified() {
+  const k = keycloakWorld("none");
+  const users = ["rnu-kc-org-member"];
+  return {
+    ...k, recorded: true, keysUnverified: users, setupPlan: [],
+    cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc-org-member (each with its own token), or forget them once you revoked them by hand"],
+    keysCommands: [
+      "# Without the MaaS gateway: a port-forward to maas-api, which takes the caller from these headers (no token is sent)",
+      "NS=redhat-ai-gateway-infra",
+      "PORT=$(oc get svc maas-api -n \"$NS\" -o jsonpath='{.spec.ports[0].port}')",
+      "oc port-forward -n \"$NS\" svc/maas-api 18443:\"$PORT\" >/dev/null & PF=$!; sleep 2",
+      "curl -sk -H 'X-MaaS-Username: rnu-kc-org-member' ... \"$SCHEME://localhost:18443/v1/api-keys/search\"",
+      "kill $PF",
+    ].join("\n"),
+  };
 }

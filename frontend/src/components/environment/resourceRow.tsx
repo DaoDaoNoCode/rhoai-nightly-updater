@@ -284,7 +284,8 @@ export type Pending =
   /** Observability: set up or clean up the usage logs and dashboards (one streamed operation). */
   | { kind: "setup-observability" | "teardown-observability" }
   /** MaaS's test sign-in (Keycloak): set up or clean up (one streamed operation). */
-  | { kind: "setup-keycloak" | "teardown-keycloak" };
+  | { kind: "setup-keycloak" }
+  | { kind: "teardown-keycloak"; confirmKeysRevoked?: boolean };
 
 /** A sample change: a streamed request of its own, not a resource's setup or deletion. */
 export type SamplePending = Extract<Pending, { kind: "mlflow-samples" }>;
