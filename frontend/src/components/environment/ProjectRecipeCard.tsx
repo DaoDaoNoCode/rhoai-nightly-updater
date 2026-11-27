@@ -20,9 +20,12 @@ import type { CatalogModel, ProjectRecipeStatus, ProjectRecipeStep, RecipeRunSte
 import { cancelOperation, cleanupProjectRecipe, getProjectRecipe, resumeProjectRecipe, runProjectRecipe, stopProjectRecipe, toApiError } from "../../services/api";
 import { useLatestRequest } from "../../hooks/useLatestRequest";
 import { useResourcePolling } from "./useResourceStatus";
-import { useProjectCapability } from "./projectActions";
+import { useCapabilityTargets, useProjectCapability, type CapabilityTarget } from "./projectActions";
 import { TooltipButton } from "../TooltipButton";
 import { ConfirmActionModal } from "../ConfirmActionModal";
+
+/** The model step is offered while any model may be deployed; the chosen one is checked again at Run. */
+const ANY_MODEL = { any: true } as const;
 
 /** How a run's step reads (its status), as a label. */
 const STEP_LABEL: Record<RecipeRunStep["status"], { text: string; color: "green" | "blue" | "red" | "grey" }> = {
@@ -44,12 +47,13 @@ const RUN_STATE: Record<string, string> = {
 const StepChoice: React.FC<{
   project: string;
   step: ProjectRecipeStep;
-  model: string;
+  /** The model step's target: any model the user may deploy. */
+  target?: CapabilityTarget;
   checked: boolean;
   disabled: boolean;
   onChange: (checked: boolean) => void;
-}> = ({ project, step, model, checked, disabled, onChange }) => {
-  const { allowed, reason } = useProjectCapability(project, step.action, step.id === "model" ? model : undefined);
+}> = ({ project, step, target, checked, disabled, onChange }) => {
+  const { allowed, reason } = useProjectCapability(project, step.action, target);
   // A step the user may not run is never kept chosen: the run would be refused.
   useEffect(() => {
     if (!allowed && checked) onChange(false);
@@ -102,7 +106,12 @@ export const ProjectRecipeCard: React.FC<{
     if (wasRunning.current && !running) onRunEnd();
     wasRunning.current = running;
   }, [running, onRunning, onRunEnd]);
-  const defaultModel = catalog.find((m) => m.default)?.name ?? catalog[0]?.name ?? "";
+  // The models the user may deploy here (per-target capabilities); the
+  // target defaults to a permitted one, the catalog's default first.
+  const targets = useCapabilityTargets(project, "models.setup");
+  const permitted = (name: string) => !targets || !!targets[name]?.allowed;
+  const ordered0 = [...catalog.filter((m) => m.default), ...catalog.filter((m) => !m.default)];
+  const defaultModel = ordered0.find((m) => permitted(m.name))?.name ?? ordered0[0]?.name ?? "";
   const chosenModel = model || defaultModel;
   const toggle = useCallback((id: string, on: boolean) => setChosen((c) => (on ? (c.includes(id) ? c : [...c, id]) : c.filter((x) => x !== id))), []);
 
@@ -148,18 +157,28 @@ export const ProjectRecipeCard: React.FC<{
               <Stack>
                 {status.steps.map((step) => (
                   <StackItem key={step.id}>
-                    <StepChoice project={project} step={step} model={chosenModel} checked={chosen.includes(step.id)} disabled={!!disabledWhy || acting}
+                    <StepChoice project={project} step={step} target={step.id === "model" ? ANY_MODEL : undefined} checked={chosen.includes(step.id)} disabled={!!disabledWhy || acting}
                       onChange={(on) => toggle(step.id, on)} />
                   </StackItem>
                 ))}
               </Stack>
             </StackItem>
           )}
-          {!running && chosen.includes("model") && catalog.length > 1 && (
+          {!running && chosen.includes("model") && catalog.length > 0 && (
             <StackItem>
               <FormSelect id="project-recipe-model" aria-label="Model" value={chosenModel} onChange={(_e, v) => setModel(v)}>
-                {catalog.map((m) => <FormSelectOption key={m.name} value={m.name} label={m.displayName} />)}
+                {ordered0.map((m) => (
+                  <FormSelectOption key={m.name} value={m.name} isDisabled={!permitted(m.name)}
+                    label={permitted(m.name) ? m.displayName : `${m.displayName} (${targets?.[m.name]?.reason ?? "not allowed"})`} />
+                ))}
               </FormSelect>
+            </StackItem>
+          )}
+          {!running && status.blockedByOtherRun && (
+            <StackItem>
+              <Alert variant="warning" isInline title="Another member's recipe run is not finished">
+                <Content component="p">Its run stopped, failed or created parts that are not cleaned up yet. Whoever started it, or a cluster-admin, resumes or cleans it up before a new run can start here.</Content>
+              </Alert>
             </StackItem>
           )}
           {actionError && <StackItem><Alert variant="danger" isInline title="The recipe did not start"><Content component="p">{actionError}</Content></Alert></StackItem>}
@@ -171,6 +190,7 @@ export const ProjectRecipeCard: React.FC<{
                     <FlexItem><strong>{run.projectRecipe?.cleanup ? "Last Clean up" : "Last run"}</strong></FlexItem>
                     <FlexItem><Label isCompact color={run.state === "succeeded" ? "green" : run.state === "failed" ? "red" : running ? "blue" : "grey"}>{status.interrupted ? "Interrupted" : RUN_STATE[run.state] ?? run.state}</Label></FlexItem>
                     {run.user && <FlexItem><Content component="small">started by {run.user}</Content></FlexItem>}
+                    {run.runBy && <FlexItem><Content component="small">last run by {run.runBy}</Content></FlexItem>}
                     {status.stopRequested && <FlexItem><Content component="small">Stops after this step</Content></FlexItem>}
                   </Flex>
                 </StackItem>
@@ -199,7 +219,7 @@ export const ProjectRecipeCard: React.FC<{
             <Flex gap={{ default: "gapSm" }}>
               {!running && (
                 <FlexItem>
-                  <TooltipButton variant="primary" size="sm" disabledReason={disabledWhy ?? (ordered.length === 0 ? "Choose at least one part." : null)} isLoading={acting}
+                  <TooltipButton variant="primary" size="sm" disabledReason={disabledWhy ?? (status.blockedByOtherRun ? "Another member's recipe run is not finished." : null) ?? (ordered.length === 0 ? "Choose at least one part." : null) ?? (ordered.includes("model") && !permitted(chosenModel) ? "Choose a model you may deploy." : null)} isLoading={acting}
                     onClick={() => void act(() => runProjectRecipe(project, ordered, ordered.includes("model") ? chosenModel : undefined))}>
                     Run recipe
                   </TooltipButton>

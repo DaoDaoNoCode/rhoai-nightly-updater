@@ -6,7 +6,8 @@ import { UserProjectView } from "./UserProjectView";
 import { projectRecipe, stubUserApi } from "../../test/userFixtures";
 import { jsonResponse } from "../../test/apiStub";
 import { contract } from "../../test/contract";
-import type { ProjectCapabilities, RecipeRun } from "../../types";
+import type { CatalogModel, ProjectCapabilities, RecipeRun } from "../../types";
+import { projectStatus } from "../../test/userFixtures";
 
 // Run a recipe in this project (B7): the user chooses project steps, each
 // disabled with the backend's reason when their role does not allow it;
@@ -101,5 +102,48 @@ describe("a project recipe", () => {
     expect(within(dialog).getByText("Project S3 storage")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]).toEqual([{ project: "team-a", runId: "0123456789abcdef" }]));
+  });
+
+  it("defaults the model to one the user may deploy, and keeps the choice of model when the default is denied", async () => {
+    const catalog = [
+      { name: "qwen3-1-7b", displayName: "Qwen3 1.7B", default: true },
+      { name: "smollm2-135m-instruct", displayName: "SmolLM2 135M" },
+    ] as CatalogModel[];
+    const api = stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: catalog }),
+      "/api/resources/projects/capabilities": (url: string) => {
+        const caps: ProjectCapabilities = contract.capabilitiesUser(new URL(url, "http://x").searchParams.get("project") ?? "team-a");
+        caps.actions["models.setup"] = {
+          ...caps.actions["models.setup"], allowed: true,
+          targets: {
+            "qwen3-1-7b": { allowed: false, missing: [], reason: "Ask for room for this model.", code: "missing_permissions" },
+            "smollm2-135m-instruct": { allowed: true, missing: [] },
+          },
+        };
+        return jsonResponse(caps);
+      },
+      "POST /api/recipes/project/run": () => jsonResponse({ runId: "0123456789abcdef" }, 202),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    const model = await within(region).findByRole("checkbox", { name: "Model" });
+    await waitFor(() => expect(model).not.toBeDisabled());
+    fireEvent.click(model);
+    const select = await within(region).findByRole("combobox", { name: "Model" });
+    await waitFor(() => expect(select).toHaveValue("smollm2-135m-instruct"));
+    expect(within(select).getByRole("option", { name: /Qwen3 1.7B/ })).toBeDisabled();
+    const run = within(region).getByRole("button", { name: "Run recipe" });
+    await waitFor(() => expect(run).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(run);
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/run"]).toEqual([{ project: "team-a", steps: ["model"], model: "smollm2-135m-instruct" }]));
+  });
+
+  it("warns, and does not offer a run, while another member's run is not finished", async () => {
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { run: recordedRun("stopped", { user: "" }), blockedByOtherRun: true })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText("Another member's recipe run is not finished")).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Run recipe" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(region).queryByRole("button", { name: "Resume" })).toBeNull();
   });
 });

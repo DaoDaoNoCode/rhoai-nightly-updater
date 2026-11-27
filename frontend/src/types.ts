@@ -2447,6 +2447,8 @@ export interface RecipeRun {
   createdParts?: { part: string; uid?: string }[];
   /** Set for a project recipe run (one project, project steps only). */
   projectRecipe?: ProjectRecipe;
+  /** Who ran this attempt of a project recipe run when not its owner (a cluster-admin's Resume or Clean up). */
+  runBy?: string;
 }
 
 /** GET /api/recipes/run. */
@@ -2487,6 +2489,8 @@ export interface ProjectRecipe {
   cleanup?: boolean;
   cleanupOf?: string;
   samples?: string[];
+  /** A Clean up's parts, each with the UID of the object the earlier run made. */
+  parts?: { part: string; uid?: string }[];
 }
 
 /** A step a project recipe offers (pkg/types ProjectRecipeStep): action is the project action, its capability. */
@@ -2512,6 +2516,8 @@ export interface ProjectRecipeStatus {
   canControl: boolean;
   /** The parts Clean up removes (step IDs), none while the run runs. */
   cleanup?: string[];
+  /** Another member's run stopped, failed or left parts not cleaned up: this user may not start a run here. */
+  blockedByOtherRun?: boolean;
 }
 
 /** A project a recipe created, as the cluster still shows it (pkg/types RecipeOwnedProject). */

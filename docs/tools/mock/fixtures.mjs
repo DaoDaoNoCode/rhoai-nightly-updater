@@ -2256,7 +2256,14 @@ export function projectRecipeRun(project, steps, state, done, user = USER) {
 export function projectRecipe(project, run = null, canControl = true) {
   const status = { project, steps: PROJECT_RECIPE_STEPS, running: !!run && run.state === "running", canControl: !!run && canControl };
   if (!run) return status;
-  status.run = canControl ? run : { ...run, user: "" };
+  // Another member sees step titles, states and error codes only (pkg/api memberView).
+  status.run = canControl ? run : {
+    id: run.id, state: run.state, startedAt: run.startedAt, ...(run.errorCode ? { errorCode: run.errorCode } : {}),
+    projectRecipe: { project, steps: run.projectRecipe.steps }, recipe: run.recipe, operationId: "", bootId: "", user: "",
+    steps: run.steps.map(({ id, title, status: s, errorCode, typicalSeconds, maxSeconds }) => ({ id, title, status: s, ...(errorCode ? { errorCode } : {}), typicalSeconds, maxSeconds })),
+  };
+  if (!canControl && run.state !== "running") status.blockedByOtherRun = true;
+  if (!canControl) return status;
   if (status.running) {
     const step = run.steps.find((s) => s.status === "running");
     if (step) status.progress = { [step.id]: { step: step.id, status: "running", message: `Setting up ${step.title}` } };
