@@ -1400,19 +1400,13 @@ func setupS3Storage(c *kube.Client, keys S3Keys, log *opLog, retry s3Retry, secu
 		if errors.Is(err, ErrS3NotReady) {
 			reason := "the pod is still starting"
 			if issue.Reason != "" {
-				reason = issue.Reason
-				if issue.Message != "" {
-					reason += ": " + kube.TruncateText(issue.Message, 300)
-				}
+				reason = issue.Words()
 			}
 			log.add("SeaweedFS is not ready: " + reason)
 			return fail(fmt.Sprintf("SeaweedFS was deployed but is not ready after %s (%s). The status shows the current state; %s once it is ready.", S3ReadyTimeout, reason, retry.again), "timeout", "not ready")
 		}
 		if errors.Is(err, errS3CannotStart) {
-			msg := issue.Reason
-			if issue.Message != "" {
-				msg += ": " + kube.TruncateText(issue.Message, 300)
-			}
+			msg := issue.Words()
 			log.add("SeaweedFS cannot start: " + msg)
 			return fail(fmt.Sprintf("SeaweedFS was deployed but its pod cannot start (%s). Fix the cause (for example set SEAWEEDFS_IMAGE to a pullable image) and %s, or delete the storage.", msg, retry.again), "not_ready", issue.Reason)
 		}

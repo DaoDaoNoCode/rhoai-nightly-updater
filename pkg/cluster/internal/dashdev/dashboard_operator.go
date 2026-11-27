@@ -864,6 +864,15 @@ func addDashboardRolloutDiagnostics(c *kube.Client, ns string, images []types.Da
 			case cs.State.Waiting != nil:
 				images[i].WaitingReason = cs.State.Waiting.Reason
 				images[i].WaitingMessage = cs.State.Waiting.Message
+				if rhoai.IsImagePullReason(cs.State.Waiting.Reason) {
+					// The kind, never the kubelet's message: a registry
+					// error can carry a signed URL. The page shows the
+					// reason and the image next to it.
+					images[i].WaitingMessage = rhoai.PullDetail(cs.State.Waiting.Reason, cs.State.Waiting.Message)
+					if cmd := rhoai.PodDescribeCommand(best.Metadata.Name, ns); cmd != "" {
+						images[i].WaitingMessage += "; the full answer: " + cmd
+					}
+				}
 				if cs.State.Waiting.Reason == "CrashLoopBackOff" && cs.LastState.Terminated != nil && cs.LastState.Terminated.Reason != "" {
 					images[i].WaitingMessage = "last exit: " + cs.LastState.Terminated.Reason
 				}
@@ -994,29 +1003,128 @@ func dashboardFlavorLabel(flavor string) string {
 	return "RHOAI build"
 }
 
-// clearDashboardManagedAnnotations removes opendatahub.io/managed from every
-// Dashboard-owned workload that has it. The old PR flow set it to "false",
-// which makes the dashboard operator skip the workload (odh-platform-utilities
-// pkg/deploy: managed=false is a create-only opt-out). It needs no session, so
-// it also works after the session annotation was lost or the Dashboard removed.
-func clearDashboardManagedAnnotations(c *kube.Client, ns, operatorName string) (cleared []string, failures []string) {
+// restoreWorkloadManagedAnnotations undoes what this tool's legacy PR flow
+// (DeployPRImage, before the dashboard module) did to opendatahub.io/managed
+// on a Dashboard-owned workload, which the dashboard operator then skips
+// (odh-platform-utilities pkg/deploy: managed=false is a create-only
+// opt-out): on every one that carries the flow's record
+// (LegacyOriginalManagedAnnotation) it restores the value recorded before
+// the flow set "false" (null removes it) and drops the record. A workload
+// without the record keeps whatever opendatahub.io/managed it has: "false"
+// is the platform's documented opt-out (ODH-ADR-Operator-0008) and nothing
+// shows that this tool set it. It needs no session, so it also works after
+// the session annotation was lost or the Dashboard removed. done says what
+// it changed, kept names the Dashboard-owned workloads that stay opted out
+// (a value the tool did not set), failures the patches that failed.
+func restoreWorkloadManagedAnnotations(c *kube.Client, ns, operatorName string) (done, kept, failures []string) {
 	items, err := listDashboardNamespaceDeployments(c, ns)
 	if err != nil {
-		return nil, []string{"list dashboard workloads: " + err.Error()}
+		return nil, nil, []string{"list dashboard workloads: " + err.Error()}
 	}
 	for _, d := range items {
 		if d.Metadata.Name == operatorName || dashboardOwner(d) == "" {
 			continue
 		}
-		if _, ok := d.Metadata.Annotations["opendatahub.io/managed"]; !ok {
+		if value, set := managedAfterRestore(d.Metadata.Annotations); set && value == "false" {
+			kept = append(kept, d.Metadata.Name)
+		}
+		if _, saved := d.Metadata.Annotations[LegacyOriginalManagedAnnotation]; !saved {
 			continue
 		}
-		patch := map[string]any{"metadata": map[string]any{"uid": d.Metadata.UID, "annotations": map[string]any{"opendatahub.io/managed": nil}}}
-		if err := c.PatchJSON(rhoai.NamespacedPath("apps/v1", "deployments", ns, d.Metadata.Name), patch); err != nil && !kube.IsK8sNotFound(err) {
+		what, err := restoreWorkloadManaged(c, ns, d)
+		switch {
+		case err != nil:
 			failures = append(failures, d.Metadata.Name+": "+err.Error())
-			continue
+		case what != "":
+			done = append(done, d.Metadata.Name+": "+what)
 		}
-		cleared = append(cleared, d.Metadata.Name)
 	}
-	return cleared, failures
+	return done, kept, failures
+}
+
+// restoreWorkloadManaged applies the legacy record on d, bound to the
+// resourceVersion it was decided on; after a conflict it reads the
+// workloads again (the list the caller made) and decides once more, at
+// most three times. what is "" when the record is gone meanwhile.
+func restoreWorkloadManaged(c *kube.Client, ns string, d Deployment) (what string, err error) {
+	for attempt := 0; ; attempt++ {
+		annotations, w := legacyManagedRestorePatch(d.Metadata.Annotations)
+		patch := map[string]any{"metadata": map[string]any{"uid": d.Metadata.UID, "resourceVersion": d.Metadata.ResourceVersion, "annotations": annotations}}
+		err = c.PatchJSON(rhoai.NamespacedPath("apps/v1", "deployments", ns, d.Metadata.Name), patch)
+		switch {
+		case err == nil:
+			return w, nil
+		case kube.IsK8sNotFound(err):
+			return "", nil
+		case !kube.IsK8sConflict(err) || attempt >= 2:
+			return "", err
+		}
+		items, lerr := listDashboardNamespaceDeployments(c, ns)
+		if lerr != nil {
+			return "", lerr
+		}
+		found := false
+		for _, current := range items {
+			if current.Metadata.UID == d.Metadata.UID {
+				d, found = current, true
+			}
+		}
+		if _, saved := d.Metadata.Annotations[LegacyOriginalManagedAnnotation]; !found || !saved {
+			return "", nil
+		}
+	}
+}
+
+// workloadsDecidedOn is what a deploy decides on per dashboard container:
+// the workload, its image and its opt-out (opendatahub.io/managed and the
+// legacy record), as a comparable text.
+func workloadsDecidedOn(images []types.DashboardDevImage, workloads map[string]Deployment) map[string]string {
+	out := map[string]string{}
+	for _, image := range images {
+		a := workloads[image.Deployment].Metadata.Annotations
+		managed, set := a[ManagedAnnotation]
+		record, saved := a[LegacyOriginalManagedAnnotation]
+		out[image.Deployment+"/"+image.Container] = fmt.Sprintf("%s %s managed=%q/%v record=%q/%v", image.WorkloadUID, image.CurrentImage, managed, set, record, saved)
+	}
+	return out
+}
+
+// managedAfterRestore is the opendatahub.io/managed value a Deployment keeps
+// once restoreWorkloadManagedAnnotations has applied the legacy flow's
+// record (its current value without a readable record).
+func managedAfterRestore(annotations map[string]string) (value string, set bool) {
+	if record, readable := readLegacyManagedRecord(annotations); readable {
+		return record.Value, record.Present
+	}
+	value, set = annotations[ManagedAnnotation]
+	return value, set
+}
+
+// runsDevBuild: the container runs a Dashboard Dev build, by its image
+// (a dev tag of the build repositories, ParseBuild) or the session's
+// target for it (session may be nil).
+func runsDevBuild(image types.DashboardDevImage, session *dashboardDevSession) bool {
+	if kind, _, _ := ParseBuild(image.Repository, image.CurrentImage); kind != "" {
+		return true
+	}
+	if session != nil {
+		for _, b := range session.Bindings {
+			if b.Deployment == image.Deployment && b.Container == image.Container && b.TargetImage == image.CurrentImage && b.TargetImage != releaseValue(session, b.EnvVar, "") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// devBuildOptOutText names a workload whose opt-out keeps it on a
+// Dashboard Dev build, and says how to proceed.
+func devBuildOptOutText(ns string, image types.DashboardDevImage) string {
+	return fmt.Sprintf("Deployment %s is opted out of management (%s: \"false\", which this tool did not set or has no usable record of) and container %s still runs the Dashboard Dev build %s, which the operator does not replace. Remove the opt-out (%s), then Revert to default again",
+		image.Deployment, ManagedAnnotation, image.Container, kube.TruncateText(image.CurrentImage, 120), workloadOptOutCommand(ns, image.Deployment))
+}
+
+// workloadOptOutCommand removes the opt-out from a dashboard workload.
+func workloadOptOutCommand(ns, name string) string {
+	return kube.ShellCommand("oc", "annotate", "deployment/"+name, "-n", ns, ManagedAnnotation+"-")
 }

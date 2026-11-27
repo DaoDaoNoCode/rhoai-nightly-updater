@@ -72,7 +72,7 @@ func BundleUnpackPullFailures(c *kube.Client, namespace string) ([]string, error
 		}
 		for _, cs := range pod.Status.InitContainerStatuses {
 			waiting := cs.State.Waiting
-			if cs.Name != bundlePullContainer || waiting == nil || !imagePullFailureReasons[waiting.Reason] {
+			if cs.Name != bundlePullContainer || waiting == nil || !rhoai.IsImagePullReason(waiting.Reason) {
 				continue
 			}
 			detail := waiting.Reason

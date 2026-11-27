@@ -197,16 +197,22 @@ func ApplyPodIssue(state *types.ResourceState, issue PodIssue) {
 	}
 	state.WaitingReason = issue.Reason
 	state.TerminalError = issue.Terminal
-	state.Message = issue.Reason
+	state.Message = issue.Words()
+}
+
+// Words is what may be shown of the issue ("" without a reason): the
+// reason and the message, but for a failed pull the reason, the kind of
+// error, the image and the command that shows the kubelet's full answer,
+// never the kubelet's message: a registry error can carry a signed URL
+// (rhoai.PullFailureNote).
+func (i PodIssue) Words() string {
 	switch {
-	case rhoai.IsImagePullReason(issue.Reason):
-		// The kind, never the kubelet's message: a registry error can carry
-		// a signed URL (rhoai.PullErrorKind).
-		state.Message = rhoai.PullFailureWords(issue.Reason, issue.Message)
-		if cmd := rhoai.PodDescribeCommand(issue.Pod, issue.Namespace); cmd != "" {
-			state.Message += "; the full answer: " + cmd
-		}
-	case issue.Message != "":
-		state.Message = issue.Reason + ": " + kube.TruncateText(issue.Message, 300)
+	case i.Reason == "":
+		return ""
+	case rhoai.IsImagePullReason(i.Reason):
+		return rhoai.PullFailureNote(i.Reason, i.Message, i.Image, i.Pod, i.Namespace)
+	case i.Message != "":
+		return i.Reason + ": " + kube.TruncateText(i.Message, 300)
 	}
+	return i.Reason
 }

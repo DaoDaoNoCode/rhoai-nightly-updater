@@ -781,8 +781,13 @@ func projectS3WaitReason(c *kube.Client, project string) string {
 		return fmt.Sprintf("Volume %s is Pending: no storage was provided for it yet (the project's quota, or no default StorageClass).", ProjectS3PVC)
 	}
 	var pods []struct {
+		Metadata struct {
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		} `json:"metadata"`
 		Status struct {
 			ContainerStatuses []struct {
+				Image string `json:"image"`
 				State struct {
 					Waiting *struct {
 						Reason  string `json:"reason"`
@@ -798,7 +803,10 @@ func projectS3WaitReason(c *kube.Client, project string) string {
 	for _, p := range pods {
 		for _, cs := range p.Status.ContainerStatuses {
 			if w := cs.State.Waiting; w != nil && w.Reason != "" && w.Reason != "ContainerCreating" {
-				return kube.TruncateText(strings.TrimSpace(w.Reason+": "+w.Message), 300)
+				// A failed pull gives its kind, never the kubelet's message.
+				issue := envkit.PodIssue{Reason: w.Reason, Message: strings.TrimSpace(w.Message), Image: cs.Image, Pod: p.Metadata.Name, Namespace: kube.NonEmpty(p.Metadata.Namespace, project)}
+				// Words cuts the detail, never the describe command.
+				return issue.Words()
 			}
 		}
 	}

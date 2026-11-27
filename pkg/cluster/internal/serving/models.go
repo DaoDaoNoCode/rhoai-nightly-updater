@@ -1923,8 +1923,9 @@ type ModelEvent struct {
 	LastTimestamp  string `json:"lastTimestamp"`
 	EventTime      string `json:"eventTime"`
 	InvolvedObject struct {
-		Kind string `json:"kind"`
-		Name string `json:"name"`
+		Kind      string `json:"kind"`
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
 	} `json:"involvedObject"`
 }
 
@@ -2021,13 +2022,9 @@ func DescribeModelPods(pods []ModelPod, newest *ModelEvent) modelProgress {
 func describeModelPods(pods []ModelPod, newest *ModelEvent, waitable func(*modelProgress)) modelProgress {
 	event := ""
 	if newest != nil && newest.Reason != "" {
-		msg := kube.TruncateText(newest.Message, 300)
 		// The kubelet's Failed event of a pull quotes the registry's
 		// answer, which can carry a signed URL: its kind only.
-		if strings.Contains(strings.ToLower(newest.Message), "pull") && (newest.Reason == "Failed" || rhoai.IsImagePullReason(newest.Reason)) {
-			msg = rhoai.PullErrorKind(newest.Message)
-		}
-		event = fmt.Sprintf(" (%s: %s)", newest.Reason, msg)
+		event = fmt.Sprintf(" (%s: %s)", newest.Reason, kube.TruncateText(rhoai.EventDetail(newest.Reason, newest.Message, newest.InvolvedObject.Name, newest.InvolvedObject.Namespace), 300))
 	}
 	var first *modelProgress
 	for _, p := range pods {
@@ -2058,8 +2055,8 @@ func DescribeModelPod(p ModelPod, event string) modelProgress {
 	}
 	check := func(s modelContainerStat, init bool) (modelProgress, bool) {
 		if w := s.State.Waiting; w != nil {
-			switch w.Reason {
-			case "ErrImagePull", "ImagePullBackOff":
+			switch r := w.Reason; {
+			case rhoai.IsImagePullReason(r) && r != "InvalidImageName":
 				// Credentials can reach a new node a few minutes after it
 				// joins (ROSA HCP, seen live): the wait gives it time.
 				ctr := modelContainerWords(s.Name, init)
@@ -2086,7 +2083,7 @@ func DescribeModelPod(p ModelPod, event string) modelProgress {
 					}
 				}
 				return pr, true
-			case "CrashLoopBackOff":
+			case r == "CrashLoopBackOff":
 				last := ""
 				if t := s.LastState.Terminated; t != nil {
 					last = fmt.Sprintf(" Last exit: %s, code %d.", t.Reason, t.ExitCode)
@@ -2095,9 +2092,9 @@ func DescribeModelPod(p ModelPod, event string) modelProgress {
 					}
 				}
 				return modelProgress{Problem: fmt.Sprintf("container %s keeps crashing.%s Its logs say why.", s.Name, last)}, true
-			case "CreateContainerConfigError", "CreateContainerError", "InvalidImageName":
+			case r == "CreateContainerConfigError" || r == "CreateContainerError" || r == "InvalidImageName":
 				return modelProgress{Problem: fmt.Sprintf("container %s cannot be created (%s: %s).", s.Name, w.Reason, kube.TruncateText(w.Message, 300))}, true
-			case "ContainerCreating", "PodInitializing":
+			case r == "ContainerCreating" || r == "PodInitializing":
 				if init {
 					return modelProgress{}, false
 				}

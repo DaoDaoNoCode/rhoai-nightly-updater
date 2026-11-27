@@ -38,6 +38,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -445,7 +447,12 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 	for _, image := range images {
 		if d := workloads[image.Deployment]; optedOut(&d) {
 			// The operator leaves it alone by design (Revert reports the
-			// annotation it could not remove).
+			// annotation it could not remove), and waiting cannot change
+			// it: one that still runs a Dashboard Dev build stops the
+			// revert, so the session stays.
+			if value, set := managedAfterRestore(d.Metadata.Annotations); set && value == "false" && runsDevBuild(image, session) {
+				return false, "", fmt.Errorf("%w: %s", errObserveFailed, devBuildOptOutText(ns, image))
+			}
 			continue
 		}
 		if image.CurrentImage != env[image.EnvVar] {
@@ -560,7 +567,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	} else if deleting {
 		return fail("The Dashboard CR is being deleted (dashboard removal or RHOAI uninstall in progress). No changes were made.", "prerequisites")
 	}
-	images, _, err := discoverDashboardWorkloads(c, operator, session)
+	images, workloads, err := discoverDashboardWorkloads(c, operator, session)
 	if err != nil {
 		return fail(err.Error(), "prerequisites")
 	}
@@ -657,6 +664,33 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	if built == 0 {
 		return fail("No installed dashboard components have an image for "+strings.Join(tags, " or ")+". Ensure CI has published the PR images.", "validation")
 	}
+	// A workload opted out of the operator (opendatahub.io/managed:
+	// "false") by someone else stays so (restoreWorkloadManagedAnnotations):
+	// the operator skips it, so a container of it that needs a new image
+	// would never get it, and the deploy is refused before any change.
+	blocked, optedOutNote := map[string][]string{}, []string{}
+	for i, b := range bindings {
+		if value, set := managedAfterRestore(workloads[b.Deployment].Metadata.Annotations); !set || value != "false" {
+			continue
+		}
+		if b.TargetImage != images[i].CurrentImage {
+			blocked[b.Deployment] = append(blocked[b.Deployment], b.Container)
+		}
+	}
+	for _, name := range deploymentNames(images) {
+		if value, set := managedAfterRestore(workloads[name].Metadata.Annotations); !set || value != "false" {
+			continue
+		}
+		if containers := blocked[name]; len(containers) > 0 {
+			which := "container " + strings.Join(containers, ", ")
+			if len(containers) > 1 {
+				which = "containers " + strings.Join(containers, ", ")
+			}
+			return fail(fmt.Sprintf("Deployment %s is opted out of management (%s: \"false\") and nothing shows that this tool set it, so %s would leave it alone and its %s would not run the %s build. Remove the opt-out if %s should follow the operator (%s), then deploy again. No changes were made.",
+				name, ManagedAnnotation, opName, which, label, name, workloadOptOutCommand(operator.Metadata.Namespace, name)), "prerequisites")
+		}
+		optedOutNote = append(optedOutNote, name)
+	}
 	operatorTarget, operatorTag := "", ""
 	if devOperator {
 		r := resolved[len(images)]
@@ -686,16 +720,39 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 		return fail("Cannot record the session: "+err.Error(), "internal")
 	}
 	action, _ := json.Marshal(types.DashboardDevAction{Action: "deploy-" + mode, By: user, At: now, Detail: "Deploying " + label})
-	// 0. opendatahub.io/managed left on Dashboard-owned workloads by the PR
-	// flow of older versions: the operator skips such a workload, so it
-	// would never run the build. They are the tool's own leftovers, which
-	// Revert removes too.
-	cleared, failures := clearDashboardManagedAnnotations(c, operator.Metadata.Namespace, opName)
-	if len(failures) > 0 {
-		return fail("Cannot remove opendatahub.io/managed left by an older version from "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+".", "prerequisites")
+	// The registry lookups took a while: what the deploy was decided on
+	// (the workloads, their images and opt-outs) is read again right
+	// before the first write, and a change refuses it.
+	again, againWorkloads, err := discoverDashboardWorkloads(c, operator, session)
+	if err != nil {
+		return fail("Cannot read the dashboard workloads again before changing them: "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
 	}
-	for _, w := range cleared {
-		logs = append(logs, w+": removed opendatahub.io/managed left by an older version, so "+opName+" manages it again")
+	if before, now := workloadsDecidedOn(images, workloads), workloadsDecidedOn(again, againWorkloads); !maps.Equal(before, now) {
+		var changed []string
+		for key := range now {
+			if before[key] != now[key] {
+				changed = append(changed, key)
+			}
+		}
+		for key := range before {
+			if _, ok := now[key]; !ok {
+				changed = append(changed, key)
+			}
+		}
+		sort.Strings(changed)
+		return fail("The dashboard workloads changed while the deploy checked the builds ("+strings.Join(changed, ", ")+": a workload, its image or its opendatahub.io/managed). No changes were made; deploy again.", "conflict")
+	}
+	// 0. opendatahub.io/managed that this tool's legacy PR flow set on a
+	// Dashboard-owned workload (it carries the flow's record): the operator
+	// skips such a workload, so it would never run the build. Revert
+	// restores it too.
+	restored, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, opName)
+	if len(failures) > 0 {
+		return fail("Cannot restore the opendatahub.io/managed value that this tool's PR flow set on "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+".", "prerequisites")
+	}
+	logs = append(logs, restored...)
+	for _, name := range optedOutNote {
+		logs = append(logs, name+": opted out of management ("+ManagedAnnotation+": \"false\", not set by this tool); the build does not change its images, so it is left as it is.")
 	}
 	// 1. The opt-out and the session (with the recorded owner) in one patch.
 	unchanged := func(current *Deployment) error {
@@ -748,6 +805,9 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 		message += fmt.Sprintf("; the other %d have no build for it and run the release image", len(images)-built)
 	}
 	message += "; " + operatorNote + ". " + opName + " is opted out of Platform management and does not follow RHOAI updates; revert after testing."
+	if len(optedOutNote) > 0 {
+		message += " " + strings.Join(optedOutNote, ", ") + " stay opted out of management (" + ManagedAnnotation + ": \"false\", not set by this tool) and keep their images."
+	}
 	success, code := true, ""
 	if waitErr != nil {
 		success, code = false, "not_ready"

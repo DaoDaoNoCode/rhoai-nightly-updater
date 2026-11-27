@@ -172,9 +172,6 @@ func PodOwner(p Pod) (string, string) {
 }
 
 var (
-	imagePullReasons = map[string]bool{
-		"ImagePullBackOff": true, "ErrImagePull": true, "InvalidImageName": true, "ErrImageNeverPull": true,
-	}
 	containerConfigReasons = map[string]bool{
 		"CreateContainerConfigError": true, "CreateContainerError": true, "RunContainerError": true,
 		"PreStartHookError": true, "PostStartHookError": true,
@@ -209,7 +206,7 @@ func ClassifyPod(p Pod, now time.Time) *PodIssue {
 		switch {
 		case w.Reason == "CrashLoopBackOff":
 			return issue(IssueCrashLoop, cs.Name, w.Reason, describeTermination(cs.LastState.Terminated, w.Message), cs.RestartCount)
-		case imagePullReasons[w.Reason]:
+		case rhoai.IsImagePullReason(w.Reason):
 			is := issue(IssueImagePull, cs.Name, w.Reason, w.Message, cs.RestartCount)
 			is.Image = cs.Image
 			return is
@@ -328,7 +325,8 @@ func LatestWarningEvent(c *kube.Client, namespace, podName string) (string, erro
 			}
 		}
 		if best == "" || when.After(bestTime) {
-			best = fmt.Sprintf("%s: %s", ev.Reason, strings.TrimSpace(ev.Message))
+			// A pull's Failed event quotes the registry's answer: its kind only.
+			best = fmt.Sprintf("%s: %s", ev.Reason, rhoai.EventDetail(ev.Reason, strings.TrimSpace(ev.Message), podName, namespace))
 			bestTime = when
 		}
 	}

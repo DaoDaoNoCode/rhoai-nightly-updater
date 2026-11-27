@@ -87,6 +87,15 @@ func TestLegacyRevertRestoresOriginalManagedAnnotation(t *testing.T) {
 		// Without a record the original is unknown: left unchanged.
 		{name: "revert-without-deploy-record", initial: map[string]string{"opendatahub.io/managed": "false"}, deploys: 0, want: "false", wantSet: true},
 		{name: "corrupt-record", initial: map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: "{not json"}, deploys: 0, want: "false", wantSet: true},
+		// A record that does not say what it records is unreadable, never
+		// "absent": the current value stays.
+		{name: "null-record", initial: map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: "null"}, deploys: 0, want: "false", wantSet: true},
+		{name: "empty-record", initial: map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: "{}"}, deploys: 0, want: "false", wantSet: true},
+		{name: "unknown-keys-only", initial: map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: `{"was":"absent"}`}, deploys: 0, want: "false", wantSet: true},
+		{name: "present-null", initial: map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":null}`}, deploys: 0, want: "false", wantSet: true},
+		{name: "present-without-value", initial: map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":true}`}, deploys: 0, want: "false", wantSet: true},
+		{name: "value-not-a-string", initial: map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":true,"value":false}`}, deploys: 0, want: "false", wantSet: true},
+		{name: "explicit-absent", initial: map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}, deploys: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			allPRImagesPublished(t)

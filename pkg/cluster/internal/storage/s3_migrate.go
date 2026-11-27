@@ -763,7 +763,9 @@ func (m *migrateRun) copyAndVerify(legacy *Legacy, dspas []DSPA, oldKeys S3Keys,
 	switch {
 	case errors.Is(err, errS3CannotStart):
 		m.deleteMigrateJob(job)
-		return fail(fmt.Sprintf("The copy Job's pod cannot start (%s: %s). Nothing else was changed. Fix the cause (for example set RCLONE_IMAGE to a pullable rclone image), then run %s again.", issue.Reason, kube.TruncateText(issue.Message, 300), m.op), "not_ready", "job cannot start")
+		// The Job and its pod are deleted: no command that shows the pod.
+		issue.Pod, issue.Namespace = "", ""
+		return fail(fmt.Sprintf("The copy Job's pod cannot start (%s). Nothing else was changed. Fix the cause (for example set RCLONE_IMAGE to a pullable rclone image), then run %s again.", issue.Words(), m.op), "not_ready", "job cannot start")
 	case errors.Is(err, ErrS3NotReady) && fresh:
 		return fail(fmt.Sprintf("The final copy and check are still running after %s, so %s. The copy keeps running: run %s again to keep waiting for it; the old storage is deleted only once it has passed.", timeout.Round(time.Second), m.kept, m.op), "in_progress", "final copy still running")
 	case errors.Is(err, ErrS3NotReady):

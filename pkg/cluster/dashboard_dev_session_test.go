@@ -53,6 +53,9 @@ type dashboardTagMock struct {
 	labels    map[string]map[string]string // digest -> config labels (none: a config without labels)
 	heads     map[string]int               // HEAD requests per "repo:tag"
 	stalled   map[string]bool              // repos whose requests are never answered
+	// onRequest runs before each registry request is answered (the cluster
+	// changing while a deploy checks the builds).
+	onRequest func()
 }
 
 // mockDashboardTags publishes exactly the given "repo:tag" builds (repo
@@ -85,6 +88,12 @@ func mockDashboardTags(t *testing.T, published ...string) *dashboardTagMock {
 }
 
 func (m *dashboardTagMock) RoundTrip(r *http.Request) (*http.Response, error) {
+	m.mu.Lock()
+	onRequest := m.onRequest
+	m.mu.Unlock()
+	if onRequest != nil {
+		onRequest()
+	}
 	m.mu.Lock()
 	stalled := false
 	for repo := range m.stalled {
@@ -511,7 +520,7 @@ func TestDashboardRevertRecoversFromAnyState(t *testing.T) {
 		}, 2},
 		{"old-pr-flow-unmanaged-workload", func(t *testing.T, f *dashboardDevFixture, c *Client) {
 			d := f.workloads["notebooks-ui"]
-			d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false"}
+			d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}
 			f.workloads["notebooks-ui"] = d
 			u := f.workloads["unrelated"]
 			u.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false"}
@@ -534,8 +543,8 @@ func TestDashboardRevertRecoversFromAnyState(t *testing.T) {
 					t.Fatalf("revert %d left the session annotation", attempt)
 				}
 			}
-			if _, ok := f.workloads["notebooks-ui"].Metadata.Annotations["opendatahub.io/managed"]; ok {
-				t.Fatal("managed annotation left on a Dashboard workload")
+			if len(f.workloads["notebooks-ui"].Metadata.Annotations) != 0 {
+				t.Fatalf("the legacy flow's opt-out left on a Dashboard workload: %v", f.workloads["notebooks-ui"].Metadata.Annotations)
 			}
 			if tc.name == "old-pr-flow-unmanaged-workload" && f.workloads["unrelated"].Metadata.Annotations["opendatahub.io/managed"] != "false" {
 				t.Fatal("revert changed a workload the Dashboard does not own")
@@ -586,7 +595,7 @@ func TestDashboardRevertReportsFailures(t *testing.T) {
 		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
 		mustDeploy(t, c, "pr", 1, "")
 		d := f.workloads["notebooks-ui"]
-		d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false"}
+		d.Metadata.Annotations = map[string]string{"opendatahub.io/managed": "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}
 		f.workloads["notebooks-ui"] = d
 		f.failWorkload = "notebooks-ui"
 		result, err := RevertDashboardImage(c)
@@ -664,7 +673,9 @@ func TestDashboardStuckRolloutReportsReasons(t *testing.T) {
 		wantMessage string
 		restarts    int
 	}{
-		{name: "image-pull", status: map[string]any{"state": map[string]any{"waiting": map[string]string{"reason": "ImagePullBackOff", "message": "Back-off pulling image"}}}, stuck: true, wantReason: "ImagePullBackOff", wantMessage: "Back-off pulling image"},
+		// The kubelet's back-off since Kubernetes 1.32 ends with the
+		// previous pull error: its kind only.
+		{name: "image-pull", status: map[string]any{"state": map[string]any{"waiting": map[string]string{"reason": "ImagePullBackOff", "message": `Back-off pulling image "quay.io/x/notebooks:1": reading blob: Get "` + signedBlobURL + `": unauthorized`}}}, stuck: true, wantReason: "ImagePullBackOff", wantMessage: `Back-off pulling image "quay.io/x/notebooks:1": unauthorized; the full answer: oc describe pod notebooks-new -n ` + fixtureAppsNS},
 		{name: "crash-loop", status: map[string]any{"restartCount": 4, "state": map[string]any{"waiting": map[string]string{"reason": "CrashLoopBackOff"}}, "lastState": map[string]any{"terminated": map[string]string{"reason": "Error"}}}, wantReason: "CrashLoopBackOff", wantMessage: "last exit: Error", restarts: 4},
 		{name: "unschedulable", conditions: []any{map[string]string{"type": "PodScheduled", "status": "False", "reason": "Unschedulable", "message": "0/3 nodes are available"}}, wantReason: "Unschedulable", wantMessage: "0/3 nodes are available"},
 	} {

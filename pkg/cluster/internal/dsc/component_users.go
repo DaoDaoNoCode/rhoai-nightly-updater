@@ -175,10 +175,14 @@ func componentUsers(c *kube.Client, key string) ([]componentUser, error) {
 			add(d.Meta, "pipeline server", false)
 		}
 	case "mlflowoperator":
-		// Only the MLflow CR named mlflow: the ServiceAccount may get that
-		// one and list none (deploy/template.yaml), and a list would be a
-		// new RBAC request. RHOAI's MLflow is that CR; an MLflow of another
-		// name, which the dashboard does not make, is not seen here.
+		// A get of the MLflow CR named mlflow, not a list: the
+		// ServiceAccount may get that one and list none
+		// (deploy/template.yaml), and a list would be a new RBAC request.
+		// The get sees every MLflow there can be: the CRD is cluster-scoped
+		// and admits no other name (red-hat-data-services/mlflow-operator
+		// api/v1/mlflow_types.go, rhoai-3.4 to rhoai-3.7 and main:
+		// +kubebuilder:resource:scope=Cluster and the XValidation rule
+		// self.metadata.name == 'mlflow').
 		cr, err := mlflow.ReadCR(c)
 		if kube.IsK8sNotFound(err) {
 			return nil, nil

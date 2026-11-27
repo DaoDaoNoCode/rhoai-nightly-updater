@@ -2,8 +2,11 @@ package cluster
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
@@ -124,6 +127,75 @@ func TestDashboardRevertObservesTheOldPauseToTheEnd(t *testing.T) {
 	}
 }
 
+// The pause of earlier versions (up to 5.0.0-alpha.3) ends only once the
+// release is seen: its session stays through the scale-up, so a Revert
+// after a failed check, or after the updater restarted between the
+// scale-up and the check, checks again instead of reporting success.
+func TestDashboardRevertOfTheOldPauseKeepsTheSessionUntilTheRelease(t *testing.T) {
+	const pause = `{"operatorUID":"operator-uid","replicas":2,"mode":"main"}`
+	setup := func(t *testing.T) (*dashboardDevFixture, *Client, func()) {
+		f, c := newDashboardDevFixture(t)
+		zero := 0
+		f.operator.Spec.Replicas = &zero
+		f.operator.Status.Replicas, f.operator.Status.ReadyReplicas, f.operator.Status.UpdatedReplicas = 0, 0, 0
+		f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = pause
+		for name := range f.renders {
+			d := f.workloads[name]
+			d.Spec.Template.Spec.Containers[0].Image = "quay.io/opendatahub/dev-" + name + ":main@sha256:" + strings.Repeat("d", 64)
+			f.workloads[name] = d
+		}
+		// The resumed operator is Ready but has not put the release
+		// images back yet; resume is it doing so.
+		renders := f.renders
+		f.renders = map[string]string{}
+		return f, c, func() {
+			f.renders = renders
+			f.render()
+		}
+	}
+	revertWaits := func(t *testing.T, f *dashboardDevFixture, c *Client) {
+		t.Helper()
+		for attempt := 1; attempt <= 2; attempt++ {
+			result, err := RevertDashboardImage(c)
+			if err != nil || result.Success || result.ErrorCode != "not_ready" || !strings.Contains(result.Message, "Revert to default again waits once more") {
+				t.Fatalf("revert %d: %+v %v", attempt, result, err)
+			}
+			if *f.operator.Spec.Replicas != 2 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != pause {
+				t.Fatalf("revert %d: replicas=%d session=%q", attempt, *f.operator.Spec.Replicas, f.operator.Metadata.Annotations[dashdev.SessionAnnotation])
+			}
+			if active, err := dashdev.Active(c); err != nil || !active {
+				t.Fatalf("revert %d: active=%v err=%v", attempt, active, err)
+			}
+		}
+	}
+	revertEnds := func(t *testing.T, f *dashboardDevFixture, c *Client) {
+		t.Helper()
+		if result, err := RevertDashboardImage(c); err != nil || !result.Success {
+			t.Fatalf("revert: %+v %v", result, err)
+		}
+		assertRelease(t, f)
+		if _, ok := f.operator.Metadata.Annotations[dashdev.SessionAnnotation]; ok || *f.operator.Spec.Replicas != 2 || len(f.platformPatches) != 0 {
+			t.Fatalf("session=%v replicas=%d platform patches=%v", ok, *f.operator.Spec.Replicas, f.platformPatches)
+		}
+	}
+	t.Run("the first check fails", func(t *testing.T) {
+		f, c, resume := setup(t)
+		revertWaits(t, f, c)
+		resume()
+		revertEnds(t, f, c)
+	})
+	t.Run("the updater restarted between the scale-up and the check", func(t *testing.T) {
+		f, c, resume := setup(t)
+		// What the scale-up patch leaves: the replicas back, the session kept.
+		two := 2
+		f.operator.Spec.Replicas = &two
+		f.rollout()
+		revertWaits(t, f, c)
+		resume()
+		revertEnds(t, f, c)
+	})
+}
+
 // Back to the installed operator after a failed patch: the session saved the
 // wanted image first, so a retry sets it and the readiness check compares it.
 func TestDashboardRetryBackToTheInstalledOperator(t *testing.T) {
@@ -197,23 +269,102 @@ func TestDashboardRevertPatchesTheLivePlatform(t *testing.T) {
 	})
 }
 
-// opendatahub.io/managed left on a Dashboard workload by the old PR flow
-// makes the operator skip it; Deploy removes it first, as Revert does.
-func TestDashboardDeployClearsLeftoverWorkloadOptOuts(t *testing.T) {
-	f, c := newDashboardDevFixture(t)
-	d := f.workloads["notebooks-ui"]
-	d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
-	f.workloads["notebooks-ui"] = d
-	mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
-	mustDeploy(t, c, "pr", 5, "")
-	if _, ok := f.workloads["notebooks-ui"].Metadata.Annotations[dashdev.ManagedAnnotation]; ok || !strings.Contains(fixtureImage(f, "notebooks-ui"), ":odh-pr-5@") {
-		t.Fatalf("notebooks-ui = %+v", f.workloads["notebooks-ui"])
+// opendatahub.io/managed: "false" on a Dashboard workload makes the
+// operator skip it. Deploy restores the value only where this tool's
+// legacy PR flow set it (its record, LegacyOriginalManagedAnnotation, is
+// there), as Revert does; an opt-out without the record is not the tool's
+// and stays: Deploy refuses before any change when the build needs a new
+// image in that workload, and otherwise only notes it.
+func TestDashboardDeployRestoresOnlyTheToolsWorkloadOptOuts(t *testing.T) {
+	optOut := func(f *dashboardDevFixture, name string, annotations map[string]string) {
+		d := f.workloads[name]
+		d.Metadata.Annotations = annotations
+		f.workloads[name] = d
+	}
+	untouched := func(t *testing.T, f *dashboardDevFixture, name string, want map[string]string) {
+		t.Helper()
+		if got := f.workloads[name].Metadata.Annotations; !maps.Equal(got, want) {
+			t.Fatalf("%s annotations = %v, want %v", name, got, want)
+		}
+		if _, ok := f.operator.Metadata.Annotations[dashdev.SessionAnnotation]; ok || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "" || len(f.changedEnv()) != 0 || !f.owned() {
+			t.Fatalf("the deploy changed the operator: %+v", f.operator.Metadata)
+		}
+	}
+	for _, tc := range []struct {
+		name, record, wantManaged string
+		wantSet                   bool
+	}{
+		{"set-by-the-tool-over-nothing", `{"present":false}`, "", false},
+		{"set-by-the-tool-over-true", `{"present":true,"value":"true"}`, "true", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newDashboardDevFixture(t)
+			optOut(f, "notebooks-ui", map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: tc.record})
+			mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
+			result := mustDeploy(t, c, "pr", 5, "")
+			annotations := f.workloads["notebooks-ui"].Metadata.Annotations
+			value, set := annotations[dashdev.ManagedAnnotation]
+			if _, ok := annotations[dashdev.LegacyOriginalManagedAnnotation]; ok || value != tc.wantManaged || set != tc.wantSet || !strings.Contains(fixtureImage(f, "notebooks-ui"), ":odh-pr-5@") {
+				t.Fatalf("notebooks-ui = %+v", f.workloads["notebooks-ui"])
+			}
+			if strings.Contains(strings.Join(result.Logs, "\n"), "older version") || !strings.Contains(strings.Join(result.Logs, "\n"), "notebooks-ui: ") {
+				t.Fatalf("logs %v", result.Logs)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name        string
+		annotations map[string]string
+	}{
+		{"set-by-someone-else", map[string]string{dashdev.ManagedAnnotation: "false"}},
+		// The record says it was "false" before the tool's flow: the user's.
+		{"recorded-as-the-users", map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":true,"value":"false"}`}},
+	} {
+		t.Run(tc.name+"-refused", func(t *testing.T) {
+			f, c := newDashboardDevFixture(t)
+			optOut(f, "notebooks-ui", tc.annotations)
+			mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
+			result, err := dashdev.DeployBuild(c, "pr", 5, "")
+			if err != nil || result.Success || result.ErrorCode != "prerequisites" ||
+				!strings.HasPrefix(result.Message, "Deployment notebooks-ui is opted out of management (opendatahub.io/managed: \"false\") and nothing shows that this tool set it, so "+fixtureOperatorName+" would leave it alone and its container notebooks-ui would not run the PR #5 (RHOAI build) build.") ||
+				!strings.Contains(result.Message, "oc annotate deployment/notebooks-ui -n "+fixtureAppsNS+" opendatahub.io/managed-") || !strings.HasSuffix(result.Message, "No changes were made.") {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			untouched(t, f, "notebooks-ui", tc.annotations)
+			if fixtureImage(f, "notebooks-ui") != "release-notebooks" {
+				t.Fatalf("notebooks-ui runs %s", fixtureImage(f, "notebooks-ui"))
+			}
+		})
+		t.Run(tc.name+"-noted", func(t *testing.T) {
+			// No build of notebooks for the PR: the workload keeps its
+			// release image, so the opt-out stops nothing.
+			f, c := newDashboardDevFixture(t)
+			optOut(f, "notebooks-ui", tc.annotations)
+			mockDashboardTags(t, "odh-dashboard:odh-pr-5")
+			result := mustDeploy(t, c, "pr", 5, "")
+			if !strings.Contains(result.Message, " notebooks-ui stay opted out of management (opendatahub.io/managed: \"false\", not set by this tool) and keep their images.") {
+				t.Fatalf("message %q", result.Message)
+			}
+			want := map[string]string{dashdev.ManagedAnnotation: "false"}
+			if _, ok := tc.annotations[dashdev.LegacyOriginalManagedAnnotation]; !ok {
+				want = tc.annotations
+			}
+			if got := f.workloads["notebooks-ui"].Metadata.Annotations; !maps.Equal(got, want) || fixtureImage(f, "notebooks-ui") != "release-notebooks" {
+				t.Fatalf("notebooks-ui = %+v", f.workloads["notebooks-ui"])
+			}
+			// Revert leaves it as it is and says so.
+			revert, err := RevertDashboardImage(c)
+			if err != nil || !revert.Success || !strings.Contains(revert.Message, "Deployment notebooks-ui stays opted out of management") {
+				t.Fatalf("revert=%+v err=%v", revert, err)
+			}
+			if got := f.workloads["notebooks-ui"].Metadata.Annotations; !maps.Equal(got, want) {
+				t.Fatalf("revert changed notebooks-ui: %v", got)
+			}
+		})
 	}
 	t.Run("refused-when-it-cannot", func(t *testing.T) {
 		f, c := newDashboardDevFixture(t)
-		d := f.workloads["notebooks-ui"]
-		d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
-		f.workloads["notebooks-ui"] = d
+		optOut(f, "notebooks-ui", map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`})
 		f.failWorkload = "notebooks-ui"
 		mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
 		result, err := dashdev.DeployBuild(c, "pr", 5, "")
@@ -221,6 +372,177 @@ func TestDashboardDeployClearsLeftoverWorkloadOptOuts(t *testing.T) {
 			t.Fatalf("result=%+v err=%v", result, err)
 		}
 	})
+}
+
+// Revert, with or without a session, restores opendatahub.io/managed only
+// on the workloads that carry the legacy PR flow's record, and leaves an
+// opt-out without it (ODH-ADR-Operator-0008's documented user opt-out).
+func TestDashboardRevertRestoresOnlyTheToolsWorkloadOptOuts(t *testing.T) {
+	for _, withSession := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no-session", true: "after-a-deploy"}[withSession], func(t *testing.T) {
+			f, c := newDashboardDevFixture(t)
+			if withSession {
+				mockDashboardTags(t, "odh-dashboard:odh-pr-5")
+				mustDeploy(t, c, "pr", 5, "")
+			}
+			legacy := f.workloads[dashdev.DeploymentName]
+			legacy.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":true,"value":"true"}`}
+			f.workloads[dashdev.DeploymentName] = legacy
+			user := f.workloads["notebooks-ui"]
+			user.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
+			f.workloads["notebooks-ui"] = user
+			result, err := RevertDashboardImage(c)
+			if err != nil || !result.Success || !strings.Contains(result.Message, "Deployment notebooks-ui stays opted out of management (opendatahub.io/managed: \"false\", which this tool did not set)") ||
+				strings.Contains(result.Message, "Deployment "+dashdev.DeploymentName+" stays") {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			if got := f.workloads[dashdev.DeploymentName].Metadata.Annotations; !maps.Equal(got, map[string]string{dashdev.ManagedAnnotation: "true"}) {
+				t.Fatalf("%s annotations = %v", dashdev.DeploymentName, got)
+			}
+			if got := f.workloads["notebooks-ui"].Metadata.Annotations; !maps.Equal(got, map[string]string{dashdev.ManagedAnnotation: "false"}) {
+				t.Fatalf("notebooks-ui annotations = %v", got)
+			}
+			// Nothing of the tool's is left, so no override is reported.
+			if active, err := dashdev.Active(c); err != nil || active {
+				t.Fatalf("active=%v err=%v", active, err)
+			}
+		})
+	}
+}
+
+// A user's opt-out that keeps a workload on the Dashboard Dev build: the
+// operator does not replace its image, so Revert does not end the session
+// and an RHOAI operation does not go ahead; both name the Deployment and
+// say how to proceed. Without the opt-out, Revert ends.
+func TestDashboardRevertStopsAtAnOptOutOnTheDevBuild(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
+	mustDeploy(t, c, "pr", 5, "")
+	d := f.workloads["notebooks-ui"]
+	d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
+	f.workloads["notebooks-ui"] = d
+	want := "Deployment notebooks-ui is opted out of management (opendatahub.io/managed: \"false\", which this tool did not set or has no usable record of) and container notebooks-ui still runs the Dashboard Dev build quay.io/opendatahub/odh-mod-arch-notebooks:odh-pr-5@"
+	command := "oc annotate deployment/notebooks-ui -n " + fixtureAppsNS + " opendatahub.io/managed-"
+	result, err := RevertDashboardImage(c)
+	if err != nil || result.Success || !strings.Contains(result.Message, want) || !strings.Contains(result.Message, command) || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
+		t.Fatalf("revert=%+v err=%v", result, err)
+	}
+	if err := dashdev.RevertForOperation(c); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("RevertForOperation: %v", err)
+	}
+	delete(d.Metadata.Annotations, dashdev.ManagedAnnotation)
+	f.workloads["notebooks-ui"] = d
+	f.renderOne("notebooks-ui")
+	if result, err := RevertDashboardImage(c); err != nil || !result.Success || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" {
+		t.Fatalf("revert after the opt-out went: %+v %v", result, err)
+	}
+	assertRelease(t, f)
+}
+
+// Without a session, Revert that restores a legacy opt-out reports success
+// only once the operator has put the release image back and the workload
+// is ready; one the operator never restores fails, and says so.
+func TestDashboardSessionlessRevertObservesTheRestoredWorkload(t *testing.T) {
+	legacyLeftover := func(f *dashboardDevFixture) {
+		d := f.workloads["notebooks-ui"]
+		d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}
+		d.Spec.Template.Spec.Containers[0].Image = "quay.io/opendatahub/odh-mod-arch-notebooks:odh-pr-5@sha256:" + strings.Repeat("e", 64)
+		f.workloads["notebooks-ui"] = d
+	}
+	t.Run("restored", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		legacyLeftover(f)
+		f.lag = true // the restored workload's new pods are ready only on later reads
+		if active, err := dashdev.Active(c); err != nil || !active {
+			t.Fatalf("active=%v err=%v", active, err)
+		}
+		result, err := RevertDashboardImage(c)
+		if err != nil || !result.Success || !slices.Contains(result.Logs, "The dashboard workloads run the release images and are ready.") {
+			t.Fatalf("revert: %+v %v", result, err)
+		}
+		assertRelease(t, f)
+		if len(f.workloads["notebooks-ui"].Metadata.Annotations) != 0 {
+			t.Fatalf("annotations %v", f.workloads["notebooks-ui"].Metadata.Annotations)
+		}
+	})
+	t.Run("never restored", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		legacyLeftover(f)
+		delete(f.renders, "notebooks-ui") // the operator does not render it
+		result, err := RevertDashboardImage(c)
+		if err != nil || result.Success || result.ErrorCode != "not_ready" || !strings.Contains(result.Message, "notebooks-ui/notebooks-ui does not run the release image yet") {
+			t.Fatalf("revert: %+v %v", result, err)
+		}
+	})
+}
+
+// The PR flow before the record (before 2026-10-05) left managed=false and
+// a PR image on a Dashboard workload without a record: an override that
+// Active reports and Revert names, but never restores by itself.
+func TestDashboardPreRecordPRDeployIsAnUnresolvedOverride(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	d := f.workloads["notebooks-ui"]
+	d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
+	d.Spec.Template.Spec.Containers[0].Image = "quay.io/opendatahub/odh-mod-arch-notebooks:odh-pr-5@sha256:" + strings.Repeat("e", 64)
+	f.workloads["notebooks-ui"] = d
+	if active, err := dashdev.Active(c); err != nil || !active {
+		t.Fatalf("active=%v err=%v", active, err)
+	}
+	err := dashdev.RevertForOperation(c)
+	if err == nil || !strings.Contains(err.Error(), "Deployment notebooks-ui is opted out of management") || !strings.Contains(err.Error(), "oc annotate deployment/notebooks-ui -n "+fixtureAppsNS+" opendatahub.io/managed-") {
+		t.Fatalf("RevertForOperation: %v", err)
+	}
+	if got := f.workloads["notebooks-ui"].Metadata.Annotations; !maps.Equal(got, map[string]string{dashdev.ManagedAnnotation: "false"}) {
+		t.Fatalf("annotations %v", got)
+	}
+	// The same opt-out on a release image is the user's and no override.
+	d.Spec.Template.Spec.Containers[0].Image = "release-notebooks"
+	f.workloads["notebooks-ui"] = d
+	if active, err := dashdev.Active(c); err != nil || active {
+		t.Fatalf("active=%v err=%v", active, err)
+	}
+}
+
+// Deploy decides on the workloads read before the registry lookups: an
+// opt-out added meanwhile refuses it before the first write.
+func TestDashboardDeployRefusesWhenTheWorkloadsChangeDuringTheLookups(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	m := mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
+	var once sync.Once
+	m.onRequest = func() {
+		once.Do(func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			d := f.workloads["notebooks-ui"]
+			d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
+			f.workloads["notebooks-ui"] = d
+		})
+	}
+	result, err := dashdev.DeployBuild(c, "pr", 5, "")
+	if err != nil || result.Success || result.ErrorCode != "conflict" || !strings.Contains(result.Message, "changed while the deploy checked the builds (notebooks-ui/notebooks-ui") || !strings.Contains(result.Message, "No changes were made") {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if len(f.writes) != 0 || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" {
+		t.Fatalf("writes %v", f.writes)
+	}
+}
+
+// The restore of a legacy opt-out is bound to the resourceVersion it was
+// decided on, and decided again after a conflict.
+func TestDashboardLegacyOptOutRestoreRetriesAConflict(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	d := f.workloads["notebooks-ui"]
+	d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}
+	f.workloads["notebooks-ui"] = d
+	f.workloadConflicts = 1
+	mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
+	mustDeploy(t, c, "pr", 5, "")
+	if len(f.workloads["notebooks-ui"].Metadata.Annotations) != 0 || !strings.Contains(fixtureImage(f, "notebooks-ui"), ":odh-pr-5@") {
+		t.Fatalf("notebooks-ui = %+v", f.workloads["notebooks-ui"])
+	}
+	if len(f.workloadPatchRVs) != 2 || f.workloadPatchRVs[0] == "" || f.workloadPatchRVs[1] == "" {
+		t.Fatalf("patches bound to %q", f.workloadPatchRVs)
+	}
 }
 
 // A restore that is not seen in time leaves no request on the Platform.

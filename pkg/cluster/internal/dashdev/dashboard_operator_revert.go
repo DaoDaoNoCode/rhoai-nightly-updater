@@ -34,11 +34,11 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		return &types.OperationResponse{Success: false, Message: message, ErrorCode: code, Logs: logs}
 	}
 	ns, name := target.Operator.Namespace, target.Operator.Name
-	// The PR flow before the module operator set managed=false on workloads.
-	cleared, failures := clearDashboardManagedAnnotations(c, ns, name)
-	for _, workload := range cleared {
-		logs = append(logs, workload+": removed opendatahub.io/managed so the operator manages it again")
-	}
+	// The legacy PR flow set managed=false on rhods-dashboard and recorded
+	// the value it replaced; an opt-out without that record is not the
+	// tool's, and stays.
+	restored, kept, failures := restoreWorkloadManagedAnnotations(c, ns, name)
+	logs = append(logs, restored...)
 	read := func() (*Deployment, *types.OperationResponse) {
 		operator, err := readDashboardOperatorAt(c, ns, name)
 		if err != nil {
@@ -65,7 +65,12 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		}
 	}
 
-	// 1. The pause of an older version: scale the operator back up.
+	// 1. The pause of an older version: scale the operator back up. Its
+	// session stays until step 3, after the release was observed: a retry
+	// after a failed or interrupted observation (the updater restarted) finds
+	// the operator scaled up but the session still there, and observes again.
+	scaledUp := false
+	observed := false // a check below saw the release
 	if dashboardOperatorReplicas(operator) == 0 {
 		replicas := OperatorDefaultReplicas
 		if session != nil && session.legacyPause() {
@@ -77,8 +82,8 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 			}
 			logs = append(logs, fmt.Sprintf("Original replica count unknown (%s); scaling up to the chart default of %d.", reason, replicas))
 		}
-		var keep any // a pause session ends here; a newer one stays for step 2
-		if session != nil && !session.legacyPause() {
+		var keep any // a corrupt annotation goes; a session stays for step 2 or 3
+		if session != nil {
 			keep = operator.Metadata.Annotations[SessionAnnotation]
 		}
 		var err error
@@ -103,19 +108,26 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 			return failed
 		}
 		session, _ = SessionOf(operator)
-		if session != nil && session.legacyPause() {
-			session = nil
-		}
+		scaledUp = true
+	}
+	if scaledUp || (session != nil && session.legacyPause()) {
+		pause := session != nil && session.legacyPause()
 		// Only Platform-owned here (otherwise step 2 runs): the resumed
 		// operator puts the release images back by itself, and that is
 		// observed before reporting it, as below.
-		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() && !optedOut(operator) && session == nil {
+		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() && !optedOut(operator) && (session == nil || pause) {
 			if err := observe(c, name+" restoring the release images", func(c *kube.Client) (bool, string, error) {
 				return restoredCheck(c, ns, name, owner.UID, nil)
 			}); err != nil {
 				return fail("Scaled "+name+" back up, but "+err.Error()+". Revert to default again waits once more.", "not_ready")
 			}
 			logs = append(logs, name+" and the dashboard run the release images and are ready.")
+			observed = true
+		}
+		if pause {
+			// Step 2 runs for an opted-out or detached operator and
+			// observes the release itself; step 3 removes the session.
+			session = nil
 		}
 	}
 
@@ -132,6 +144,7 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		}
 		if done, _, err := restoredCheck(c, ns, name, owner.UID, session); err == nil && done {
 			logs = append(logs, owner.String()+" already owns "+name+" with the release images.")
+			observed = true
 		} else {
 			if optedOut(operator) {
 				if err := annotateOperatorRetrying(c, operator, map[string]any{ManagedAnnotation: nil, dashboardDevLastActionAnnotation: action("Returning " + name + " to " + owner.String())}, nil); err != nil {
@@ -156,6 +169,7 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 				return fail(kube.SentenceStart(err.Error())+"; "+removed+". The session stays; Revert to default again asks the Platform once more.", "not_ready")
 			}
 			logs = append(logs, owner.String()+" owns "+name+" again; it and the dashboard run the release images and are ready.")
+			observed = true
 			if err := requestPlatformReconcile(c, owner, nil); err != nil {
 				note = fmt.Sprintf(" The request annotation stays on %s (%v); remove it with %s.", owner, err, kube.ShellCommand("oc", "annotate", "platforms."+rhoai.PlatformGroup, owner.Name, ReconcileRequestedAnnotation+"-"))
 			} else {
@@ -164,6 +178,20 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		}
 		if operator, failed = read(); failed != nil {
 			return failed
+		}
+	}
+
+	// Nothing above observed the release, but a workload's opt-out was
+	// restored or stays: see the operator put the release images back
+	// (and no opted-out workload left on a Dashboard Dev build) first.
+	if !observed && (len(restored) > 0 || len(kept) > 0) {
+		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() {
+			if err := observe(c, name+" restoring the dashboard workloads", func(c *kube.Client) (bool, string, error) {
+				return restoredCheck(c, ns, name, owner.UID, session)
+			}); err != nil {
+				return fail(kube.SentenceStart(strings.TrimPrefix(err.Error(), errObserveFailed.Error()+": "))+". Revert to default again checks once more.", "not_ready")
+			}
+			logs = append(logs, "The dashboard workloads run the release images and are ready.")
 		}
 	}
 
@@ -178,6 +206,9 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		return fail("The release is back, but the session could not be removed from "+name+": "+err.Error()+". Retry Revert to default.", kube.ErrorCodeFromK8sErr(err))
 	}
 	message := name + " is managed by the Platform again, and the dashboard runs the installed release." + note
+	for _, workload := range kept {
+		message += " Deployment " + workload + " stays opted out of management (" + ManagedAnnotation + ": \"false\", which this tool did not set), so it keeps its images; to return it to the operator: " + workloadOptOutCommand(ns, workload) + "."
+	}
 	if session != nil && session.OperatorTarget != "" {
 		message += " Objects the dev operator created (for example ConfigMap dashboard-namespaced-rbac-state) are left as they are; the tool never deletes them."
 	}
@@ -229,7 +260,11 @@ func revertOwner(c *kube.Client, operator *Deployment, session *dashboardDevSess
 // module's operator is opted out of the Platform, has no controller owner,
 // is at 0 replicas (the pause of an older Dashboard Dev, or a change
 // outside the tool), a session or a corrupt session annotation exists, or
-// a Dashboard-owned workload carries opendatahub.io/managed. On a cluster
+// a Dashboard-owned workload carries the legacy PR flow's record of
+// opendatahub.io/managed (LegacyOriginalManagedAnnotation; an opt-out
+// without it is not the tool's), or an opted-out one still runs a
+// Dashboard Dev build (left by the PR flow before that record; Revert
+// names it and how to proceed). On a cluster
 // without a dashboard module (RHOAI 3.4 and older) it reports the legacy
 // flow's managed=false annotation, its saved original, or a PR/main build on
 // rhods-dashboard. Without a DSCInitialization there is no dashboard, so
@@ -265,7 +300,22 @@ func ActiveOperator(c *kube.Client) (active bool, operator string, err error) {
 		return false, "", err
 	}
 	for _, d := range items {
-		if _, ok := d.Metadata.Annotations[ManagedAnnotation]; ok && d.Metadata.UID != op.Metadata.UID && dashboardOwner(d) != "" {
+		if _, saved := d.Metadata.Annotations[LegacyOriginalManagedAnnotation]; saved && d.Metadata.UID != op.Metadata.UID && dashboardOwner(d) != "" {
+			return true, op.Ref(), nil
+		}
+	}
+	// The PR flow before the record (before 2026-10-05) left
+	// managed=false without one: an opted-out workload on a Dashboard Dev
+	// build is an override nothing restores by itself (Revert names it).
+	images, workloads, err := discoverDashboardWorkloads(c, op, nil)
+	if errors.Is(err, errNoDashboard) {
+		return false, op.Ref(), nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	for _, image := range images {
+		if value, set := managedAfterRestore(workloads[image.Deployment].Metadata.Annotations); set && value == "false" && runsDevBuild(image, nil) {
 			return true, op.Ref(), nil
 		}
 	}

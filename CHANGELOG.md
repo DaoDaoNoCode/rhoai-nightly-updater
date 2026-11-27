@@ -396,7 +396,9 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   session. Diagnostics no longer flags the tool's own opt-out during a live
   session, and flags a dashboard operator Dashboard Dev left detached.
   Every Revert, a migration from the pause included, reports success only
-  once the release is observed. A redeploy within a session reads the
+  once the release is observed; the pause's session stays on the operator
+  until then, so a Revert repeated after a failed check, or after the
+  updater restarted between the scale-up and the check, checks again. A redeploy within a session reads the
   release from the DataScienceCluster and refuses when it cannot. The
   DataScienceCluster hard reset ends a Dashboard Dev session first.
 
@@ -655,6 +657,54 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   turned back" now also name a hard reset of this tool as a cause, with the
   same manual steps. No new permission: the apply is the existing `patch` on
   DataScienceClusters with the signed-in user's token.
+- **No status or error quotes a kubelet's pull message any more.** A
+  registry's answer can quote a redirect's signed URL, and since Kubernetes
+  1.32 the kubelet's back-off message carries it too. Six more places
+  passed the kubelet's message through: the Dashboard Dev page's image
+  rows, the project S3 storage's status, SeaweedFS's setup (its "not ready"
+  and "cannot start" results and logs), the storage migration's copy Job,
+  the workbench state, and Diagnostics' pods stuck creating whose newest
+  Warning event is a failed pull. They now say the reason, the image, the
+  kind of error and `oc describe pod <pod> -n <namespace>` for the full
+  answer (the copy Job's, whose pod is deleted, without the command). The
+  same now holds for every image reason the kubelet sets, not only
+  ErrImagePull, ImagePullBackOff, InvalidImageName and ErrImageNeverPull:
+  ImageInspectError, the container runtime's RegistryUnavailable and
+  SignatureValidationFailed, and the security profile pulls of newer
+  Kubernetes; and for a FailedCreatePodSandBox event of a sandbox image
+  that could not be pulled (Diagnostics, a model's progress). A long image
+  reference no longer cuts the command off. A test now fails when code
+  starts decoding a container's waiting or terminated message, calling a
+  function that returns one, or reading events, until that reader is
+  reviewed.
+
+- **Dashboard Dev leaves a dashboard workload's own opt-out alone.** Deploy
+  and Revert removed `opendatahub.io/managed` from every Dashboard-owned
+  Deployment, whatever its value and whoever set it, although
+  `opendatahub.io/managed: "false"` is the platform's documented user
+  opt-out (ODH-ADR-Operator-0008); the legacy revert had the same bug once
+  (fixed in October). They now change it only where this tool's legacy PR
+  flow set it, shown by its record
+  (`rhoai-nightly-updater.opendatahub.io/original-managed`): the recorded
+  value comes back (or the annotation goes) and the record is removed. Any
+  other opt-out stays. Deploy refuses before changing anything when such a
+  Deployment would keep a container off the selected build, naming it and
+  the `oc annotate deployment/<name> -n <namespace> opendatahub.io/managed-`
+  command that removes the
+  opt-out; otherwise Deploy and Revert note it. Such an opt-out alone no
+  longer reads as an active Dashboard Dev session, and the log no longer
+  blames "an older version" for it. Revert, and an RHOAI operation that
+  reverts first, stop while such an opt-out keeps a Deployment on a
+  Dashboard Dev build (the session stays; the message names it and the
+  command), and the same opt-out left by the PR flow of early October,
+  before the record existed, reads as an active override. A Revert without
+  a session that restored or kept a workload's opt-out reports success
+  only once the release images are back. Deploy reads the workloads again
+  right before its first change and refuses when one changed during the
+  registry lookups; the restore is bound to the resourceVersion it was
+  decided on. A record without an explicit `present` (and `value`) is
+  unreadable and keeps the current value, instead of reading as "absent".
+
 - **A hard reset no longer hangs on KServe while LLMInferenceServices
   exist.** Live on RHOAI 3.7.0-ea.1, a hard reset that brings `kserve` back
   listed an LLMInferenceService only under what stops working, deleted the
@@ -763,9 +813,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   pull now say the reason, the image, the kind of error (manifest unknown,
   unauthorized, timeout, registry not reachable, rate limited, and whether
   the mirrors failed too) and `oc describe pod <pod> -n <namespace>` for the
-  full answer. InvalidImageName and the kubelet's back-off message, which
-  name only the image, are still shown. The model's mirror wait still reads
-  the message to decide.
+  full answer. InvalidImageName, which names only the image, is still
+  shown. The kubelet's back-off is shown up to the image (`Back-off pulling
+  image "<image>"`): since Kubernetes 1.32 the kubelet adds the previous pull
+  error after it, the registry's raw answer, and of that only the kind is
+  shown (for example `Back-off pulling image "<image>": unauthorized`). The
+  model's mirror wait still reads the message to decide.
 - **The web console's pull secret form, said plainly.** On the same cluster
   the entry was then edited in the OpenShift web console with
   "<robot>:<token>" in the Password field, so the login became
