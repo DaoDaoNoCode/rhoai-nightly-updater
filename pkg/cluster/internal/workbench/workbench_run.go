@@ -222,13 +222,13 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 	}
 	pvc, pvcFound, err := readStorage(c, project)
 	if err != nil {
-		return r.fail("check", fmt.Sprintf("Cannot read PersistentVolumeClaim %s in %s: %v. Nothing was changed.", StorageName, project, err), kube.ErrorCodeFromK8sErr(err), "read failed")
+		return r.fail("check", fmt.Sprintf("Cannot read storage %s in %s: %v. Nothing was changed.", StorageName, project, err), kube.ErrorCodeFromK8sErr(err), "read failed")
 	}
 	switch {
 	case pvcFound && !rec.OwnsStorage(pvc.Metadata):
-		return r.fail("check", fmt.Sprintf("PersistentVolumeClaim %s in %s already exists and was not created by this tool, so it is not used for the workbench. Delete or rename it in the dashboard, then set up again. Nothing was changed.", StorageName, project), "not_managed", "foreign storage")
+		return r.fail("check", fmt.Sprintf("Storage %s in %s already exists and was not created by this tool, so it is not used for the workbench. Delete or rename it in the dashboard, then set up again. Nothing was changed.", StorageName, project), "not_managed", "foreign storage")
 	case pvcFound && pvc.Metadata.Terminating():
-		return r.fail("check", fmt.Sprintf("PersistentVolumeClaim %s in %s is being deleted; set up again once it is gone. Nothing was changed.", StorageName, project), "terminating", "storage terminating")
+		return r.fail("check", fmt.Sprintf("Storage %s in %s is being deleted; set up again once it is gone. Nothing was changed.", StorageName, project), "terminating", "storage terminating")
 	}
 	if pvcFound {
 		if msg, code := r.keptStorageInUse(project, rec); msg != "" {
@@ -242,7 +242,7 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 	pvcObj, nbObj := PVCManifest(plan), NotebookManifest(plan)
 	if !pvcFound {
 		if _, err := create(c, rhoai.NamespacedPath("v1", "persistentvolumeclaims", project, ""), pvcObj, true); err != nil {
-			return r.fail("check", fmt.Sprintf("The API server rejects PersistentVolumeClaim %s: %v. Nothing was changed.", StorageName, err), kube.ErrorCodeFromK8sErr(err), "storage dry run failed")
+			return r.fail("check", fmt.Sprintf("The API server rejects storage %s: %v. Nothing was changed.", StorageName, err), kube.ErrorCodeFromK8sErr(err), "storage dry run failed")
 		}
 	}
 	// Safe point: nothing was made yet. It comes before the Notebook's
@@ -286,17 +286,17 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 			})
 		switch res.Outcome {
 		case record.TrackedNotStarted:
-			return r.fail("storage", fmt.Sprintf("Cannot create PersistentVolumeClaim %s in %s: %s Nothing was changed.", StorageName, project, record.ErrorSentence(c, res.Err)), record.ErrorCode(res.Err), "pending write failed")
+			return r.fail("storage", fmt.Sprintf("Cannot create storage %s in %s: %s Nothing was changed.", StorageName, project, record.ErrorSentence(c, res.Err)), record.ErrorCode(res.Err), "pending write failed")
 		case record.TrackedCreateFailed:
-			msg := fmt.Sprintf("Cannot create PersistentVolumeClaim %s in %s: %v.", StorageName, project, res.Err)
+			msg := fmt.Sprintf("Cannot create storage %s in %s: %v.", StorageName, project, res.Err)
 			if res.Kept {
 				return r.fail("storage", msg+record.PendingKeptNote, kube.ErrorCodeFromK8sErr(res.Err), "storage create failed")
 			}
 			return r.fail("storage", msg+" Nothing was changed.", kube.ErrorCodeFromK8sErr(res.Err), "storage create failed")
 		case record.TrackedKept:
-			return r.fail("storage", record.NotRecordedNorUndone("PersistentVolumeClaim "+StorageName+" in "+project, res.Err, res.UndoErr), record.ErrorCode(res.Err), "record failed")
+			return r.fail("storage", record.NotRecordedNorUndone("Storage "+StorageName+" in "+project, res.Err, res.UndoErr), record.ErrorCode(res.Err), "record failed")
 		case record.TrackedUndone:
-			return r.fail("storage", fmt.Sprintf("PersistentVolumeClaim %s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", StorageName, record.ErrorText(c, res.Err)), record.ErrorCode(res.Err), "record failed")
+			return r.fail("storage", fmt.Sprintf("Storage %s was created, but this tool could not record it as its own (%s), so it was deleted again. Set up again to retry.", StorageName, record.ErrorText(c, res.Err)), record.ErrorCode(res.Err), "record failed")
 		}
 		r.step("storage", "success", fmt.Sprintf("Created storage %s.", StorageName))
 	}
@@ -304,7 +304,7 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 	// Safe point: the storage is made and recorded; as when the
 	// workbench's create fails, it stays for the next setup.
 	if cancel := record.CancelRequested(c); cancel != nil {
-		return r.cancelled("workbench", cancel, fmt.Sprintf("No workbench was created; its storage %s stays, recorded as this tool's, and the next setup uses it (Delete storage on the Workbench tab removes it).", StorageName))
+		return r.cancelled("workbench", cancel, fmt.Sprintf("No workbench was created; its storage %s stays, and the next setup uses it (Delete storage removes it).", StorageName))
 	}
 	// Again right before the create: a workbench that mounted the kept
 	// storage in the meantime keeps it (fail closed).
@@ -571,10 +571,10 @@ func (r *run) teardown(project string, deleteStorage bool) (*types.OperationResp
 	var pvcFound bool
 	if deleteStorage {
 		if pvc, pvcFound, err = readStorage(c, project); err != nil {
-			return r.fail("workbench", fmt.Sprintf("Cannot read PersistentVolumeClaim %s in %s: %v. Nothing was deleted.", StorageName, project, err), kube.ErrorCodeFromK8sErr(err), "read failed")
+			return r.fail("workbench", fmt.Sprintf("Cannot read storage %s in %s: %v. Nothing was deleted.", StorageName, project, err), kube.ErrorCodeFromK8sErr(err), "read failed")
 		}
 		if pvcFound && !rec.OwnsStorage(pvc.Metadata) {
-			return r.fail("workbench", fmt.Sprintf("PersistentVolumeClaim %s in %s was not created by this tool, so this tool does not delete it. Nothing was deleted.", StorageName, project), "not_managed", "foreign storage")
+			return r.fail("workbench", fmt.Sprintf("Storage %s in %s was not created by this tool, so this tool does not delete it. Nothing was deleted.", StorageName, project), "not_managed", "foreign storage")
 		}
 		// Up front too, so a storage another workbench uses refuses the
 		// whole deletion before anything goes.
@@ -665,13 +665,13 @@ func (r *run) deleteKeptStorage(project string) (*types.OperationResponse, error
 	}
 	pvc, found, err := readStorage(c, project)
 	if err != nil {
-		return r.fail("storage", fmt.Sprintf("Cannot read PersistentVolumeClaim %s in %s: %v. Nothing was deleted.", StorageName, project, err), kube.ErrorCodeFromK8sErr(err), "read failed")
+		return r.fail("storage", fmt.Sprintf("Cannot read storage %s in %s: %v. Nothing was deleted.", StorageName, project, err), kube.ErrorCodeFromK8sErr(err), "read failed")
 	}
 	switch {
 	case !found:
 		r.step("storage", "success", fmt.Sprintf("Project %s has no storage %s.", project, StorageName))
 	case !rec.OwnsStorage(pvc.Metadata):
-		return r.fail("storage", fmt.Sprintf("PersistentVolumeClaim %s in %s was not created by this tool, so this tool does not delete it. Nothing was deleted.", StorageName, project), "not_managed", "foreign storage")
+		return r.fail("storage", fmt.Sprintf("Storage %s in %s was not created by this tool, so this tool does not delete it. Nothing was deleted.", StorageName, project), "not_managed", "foreign storage")
 	default:
 		if msg, code := r.storageInUseCheck(project, rec); msg != "" {
 			return r.fail("storage", msg+" Nothing was deleted.", code, "storage in use")

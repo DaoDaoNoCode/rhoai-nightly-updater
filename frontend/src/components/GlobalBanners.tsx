@@ -160,7 +160,7 @@ function useOperationNotice(onStatusPage: boolean, pathname = "", own: OwnProjec
           isInline
           component="p"
           customIcon={<InProgressIcon />}
-          title={`A cluster operation is running${clock ? ` since ${clock}` : ""}. Project actions can start when it ends.`}
+          title={clock ? `A cluster operation has been running since ${clock}. Project actions can start when it ends.` : "A cluster operation is running. Project actions can start when it ends."}
         />
       ),
     };
@@ -215,9 +215,9 @@ function useOperationNotice(onStatusPage: boolean, pathname = "", own: OwnProjec
 /** The banner title of a running project action, by who reads it (the non-admin design, section 6). */
 export function projectActionTitle(a: ProjectActionNotice, admin: boolean, mine: boolean): string {
   const clock = formatClockTime(a.startedAt);
-  if (mine) return `Your action (${a.label}) in project ${a.project} is running${clock ? ` since ${clock}` : ""}.`;
+  if (mine) return clock ? `Your action (${a.label}) in project ${a.project} has been running since ${clock}.` : `Your action (${a.label}) in project ${a.project} is running.`;
   if (admin) return `${a.label} in project ${a.project}, started by ${a.user || "someone"}${clock ? ` at ${clock}` : ""}.`;
-  return `An action (${a.label}) is running in project ${a.project}${clock ? ` since ${clock}` : ""}.`;
+  return clock ? `An action (${a.label}) has been running in project ${a.project} since ${clock}.` : `An action (${a.label}) is running in project ${a.project}.`;
 }
 
 /** What a cancel request did, by action ID: in flight, or why it failed. */

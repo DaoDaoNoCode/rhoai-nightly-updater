@@ -11,6 +11,33 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
+// The catalog a user chooses steps from says what each step sets up, how
+// long it usually takes and at most (the run's own figures), and the steps
+// it needs first, which come before it in run order.
+func TestProjectStepCatalog_DescribesEachStep(t *testing.T) {
+	cat := ProjectStepCatalog()
+	if len(cat) != len(projectStepOrder) {
+		t.Fatalf("catalog %v", cat)
+	}
+	for i, s := range cat {
+		d := projectStepDefs[s.ID]
+		if s.ID != projectStepOrder[i] || s.Description == "" || s.Action != d.setup {
+			t.Errorf("step %d: %+v", i, s)
+		}
+		if s.TypicalSeconds <= 0 || s.MaxSeconds < s.TypicalSeconds || s.TypicalSeconds != int(d.typical.Seconds()) || s.MaxSeconds != int(d.most.Seconds()) {
+			t.Errorf("%s takes %d..%d seconds", s.ID, s.TypicalSeconds, s.MaxSeconds)
+		}
+		for _, n := range s.Needs {
+			if j := slices.Index(projectStepOrder, n); j < 0 || j >= i {
+				t.Errorf("%s needs %s, which does not run before it", s.ID, n)
+			}
+		}
+	}
+	if pipeline := cat[slices.Index(projectStepOrder, StepProjectPipelineServer)]; !slices.Equal(pipeline.Needs, []string{StepProjectS3}) {
+		t.Errorf("the pipeline server needs %v, want the project's S3 storage", pipeline.Needs)
+	}
+}
+
 // A project recipe's steps are put in run order and chained one after the
 // other; the model is the catalog's name; each step carries its project
 // action, and the model step its target.

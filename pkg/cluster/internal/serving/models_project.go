@@ -381,7 +381,7 @@ func (r *projectModelRun) ready(p *modelPlan) (*types.OperationResponse, error) 
 	const deleteIt = " It was created; Delete removes it."
 	switch {
 	case res.cancel != nil:
-		return r.cancelled("model-ready", res.cancel, "The model stays set up, recorded as this tool's: Delete removes it.")
+		return r.cancelled("model-ready", res.cancel, "The model stays set up, and this tool still manages it: Delete removes it.")
 	case res.err != nil && c.ProjectUser():
 		// A user gets the read's status or category, never the API
 		// server's words (which can name users).
@@ -414,7 +414,7 @@ func (r *projectModelRun) ready(p *modelPlan) (*types.OperationResponse, error) 
 		check = r.callInternal(model, func(line string) { r.step("callable", "running", line) })
 		if check.Result == callCancelled {
 			if cancel := record.CancelRequested(c); cancel != nil {
-				return r.cancelledAt("callable", cancel, ": stopped during the call check", "The model stays set up, recorded as this tool's, and was not checked: Delete removes it.")
+				return r.cancelledAt("callable", cancel, ": stopped during the call check", "The model stays set up but was not checked. This tool still manages it: Delete removes it.")
 			}
 		}
 		check.At = kube.NowRFC3339()

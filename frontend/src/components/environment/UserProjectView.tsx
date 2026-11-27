@@ -7,7 +7,9 @@ import {
   CardBody,
   CardHeader,
   CardTitle,
+  ClipboardCopy,
   Content,
+  ExpandableSection,
   Flex,
   FlexItem,
   Stack,
@@ -21,7 +23,7 @@ import { getMLflowSamples, getPlayground, getProjectStatus, getProjectStorage, g
 import { Checkbox, TextInput } from "@patternfly/react-core";
 import { ConfirmActionModal } from "../ConfirmActionModal";
 import { keptStorage, workbenchSettling, workbenchStatusOf } from "./workbenchState";
-import { ProjectActionButton, ProjectCapabilitiesProvider, ProjectRunPanel, useProjectCapability, useProjectRun, WORKBENCH_DELETE_STORAGE, WORKBENCH_KEEP_STORAGE, type ProjectRunRequest } from "./projectActions";
+import { CapabilityReasons, ProjectActionButton, ProjectCapabilitiesProvider, ProjectRunPanel, useProjectCapability, useProjectRun, WORKBENCH_DELETE_STORAGE, WORKBENCH_KEEP_STORAGE, type ProjectRunRequest } from "./projectActions";
 import { FORBIDDEN_FOR_USER_BODY, FORBIDDEN_FOR_USER_TITLE, describeError, isNotForUser } from "../../errors";
 import { EnvStatusLabel, envStatus } from "./resourceStatus";
 import { IDLE, modelsWithoutPortText, playgroundIn } from "./featureState";
@@ -33,7 +35,7 @@ import { PipelineSample } from "./PipelineSample";
 import { SAMPLE_INFO, sampleLabel, sampleNote } from "./samples";
 import { LinesSkeleton } from "./Loading";
 import { DeployProjectModel } from "./DeployProjectModel";
-import { ProjectRecipeCard } from "./ProjectRecipeCard";
+import { ProjectRecipeCard, type PlaygroundBlock, type RecipeActivity } from "./ProjectRecipeCard";
 
 /** What a user does when the project's only chat models cannot be used by the playground. */
 const ASK_FOR_GATEWAY_MODEL = "Ask a cluster-admin to expose a model through the inference gateway.";
@@ -157,9 +159,22 @@ function projectServer(status: ProjectStatus | null, project: string): ResourceS
   return servers.find((ps) => ps.managedByTool) ?? servers[0];
 }
 
-const Part: React.FC<{ title: string; id: string; children: React.ReactNode }> = ({ title, id, children }) => (
+/** What the running project recipe does to a part: sets it up (or removes it) now, or later. */
+interface PartRecipe {
+  state: "running" | "waiting";
+  cleanup: boolean;
+}
+
+/** The label a part shows while the running recipe works on it, so its disabled actions read as waiting for the recipe. */
+const RecipeLabel: React.FC<{ recipe: PartRecipe }> = ({ recipe }) => recipe.state === "running"
+  ? <EnvStatusLabel status="setting-up" text={recipe.cleanup ? "Being removed by the recipe" : "Being set up by the recipe"} />
+  : <EnvStatusLabel status="not-set-up" text="Waiting for the recipe" />;
+
+const Part: React.FC<{ title: string; id: string; recipe?: PartRecipe | null; children: React.ReactNode }> = ({ title, id, recipe, children }) => (
   <Card component="section" aria-labelledby={id}>
-    <CardHeader><CardTitle><Title headingLevel="h2" size="lg" id={id}>{title}</Title></CardTitle></CardHeader>
+    <CardHeader actions={recipe ? { actions: <RecipeLabel recipe={recipe} />, hasNoOffset: true } : undefined}>
+      <CardTitle><Title headingLevel="h2" size="lg" id={id}>{title}</Title></CardTitle>
+    </CardHeader>
     <CardBody>{children}</CardBody>
   </Card>
 );
@@ -183,7 +198,7 @@ const statusSettling = (st: ProjectStatus) => [...(st.pipelineServers ?? []), ..
 const storageSettling = (st: ProjectStorageStatus) => st.terminating || (st.deployed && !st.ready && !(st.missing?.length) && !st.networkPolicyProblem);
 const neverSettling = () => false;
 
-const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; storage: ProjectStorageStatus | null; busy: boolean; start: StartAction }> = ({ project, read, storage, busy, start }) => {
+const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; storage: ProjectStorageStatus | null; busy: boolean; start: StartAction; recipe?: PartRecipe | null }> = ({ project, read, storage, busy, start, recipe }) => {
   const server = projectServer(read.data, project);
   // Who sets up the project's S3 storage, which the pipeline server needs: the user (an admin of the project), or an admin of the project they ask.
   const storageSetup = useProjectCapability(project, "project-s3.setup");
@@ -210,6 +225,7 @@ const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus
             Set up pipeline server
           </ProjectActionButton>
         </StackItem>
+        <CapabilityReasons project={project} actions={[{ action: "project-pipeline-server.setup" }]} />
       </Stack>
     ) : <Note>{noServer}</Note>;
   } else {
@@ -232,10 +248,9 @@ const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus
         </StackItem>
         {server.projectStorage && <StackItem><Note>On the project&apos;s own S3 storage, with the dashboard connection {server.connection || "nightly-s3-connection"}.</Note></StackItem>}
         {!server.ready && server.message && <StackItem><Note>{server.message}</Note></StackItem>}
-        {server.ready && <StackItem><Note>Run a sample pipeline below to check that runs work.</Note></StackItem>}
         {deletable && (
           <StackItem>
-            <ProjectActionButton project={project} action="project-pipeline-server.teardown" busy={busy} variant="danger"
+            <ProjectActionButton project={project} action="project-pipeline-server.teardown" busy={busy} variant="secondary" isDanger
               onClick={() => start(`Delete the pipeline server in ${project}`, ppRun("teardown", Object.fromEntries(wbs.map((w) => [w.name, w.uid]))), {
                 changes: [
                   `Pipeline server ${server.name} in ${project}, with its database (pipeline runs and experiments)`,
@@ -248,10 +263,18 @@ const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus
             </ProjectActionButton>
           </StackItem>
         )}
+        {deletable && <CapabilityReasons project={project} actions={[{ action: "project-pipeline-server.teardown" }]} />}
+        {server.ready && (
+          <StackItem>
+            <ExpandableSection toggleTextCollapsed="How to run a sample pipeline, to check that runs work" toggleTextExpanded="Hide how to run a sample pipeline">
+              <PipelineSample project={project} dspa={server.name} apiRoute={server.apiRoute} uiRoute={server.uiRoute} />
+            </ExpandableSection>
+          </StackItem>
+        )}
       </Stack>
     );
   }
-  return <Part title="Pipelines" id="user-env-pipelines">{body}</Part>;
+  return <Part title="Pipelines" id="user-env-pipelines" recipe={recipe}>{body}</Part>;
 };
 
 /** The ready state of the project's S3 storage, for its label. */
@@ -262,7 +285,7 @@ function storageLabel(st: ProjectStorageStatus): { status: "ready" | "deleting" 
   return { status: "setting-up", text: "Starting" };
 }
 
-const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageStatus>; busy: boolean; start: StartAction }> = ({ project, read, busy, start }) => {
+const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageStatus>; busy: boolean; start: StartAction; recipe?: PartRecipe | null }> = ({ project, read, busy, start, recipe }) => {
   const st = read.data;
   // With a volume: its name and the UID the user reviewed (only that volume is deleted).
   const s3Run = (action: "setup" | "repair" | "delete", volume?: { name: string; uid: string }): ProjectRunRequest =>
@@ -274,13 +297,19 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
   else if (!st.deployed) {
     body = (
       <Stack hasGutter>
-        <StackItem><Note>No S3 storage of this tool in {project}. Set up runs SeaweedFS in {project} for its pipeline server: a 20Gi volume, one key for the project (readable by its admins and editors), and a network policy that lets in only the S3 port from {project} and RHOAI. It has no route outside the cluster.</Note></StackItem>
+        <StackItem><Note>No S3 storage of this tool in {project}. Set up runs SeaweedFS here for the project&apos;s pipeline server, reachable only inside the cluster.</Note></StackItem>
+        <StackItem>
+          <ExpandableSection toggleTextCollapsed="Details" toggleTextExpanded="Hide details">
+            <Note>A 20Gi volume, one key for the project (readable by its admins and editors), and a network policy that lets in only the S3 port from {project} and RHOAI. It has no route outside the cluster.</Note>
+          </ExpandableSection>
+        </StackItem>
         <StackItem>
           <ProjectActionButton project={project} action="project-s3.setup" busy={busy} variant="primary"
             onClick={() => start(`Set up the S3 storage in ${project}`, s3Run("setup"))}>
             Set up S3 storage
           </ProjectActionButton>
         </StackItem>
+        <CapabilityReasons project={project} actions={[{ action: "project-s3.setup" }]} />
       </Stack>
     );
   } else {
@@ -297,7 +326,12 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
           </Flex>
         </StackItem>
         {!st.managedByTool && <StackItem><Note>Some of these objects were not created by this tool, so it does not change them.</Note></StackItem>}
-        <StackItem><Note>Address in the cluster: <code>{st.endpoint}</code>, bucket <code>{st.bucket}</code>. This tool&apos;s network policy lets in only pods of {project} (such as its workbench and pipeline server) and of RHOAI&apos;s applications namespace (the pipelines operator checks the storage from there); it has no address outside the cluster.</Note></StackItem>
+        <StackItem><Note>Address in the cluster: <code>{st.endpoint}</code>, bucket <code>{st.bucket}</code>.</Note></StackItem>
+        <StackItem>
+          <ExpandableSection toggleTextCollapsed="Details" toggleTextExpanded="Hide details">
+            <Note>This tool&apos;s network policy lets in only pods of {project} (such as its workbench and pipeline server) and of RHOAI&apos;s applications namespace (the pipelines operator checks the storage from there); it has no address outside the cluster.</Note>
+          </ExpandableSection>
+        </StackItem>
         {!st.ready && st.message && <StackItem><Note>{st.message}</Note></StackItem>}
         {st.networkPolicyProblem && <StackItem><Alert variant="warning" isInline isPlain component="div" title="Network policy changed"><Content component="p">{st.networkPolicyProblem}</Content></Alert></StackItem>}
         {(st.missing?.length ?? 0) > 0 && <StackItem><Alert variant="warning" isInline isPlain component="div" title="Objects missing"><Content component="p">Missing: {st.missing?.join(", ")}. Repair makes them again.</Content></Alert></StackItem>}
@@ -312,9 +346,12 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
               </FlexItem>
               <FlexItem>
                 {inUse ? (
-                  <Note>Pipeline server {st.usedBy?.join(", ")} uses it: delete that first to delete the storage.</Note>
+                  <ProjectActionButton project={project} action="project-s3.delete" busy={busy} variant="secondary" isDanger
+                    blockedReason={`Delete pipeline server ${st.usedBy?.join(", ")} first: it uses this storage.`} onClick={() => undefined}>
+                    Delete
+                  </ProjectActionButton>
                 ) : (
-                  <ProjectActionButton project={project} action="project-s3.delete" busy={busy} variant="danger"
+                  <ProjectActionButton project={project} action="project-s3.delete" busy={busy} variant="secondary" isDanger
                     onClick={() => start(`Delete the S3 storage in ${project}`, s3Run("delete"), {
                       changes: [`SeaweedFS ${st.name} in ${project}: its Deployment, Service, key Secret and network policy`],
                       label: "Delete",
@@ -326,6 +363,11 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
               </FlexItem>
             </Flex>
           </StackItem>
+        )}
+        {st.managedByTool && !st.terminating && (
+          <CapabilityReasons project={project} actions={[{ action: "project-s3.repair" }, { action: "project-s3.delete" }]}
+            merged={`Only an admin of project ${project} can repair or delete its S3 storage; ask one of them.`}
+            notes={[inUse && `To delete the storage, delete pipeline server ${st.usedBy?.join(", ")} first: it uses this storage.`]} />
         )}
       </Stack>
     );
@@ -346,10 +388,20 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
       </Stack>
     );
   }
-  return <Part title="S3 storage" id="user-env-s3">{body}</Part>;
+  return <Part title="S3 storage" id="user-env-s3" recipe={recipe}>{body}</Part>;
 };
 
-const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; busy: boolean; start: StartAction; onDeploy: () => void }> = ({ project, read, busy, start, onDeploy }) => {
+/** A model's address: copyable, shortened in the middle, with where it can be reached. */
+const ModelAddress: React.FC<{ name: string; url: string; inside?: boolean }> = ({ name, url, inside }) => (
+  <Stack>
+    <StackItem>
+      <ClipboardCopy hoverTip="Copy" clickTip="Copied" variant="inline-compact" truncation={{ position: "middle" }} copyAriaLabel={`Copy the address of ${name}`}>{url}</ClipboardCopy>
+    </StackItem>
+    {inside && <StackItem><span className="pf-v6-u-text-color-subtle pf-v6-u-font-size-sm">Reachable only inside the cluster</span></StackItem>}
+  </Stack>
+);
+
+const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; busy: boolean; start: StartAction; onDeploy: () => void; recipe?: PartRecipe | null }> = ({ project, read, busy, start, onDeploy, recipe }) => {
   const data = read.data;
   const models = data?.models ?? [];
   const inferenceServices = data?.inferenceServices ?? [];
@@ -375,13 +427,13 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
                 <Td dataLabel="Model">{m.displayName || m.name}</Td>
                 <Td dataLabel="Status"><EnvStatusLabel status={envStatus(m)} /></Td>
                 <Td dataLabel="Address">
-                  {m.url ? <code className="pf-v6-u-text-break-word">{m.url}</code>
-                    : m.internalUrl ? <><code className="pf-v6-u-text-break-word">{m.internalUrl}</code> <span className="pf-v6-u-text-color-subtle">(inside the cluster)</span></>
+                  {m.url ? <ModelAddress name={m.displayName || m.name || "the model"} url={m.url} />
+                    : m.internalUrl ? <ModelAddress name={m.displayName || m.name || "the model"} url={m.internalUrl} inside />
                       : <span className="pf-v6-u-text-color-subtle">None</span>}
                 </Td>
                 <Td dataLabel="Actions" modifier="nowrap">
                   {m.managedByTool && !m.terminating && m.name && (
-                    <ProjectActionButton project={project} action="models.teardown" target={m.name} busy={busy} variant="link"
+                    <ProjectActionButton project={project} action="models.teardown" target={m.name} busy={busy} variant="link" isDanger
                       onClick={() => start(`Delete ${m.displayName || m.name} in ${project}`, { kind: "models", req: { action: "teardown", project, model: m.name } },
                         { changes: [`Model ${m.name} in ${project}, with its token objects if it has them`], label: "Delete" })}>
                       Delete
@@ -412,7 +464,7 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
                   <EnvStatusLabel status={s.terminating ? "deleting" : s.ready ? "ready" : "needs-attention"} text={s.terminating ? "Deleting" : s.ready ? "Ready" : "Not ready"} />
                   {!s.ready && s.message && <div className="pf-v6-u-text-color-subtle pf-v6-u-font-size-sm">{s.message}</div>}
                 </Td>
-                <Td dataLabel="Address">{s.url ? <code className="pf-v6-u-text-break-word">{s.url}</code> : <span className="pf-v6-u-text-color-subtle">None</span>}</Td>
+                <Td dataLabel="Address">{s.url ? <ModelAddress name={s.name} url={s.url} /> : <span className="pf-v6-u-text-color-subtle">None</span>}</Td>
               </Tr>
             ))}
           </Tbody>
@@ -429,6 +481,8 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
         {llm && <StackItem>{llm}</StackItem>}
         {isvc && <StackItem>{isvc}</StackItem>}
         {deploy && <StackItem>{deploy}</StackItem>}
+        <CapabilityReasons project={project} actions={[...(deploy ? [{ action: "models.setup", target: ANY_MODEL }] : []),
+          ...models.filter((m) => m.managedByTool && !m.terminating && m.name).map((m) => ({ action: "models.teardown", target: m.name }))]} />
       </Stack>
     );
   }
@@ -447,7 +501,7 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
       </Stack>
     );
   }
-  return <Part title="Models" id="user-env-models">{body}</Part>;
+  return <Part title="Models" id="user-env-models" recipe={recipe}>{body}</Part>;
 };
 
 /**
@@ -457,13 +511,16 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
  * part's Set up has the same rule (Models as a Service models are not
  * offered to users), and pkg/api playgroundUsable decides the same.
  */
-function recipePlaygroundBlocked(pg: PlaygroundStatus | null, project: string): string | null {
-  if (!pg || pg.project !== project) return "Checking which models the playground can use.";
+function recipePlaygroundBlocked(pg: PlaygroundStatus | null, project: string): PlaygroundBlock | null {
+  if (!pg || pg.project !== project) return { short: "Checking which models the playground can use.", why: "The page is still reading the project's models." };
   const usable = (pg.models ?? []).some((m) => m.source === "namespace" && m.ready && m.chat && !m.unusable);
-  return usable ? null : `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL} A model this recipe sets up is reached only inside the cluster, so the playground cannot use it.`;
+  return usable ? null : {
+    short: "Needs a chat model the playground can reach.",
+    why: `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL} A model this recipe sets up is reached only inside the cluster, so the playground cannot use it.`,
+  };
 }
 
-const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundStatus>; busy: boolean; start: StartAction }> = ({ project, read, busy, start }) => {
+const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundStatus>; busy: boolean; start: StartAction; recipe?: PartRecipe | null }> = ({ project, read, busy, start, recipe }) => {
   const item = read.data ? playgroundIn(read.data, project) : undefined;
   // The project's own ready models, chat and embedding, as the admin's Set up chooses them; those the playground cannot use are left out.
   const ready = (read.data?.models ?? []).filter((m) => m.source === "namespace" && m.ready);
@@ -482,9 +539,17 @@ const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundSt
           <Note>{hasChat
             ? `No playground in ${project}. Set up asks the RHOAI dashboard for one with the project's ready models.${withoutPort.length > 0 ? ` Left out: ${modelsWithoutPortText(withoutPort)}` : ""}`
             : withoutPort.length > 0
-              ? `No playground in ${project}. ${modelsWithoutPortText(withoutPort)} ${ASK_FOR_GATEWAY_MODEL}`
+              ? `No playground in ${project}.`
               : `No playground in ${project}. It needs a ready chat model in the project; add one in the RHOAI dashboard.`}</Note>
         </StackItem>
+        {!hasChat && withoutPort.length > 0 && (
+          <StackItem>
+            <Alert variant="info" isInline isPlain component="div" title="Needs a model the playground can reach">
+              <Content component="p">{ASK_FOR_GATEWAY_MODEL}</Content>
+              <Content component="p" className="pf-v6-u-text-color-subtle">{modelsWithoutPortText(withoutPort)}</Content>
+            </Alert>
+          </StackItem>
+        )}
         {(hasChat || withoutPort.length > 0) && (
           <StackItem>
             <ProjectActionButton project={project} action="playground.setup" busy={busy} variant="primary"
@@ -494,6 +559,7 @@ const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundSt
             </ProjectActionButton>
           </StackItem>
         )}
+        {hasChat && <CapabilityReasons project={project} actions={[{ action: "playground.setup" }]} />}
       </Stack>
     );
   } else {
@@ -503,26 +569,27 @@ const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundSt
           <Flex gap={{ default: "gapMd" }} alignItems={{ default: "alignItemsCenter" }}>
             <FlexItem><strong>Gen AI playground</strong></FlexItem>
             <FlexItem><EnvStatusLabel status={envStatus(item)} /></FlexItem>
-            {item.managedByTool && !item.terminating && (
-              <FlexItem>
-                <ProjectActionButton project={project} action="playground.teardown" busy={busy} variant="danger"
-                  onClick={() => start(`Delete the playground in ${project}`, { kind: "playground", req: { action: "teardown", project } },
-                    { changes: [`The playground server, its configuration and its database in ${project}, through the RHOAI dashboard`], label: "Delete" })}>
-                  Delete
-                </ProjectActionButton>
-              </FlexItem>
-            )}
           </Flex>
         </StackItem>
         {!item.ready && item.message && <StackItem><Note>{item.message}</Note></StackItem>}
         {item.ready && <StackItem><Note>Open the playground from {project} in the RHOAI dashboard&apos;s Gen AI studio.</Note></StackItem>}
+        {item.managedByTool && !item.terminating && (
+          <StackItem>
+            <ProjectActionButton project={project} action="playground.teardown" busy={busy} variant="secondary" isDanger
+              onClick={() => start(`Delete the playground in ${project}`, { kind: "playground", req: { action: "teardown", project } },
+                { changes: [`The playground server, its configuration and its database in ${project}, through the RHOAI dashboard`], label: "Delete" })}>
+              Delete
+            </ProjectActionButton>
+          </StackItem>
+        )}
+        {item.managedByTool && !item.terminating && <CapabilityReasons project={project} actions={[{ action: "playground.teardown" }]} />}
       </Stack>
     );
   }
-  return <Part title="Playground" id="user-env-playground">{body}</Part>;
+  return <Part title="Playground" id="user-env-playground" recipe={recipe}>{body}</Part>;
 };
 
-const SamplesPart: React.FC<{ project: string; read: ProjectRead<MLflowSamplesStatus>; busy: boolean; start: StartAction }> = ({ project, read, busy, start }) => {
+const SamplesPart: React.FC<{ project: string; read: ProjectRead<MLflowSamplesStatus>; busy: boolean; start: StartAction; recipe?: PartRecipe | null }> = ({ project, read, busy, start, recipe }) => {
   const sampleRun = (action: "add" | "remove", id: MLflowSampleId): ProjectRunRequest => ({ kind: "mlflow-samples", req: { project, action, samples: [id] } });
   const data = read.data;
   let body: React.ReactNode;
@@ -562,7 +629,7 @@ const SamplesPart: React.FC<{ project: string; read: ProjectRead<MLflowSamplesSt
                         </ProjectActionButton>
                       )}
                       {s.actions.includes("remove") && (
-                        <ProjectActionButton project={project} action="mlflow-samples.remove" busy={busy} variant="link"
+                        <ProjectActionButton project={project} action="mlflow-samples.remove" busy={busy} variant="link" isDanger
                           onClick={() => start(`Remove ${SAMPLE_INFO[s.id]?.name ?? s.name} from ${project}`, sampleRun("remove", s.id),
                             { changes: [`${SAMPLE_INFO[s.id]?.name ?? s.name} in the MLflow workspace of ${project}`], label: "Remove" })}>
                           Remove
@@ -581,15 +648,19 @@ const SamplesPart: React.FC<{ project: string; read: ProjectRead<MLflowSamplesSt
             </Tbody>
           </Table>
         </StackItem>
+        <CapabilityReasons project={project} actions={[
+          ...(data.samples.some((s) => s.actions.includes("add")) ? [{ action: "mlflow-samples.add" }] : []),
+          ...(data.samples.some((s) => s.actions.includes("remove")) ? [{ action: "mlflow-samples.remove" }] : []),
+        ]} />
       </Stack>
     );
   }
-  return <Part title="MLflow sample data" id="user-env-mlflow">{body}</Part>;
+  return <Part title="MLflow sample data" id="user-env-mlflow" recipe={recipe}>{body}</Part>;
 };
 
 const loadWorkbench = (project: string, signal?: AbortSignal) => getWorkbench(project, signal);
 
-const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStatus>; busy: boolean; start: StartAction }> = ({ project, read, busy, start }) => {
+const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStatus>; busy: boolean; start: StartAction; recipe?: PartRecipe | null }> = ({ project, read, busy, start, recipe }) => {
   const data = read.data;
   const item = data?.items?.find((i) => !i.namespace || i.namespace === project);
   const kept = keptStorage(data, project);
@@ -622,7 +693,7 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
               )}
               {kept && (
                 <FlexItem>
-                  <ProjectActionButton project={project} action="workbench.delete-storage" busy={busy} variant="danger"
+                  <ProjectActionButton project={project} action="workbench.delete-storage" busy={busy} variant="secondary" isDanger
                     onClick={() => start(`Delete the kept storage in ${project}`, wbRun("delete-storage"),
                       { changes: [`Storage ${kept.name} in ${project} and the files on it`], label: "Delete storage" })}>
                     Delete storage
@@ -632,6 +703,7 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
             </Flex>
           </StackItem>
         )}
+        <CapabilityReasons project={project} actions={[...(data.plan ? [{ action: "workbench.setup" }] : []), ...(kept ? [{ action: "workbench.delete-storage" }] : [])]} />
       </Stack>
     );
   } else {
@@ -660,7 +732,7 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
                 <FlexItem><ProjectActionButton project={project} action="workbench.stop" busy={busy} onClick={() => start(`Stop the workbench in ${project}`, wbRun("stop"))}>Stop</ProjectActionButton></FlexItem>
               )}
               <FlexItem>
-                <ProjectActionButton project={project} action="workbench.teardown" target={WORKBENCH_KEEP_STORAGE} busy={busy} variant="danger"
+                <ProjectActionButton project={project} action="workbench.teardown" target={WORKBENCH_KEEP_STORAGE} busy={busy} variant="secondary" isDanger
                   onClick={() => start(`Delete the workbench in ${project}`, wbRun("teardown"), {
                     changes: [`Workbench ${item.name} in ${project}; its storage ${storageName} is kept for the next Set up`], label: "Delete",
                     choice: {
@@ -674,6 +746,7 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
             </Flex>
           </StackItem>
         )}
+        {ours && !item.terminating && <CapabilityReasons project={project} actions={[{ action: item.state === "stopped" ? "workbench.start" : "workbench.stop" }, { action: "workbench.teardown", target: WORKBENCH_KEEP_STORAGE }]} />}
       </Stack>
     );
   }
@@ -692,7 +765,7 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
       </Stack>
     );
   }
-  return <Part title="Workbench" id="user-env-workbench">{body}</Part>;
+  return <Part title="Workbench" id="user-env-workbench" recipe={recipe}>{body}</Part>;
 };
 
 /**
@@ -720,9 +793,12 @@ export const UserProjectView: React.FC<{ project: string; refreshKey: number }> 
 
 const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd: () => void }> = ({ project, refreshKey, onRunEnd }) => {
   const { run, start: startRun, running } = useProjectRun(onRunEnd);
-  // A project recipe holds the project's lock: the parts' own actions wait.
-  const [recipeRunning, setRecipeRunning] = useState(false);
+  // A project recipe holds the project's lock: the parts' own actions wait,
+  // and the parts it sets up say so.
+  const [activity, setActivity] = useState<RecipeActivity | null>(null);
+  const recipeRunning = !!activity;
   const busy = running || recipeRunning;
+  const recipeOn = (id: string): PartRecipe | null => (activity?.steps[id] ? { state: activity.steps[id], cleanup: activity.cleanup } : null);
   const status = useProjectRead(loadStatus, project, refreshKey, statusSettling, running);
   const playground = useProjectRead(loadPlayground, project, refreshKey, playgroundSettling, running);
   const samples = useProjectRead(loadSamples, project, refreshKey, neverSettling, running);
@@ -743,33 +819,59 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
       setPending({ title, changes: confirm.changes, confirm: confirm.label, run: r, choice: confirm.choice, typed: confirm.typed });
     } else startRun(title, r);
   };
+  const workbenchItem = workbench.data?.items?.find((i) => !i.namespace || i.namespace === project);
+  const playgroundItem = playground.data ? playgroundIn(playground.data, project) : undefined;
+  // The parts the project has already, from the page's own reads (unknown: not there).
+  const present: Record<string, boolean> = {
+    // Ready and this tool's, as the pipeline server's Set up needs it; storage that is not (yet) is left to the recipe's own check.
+    "project-s3": !!storage.data?.ready && !!storage.data.managedByTool,
+    "project-pipeline-server": !!server?.deployed,
+    workbench: !!workbenchItem?.deployed,
+    playground: !!playgroundItem?.deployed,
+    "mlflow-samples": !!samples.data?.available && samples.data.samples.length > 0 && samples.data.samples.every((s) => !s.actions.includes("add")),
+  };
+  const plan = workbench.data?.plan;
+  const details: Record<string, string> = {
+    "project-s3": `S3 storage (SeaweedFS) in ${project}, reachable only inside the cluster`,
+    "project-pipeline-server": `Pipeline server on the project's S3 storage, with the dashboard connection nightly-s3-connection`,
+    ...(plan ? { workbench: `Workbench nightly-workbench: ${plan.image} on hardware profile ${plan.hardwareProfile}, ${plan.storageSize} of storage` } : {}),
+    playground: `Gen AI playground with the project's ready chat models`,
+    "mlflow-samples": `MLflow sample data in the project's MLflow workspace`,
+  };
+  // What Clean up of each part keeps and deletes besides it, as the part's own Delete does.
+  const runHistory = server?.dataPVCs ?? [];
+  const cleanupNotes = {
+    kept: {
+      "project-s3": `The S3 storage's volume ${storage.data?.dataVolume || "nightly-s3-data"} and its files stay.`,
+      workbench: `The workbench's storage ${workbenchItem?.storage?.name ?? "nightly-workbench-storage"} and its files stay.`,
+    } as Record<string, string>,
+    deleted: {
+      ...(runHistory.length > 0 ? { "project-pipeline-server": `The pipeline server's run history (database volume ${runHistory.join(", ")}) is deleted with it.` } : {}),
+      playground: "The playground's configuration and database are deleted with it.",
+    } as Record<string, string>,
+  };
   return (
     <Stack hasGutter>
       {run && <StackItem><Card><CardBody><ProjectRunPanel run={run} idPrefix="user-env-run" /></CardBody></Card></StackItem>}
+      <StackItem>
+        <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
+          playgroundBlocked={recipePlaygroundBlocked(playground.data, project)} present={present}
+          deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} details={details}
+          connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}
+          onActivity={setActivity} onRunEnd={onRunEnd} />
+      </StackItem>
       {reads.some((r) => r.gaveUp) && (
         <StackItem>
           <Alert variant="info" title="Stopped checking automatically after 10 minutes" isInline component="p"
             actionLinks={<AlertActionLink onClick={() => reads.forEach((r) => r.reload())}>Check again</AlertActionLink>} />
         </StackItem>
       )}
-      <StackItem><StoragePart project={project} read={storage} busy={busy} start={start} /></StackItem>
-      <StackItem><PipelinesPart project={project} read={status} storage={storage.data} busy={busy} start={start} /></StackItem>
-      <StackItem><ModelsPart project={project} read={status} busy={busy} start={start} onDeploy={() => setDeploying(true)} /></StackItem>
-      <StackItem><WorkbenchPart project={project} read={workbench} busy={busy} start={start} /></StackItem>
-      <StackItem><PlaygroundPart project={project} read={playground} busy={busy} start={start} /></StackItem>
-      <StackItem><SamplesPart project={project} read={samples} busy={busy} start={start} /></StackItem>
-      <StackItem>
-        <ProjectRecipeCard project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
-          playgroundBlocked={recipePlaygroundBlocked(playground.data, project)}
-          connectionWorkbenches={projectServer(status.data, project)?.connectionWorkbenches ?? []}
-          onRunning={setRecipeRunning} onRunEnd={onRunEnd} />
-      </StackItem>
-      {/* Last: the long how-to would push the project's state below the fold. */}
-      {server?.ready && (
-        <StackItem>
-          <Card><CardBody><PipelineSample project={project} dspa={server.name} apiRoute={server.apiRoute} uiRoute={server.uiRoute} /></CardBody></Card>
-        </StackItem>
-      )}
+      <StackItem><StoragePart project={project} read={storage} busy={busy} start={start} recipe={recipeOn("project-s3")} /></StackItem>
+      <StackItem><PipelinesPart project={project} read={status} storage={storage.data} busy={busy} start={start} recipe={recipeOn("project-pipeline-server")} /></StackItem>
+      <StackItem><ModelsPart project={project} read={status} busy={busy} start={start} onDeploy={() => setDeploying(true)} recipe={recipeOn("model")} /></StackItem>
+      <StackItem><WorkbenchPart project={project} read={workbench} busy={busy} start={start} recipe={recipeOn("workbench")} /></StackItem>
+      <StackItem><PlaygroundPart project={project} read={playground} busy={busy} start={start} recipe={recipeOn("playground")} /></StackItem>
+      <StackItem><SamplesPart project={project} read={samples} busy={busy} start={start} recipe={recipeOn("mlflow-samples")} /></StackItem>
       {deploying && (
         <DeployProjectModel project={project} catalog={status.data?.modelCatalog ?? []} deployed={(status.data?.models ?? []).map((m) => m.name ?? "")} onClose={() => setDeploying(false)}
           onDeploy={(choice) => { setDeploying(false); startRun(choice.title, { kind: "models", req: choice.req }); }} />

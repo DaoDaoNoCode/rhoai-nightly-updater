@@ -141,7 +141,7 @@ func TestProjectModelCancelDuringTheCallCheck(t *testing.T) {
 	u := withCancel(projectModelUser(mc), &sw)
 	res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
 	if res.Success || res.ErrorCode != serving.CancelledCode || calls != 1 ||
-		res.Message != "Cancelled by the user who started it: stopped during the call check. The model stays set up, recorded as this tool's, and was not checked: Delete removes it." {
+		res.Message != "Cancelled by the user who started it: stopped during the call check. The model stays set up but was not checked. This tool still manages it: Delete removes it." {
 		t.Fatalf("got %+v after %d calls", res, calls)
 	}
 	if got := finalSteps(events); got != "check=success model=success model-ready=success callable=failed" {

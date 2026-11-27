@@ -2226,12 +2226,12 @@ export function userCapabilities(project) {
 
 // The steps a project recipe offers, as pkg/cluster ProjectRecipeStepCatalog lists them.
 export const PROJECT_RECIPE_STEPS = [
-  { id: "project-s3", title: "Project S3 storage", action: "project-s3.setup" },
-  { id: "project-pipeline-server", title: "Pipeline server on the project storage", action: "project-pipeline-server.setup" },
-  { id: "workbench", title: "Workbench", action: "workbench.setup" },
-  { id: "model", title: "Model", action: "models.setup" },
-  { id: "playground", title: "Playground", action: "playground.setup" },
-  { id: "mlflow-samples", title: "MLflow samples", action: "mlflow-samples.add" },
+  { id: "project-s3", title: "Project S3 storage", action: "project-s3.setup", description: "S3 storage (SeaweedFS) for the project's pipeline server, reachable only inside the cluster.", typicalSeconds: 60, maxSeconds: 600 },
+  { id: "project-pipeline-server", title: "Pipeline server (on the project's S3 storage)", action: "project-pipeline-server.setup", description: "A pipeline server that keeps its runs on the project's S3 storage, with a connection workbenches can use.", typicalSeconds: 120, maxSeconds: 900, needs: ["project-s3"] },
+  { id: "workbench", title: "Workbench", action: "workbench.setup", description: "A Jupyter workbench, nightly-workbench, with its own storage.", typicalSeconds: 30, maxSeconds: 900 },
+  { id: "model", title: "Model", action: "models.setup", description: "A small CPU model of this tool's catalog, reachable only inside the cluster.", typicalSeconds: 300, maxSeconds: 900 },
+  { id: "playground", title: "Playground", action: "playground.setup", description: "A Gen AI playground with the project's chat models.", typicalSeconds: 120, maxSeconds: 540 },
+  { id: "mlflow-samples", title: "MLflow sample data", action: "mlflow-samples.add", description: "Example data in the project's MLflow workspace.", typicalSeconds: 60, maxSeconds: 900 },
 ];
 
 // A project recipe run of steps (IDs) in project, the first done of them
@@ -2258,7 +2258,7 @@ export function projectRecipe(project, run = null, canControl = true) {
   if (!run) return status;
   // Another member sees step titles, states and error codes only (pkg/api memberView).
   status.run = canControl ? run : {
-    id: run.id, state: run.state, startedAt: run.startedAt, ...(run.errorCode ? { errorCode: run.errorCode } : {}),
+    id: run.id, state: run.state, startedAt: "", ...(run.errorCode ? { errorCode: run.errorCode } : {}),
     projectRecipe: { project, steps: run.projectRecipe.steps }, recipe: run.recipe, operationId: "", bootId: "", user: "",
     steps: run.steps.map(({ id, title, status: s, errorCode, typicalSeconds, maxSeconds }) => ({ id, title, status: s, ...(errorCode ? { errorCode } : {}), typicalSeconds, maxSeconds })),
   };

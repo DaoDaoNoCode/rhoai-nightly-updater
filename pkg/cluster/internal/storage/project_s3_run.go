@@ -179,13 +179,13 @@ func (r *projectS3Run) readAll(rec ProjectStorageRecord) (map[string]*liveObject
 	for _, kind := range ProjectS3Kinds {
 		meta, found, err := readProjectS3Object(r.c, kind, r.project)
 		if err != nil {
-			return nil, fmt.Sprintf("Cannot read %s %s in %s: %v.", kind, ProjectS3ObjectName(kind), r.project, err), kube.ErrorCodeFromK8sErr(err)
+			return nil, fmt.Sprintf("Cannot read %s %s in %s: %v.", plainKind(kind), ProjectS3ObjectName(kind), r.project, err), kube.ErrorCodeFromK8sErr(err)
 		}
 		if found && !rec.Owns(kind, meta) {
-			return nil, fmt.Sprintf("%s %s already exists in %s and was not created by this tool (or was deleted and made again), so it is left unchanged. Delete or rename it, then try again.", kind, ProjectS3ObjectName(kind), r.project), "not_managed"
+			return nil, fmt.Sprintf("%s %s already exists in %s and was not created by this tool (or was deleted and made again), so it is left unchanged. Delete or rename it, then try again.", plainKind(kind), ProjectS3ObjectName(kind), r.project), "not_managed"
 		}
 		if found && meta.Terminating() {
-			return nil, fmt.Sprintf("%s %s in %s is being deleted; try again once it is gone.", kind, ProjectS3ObjectName(kind), r.project), "terminating"
+			return nil, fmt.Sprintf("%s %s in %s is being deleted; try again once it is gone.", plainKind(kind), ProjectS3ObjectName(kind), r.project), "terminating"
 		}
 		out[kind] = &liveObject{meta: meta, found: found}
 	}
@@ -290,7 +290,7 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 	write := func(kind string, dryRun bool) (string, error) { return writeObj(kind, manifests[kind], dryRun) }
 	for _, kind := range ProjectS3Kinds {
 		if _, err := write(kind, true); err != nil {
-			msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", kind, ProjectS3ObjectName(kind)), project, err)
+			msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", plainKind(kind), ProjectS3ObjectName(kind)), project, err)
 			return r.fail(ProjectS3StepCheck, "The API server refuses the storage: "+msg+" Nothing was changed.", code, kind+" dry run failed")
 		}
 	}
@@ -340,25 +340,25 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 				})
 			})
 			if err != nil {
-				kept = append(kept, fmt.Sprintf("%s %s", kind, ProjectS3ObjectName(kind)))
+				kept = append(kept, fmt.Sprintf("%s %s", plainKind(kind), ProjectS3ObjectName(kind)))
 			}
 		}
 		if len(kept) == 0 {
 			return " What this run created was deleted again."
 		}
-		return fmt.Sprintf(" %s stayed, recorded as this tool's: Delete removes %s.", strings.Join(kept, ", "), kube.Verb(len(kept), "it", "them"))
+		return fmt.Sprintf(" %s stayed. This tool still manages %s, so Delete removes %s.", strings.Join(kept, ", "), kube.Verb(len(kept), "it", "them"), kube.Verb(len(kept), "it", "them"))
 	}
 	stepOf := map[string]string{kindPVC: ProjectS3StepStorage, kindSecret: ProjectS3StepStorage, kindNetworkPolicy: ProjectS3StepFence, kindDeployment: ProjectS3StepServer, kindService: ProjectS3StepServer}
 	for _, kind := range ProjectS3Kinds {
 		id := stepOf[kind]
 		name := ProjectS3ObjectName(kind)
-		r.step(id, "running", fmt.Sprintf("Writing %s %s", kind, name))
+		r.step(id, "running", fmt.Sprintf("Writing %s %s", plainKind(kind), name))
 		action := "created"
 		if live[kind].found {
 			// One that is there (the tool's, recorded): applied again.
 			var err error
 			if action, err = write(kind, false); err != nil {
-				msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", kind, name), project, err)
+				msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", plainKind(kind), name), project, err)
 				return r.fail(id, msg+rollback(), code, kind+" write failed")
 			}
 		} else {
@@ -382,9 +382,9 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 			})
 			switch res.Outcome {
 			case record.TrackedNotStarted:
-				return r.fail(id, fmt.Sprintf("Cannot create %s %s in %s: %s", kind, name, project, record.ErrorSentence(c, res.Err))+rollback(), record.ErrorCode(res.Err), "pending write failed")
+				return r.fail(id, fmt.Sprintf("Cannot create %s %s in %s: %s", plainKind(kind), name, project, record.ErrorSentence(c, res.Err))+rollback(), record.ErrorCode(res.Err), "pending write failed")
 			case record.TrackedCreateFailed:
-				msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", kind, name), project, res.Err)
+				msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", plainKind(kind), name), project, res.Err)
 				if res.Kept {
 					msg += record.PendingKeptNote
 				}
@@ -392,7 +392,7 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 			case record.TrackedKept:
 				return r.fail(id, record.NotRecordedNorUndone(kind+" "+name+" in "+project, res.Err, res.UndoErr)+rollback(), record.ErrorCode(res.Err), "record failed")
 			case record.TrackedUndone:
-				return r.fail(id, fmt.Sprintf("%s %s was created, but this tool could not record it as its own (%s), so it was deleted again.%s", kind, name, record.ErrorText(c, res.Err), rollback()), record.ErrorCode(res.Err), "record failed")
+				return r.fail(id, fmt.Sprintf("%s %s was created, but this tool could not record it as its own (%s), so it was deleted again.%s", plainKind(kind), name, record.ErrorText(c, res.Err), rollback()), record.ErrorCode(res.Err), "record failed")
 			case record.TrackedChanged:
 				action = "updated"
 			case record.TrackedRecorded:
@@ -417,7 +417,7 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 				return r.fail(id, fmt.Sprintf("NetworkPolicy %s was written but is not in place (%s), so the storage's pod was not started.%s", ProjectS3NetworkPolicy, problem, rollback()), "conflict", "fence not confirmed")
 			}
 		}
-		r.step(id, "success", fmt.Sprintf("OK: %s %s %s", kind, name, action))
+		r.step(id, "success", fmt.Sprintf("OK: %s %s %s", plainKind(kind), name, action))
 	}
 
 	// The pod: ready, or why not.
@@ -440,10 +440,10 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 	case failure != "":
 		return r.fail(ProjectS3StepReady, fmt.Sprintf("The storage's pod cannot be created in %s: %s.%s", project, failure, rollback()), "forbidden", "pod refused")
 	case err != nil:
-		return r.fail(ProjectS3StepReady, fmt.Sprintf("Cannot read whether the storage is ready: %v. It stays, recorded as this tool's; its status shows when it is.", err), kube.ErrorCodeFromK8sErr(err), "readiness unreadable")
+		return r.fail(ProjectS3StepReady, fmt.Sprintf("Cannot read whether the storage is ready: %v. It stays, and this tool still manages it; its status shows when it is ready.", err), kube.ErrorCodeFromK8sErr(err), "readiness unreadable")
 	case !ready:
 		why := kube.FirstNonEmpty(last.replicaFailure(), "the pod is not ready yet")
-		return r.fail(ProjectS3StepReady, fmt.Sprintf("The storage is not ready after %s (%s). It stays, recorded as this tool's; its status shows when it is ready, and Delete removes it.", ProjectS3ReadyTimeout, why), "in_progress", "not ready")
+		return r.fail(ProjectS3StepReady, fmt.Sprintf("The storage is not ready after %s (%s). It stays, and this tool still manages it: its status shows when it is ready, and Delete removes it.", ProjectS3ReadyTimeout, why), "in_progress", "not ready")
 	}
 	r.step(ProjectS3StepReady, "success", "OK: The storage is ready")
 	slog.Info("project storage applied", "project", project, "repair", repair, "user", kube.GetUser(c))
@@ -502,13 +502,13 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 	for _, kind := range ProjectS3Kinds {
 		meta, found, err := readProjectS3Object(c, kind, project)
 		if err != nil {
-			return r.fail(ProjectS3StepCheck, fmt.Sprintf("Cannot read %s %s in %s: %v. Nothing was deleted.", kind, ProjectS3ObjectName(kind), project, err), kube.ErrorCodeFromK8sErr(err), "read failed")
+			return r.fail(ProjectS3StepCheck, fmt.Sprintf("Cannot read %s %s in %s: %v. Nothing was deleted.", plainKind(kind), ProjectS3ObjectName(kind), project, err), kube.ErrorCodeFromK8sErr(err), "read failed")
 		}
 		if kind == kindPVC {
 			volume, volumeThere = meta, found
 		}
 		if found && !rec.Owns(kind, meta) {
-			kept = append(kept, fmt.Sprintf("%s %s (not created by this tool)", kind, ProjectS3ObjectName(kind)))
+			kept = append(kept, fmt.Sprintf("%s %s (not created by this tool)", plainKind(kind), ProjectS3ObjectName(kind)))
 			found = false
 			// A Deployment of that name that is not the recorded one may
 			// run a pod the NetworkPolicy fences: the policy stays while
@@ -524,7 +524,7 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 		return r.done(fmt.Sprintf("No S3 storage of this tool remains in %s.", project))
 	}
 	if !deleteData && live[kindPVC].found {
-		kept = append(kept, fmt.Sprintf("PersistentVolumeClaim %s (its data; delete it by typing its name)", ProjectS3PVC))
+		kept = append(kept, fmt.Sprintf("the storage volume %s and its files (to delete them, use the storage's Delete and type the volume's name)", ProjectS3PVC))
 	}
 	// Any volume of that name but the one reviewed refuses, the tool's
 	// (made again by Repair) or not (made again outside the tool).
@@ -538,9 +538,9 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 		if !o.found {
 			return nil
 		}
-		r.step(ProjectS3StepDelete, "running", fmt.Sprintf("Deleting %s %s", kind, ProjectS3ObjectName(kind)))
+		r.step(ProjectS3StepDelete, "running", fmt.Sprintf("Deleting %s %s", plainKind(kind), ProjectS3ObjectName(kind)))
 		if _, err := kube.DeleteWithUIDPropagation(c, projectS3Path(kind, project), o.meta.UID, policy); err != nil && !kube.IsK8sNotFound(err) {
-			return fmt.Errorf("delete %s %s: %w", kind, ProjectS3ObjectName(kind), err)
+			return fmt.Errorf("delete %s %s: %w", plainKind(kind), ProjectS3ObjectName(kind), err)
 		}
 		return nil
 	}
@@ -803,4 +803,13 @@ func projectS3WaitReason(c *kube.Client, project string) string {
 		}
 	}
 	return ""
+}
+
+// plainKind is how a message names an object of kind: a volume, not a
+// PersistentVolumeClaim; other kinds by their name.
+func plainKind(kind string) string {
+	if kind == kindPVC {
+		return "storage volume"
+	}
+	return kind
 }

@@ -530,6 +530,11 @@ type stepResult struct {
 	// halt: the step's own gate refused it (a project recipe's), so it
 	// did not run; the run starts no other step.
 	halt *recipeHalt
+	// cancelled: a project step's action stopped at a safe point because
+	// the run's cancel was asked for (its errorCode cancelled, and the
+	// request recorded); an errorCode cancelled without a request is the
+	// action's own failure (a wait that ended).
+	cancelled bool
 }
 
 // The reasons the loop starts no more steps (the runner's notes, points 1
@@ -550,10 +555,16 @@ const (
 const endingInternal = "internal"
 
 // recipeHalt is why the loop starts no more steps: the kind, and for a
-// gate refusal its message and code.
+// gate refusal its message and code. during: a cancel stopped a running
+// step at one of its safe points (its index), not between steps.
 type recipeHalt struct {
 	kind, msg, code string
+	during          *int
 }
+
+// stepCancelledCode is the errorCode of a project action that stopped at
+// one of its safe points because its cancel was asked for.
+const stepCancelledCode = "cancelled"
 
 // recipeLoop is the loop's own bookkeeping: what each step did, and what
 // runs. Only the loop's goroutine uses it.
@@ -564,7 +575,9 @@ type recipeLoop struct {
 	// started: the step began; status: its outcome once it ended.
 	started []bool
 	status  []string
-	running int
+	// cancelled: the step failed because the run's cancel stopped it.
+	cancelled []bool
+	running   int
 	// lastEnded is the step that ended last, -1 before any.
 	lastEnded int
 	halt      *recipeHalt
@@ -591,7 +604,7 @@ func newRecipeLoop(steps []cluster.RecipeStep) *recipeLoop {
 	for i, s := range steps {
 		index[s.ID] = i
 	}
-	l := &recipeLoop{after: make([][]int, len(steps)), started: make([]bool, len(steps)), status: make([]string, len(steps)), lastEnded: -1}
+	l := &recipeLoop{after: make([][]int, len(steps)), started: make([]bool, len(steps)), status: make([]string, len(steps)), cancelled: make([]bool, len(steps)), lastEnded: -1}
 	for i, s := range steps {
 		for _, id := range s.After {
 			if j, ok := index[id]; ok && j != i {
@@ -692,7 +705,19 @@ func (x *recipeExec) takeEnd(l *recipeLoop, r stepResult) {
 		return
 	}
 	l.status[r.i], l.lastEnded = r.status, r.i
-	l.failed = l.failed || r.status == types.RecipeStepFailed
+	if r.cancelled {
+		// A project step a cancel stopped at its safe point: the run was
+		// cancelled, it did not fail. A Stop or a cancel between steps
+		// gives way to it; a timeout, a gate refusal, a restart or the
+		// lease's loss keeps its own reason.
+		l.cancelled[r.i] = true
+		if h := l.halt; h == nil || h.during == nil && (h.kind == haltStopped || h.kind == haltCancelled) {
+			i := r.i
+			l.halt = &recipeHalt{kind: haltCancelled, during: &i}
+		}
+	} else {
+		l.failed = l.failed || r.status == types.RecipeStepFailed
+	}
 	x.stepEnded(r.i, r.status, r.msg, r.code, l.ending())
 }
 
@@ -823,6 +848,12 @@ func (x *recipeExec) work(i int, base cluster.RecipeState, results chan<- stepRe
 		r.status, r.msg, r.code = types.RecipeStepFailed, operationPanicMessage, "internal"
 	})
 	r.status, r.msg, r.code, r.halt = x.runStep(x.steps[i], &r.state)
+	if x.project != nil && r.status == types.RecipeStepFailed && r.code == stepCancelledCode {
+		if req := inflight.cancelRequest(x.opID); req != nil {
+			r.cancelled = true
+			r.msg = x.cancelledStepMessage(req, r.msg, madeBy(&r.state, x.steps[i].ID))
+		}
+	}
 	if x.project != nil {
 		// A project run's record and status keep no API server text.
 		r.msg = sanitizeRunText(r.msg)
@@ -878,7 +909,7 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 	run := x.snapshot()
 	var failed []int
 	for i := range x.steps {
-		if l.status[i] == types.RecipeStepFailed {
+		if l.status[i] == types.RecipeStepFailed && !l.cancelled[i] {
 			failed = append(failed, i)
 		}
 	}
@@ -905,11 +936,18 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 	if h := l.halt; h != nil {
 		switch h.kind {
 		case haltStopped:
-			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped %s, as asked. Resume continues with %s.", where, andList(next)), "stopped"}
+			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped %s, as asked. %s continues with %s.", where, x.resumeWord(), andList(next)), "stopped"}
 		case haltCancelled:
-			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Cancelled %s, as asked. Resume continues with %s.", where, andList(next)), "cancelled"}
+			if h.during != nil {
+				title := x.steps[*h.during].Title
+				if x.project != nil && !x.cleanup() && len(cluster.ProjectRecipeCreatedSteps(run)) > 0 {
+					return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Cancelled during %s, as asked. What the run set up by then stays: Clean up removes it, or Resume continues with %s.", title, title), "cancelled"}
+				}
+				return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Cancelled during %s, as asked. %s continues with %s.", title, x.resumeWord(), title), "cancelled"}
+			}
+			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Cancelled %s, as asked. %s continues with %s.", where, x.resumeWord(), andList(next)), "cancelled"}
 		case haltRestart:
-			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped %s: the updater is restarting. Resume continues with %s once it is back.", where, andList(next)), "restart"}
+			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped %s: the updater is restarting. %s continues with %s once it is back.", where, x.resumeWord(), andList(next)), "restart"}
 		case haltGate:
 			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped before %s: %s", andList(next), h.msg), h.code}
 		case haltTimeout:
@@ -925,6 +963,57 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 		}
 	}
 	return recipeEnd{state: types.RecipeRunSucceeded, reason: kubeFirst(x.doneMessage, fmt.Sprintf("Every step of recipe %s is set up.", x.state.Recipe.Metadata.Name))}
+}
+
+// cleanup: the run is a project recipe's Clean up.
+func (x *recipeExec) cleanup() bool {
+	return x.project != nil && x.project.cleanup
+}
+
+// resumeWord is the action that goes on with a run that stopped: Resume,
+// or for a Clean up (which offers no Resume) Clean up again.
+func (x *recipeExec) resumeWord() string {
+	if x.cleanup() {
+		return "Clean up again"
+	}
+	return "Resume"
+}
+
+// madeBy reports whether st records a part step id made (its object, or
+// an MLflow sample it added).
+func madeBy(st *cluster.RecipeState, id string) bool {
+	return slices.ContainsFunc(st.Created, func(p types.RecipeCreatedPart) bool {
+		return p.Part == id || strings.HasPrefix(p.Part, id+":")
+	})
+}
+
+// cancelledStepMessage is the message of a project run's step its cancel
+// stopped at a safe point: who cancelled it, "during this step" in place of
+// the action's own "when" (its steps are not the run's), then the action's
+// own note of what stayed, kept as it is (it says, for instance, that a
+// workbench's storage stays or that nothing was changed). Clean up is
+// named only when it will remove something of the step: a part the step
+// recorded as made, or for a Clean up run what is left.
+func (x *recipeExec) cancelledStepMessage(req *cluster.ActionCancelledError, msg string, made bool) string {
+	who := req.Reason()
+	note := msg
+	if rest, ok := strings.CutPrefix(msg, who); ok {
+		note = ""
+		if _, after, found := strings.Cut(rest, ". "); found {
+			note = strings.TrimSpace(after)
+		}
+	}
+	out := who + " during this step."
+	if note != "" {
+		out += " " + note
+	}
+	switch {
+	case x.cleanup():
+		out += " Clean up again removes what is left."
+	case made:
+		out += " The recipe's Clean up removes what this step set up, as the part's Delete does."
+	}
+	return out
 }
 
 // andList joins items as "a", "a and b", "a, b and c".

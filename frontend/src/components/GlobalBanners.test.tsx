@@ -95,7 +95,7 @@ describe("the operation banner for a user who is not a cluster-admin", () => {
       operation: async () => ({ running: true, label: "Update to nightly", startedAt }),
     }, "/");
     await settleApps();
-    expect(await screen.findByText(`A cluster operation is running since ${clock}. Project actions can start when it ends.`)).toBeInTheDocument();
+    expect(await screen.findByText(`A cluster operation has been running since ${clock}. Project actions can start when it ends.`)).toBeInTheDocument();
     expect(screen.queryByText(/qa-user|Someone|on updater pod|View progress|Update to nightly/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
     expect(clock).toMatch(/^\d\d:\d\d$/);
@@ -189,8 +189,8 @@ describe("the banners of running project actions", () => {
       operation: async () => { polls++; return withOwnHere(); },
     }, "/");
     await settleApps();
-    const own = await screen.findByText(`Your action (Set up the workbench) in project team-b is running since ${clock}.`);
-    expect(screen.getByText(`An action (Set up the workbench) is running in project team-a since ${clock}.`)).toBeInTheDocument();
+    const own = await screen.findByText(`Your action (Set up the workbench) in project team-b has been running since ${clock}.`);
+    expect(screen.getByText(`An action (Set up the workbench) has been running in project team-a since ${clock}.`)).toBeInTheDocument();
     expect(screen.queryByText(/alice|started by|A cluster operation/)).not.toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
 
@@ -302,7 +302,7 @@ describe("the banners of running project actions", () => {
     await settleApps();
     const run = alertOf(await screen.findByText(/^Set up the workbench in team-b is running/));
     expect(within(run).queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
-    const other = alertOf(screen.getByText(`Your action (Set up the workbench) in project team-b is running since ${clock}.`));
+    const other = alertOf(screen.getByText(`Your action (Set up the workbench) in project team-b has been running since ${clock}.`));
     expect(within(other).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
     await settleApps();
   });

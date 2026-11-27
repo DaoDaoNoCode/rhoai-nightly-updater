@@ -899,7 +899,7 @@ func TeardownPipelineServer(c *kube.Client, project, confirmedUID string, confir
 
 	msg := fmt.Sprintf("Pipeline server removed from %s.", project) + envOnlyNote(project, wbs)
 	if !target.ExternalDB {
-		msg += fmt.Sprintf(" Its database PVC 'mariadb-%s' (pipeline runs and experiments) was deleted with it.", target.Meta.Name)
+		msg += fmt.Sprintf(" The pipeline server's run history (database volume mariadb-%s) was deleted too.", target.Meta.Name)
 	}
 	if secretNote != "" {
 		return &types.OperationResponse{Success: false, Message: msg + secretNote, Logs: logs, ErrorCode: "partial_failure"}, nil

@@ -334,6 +334,27 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Changed
 
+- **User Environment: the project recipe card is easier to use.** It sits at
+  the top of the project, right under the project picker, and has two
+  zones: the current or last run (its steps as a progress stepper, steps
+  that never ran read "Not run", a cancelled run reads Cancelled, the
+  outcome as an inline alert, and the run's own Stop and Cancel or Resume and
+  Clean up) and the new run (each part with what it sets up, how long it
+  usually takes, the part it needs first, and "Already set up" for a part
+  the project has; the model choice under the Model part). Run recipe is the
+  card's one primary button and says what is missing when clicked, instead
+  of a grey button with a tooltip; the choices clear once a run starts; the
+  confirmation names what each part makes and how long the run takes.
+  While a recipe runs, the part it sets up shows "Being set up by the
+  recipe" and the parts after it "Waiting for the recipe"; a cancel shows
+  Cancelling at once. The Clean up dialog says exactly what stays (the
+  workbench's storage, the S3 data volume) and what goes with a part (the
+  pipeline server's run history). The parts' removals use the secondary danger style, a part's
+  permission refusals are said under its buttons with a lock, model
+  addresses are copyable, the S3 storage card's long text and the sample
+  pipeline how-to fold away, the cluster-admin note is an expandable alert
+  under the project picker, and the banners say "has been running since".
+
 - **Dashboard Dev no longer pauses the dashboard operator.** Deploy opts
   `dashboard-operator` out of Platform management (`opendatahub.io/managed:
   "false"`), waits for the Platform to drop its owner, sets only the existing
@@ -600,6 +621,29 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   says to remove what it names; a False Ready condition is shown as
   evidence only. A hard reset that times out on such a CR quotes it, and
   its activity entry keeps only the CR and the reason.
+- **A project recipe cancelled during a step reads as cancelled, not failed.**
+  Live, a run cancelled while its model step ran ended Failed with "Step 1 of
+  2 (Model ...) failed: Cancelled by the user who started it before this
+  step. ... Delete removes it". A step its cancel stops at one of its safe
+  points (the action answers errorCode `cancelled` and the run's cancel was
+  asked for) now ends the run Stopped with errorCode `cancelled`
+  ("Cancelled during Model ..., as asked. ..."); the step keeps the
+  action's note of what stayed, says "during this step", and names the
+  recipe's Clean up only when the step made its part. An errorCode
+  `cancelled` without a cancel request (a wait that ended) stays a failure.
+  The status says `cancelRequested` at once, and another member's view
+  keeps no times.
+- **Plain words in the project parts' and the project recipe's messages.**
+  No more "recorded as this tool's", "PVC" or "PersistentVolumeClaim" in what
+  users read: "this tool still manages it, so Delete removes it", "the
+  storage volume nightly-s3-data and its files", "The pipeline server's run
+  history (database volume mariadb-dspa) was deleted too", and a Clean up
+  ends with "Removed what this recipe set up in <project>". A test keeps
+  those words out of the project paths' messages. The project recipe's step
+  catalog now carries each step's description, its usual and longest time
+  and the steps it needs first; two step titles read "Pipeline server (on the
+  project's S3 storage)" and "MLflow sample data".
+
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed
   "Incomplete in recipe-dev" and its LocalQueue as "Not created yet": an

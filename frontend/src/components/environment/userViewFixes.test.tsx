@@ -38,11 +38,16 @@ describe("a model the playground cannot use", () => {
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const models = await screen.findByRole("region", { name: "Models" });
-    expect(await within(models).findByText(SMOL_URL)).toBeInTheDocument();
-    expect(within(models).getByText("(inside the cluster)")).toBeInTheDocument();
+    // Copyable, shortened in the middle; the copy button names the model.
+    expect(await within(models).findByRole("button", { name: "Copy the address of SmolLM2 135M Instruct (CPU)" })).toBeInTheDocument();
+    expect(models).toHaveTextContent(SMOL_URL);
+    expect(within(models).getByText("Reachable only inside the cluster")).toBeInTheDocument();
 
     const pg = await screen.findByRole("region", { name: "Playground" });
-    expect(await within(pg).findByText(`No playground in team-a. smollm2-135m-instruct: ${NO_PORT} Ask a cluster-admin to expose a model through the inference gateway.`)).toBeInTheDocument();
+    expect(await within(pg).findByText("No playground in team-a.")).toBeInTheDocument();
+    expect(within(pg).getByText("Needs a model the playground can reach")).toBeInTheDocument();
+    expect(within(pg).getByText("Ask a cluster-admin to expose a model through the inference gateway.")).toBeInTheDocument();
+    expect(within(pg).getByText(`smollm2-135m-instruct: ${NO_PORT}`)).toBeInTheDocument();
     expect(within(pg).queryByText(/Models as a Service/)).not.toBeInTheDocument();
     const setUp = within(pg).getByRole("button", { name: "Set up playground" });
     // Disabled with the reason, once the capabilities are in.

@@ -54,13 +54,13 @@ import (
 var cancellableActions = map[string]string{
 	"workbench.setup": "It stops before its next step. Before its checks reach the workbench controller nothing changes; after that, " +
 		"the project keeps what the controller adds on a check (its CA bundle and pipeline settings, as for any workbench), and once " +
-		"the storage is created it stays, recorded as this tool's, for the next setup. No workbench is created.",
+		"the storage is created it stays for the next setup. No workbench is created.",
 	"playground.setup": "It stops before its next step. Until the dashboard accepts the setup, nothing stays; after that, " +
-		"the playground stays, recorded as the tool's and deletable from its tab.",
+		"the playground stays, and its Delete removes it.",
 	"mlflow-samples.add":    "It stops before its next sample. The samples added by then stay; remove them on the MLflow tab.",
 	"mlflow-samples.remove": "It stops before its next sample. The samples removed by then stay removed.",
 	"models.setup": "It stops before its next step. Before the model is created nothing changes; after that, the model stays, " +
-		"recorded as this tool's: Delete removes it.",
+		"and Delete removes it.",
 }
 
 // noSuchActionMessage answers a cancel of an action that does not run in
@@ -68,7 +68,7 @@ var cancellableActions = map[string]string{
 const noSuchActionMessage = "No running action with this ID that you can cancel (it may have finished). Nothing was changed."
 
 // cancelAcceptedMessage is the answer of an accepted cancel: a request.
-const cancelAcceptedMessage = "Cancel requested: the action stops before its next step. If it finishes first, it is recorded as done."
+const cancelAcceptedMessage = "Cancel requested: the action stops before its next step. If it finishes first, it shows as done."
 
 // requestCancel marks the project action id of this process as cancelled
 // by user (admin: a cluster-admin), and returns the request and whether

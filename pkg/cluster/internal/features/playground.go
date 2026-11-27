@@ -1383,7 +1383,7 @@ const PlaygroundCancelledCode = "cancelled"
 // playgroundKeptAfterCancel is what stays of a setup cancelled once the
 // dashboard was asked to set it up: as when its ready wait fails.
 func playgroundKeptAfterCancel(project string) string {
-	return fmt.Sprintf("The dashboard was already asked to set up the playground in %s, so it stays, recorded as this tool's: delete it on the Playground tab if you do not want it.", project)
+	return fmt.Sprintf("The dashboard was already asked to set up the playground in %s, so it stays, and this tool still manages it: delete it with the playground's Delete if you do not want it.", project)
 }
 
 func (p *playgroundRun) record(detail string, success bool) {

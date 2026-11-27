@@ -2506,6 +2506,13 @@ export interface ProjectRecipeStep {
   id: string;
   title: string;
   action: string;
+  /** What the step sets up, in plain words. */
+  description: string;
+  /** How long the step usually takes, and at most. */
+  typicalSeconds: number;
+  maxSeconds: number;
+  /** The steps whose parts it needs first (step IDs). */
+  needs?: string[];
 }
 
 /** GET /api/recipes/project/run?project= (pkg/types ProjectRecipeStatus). */
@@ -2518,6 +2525,8 @@ export interface ProjectRecipeStatus {
   remote?: boolean;
   interrupted?: boolean;
   stopRequested?: boolean;
+  /** The run's cancel was asked for: the running step finishes or stops at its next safe point, then the run ends. */
+  cancelRequested?: boolean;
   ending?: RecipeRunEnding;
   progress?: Record<string, { step: string; status: string; message: string }>;
   /** The signed-in user started the run or is a cluster-admin: Stop, Resume, Cancel and Clean up are theirs. */

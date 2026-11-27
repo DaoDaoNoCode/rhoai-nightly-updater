@@ -376,7 +376,8 @@ func TestProjectRecipeStopResumeByStarterAdminOther(t *testing.T) {
 	if run.User != "alice" || run.RunBy != "admin" {
 		t.Fatalf("owner %q, run by %q", run.User, run.RunBy)
 	}
-	if code, st, raw := statusAs(t, "user:bob"); code != http.StatusOK || st.CanControl || strings.Contains(raw, "admin") || strings.Contains(raw, "alice") {
+	if code, st, raw := statusAs(t, "user:bob"); code != http.StatusOK || st.CanControl || strings.Contains(raw, "admin") || strings.Contains(raw, "alice") ||
+		strings.Contains(raw, run.ResumedAt) || strings.Contains(raw, run.StartedAt) || strings.Contains(raw, "resumedAt") {
 		t.Fatalf("bob's view: %d %s", code, raw)
 	}
 	if code, st, _ := statusAs(t, "user:alice"); code != http.StatusOK || !st.CanControl || st.Run.RunBy != "admin" {
@@ -491,6 +492,10 @@ func TestProjectRecipeCancel(t *testing.T) {
 	if _, made := inflight.requestCancel(opID, "alice", false); !made {
 		t.Fatal("alice could not cancel her run")
 	}
+	// The status says so at once, while the step still runs.
+	if _, st, raw := statusAs(t, "user:alice"); !st.Running || !st.CancelRequested {
+		t.Fatalf("status while the cancel waits for the step: %s", raw)
+	}
 	close(release)
 	f.wait(t)
 	run := f.record(t)
@@ -499,6 +504,107 @@ func TestProjectRecipeCancel(t *testing.T) {
 	}
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench"}) {
 		t.Fatalf("ran %v", ran)
+	}
+}
+
+// A cancel that stops a step at one of its action's safe points (the
+// action answers errorCode cancelled) ends the run cancelled, not failed:
+// the step says it was cancelled during it and that the recipe's Clean up
+// removes what it made, never the part's own Delete; the steps after it
+// did not run.
+func TestProjectRecipeCancelDuringStep(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	f.result["workbench"] = &types.OperationResponse{Success: false, ErrorCode: "cancelled",
+		Message: "Cancelled by the user who started it before this step. Its storage stays, and Delete storage removes it."}
+	started, release := f.hold()
+	startProjectRecipe(t, "workbench", "playground")
+	<-started
+	if _, made := inflight.requestCancel(locks.projectOp("uid-team-a"), "alice", false); !made {
+		t.Fatal("alice could not cancel her run")
+	}
+	close(release)
+	f.wait(t)
+	run := f.record(t)
+	if run.State != types.RecipeRunStopped || run.ErrorCode != "cancelled" {
+		t.Fatalf("run cancelled during a step ended %s (%s): %s", run.State, run.ErrorCode, run.StopReason)
+	}
+	if want := "Cancelled during Workbench, as asked. What the run set up by then stays: Clean up removes it, or Resume continues with Workbench."; run.StopReason != want {
+		t.Errorf("stop reason %q, want %q", run.StopReason, want)
+	}
+	// The action's own note stays; Clean up is named because the step made its part.
+	step := run.Steps[0]
+	if step.Status != types.RecipeStepFailed || step.ErrorCode != "cancelled" ||
+		step.Message != "Cancelled by the user who started it during this step. Its storage stays, and Delete storage removes it. The recipe's Clean up removes what this step set up, as the part's Delete does." {
+		t.Errorf("cancelled step: %+v", step)
+	}
+	if run.Steps[1].Status != types.RecipeStepPending {
+		t.Errorf("the step after the cancel: %+v", run.Steps[1])
+	}
+	if st := projectRecipeStatus(nil, "team-a", "uid-team-a", "alice", false); !slices.Equal(st.Cleanup, []string{"workbench"}) {
+		t.Errorf("Clean up offers %v, want the workbench the step made", st.Cleanup)
+	}
+}
+
+// A workbench setup cancelled after its storage was made and before the
+// workbench: the step keeps the action's note (the storage stays for the
+// next setup, Delete storage removes it) and does not say the recipe's
+// Clean up removes it (Clean up keeps volumes, and the step made no
+// workbench).
+func TestProjectRecipeCancelKeepsTheActionsNote(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	f.pending["workbench"] = true // the step records no part as made
+	f.result["workbench"] = &types.OperationResponse{Success: false, ErrorCode: "cancelled",
+		Message: "Cancelled by the user who started it before this step. No workbench was created; its storage nightly-workbench-storage stays, and the next setup uses it (Delete storage removes it)."}
+	started, release := f.hold()
+	startProjectRecipe(t, "workbench")
+	<-started
+	if _, made := inflight.requestCancel(locks.projectOp("uid-team-a"), "alice", false); !made {
+		t.Fatal("alice could not cancel her run")
+	}
+	close(release)
+	f.wait(t)
+	step := f.record(t).Steps[0]
+	want := "Cancelled by the user who started it during this step. No workbench was created; its storage nightly-workbench-storage stays, and the next setup uses it (Delete storage removes it)."
+	if step.Message != want || strings.Contains(step.Message, "Clean up") {
+		t.Errorf("step message %q, want %q", step.Message, want)
+	}
+}
+
+// An action that answers errorCode cancelled when no cancel was asked for
+// (a wait that ended with no API status, which the model and playground
+// actions code "cancelled") failed: the run ends Failed with the action's
+// own message.
+func TestProjectRecipeCancelledCodeWithoutACancelFails(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	msg := "Stopped waiting for the model (decode error). Delete removes it."
+	f.result["workbench"] = &types.OperationResponse{Success: false, ErrorCode: "cancelled", Message: msg}
+	startProjectRecipe(t, "workbench", "playground")
+	f.wait(t)
+	run := f.record(t)
+	if run.State != types.RecipeRunFailed || run.Steps[0].Message != msg || !strings.Contains(run.StopReason, msg) {
+		t.Fatalf("run %s (%s), step %q", run.State, run.StopReason, run.Steps[0].Message)
+	}
+}
+
+// A step its cancel stopped never replaces a reason the loop already has
+// to start no other step that is not a Stop or a cancel (the run's time
+// limit here): the run ends with that reason, and the cancelled step does
+// not count as a failure.
+func TestCancelledStepKeepsAnEarlierTimeoutHalt(t *testing.T) {
+	steps := []cluster.RecipeStep{{ID: "workbench", Title: "Workbench"}, {ID: "playground", Title: "Playground"}}
+	rr := &recipeRunner{run: &types.RecipeRun{Steps: []types.RecipeRunStep{{ID: "workbench", Status: types.RecipeStepRunning}, {ID: "playground", Status: types.RecipeStepPending}}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	x := &recipeExec{runCtx: ctx, project: &projectScope{}, rr: rr, steps: steps}
+	l := newRecipeLoop(steps)
+	l.started[0], l.running = true, 1
+	l.halt = &recipeHalt{kind: haltTimeout}
+	x.takeEnd(l, stepResult{i: 0, status: types.RecipeStepFailed, code: "cancelled", msg: "Cancelled by the user who started it during this step.", cancelled: true})
+	if l.halt.kind != haltTimeout || l.halt.during != nil || l.failed || !l.cancelled[0] {
+		t.Fatalf("halt %+v, failed %v, cancelled %v", l.halt, l.failed, l.cancelled)
+	}
+	if end := x.ended(l); end.state != types.RecipeRunFailed || end.code != "timeout" {
+		t.Fatalf("ended %+v", end)
 	}
 }
 
@@ -520,7 +626,11 @@ func TestProjectRecipeMemberSeesNoMessages(t *testing.T) {
 	if code != http.StatusOK || st.Run == nil || len(st.Run.Steps) != 2 || st.Run.Steps[1].Status != types.RecipeStepFailed {
 		t.Fatalf("bob's view: %d %s", code, raw)
 	}
-	for _, leak := range []string{"alice", "dave-secret", "carol-secret", "Cannot check", run.OperationID, run.BootID, "stopReason", "createdParts", "cleanup"} {
+	if run.StartedAt == "" || run.FinishedAt == "" {
+		t.Fatalf("the run records no times: %+v", run)
+	}
+	for _, leak := range []string{"alice", "dave-secret", "carol-secret", "Cannot check", run.OperationID, run.BootID, "stopReason", "createdParts", "cleanup",
+		run.StartedAt, run.FinishedAt, "finishedAt", "resumedAt", "runBy"} {
 		if strings.Contains(raw, leak) {
 			t.Errorf("bob's view shows %q: %s", leak, raw)
 		}

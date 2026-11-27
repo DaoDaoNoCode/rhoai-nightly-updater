@@ -318,7 +318,7 @@ func setupProjectPipelineServer(c *kube.Client, project string) (*types.Operatio
 	err = recordProjectPipelineServer(c.WithContext(ctx), dspaMeta)
 	cancel()
 	if err != nil {
-		return fail(fmt.Sprintf("The pipeline server could not be recorded as this tool's (%s).%s", record.ErrorText(c, err), rollback()), record.ErrorCode(err), "record failed")
+		return fail(fmt.Sprintf("This tool could not save the pipeline server in its records (%s).%s", record.ErrorText(c, err), rollback()), record.ErrorCode(err), "record failed")
 	}
 	// The DSPA owns its Secrets, so the garbage collector deletes them
 	// with it, also when the dashboard deletes it.
@@ -471,7 +471,7 @@ func teardownProjectPipelineServer(c *kube.Client, project string, confirmedWork
 	record.Action(c, op, fmt.Sprintf("project=%s dspa=%s", project, target.Meta.Name), note == "")
 	msg := fmt.Sprintf("Pipeline server removed from %s; the project's S3 storage and its data stay.", project) + envOnlyNote(project, wbs)
 	if !target.ExternalDB {
-		msg += fmt.Sprintf(" Its database PVC 'mariadb-%s' (pipeline runs and experiments) was deleted with it.", target.Meta.Name)
+		msg += fmt.Sprintf(" The pipeline server's run history (database volume mariadb-%s) was deleted too.", target.Meta.Name)
 	}
 	if note != "" {
 		return &types.OperationResponse{Success: false, Message: msg + note, Logs: logs, ErrorCode: "partial_failure"}, nil
