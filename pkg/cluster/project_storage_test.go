@@ -953,8 +953,10 @@ func TestProjectStorageStatusSaysWhyNotReady(t *testing.T) {
 	f.onGet = nil
 	deploy := psDeployments + "/" + storage.ProjectS3Deployment
 	f.put(deploy, mergeMeta(f.get(deploy), map[string]any{"status": map[string]any{}}))
-	f.putJSON(psNS+"/pods/nightly-s3-abc", `{"metadata":{"labels":{"app":"nightly-s3"}},"status":{"containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff","message":"Back-off pulling image"}}}]}}`)
-	if st := GetProjectStorageStatus(u, "proj"); st.Ready || st.Message != "ImagePullBackOff: Back-off pulling image" {
+	// The kubelet's back-off since Kubernetes 1.32 ends with the previous
+	// pull error: its kind only, with the image and the describe command.
+	f.putJSON(psNS+"/pods/nightly-s3-abc", `{"metadata":{"name":"nightly-s3-abc","labels":{"app":"nightly-s3"}},"status":{"containerStatuses":[{"image":"mirror.example.com/seaweedfs:4.54","state":{"waiting":{"reason":"ImagePullBackOff","message":`+jsonString(`Back-off pulling image "mirror.example.com/seaweedfs:4.54": reading blob: Get "`+signedBlobURL+`": unauthorized`)+`}}}]}}`)
+	if st := GetProjectStorageStatus(u, "proj"); st.Ready || st.Message != `ImagePullBackOff: Back-off pulling image "mirror.example.com/seaweedfs:4.54": unauthorized; the full answer: oc describe pod nightly-s3-abc -n proj` {
 		t.Fatalf("%+v", st)
 	}
 	pvc := psPVCs + "/" + storage.ProjectS3PVC

@@ -664,7 +664,9 @@ func TestDashboardStuckRolloutReportsReasons(t *testing.T) {
 		wantMessage string
 		restarts    int
 	}{
-		{name: "image-pull", status: map[string]any{"state": map[string]any{"waiting": map[string]string{"reason": "ImagePullBackOff", "message": "Back-off pulling image"}}}, stuck: true, wantReason: "ImagePullBackOff", wantMessage: "Back-off pulling image"},
+		// The kubelet's back-off since Kubernetes 1.32 ends with the
+		// previous pull error: its kind only.
+		{name: "image-pull", status: map[string]any{"state": map[string]any{"waiting": map[string]string{"reason": "ImagePullBackOff", "message": `Back-off pulling image "quay.io/x/notebooks:1": reading blob: Get "` + signedBlobURL + `": unauthorized`}}}, stuck: true, wantReason: "ImagePullBackOff", wantMessage: `Back-off pulling image "quay.io/x/notebooks:1": unauthorized; the full answer: oc describe pod notebooks-new -n ` + fixtureAppsNS},
 		{name: "crash-loop", status: map[string]any{"restartCount": 4, "state": map[string]any{"waiting": map[string]string{"reason": "CrashLoopBackOff"}}, "lastState": map[string]any{"terminated": map[string]string{"reason": "Error"}}}, wantReason: "CrashLoopBackOff", wantMessage: "last exit: Error", restarts: 4},
 		{name: "unschedulable", conditions: []any{map[string]string{"type": "PodScheduled", "status": "False", "reason": "Unschedulable", "message": "0/3 nodes are available"}}, wantReason: "Unschedulable", wantMessage: "0/3 nodes are available"},
 	} {

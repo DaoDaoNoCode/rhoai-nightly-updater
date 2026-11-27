@@ -2021,13 +2021,9 @@ func DescribeModelPods(pods []ModelPod, newest *ModelEvent) modelProgress {
 func describeModelPods(pods []ModelPod, newest *ModelEvent, waitable func(*modelProgress)) modelProgress {
 	event := ""
 	if newest != nil && newest.Reason != "" {
-		msg := kube.TruncateText(newest.Message, 300)
 		// The kubelet's Failed event of a pull quotes the registry's
 		// answer, which can carry a signed URL: its kind only.
-		if strings.Contains(strings.ToLower(newest.Message), "pull") && (newest.Reason == "Failed" || rhoai.IsImagePullReason(newest.Reason)) {
-			msg = rhoai.PullErrorKind(newest.Message)
-		}
-		event = fmt.Sprintf(" (%s: %s)", newest.Reason, msg)
+		event = fmt.Sprintf(" (%s: %s)", newest.Reason, kube.TruncateText(rhoai.EventDetail(newest.Reason, newest.Message), 300))
 	}
 	var first *modelProgress
 	for _, p := range pods {

@@ -106,6 +106,32 @@ func PullFailureWords(reason, message string) string {
 	return reason + ": " + PullDetail(reason, message)
 }
 
+// PullFailureNote is what a status, an error or a log says of a failed
+// pull: PullFailureWords, the image when those words do not name it, and
+// the command that shows the kubelet's full answer (PodDescribeCommand;
+// left out unless pod and namespace are known).
+func PullFailureNote(reason, message, image, pod, namespace string) string {
+	s := PullFailureWords(reason, message)
+	if image != "" && !strings.Contains(s, image) {
+		s += " (image " + image + ")"
+	}
+	if cmd := PodDescribeCommand(pod, namespace); cmd != "" {
+		s += "; the full answer: " + cmd
+	}
+	return s
+}
+
+// EventDetail is what may be shown of an event's message: for a kubelet
+// event of a failed pull (reason Failed, or a pull waiting reason, with a
+// message that speaks of a pull), which quotes the registry's answer, its
+// kind (PullErrorKind); otherwise the message.
+func EventDetail(reason, message string) string {
+	if strings.Contains(strings.ToLower(message), "pull") && (reason == "Failed" || IsImagePullReason(reason)) {
+		return PullErrorKind(message)
+	}
+	return message
+}
+
 // PodDescribeCommand shows a pod's full status and events, where the
 // kubelet's answer is ("" unless both the pod and its namespace are known).
 func PodDescribeCommand(pod, namespace string) string {

@@ -93,6 +93,11 @@ func State(nb Notebook, pods []Pod) (state, reason, message string) {
 		}
 		for _, cs := range p.Status.ContainerStatuses {
 			if w := cs.State.Waiting; w != nil && slices.Contains(terminal, w.Reason) {
+				if rhoai.IsImagePullReason(w.Reason) {
+					// The kind, never the kubelet's message: a registry
+					// error can carry a signed URL.
+					return StateFailed, w.Reason, rhoai.PullFailureNote(w.Reason, w.Message, cs.Image, p.Metadata.Name, p.Metadata.Namespace)
+				}
 				return StateFailed, w.Reason, kube.FirstNonEmpty(w.Message, w.Reason)
 			}
 		}

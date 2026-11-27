@@ -621,6 +621,18 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **No status or error quotes a kubelet's pull message any more.** A
+  registry's answer can quote a redirect's signed URL, and since Kubernetes
+  1.32 the kubelet's back-off message carries it too. Six more places
+  passed the kubelet's message through: the Dashboard Dev page's image
+  rows, the project S3 storage's status, SeaweedFS's setup (its "not ready"
+  and "cannot start" results and logs), the storage migration's copy Job,
+  the workbench state, and Diagnostics' pods stuck creating whose newest
+  Warning event is a failed pull. They now say the reason, the image, the
+  kind of error and `oc describe pod <pod> -n <namespace>` for the full
+  answer. A test now fails when code starts decoding a container's waiting
+  or terminated message, or reading events, until that reader is reviewed.
+
 - **Dashboard Dev leaves a dashboard workload's own opt-out alone.** Deploy
   and Revert removed `opendatahub.io/managed` from every Dashboard-owned
   Deployment, whatever its value and whoever set it, although

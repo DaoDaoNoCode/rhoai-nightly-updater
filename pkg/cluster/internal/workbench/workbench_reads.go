@@ -137,6 +137,7 @@ type Pod struct {
 		} `json:"conditions"`
 		ContainerStatuses []struct {
 			Name  string `json:"name"`
+			Image string `json:"image"`
 			Ready bool   `json:"ready"`
 			State struct {
 				Running *struct{} `json:"running"`

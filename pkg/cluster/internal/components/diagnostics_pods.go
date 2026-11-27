@@ -328,7 +328,8 @@ func LatestWarningEvent(c *kube.Client, namespace, podName string) (string, erro
 			}
 		}
 		if best == "" || when.After(bestTime) {
-			best = fmt.Sprintf("%s: %s", ev.Reason, strings.TrimSpace(ev.Message))
+			// A pull's Failed event quotes the registry's answer: its kind only.
+			best = fmt.Sprintf("%s: %s", ev.Reason, rhoai.EventDetail(ev.Reason, strings.TrimSpace(ev.Message)))
 			bestTime = when
 		}
 	}

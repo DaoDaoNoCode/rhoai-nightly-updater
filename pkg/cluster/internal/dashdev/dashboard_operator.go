@@ -864,6 +864,15 @@ func addDashboardRolloutDiagnostics(c *kube.Client, ns string, images []types.Da
 			case cs.State.Waiting != nil:
 				images[i].WaitingReason = cs.State.Waiting.Reason
 				images[i].WaitingMessage = cs.State.Waiting.Message
+				if rhoai.IsImagePullReason(cs.State.Waiting.Reason) {
+					// The kind, never the kubelet's message: a registry
+					// error can carry a signed URL. The page shows the
+					// reason and the image next to it.
+					images[i].WaitingMessage = rhoai.PullDetail(cs.State.Waiting.Reason, cs.State.Waiting.Message)
+					if cmd := rhoai.PodDescribeCommand(best.Metadata.Name, ns); cmd != "" {
+						images[i].WaitingMessage += "; the full answer: " + cmd
+					}
+				}
 				if cs.State.Waiting.Reason == "CrashLoopBackOff" && cs.LastState.Terminated != nil && cs.LastState.Terminated.Reason != "" {
 					images[i].WaitingMessage = "last exit: " + cs.LastState.Terminated.Reason
 				}
