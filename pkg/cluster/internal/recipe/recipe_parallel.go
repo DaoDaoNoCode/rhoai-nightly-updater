@@ -231,6 +231,7 @@ func (s State) Clone() State {
 	c.Components = slices.Clone(s.Components)
 	c.ComponentIDs = maps.Clone(s.ComponentIDs)
 	c.Created = slices.Clone(s.Created)
+	c.Pending = slices.Clone(s.Pending)
 	return c
 }
 
@@ -264,6 +265,11 @@ func (s *State) Merge(base, after State) {
 	for _, p := range after.Created {
 		if !slices.Contains(base.Created, p) {
 			s.AddCreated(p)
+		}
+	}
+	for _, p := range after.Pending {
+		if !slices.Contains(base.Pending, p) {
+			s.AddPending(p)
 		}
 	}
 }

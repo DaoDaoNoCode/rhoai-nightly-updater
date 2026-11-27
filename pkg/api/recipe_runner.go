@@ -235,6 +235,7 @@ func copyRecipeRun(run *types.RecipeRun) *types.RecipeRun {
 	cp.Components = slices.Clone(run.Components)
 	cp.ComponentIDs = maps.Clone(run.ComponentIDs)
 	cp.CreatedParts = slices.Clone(run.CreatedParts)
+	cp.PendingParts = slices.Clone(run.PendingParts)
 	if run.Pinned != nil {
 		p := *run.Pinned
 		cp.Pinned = &p
@@ -741,6 +742,7 @@ func (x *recipeExec) recoverLoop(l *recipeLoop, results chan stepResult) {
 		run.Components = slices.Clone(x.state.Components)
 		run.ComponentIDs = maps.Clone(x.state.ComponentIDs)
 		run.CreatedParts = slices.Clone(x.state.Created)
+		run.PendingParts = slices.Clone(x.state.Pending)
 		run.Exposure, run.GatewayRef = x.state.Exposure, x.state.GatewayRef
 	})
 }
@@ -1083,6 +1085,7 @@ func (x *recipeExec) stepEnded(i int, status, msg, code, ending string) {
 		run.Components = slices.Clone(x.state.Components)
 		run.ComponentIDs = maps.Clone(x.state.ComponentIDs)
 		run.CreatedParts = slices.Clone(x.state.Created)
+		run.PendingParts = slices.Clone(x.state.Pending)
 		run.Exposure, run.GatewayRef = x.state.Exposure, x.state.GatewayRef
 		return ending
 	})

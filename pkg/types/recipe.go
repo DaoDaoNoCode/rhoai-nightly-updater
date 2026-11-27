@@ -438,6 +438,13 @@ type RecipeRun struct {
 	// attempts) created: they were not this tool's before its step. Its
 	// Clean up offers those still this tool's, never anything else.
 	CreatedParts []RecipeCreatedPart `json:"createdParts,omitempty"`
+	// PendingParts are the project parts a step of this run (any of its
+	// attempts) may have made without the run learning it: the step's
+	// action ended without success (a create left pending: the part's
+	// record holds no UID yet) or what it made could not be read. Clean up
+	// counts one as the run's only on its part's record's own evidence
+	// (a project recipe's Clean up, internal/recipe ResolvePendingParts).
+	PendingParts []RecipePendingPart `json:"pendingParts,omitempty"`
 	// Components are the DataScienceCluster components this run (any of
 	// its attempts) turned on (the keys its prerequisite steps added to
 	// the prerequisites record). Its Clean up offers those still as the
@@ -473,6 +480,16 @@ const (
 type RecipeCreatedPart struct {
 	Part string `json:"part"`
 	UID  string `json:"uid,omitempty"`
+}
+
+// RecipePendingPart is a part a step's action may have made without the
+// run learning it: the step (Part), who ran the action (By) and when, from
+// Since to Until (RFC 3339, this updater's clock).
+type RecipePendingPart struct {
+	Part  string `json:"part"`
+	By    string `json:"by,omitempty"`
+	Since string `json:"since"`
+	Until string `json:"until"`
 }
 
 // RecipeRunStep is one step of a run.

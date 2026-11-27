@@ -73,6 +73,10 @@ type State struct {
 	// platform, the model registry); the runner keeps them when Resume
 	// runs.
 	Created []types.RecipeCreatedPart
+	// Pending are the project parts a step may have made without the run
+	// learning it (types.RecipeRun.PendingParts); the runner keeps them
+	// when Resume runs.
+	Pending []types.RecipePendingPart
 	// KueueFirst is the run order the plan chose (KueueFirst): distributed
 	// workloads right after the project and what the features need, before
 	// the workbench and the model. Plan sets it from the cluster as it is
@@ -86,6 +90,15 @@ func (s *State) AddCreated(p types.RecipeCreatedPart) {
 	s.Created = slices.DeleteFunc(s.Created, func(e types.RecipeCreatedPart) bool { return e.Part == p.Part })
 	s.Created = append(s.Created, p)
 	slices.SortFunc(s.Created, func(a, b types.RecipeCreatedPart) int { return strings.Compare(a.Part, b.Part) })
+}
+
+// AddPending records a part a step may have made without the run
+// learning it; a part recorded again replaces the earlier entry (the
+// newest attempt counts).
+func (s *State) AddPending(p types.RecipePendingPart) {
+	s.Pending = slices.DeleteFunc(s.Pending, func(e types.RecipePendingPart) bool { return e.Part == p.Part })
+	s.Pending = append(s.Pending, p)
+	slices.SortFunc(s.Pending, func(a, b types.RecipePendingPart) int { return strings.Compare(a.Part, b.Part) })
 }
 
 // AddComponentID records the enablement ID of key a step turned on (""

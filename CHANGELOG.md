@@ -563,6 +563,16 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **A project recipe's Clean up now finds a part its step made through a
+  create that was left pending.** When a project recipe step's create of the
+  project S3 storage, the workbench or the model could be neither recorded
+  nor deleted again, the object stays a pending create that a later Set up,
+  Delete or Clean up of that part adopts, and the run never learnt it made
+  it. The run now remembers such a step (who ran it and when), offers its
+  step to Clean up, and Clean up (and its preview) counts the part as the
+  run's only when the part's record holds the object the tool owns,
+  recorded by who ran the step, at a time inside the step's run. Anything
+  else is left unchanged, as before.
 - **A model's image pull that answers "manifest unknown" while a new image
   mirror has not reached the node is waited on, not failed at once.** Live on
   a fresh ROSA HCP cluster, a model's setup started two minutes after the

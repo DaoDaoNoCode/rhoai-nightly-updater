@@ -186,8 +186,9 @@ func ProjectSteps(spec types.ProjectRecipe) []Step {
 }
 
 // ProjectCreatedSteps are the steps whose parts a run recorded as its own
-// (its created parts), in run order; a Clean up run's steps that have not
-// ended well. Nil for a Clean up that succeeded.
+// (its created parts) or may have made (its pending parts), in run order;
+// a Clean up run's steps that have not ended well. Nil for a Clean up that
+// succeeded.
 func ProjectCreatedSteps(run *types.RecipeRun) []string {
 	if run == nil || run.ProjectRecipe == nil {
 		return nil
@@ -207,6 +208,12 @@ func ProjectCreatedSteps(run *types.RecipeRun) []string {
 		id, _, _ := strings.Cut(p.Part, ":")
 		if _, ok := projectStepDefs[id]; ok {
 			set[id] = true
+		}
+	}
+	// A part the run may have made (ResolvePendingParts tells at Clean up).
+	for _, p := range run.PendingParts {
+		if slices.Contains(trackedCreateSteps, p.Part) {
+			set[p.Part] = true
 		}
 	}
 	var out []string
@@ -281,6 +288,8 @@ var (
 	toolModel            = serving.ReadToolModel
 	modelsRecord         = serving.ReadModelsRecord
 	runProjectModel      = serving.RunProjectModel
+	projectS3Record      = storage.ReadProjectStorageRecord
+	workbenchRecord      = workbench.ReadRecord
 )
 
 type (
@@ -375,16 +384,116 @@ func partProbes(project, model string) map[string]uidProbe {
 // tool owns now as the run's, with its object's UID: Check found it not
 // set up, so this run made it. The read outlives the step's context
 // (readWithin), so a step its deadline ended still records what it made.
+//
+// When the tool owns none afterwards and the action did not succeed (or
+// the read failed), a part whose creates go through record.CreateTracked
+// may still have been made: a create left pending, which a later Set up,
+// Delete or Clean up of the part adopts. The run records it as pending,
+// with who ran the action and when (State.AddPending), never with a UID
+// guessed from the object; ResolvePendingParts settles it at Clean up.
 func recordAfter(id string, probe uidProbe, run func(*kube.Client, func(types.UpdateStepEvent)) (*types.OperationResponse, error)) runFunc {
 	return func(c *kube.Client, s *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+		since := kube.Clock().Now().UTC()
 		res, err := run(c, emit)
 		rc, cancel := readWithin(c)
 		defer cancel()
-		if uid, perr := probe(rc); perr == nil && uid != "" {
+		uid, perr := probe(rc)
+		switch {
+		case perr == nil && uid != "":
 			s.AddCreated(types.RecipeCreatedPart{Part: id, UID: uid})
+		case slices.Contains(trackedCreateSteps, id) && (perr != nil || err != nil || res == nil || !res.Success):
+			s.AddPending(types.RecipePendingPart{Part: id, By: kube.GetUser(c), Since: since.Format(time.RFC3339), Until: kube.Clock().Now().UTC().Format(time.RFC3339)})
 		}
 		return res, err
 	}
+}
+
+// trackedCreateSteps are the project steps whose part's creates go through
+// record.CreateTracked (a create may be left pending): the project S3
+// storage, the workbench and the model.
+var trackedCreateSteps = []string{StepProjectS3, StepWorkbench, StepModel}
+
+// partEntry is what a part's record holds for the project: the UID of the
+// object it records, and who recorded it when (a pending create's entry
+// once adopted: its creator and its start, record.PendingCreate.Owner).
+type partEntry struct{ uid, by, at string }
+
+// partEntries read the parts' record entries in project (model: the
+// catalog model), afresh, as the probes read them.
+func partEntries(project, model string) map[string]func(*kube.Client) (partEntry, error) {
+	return map[string]func(*kube.Client) (partEntry, error){
+		StepProjectS3: func(c *kube.Client) (partEntry, error) {
+			rec, err := projectS3Record(c)
+			e, _ := rec.Get(project)
+			return partEntry{e.DeploymentUID, e.By, e.At}, err
+		},
+		StepWorkbench: func(c *kube.Client) (partEntry, error) {
+			rec, err := workbenchRecord(c)
+			e, _ := rec.Get(project)
+			return partEntry{e.UID, e.By, e.At}, err
+		},
+		StepModel: func(c *kube.Client) (partEntry, error) {
+			rec, err := modelsRecord(c)
+			e := rec[serving.ModelRecordKey(project, model)]
+			return partEntry{e.UID, e.By, e.At}, err
+		},
+	}
+}
+
+// ResolvePendingParts adds to spec, the Clean up of run (a run that set
+// up, not a Clean up), the parts run left pending that its step made after
+// all: the part's record now holds the object the tool owns (by its UID,
+// as the probe reads it), and that entry was recorded by who ran the
+// step's action, at a time inside the step's window (Since to Until). An
+// adopted pending create's entry carries its creator and its start
+// (record.PendingCreate.Owner), and its adoption required the object to be
+// made from shortly before that start to record.PendingCreateBound after
+// it: the object was made by the step. Anything else (no entry, another
+// creator, a time outside the window, an entry recorded again since, a
+// read that fails) adds nothing: the step's part stays one Clean up leaves
+// unchanged. A part the run recorded already is not looked at again.
+func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.ProjectRecipe) {
+	if run == nil || run.ProjectRecipe == nil || run.ProjectRecipe.Cleanup || spec == nil || !spec.Cleanup {
+		return
+	}
+	probes, entries := partProbes(spec.Project, spec.Model), partEntries(spec.Project, spec.Model)
+	for _, p := range run.PendingParts {
+		probe, entry := probes[p.Part], entries[p.Part]
+		if probe == nil || entry == nil || !slices.Contains(spec.Steps, p.Part) || partUID(*spec, p.Part) != "" {
+			continue
+		}
+		uid, err := probe(c)
+		if err != nil || uid == "" {
+			if err != nil {
+				kube.LogFactReadFailure("a project recipe's pending part cannot be read", "project recipe", err, "part", p.Part)
+			}
+			continue
+		}
+		e, err := entry(c)
+		if err != nil {
+			kube.LogFactReadFailure("a project recipe's pending part's record cannot be read", "project recipe", err, "part", p.Part)
+			continue
+		}
+		if e.uid == uid && madeByStep(e, p) {
+			spec.Parts = append(spec.Parts, types.RecipeCreatedPart{Part: p.Part, UID: uid})
+		}
+	}
+	slices.SortFunc(spec.Parts, func(a, b types.RecipeCreatedPart) int { return byRunOrder(a.Part, b.Part) })
+}
+
+// madeByStep: e was recorded by who ran p's action, inside its window.
+// Both times are this updater's clock, to the second.
+func madeByStep(e partEntry, p types.RecipePendingPart) bool {
+	if p.By == "" || e.by != p.By {
+		return false
+	}
+	at, err1 := time.Parse(time.RFC3339, e.at)
+	since, err2 := time.Parse(time.RFC3339, p.Since)
+	until, err3 := time.Parse(time.RFC3339, p.Until)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return false
+	}
+	return !at.Before(since) && !at.After(until)
 }
 
 // presenceCheck is done when the tool's part is there.

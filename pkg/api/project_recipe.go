@@ -524,9 +524,13 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		for _, p := range prior.CreatedParts {
 			state.AddCreated(p)
 		}
+		for _, p := range prior.PendingParts {
+			state.AddPending(p)
+		}
 	}
 	state.RunID = run.ID
 	run.CreatedParts = slices.Clone(state.Created)
+	run.PendingParts = slices.Clone(state.Pending)
 	for _, s := range steps {
 		typical, most := s.Seconds()
 		run.Steps = append(run.Steps, types.RecipeRunStep{ID: s.ID, Title: s.Title, Status: types.RecipeStepPending, TypicalSeconds: typical, MaxSeconds: most})
@@ -786,6 +790,9 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 		writeError(w, fmt.Sprintf("The last project recipe run in %s recorded nothing it created that Clean up removes. Nothing was changed.", req.Project), http.StatusConflict, "nothing_to_clean")
 		return
 	}
+	// The parts a step left pending that it made after all (adopted since):
+	// read under the lock, as the steps read them.
+	resolveProjectRecipePending(cleanupReadClient(st.runCtx, st.scope, st.caller.admin), prior, &cleanup)
 	spec, problems := recordedSpec(cleanup)
 	if len(problems) > 0 {
 		writeRecipeRefusal(w, http.StatusUnprocessableEntity, "validation", "The recorded project recipe is not valid for this updater. Nothing was changed.", problems, nil)
@@ -828,16 +835,10 @@ func projectRecipeCleanupPreview(w http.ResponseWriter, r *http.Request, usernam
 		writeError(w, "Only who started this run, or a cluster-admin, can clean it up.", http.StatusForbidden, cluster.ErrorCodeForbiddenForUser)
 		return
 	}
-	c := scope.userClient(r.Context())
-	sa := scope.bookkeeper(r.Context())
-	c.SetBookkeeping(sa)
-	c.SetFacts(sa)
-	c.SetProjectScope()
-	if !caller.admin {
-		c.SetProjectUser(uid)
-	}
+	c := cleanupReadClient(r.Context(), scope, caller.admin)
 	out := types.ProjectRecipeCleanupPreview{Remove: []string{}}
 	if spec, found := cluster.ProjectRecipeCleanup(run); found {
+		resolveProjectRecipePending(c, run, &spec)
 		for _, s := range projectRecipeSteps(spec) {
 			chk, err := s.Check(c, &cluster.RecipeState{})
 			if err != nil || !chk.Done {
@@ -851,6 +852,25 @@ func projectRecipeCleanupPreview(w http.ResponseWriter, r *http.Request, usernam
 		}
 	}
 	writeJSON(w, out, "project-recipe-cleanup-preview")
+}
+
+// resolveProjectRecipePending is cluster.ProjectRecipeResolvePending; tests
+// replace it.
+var resolveProjectRecipePending = cluster.ProjectRecipeResolvePending
+
+// cleanupReadClient is the client a Clean up's checks read with, as a
+// step's: the user's token, the ServiceAccount's bookkeeping and facts, in
+// the project's scope (a user's when they are not a cluster-admin).
+func cleanupReadClient(ctx context.Context, scope *projectScope, admin bool) *cluster.Client {
+	c := scope.userClient(ctx)
+	sa := scope.bookkeeper(ctx)
+	c.SetBookkeeping(sa)
+	c.SetFacts(sa)
+	c.SetProjectScope()
+	if !admin {
+		c.SetProjectUser(scope.uid)
+	}
+	return c
 }
 
 // HandleProjectRecipeStop asks the project's running run, in this updater
