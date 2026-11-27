@@ -238,8 +238,9 @@ const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
                   <Td dataLabel="Password" modifier="nowrap">
                     {p ? (
                       <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }} flexWrap={{ default: "nowrap" }}>
+                        {/* A generated password is long: shortened in the middle here; Copy takes all of it. */}
                         <FlexItem>
-                          <ClipboardCopy className="pf-v6-u-text-nowrap" isReadOnly isCode hoverTip={`Copy the password of ${u.username}`} clickTip="Copied" variant="inline-compact">{p.password}</ClipboardCopy>
+                          <ClipboardCopy isReadOnly isCode truncation={{ maxCharsDisplayed: 20, position: "middle" }} hoverTip={`Copy the password of ${u.username}`} clickTip="Copied" variant="inline-compact">{p.password}</ClipboardCopy>
                         </FlexItem>
                         <FlexItem>
                           <Button variant="link" isInline aria-label={`Hide the password of ${u.username}`} onClick={() => setPasswords(({ [u.username]: _gone, ...rest }) => rest)}>Hide</Button>
@@ -253,7 +254,7 @@ const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
                     )}
                   </Td>
                   <Td dataLabel="MaaS sign-in">{checkLabel(c)}</Td>
-                  <Td dataLabel="Actions" isActionCell>
+                  <Td isActionCell>
                     <Button variant="secondary" size="sm" aria-label={`Check ${u.username}`} isDisabled={!ready || busy !== null} isLoading={busy === `check-${u.username}`}
                       onClick={() => void run(`check-${u.username}`, async () => {
                         const res = await checkKeycloakUser(u.username);
