@@ -1053,6 +1053,30 @@ func managedAfterRestore(annotations map[string]string) (value string, set bool)
 	return value, set
 }
 
+// runsDevBuild: the container runs a Dashboard Dev build, by its image
+// (a dev tag of the build repositories, ParseBuild) or the session's
+// target for it (session may be nil).
+func runsDevBuild(image types.DashboardDevImage, session *dashboardDevSession) bool {
+	if kind, _, _ := ParseBuild(image.Repository, image.CurrentImage); kind != "" {
+		return true
+	}
+	if session != nil {
+		for _, b := range session.Bindings {
+			if b.Deployment == image.Deployment && b.Container == image.Container && b.TargetImage == image.CurrentImage && b.TargetImage != releaseValue(session, b.EnvVar, "") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// devBuildOptOutText names a workload whose opt-out keeps it on a
+// Dashboard Dev build, and says how to proceed.
+func devBuildOptOutText(ns string, image types.DashboardDevImage) string {
+	return fmt.Sprintf("Deployment %s is opted out of management (%s: \"false\", which this tool did not set or has no usable record of) and container %s still runs the Dashboard Dev build %s, which the operator does not replace. Remove the opt-out (%s), then Revert to default again",
+		image.Deployment, ManagedAnnotation, image.Container, kube.TruncateText(image.CurrentImage, 120), workloadOptOutCommand(ns, image.Deployment))
+}
+
 // workloadOptOutCommand removes the opt-out from a dashboard workload.
 func workloadOptOutCommand(ns, name string) string {
 	return kube.ShellCommand("oc", "annotate", "deployment/"+name, "-n", ns, ManagedAnnotation+"-")

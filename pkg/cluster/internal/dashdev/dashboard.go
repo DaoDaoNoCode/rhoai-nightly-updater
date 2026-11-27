@@ -799,14 +799,25 @@ func legacyRevertAnnotations(c *kube.Client, ns string) (patch map[string]any, n
 }
 
 // readLegacyManagedRecord reads the record legacyDeployAnnotations saved
-// in a Deployment's annotations; readable is false without one or when it
-// cannot be parsed.
+// in a Deployment's annotations; readable is false without one, when it
+// cannot be parsed, and when it does not say both things it records: an
+// explicit "present" (a bool) and, when present, the "value" (a string).
+// null, {} or other keys only are unreadable, never "absent".
 func readLegacyManagedRecord(annotations map[string]string) (record legacyManagedRecord, readable bool) {
 	raw, saved := annotations[LegacyOriginalManagedAnnotation]
 	if !saved {
 		return record, false
 	}
-	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil || fields == nil {
+		return legacyManagedRecord{}, false
+	}
+	// A JSON null decodes into a bool or a string without an error.
+	given := func(key string) bool { v := fields[key]; return len(v) > 0 && string(v) != "null" }
+	if !given("present") || json.Unmarshal(fields["present"], &record.Present) != nil {
+		return legacyManagedRecord{}, false
+	}
+	if record.Present && (!given("value") || json.Unmarshal(fields["value"], &record.Value) != nil) {
 		return legacyManagedRecord{}, false
 	}
 	return record, true

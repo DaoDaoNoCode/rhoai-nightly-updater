@@ -445,7 +445,12 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 	for _, image := range images {
 		if d := workloads[image.Deployment]; optedOut(&d) {
 			// The operator leaves it alone by design (Revert reports the
-			// annotation it could not remove).
+			// annotation it could not remove), and waiting cannot change
+			// it: one that still runs a Dashboard Dev build stops the
+			// revert, so the session stays.
+			if value, set := managedAfterRestore(d.Metadata.Annotations); set && value == "false" && runsDevBuild(image, session) {
+				return false, "", fmt.Errorf("%w: %s", errObserveFailed, devBuildOptOutText(ns, image))
+			}
 			continue
 		}
 		if image.CurrentImage != env[image.EnvVar] {
