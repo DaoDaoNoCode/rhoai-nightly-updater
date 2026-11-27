@@ -727,9 +727,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   pull now say the reason, the image, the kind of error (manifest unknown,
   unauthorized, timeout, registry not reachable, rate limited, and whether
   the mirrors failed too) and `oc describe pod <pod> -n <namespace>` for the
-  full answer. InvalidImageName and the kubelet's back-off message, which
-  name only the image, are still shown. The model's mirror wait still reads
-  the message to decide.
+  full answer. InvalidImageName, which names only the image, is still
+  shown. The kubelet's back-off is shown up to the image (`Back-off pulling
+  image "<image>"`): since Kubernetes 1.32 the kubelet adds the previous pull
+  error after it, the registry's raw answer, and of that only the kind is
+  shown (for example `Back-off pulling image "<image>": unauthorized`). The
+  model's mirror wait still reads the message to decide.
 - **The web console's pull secret form, said plainly.** On the same cluster
   the entry was then edited in the OpenShift web console with
   "<robot>:<token>" in the Password field, so the login became

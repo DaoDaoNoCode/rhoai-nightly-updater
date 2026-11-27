@@ -51,19 +51,42 @@ func IsImagePullReason(reason string) bool {
 	return false
 }
 
+// backOffLead starts the kubelet's back-off message, which is
+// fmt.Sprintf("Back-off pulling image %q", image) and, since Kubernetes
+// 1.32 (pkg/kubelet/images/image_manager.go), ": <previous pull error>"
+// after it: the raw CRI error, which can carry a signed URL.
+const backOffLead = `Back-off pulling image "`
+
 // PullDetail is what may be shown of a failed pull's message: its kind
-// (PullErrorKind), or for InvalidImageName and ErrImageNeverPull, where the
+// (PullErrorKind); for InvalidImageName and ErrImageNeverPull, where the
 // node asked no registry and the message names the image reference, the
-// message itself.
+// message itself; for the kubelet's back-off, its `Back-off pulling image
+// "<image>"` and, when the kubelet added the previous pull error, that
+// error's kind after a colon.
 func PullDetail(reason, message string) string {
 	switch {
 	case reason == "InvalidImageName" || reason == "ErrImageNeverPull":
 		return kube.TruncateText(message, 300)
-	case strings.HasPrefix(message, "Back-off pulling image "):
-		// The kubelet's back-off names only the image (kuberuntime's
-		// ErrImagePullBackOff message), no registry answer.
-		return kube.TruncateText(message, 300)
+	case strings.HasPrefix(message, backOffLead):
+		// The image reference is the pod spec's (%q quotes it, so it holds
+		// no bare quote); everything after its closing quote is the
+		// registry's answer and is never shown.
+		end := strings.IndexByte(message[len(backOffLead):], '"')
+		if end < 0 {
+			break
+		}
+		lead := message[:len(backOffLead)+end+1]
+		rest := message[len(lead):]
+		if rest == "" {
+			return kube.TruncateText(lead, 300)
+		}
+		return kube.TruncateText(lead, 300) + ": " + pullKind(rest)
 	}
+	return pullKind(message)
+}
+
+// pullKind is PullErrorKind with the fact that the mirrors were tried too.
+func pullKind(message string) string {
 	kind := PullErrorKind(message)
 	// containers/image joins the mirrors' attempts as "(Mirrors also
 	// failed: [...]): <source>: <error>": that the mirrors were tried too is

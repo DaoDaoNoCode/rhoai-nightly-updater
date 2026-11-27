@@ -271,7 +271,23 @@ func TestCheckNodePull_NodeLoginRejected(t *testing.T) {
 // neither the URL nor its credential parameters reach Update's or the
 // check's message, logs or step events, nor the Diagnostics output.
 func TestPullFailure_SignedURLNeverSurfaces(t *testing.T) {
-	message := observedRobotRejection[:len(observedRobotRejection)-1] + "; blob err: Get \"" + signedBlobURL + "\": dial tcp: i/o timeout]"
+	pullErr := observedRobotRejection[:len(observedRobotRejection)-1] + "; blob err: Get \"" + signedBlobURL + "\": dial tcp: i/o timeout]"
+	// Since Kubernetes 1.32 the kubelet's back-off message ends with the
+	// previous pull error (pkg/kubelet/images/image_manager.go).
+	for _, shape := range []struct{ name, reason, message string }{
+		{"ErrImagePull", "ErrImagePull", pullErr},
+		{"ImagePullBackOff since Kubernetes 1.32", "ImagePullBackOff", "Back-off pulling image \"" + testNightlyImage + "\": " + pullErr},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			signedURLNeverSurfaces(t, shape.reason, shape.message)
+		})
+	}
+}
+
+func signedURLNeverSurfaces(t *testing.T, reason, message string) {
+	podsWaiting := func(pod string) string {
+		return strings.Replace(catalogPodsWaiting(t, message, pod), `"ErrImagePull"`, jsonString(reason), 1)
+	}
 	assertClean := func(t *testing.T, what string, texts ...string) {
 		t.Helper()
 		for _, text := range texts {
@@ -287,7 +303,7 @@ func TestPullFailure_SignedURLNeverSurfaces(t *testing.T) {
 		redHatManaged(f)
 		f.verifyState = "TRANSIENT_FAILURE"
 		f.gitOpsPods = false
-		f.catalogPods = catalogPodsWaiting(t, message, "rhoai-catalog-dev-verify-abc12")
+		f.catalogPods = podsWaiting("rhoai-catalog-dev-verify-abc12")
 		var events []string
 		result, err := operator.UpdateStream(f.client(context.Background()), testNightlyImage, func(e UpdateStepEvent) { events = append(events, e.Message, e.Detail) })
 		if err != nil || result.ErrorCode != "catalog_image_pull" || !strings.HasPrefix(result.Message, loginLead) {
@@ -300,7 +316,7 @@ func TestPullFailure_SignedURLNeverSurfaces(t *testing.T) {
 		f.topology = "HighlyAvailable"
 		f.verifyState = "TRANSIENT_FAILURE"
 		f.gitOpsPods = false
-		f.catalogPods = catalogPodsWaiting(t, message, "rhoai-catalog-dev-verify-abc12")
+		f.catalogPods = podsWaiting("rhoai-catalog-dev-verify-abc12")
 		result, err := CheckNodePull(f.client(context.Background()), nodeCheckImage)
 		if err != nil || result.ErrorCode != "catalog_image_pull" {
 			t.Fatalf("result=%+v err=%v", result, err)
@@ -312,7 +328,7 @@ func TestPullFailure_SignedURLNeverSurfaces(t *testing.T) {
 		paths := diagnosticPaths()
 		responses[infrastructurePath] = mockResponse{body: `{"status":{"controlPlaneTopology":"HighlyAvailable"}}`}
 		responses[paths["catalogSource"]] = mockResponse{body: failingNightlyCatalog}
-		responses["/api/v1/namespaces/"+rhoai.CatalogNS+"/pods"] = mockResponse{body: catalogPodsWaiting(t, message, "rhoai-catalog-dev-abcde")}
+		responses["/api/v1/namespaces/"+rhoai.CatalogNS+"/pods"] = mockResponse{body: podsWaiting("rhoai-catalog-dev-abcde")}
 		c, cleanup := newMockClient(responses)
 		defer cleanup()
 		out, err := json.Marshal(diagnostics.CheckPullSecretHealth(c))
@@ -392,6 +408,79 @@ func TestPullFailure_SignedURLNeverSurfacesInOtherPaths(t *testing.T) {
 		assertClean(t, "the state", state.Message)
 		if state.Message != "ImagePullBackOff: unauthorized; the full answer: oc describe pod wb-0 -n proj" {
 			t.Fatalf("message %q", state.Message)
+		}
+	})
+}
+
+// Since Kubernetes 1.32 the kubelet's back-off message ends with the
+// previous pull error (pkg/kubelet/images/image_manager.go: "Back-off
+// pulling image %q: <error>"): every path shows the back-off and the
+// image, and the error's kind only.
+func TestPullFailure_SignedURLNeverSurfacesInTheBackOff(t *testing.T) {
+	image := "quay.io/rhoai/odh-rhel9@" + observedDigest
+	backOff := "Back-off pulling image \"" + image + "\""
+	message := backOff + ": initializing source docker://" + image + ": reading blob: Get \"" + signedBlobURL + "\": unauthorized: authentication required"
+	assertClean := func(t *testing.T, what string, texts ...string) {
+		t.Helper()
+		for _, text := range texts {
+			for _, part := range signedURLParts {
+				if strings.Contains(text, part) {
+					t.Fatalf("%s holds %q: %s", what, part, text)
+				}
+			}
+		}
+	}
+	t.Run("the detail", func(t *testing.T) {
+		for _, tc := range []struct{ message, want string }{
+			{message, backOff + ": unauthorized"},
+			{backOff, backOff}, // before Kubernetes 1.32
+			{backOff + ": (Mirrors also failed: [mirror.example.com/rhoai/odh-rhel9: " + signedBlobURL + "]): quay.io/rhoai/odh-rhel9: manifest unknown", backOff + ": manifest unknown, mirrors also failed"},
+			{"Back-off pulling image \"" + signedBlobURL, "pull error"}, // no closing quote: the kind only
+		} {
+			got := rhoai.PullDetail("ImagePullBackOff", tc.message)
+			assertClean(t, "the detail", got)
+			if got != tc.want {
+				t.Errorf("PullDetail(%q) = %q, want %q", tc.message, got, tc.want)
+			}
+		}
+	})
+	t.Run("Diagnostics pod issue", func(t *testing.T) {
+		f, c := newFakeAPI(t)
+		pod := makePod(rhoai.SubNS, "rhods-operator", "75bd6cd964", "abcde", time.Hour, waiting("manager", "ImagePullBackOff", message, 0))
+		pod["metadata"].(map[string]any)["creationTimestamp"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		f.obj("/api/v1/namespaces/"+rhoai.SubNS+"/pods", map[string]any{"items": []any{pod}})
+		out := diagnostics.CheckOperatorPods(c)
+		raw, _ := json.Marshal(out)
+		assertClean(t, "the problem", string(raw))
+		if len(out.Problems) != 1 || !strings.Contains(strings.Join(out.Problems[0].Evidence, "\n"), ": "+backOff+": unauthorized") {
+			t.Fatalf("out %+v", out)
+		}
+	})
+	t.Run("model pull", func(t *testing.T) {
+		var p serving.ModelPod
+		body := `{"metadata":{"name":"qwen-kserve-abc","namespace":"proj"},"status":{"containerStatuses":[{"name":"main","image":"` + image + `","state":{"waiting":{"reason":"ImagePullBackOff","message":` + jsonString(message) + `}}}]}}`
+		if err := json.Unmarshal([]byte(body), &p); err != nil {
+			t.Fatal(err)
+		}
+		got := serving.DescribeModelPods([]serving.ModelPod{p}, nil)
+		assertClean(t, "the model's progress", got.Message, got.Problem, got.PullFailure)
+		if got.PullFailure != "the image of container main (the model's runtime) cannot be pulled (ImagePullBackOff: "+backOff+": unauthorized; the full answer: oc describe pod qwen-kserve-abc -n proj)" {
+			t.Fatalf("got %+v", got.PullFailure)
+		}
+	})
+	t.Run("workload state", func(t *testing.T) {
+		var state types.ResourceState
+		envkit.ApplyPodIssue(&state, envkit.PodIssue{Reason: "ImagePullBackOff", Message: message, Pod: "wb-0", Namespace: "proj"})
+		assertClean(t, "the state", state.Message)
+		if state.Message != "ImagePullBackOff: "+backOff+": unauthorized; the full answer: oc describe pod wb-0 -n proj" {
+			t.Fatalf("message %q", state.Message)
+		}
+	})
+	t.Run("catalog check", func(t *testing.T) {
+		got := catalog.PodPull{Reason: "ImagePullBackOff", Message: message, Pod: "rhoai-catalog-dev-verify-abc12"}.Summary()
+		assertClean(t, "the summary", got)
+		if !strings.HasPrefix(got, "ImagePullBackOff: "+backOff+": unauthorized; ") {
+			t.Fatalf("summary %q", got)
 		}
 	})
 }
