@@ -571,6 +571,25 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **A project recipe cancelled during a step reads as cancelled, not failed.**
+  Live, a run cancelled while its model step ran ended Failed with "Step 1 of
+  2 (Model ...) failed: Cancelled by the user who started it before this
+  step. ... Delete removes it". A step its cancel stops at one of its safe
+  points now ends the run Stopped with errorCode `cancelled` ("Cancelled
+  during Model ..., as asked. What the run set up by then stays: Clean up
+  removes it, or Resume continues with ..."), and the step says it was
+  cancelled during it and that the recipe's Clean up removes what it made.
+- **Plain words in the project parts' and the project recipe's messages.**
+  No more "recorded as this tool's", "PVC" or "PersistentVolumeClaim" in what
+  users read: "this tool still manages it, so Delete removes it", "the
+  storage volume nightly-s3-data and its files", "The pipeline server's run
+  history (database volume mariadb-dspa) was deleted too", and a Clean up
+  ends with "Removed what this recipe set up in <project>". A test keeps
+  those words out of the project paths' messages. The project recipe's step
+  catalog now carries each step's description, its usual and longest time
+  and the steps it needs first; two step titles read "Pipeline server (on the
+  project's S3 storage)" and "MLflow sample data".
+
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed
   "Incomplete in recipe-dev" and its LocalQueue as "Not created yet": an

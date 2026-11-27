@@ -106,7 +106,7 @@ func TestPendingCreateKeptThenAdoptedBySetup(t *testing.T) {
 		f.fail["DELETE "+wbPVC] = http.StatusInternalServerError
 	})
 	res := wbSteps(t, u, types.WorkbenchRequest{Action: "setup", Project: "proj"})
-	want := "PersistentVolumeClaim nightly-workbench-storage in proj was created, but this tool could not record it as its own (the record write failed: HTTP 500) nor delete it again (the delete failed: HTTP 500). It stays, remembered as a pending create of this tool"
+	want := "Storage nightly-workbench-storage in proj was created, but this tool could not record it as its own (the record write failed: HTTP 500) nor delete it again (the delete failed: HTTP 500). It stays, remembered as a pending create of this tool"
 	if res.Success || !strings.HasPrefix(res.Message, want) || res.ErrorCode != "internal" {
 		t.Fatalf("%+v", res)
 	}

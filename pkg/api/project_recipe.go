@@ -73,7 +73,7 @@ const projectRecipeLabel = "Project recipe"
 // projectRecipeCancelNote is what a cancel of a project recipe run leaves
 // (the confirmation's words; cancellableActions).
 const projectRecipeCancelNote = "It starts no other step. A step that runs stops at its next safe point when its action has them, " +
-	"or finishes first. What the steps set up by then stays, recorded as the run's: Clean up removes it."
+	"or finishes first. What the steps set up by then stays, and the recipe's Clean up removes it."
 
 // projectRunnerTable is this process's project recipe runners, by the
 // project's namespace UID: the run that runs there, or the last one.
@@ -211,6 +211,8 @@ type projectScope struct {
 	// starterAdmin: the user was a cluster-admin when the run started
 	// (its activity entries' actorRole).
 	starterAdmin bool
+	// cleanup: the run is a Clean up (its steps remove parts).
+	cleanup bool
 }
 
 // bookkeeper is a ServiceAccount client with the token as it is now.
@@ -582,10 +584,11 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 	rr.run, rr.opID, rr.running, rr.stop, rr.steps, rr.done = run, st.op.ID, true, false, nil, done
 	rr.mu.Unlock()
 	client := st.scope.userClient(st.runCtx)
-	doneMessage := fmt.Sprintf("Every step of the project recipe in %s is set up.", st.project)
+	doneMessage := fmt.Sprintf("Every part you chose is set up in %s.", st.project)
 	if spec.Cleanup {
-		doneMessage = fmt.Sprintf("Clean up removed what the project recipe in %s recorded as its own.", st.project)
+		doneMessage = fmt.Sprintf("Removed what this recipe set up in %s.", st.project)
 	}
+	st.scope.cleanup = spec.Cleanup
 	x := &recipeExec{
 		runCtx: st.runCtx, cancelRun: st.cancelRun, opID: st.op.ID, user: st.caller.user,
 		gate:   st.scope.sessionGate,

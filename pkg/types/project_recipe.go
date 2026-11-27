@@ -70,11 +70,17 @@ type ProjectRecipeCleanupPreview struct {
 }
 
 // ProjectRecipeStep is a step a project recipe offers: its ID, its title,
-// and the project action it runs (the capability that allows it).
+// the project action it runs (the capability that allows it), what it
+// sets up in plain words, how long it usually takes and at most, and the
+// steps whose parts it needs first (Needs, step IDs).
 type ProjectRecipeStep struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Action string `json:"action"`
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Action         string   `json:"action"`
+	Description    string   `json:"description"`
+	TypicalSeconds int      `json:"typicalSeconds"`
+	MaxSeconds     int      `json:"maxSeconds"`
+	Needs          []string `json:"needs,omitempty"`
 }
 
 // ProjectRecipeStatus is GET /api/recipes/project/run?project=: the

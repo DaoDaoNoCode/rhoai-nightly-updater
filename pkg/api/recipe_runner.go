@@ -550,10 +550,16 @@ const (
 const endingInternal = "internal"
 
 // recipeHalt is why the loop starts no more steps: the kind, and for a
-// gate refusal its message and code.
+// gate refusal its message and code. during: a cancel stopped a running
+// step at one of its safe points (its index), not between steps.
 type recipeHalt struct {
 	kind, msg, code string
+	during          *int
 }
+
+// stepCancelledCode is the errorCode of a project action that stopped at
+// one of its safe points because its cancel was asked for.
+const stepCancelledCode = "cancelled"
 
 // recipeLoop is the loop's own bookkeeping: what each step did, and what
 // runs. Only the loop's goroutine uses it.
@@ -692,7 +698,16 @@ func (x *recipeExec) takeEnd(l *recipeLoop, r stepResult) {
 		return
 	}
 	l.status[r.i], l.lastEnded = r.status, r.i
-	l.failed = l.failed || r.status == types.RecipeStepFailed
+	if x.cancelledDuring(r.status, r.code) {
+		// A project step a cancel stopped at its safe point: the run was
+		// cancelled, it did not fail.
+		if l.halt == nil || l.halt.during == nil {
+			i := r.i
+			l.halt = &recipeHalt{kind: haltCancelled, during: &i}
+		}
+	} else {
+		l.failed = l.failed || r.status == types.RecipeStepFailed
+	}
 	x.stepEnded(r.i, r.status, r.msg, r.code, l.ending())
 }
 
@@ -878,7 +893,7 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 	run := x.snapshot()
 	var failed []int
 	for i := range x.steps {
-		if l.status[i] == types.RecipeStepFailed {
+		if l.status[i] == types.RecipeStepFailed && !x.cancelledDuring(l.status[i], run.Steps[i].ErrorCode) {
 			failed = append(failed, i)
 		}
 	}
@@ -907,6 +922,13 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 		case haltStopped:
 			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped %s, as asked. Resume continues with %s.", where, andList(next)), "stopped"}
 		case haltCancelled:
+			if h.during != nil {
+				title := x.steps[*h.during].Title
+				if x.cleanup() {
+					return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Cancelled during %s, as asked. Clean up again removes what is left.", title), "cancelled"}
+				}
+				return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Cancelled during %s, as asked. What the run set up by then stays: Clean up removes it, or Resume continues with %s.", title, title), "cancelled"}
+			}
 			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Cancelled %s, as asked. Resume continues with %s.", where, andList(next)), "cancelled"}
 		case haltRestart:
 			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped %s: the updater is restarting. Resume continues with %s once it is back.", where, andList(next)), "restart"}
@@ -925,6 +947,32 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 		}
 	}
 	return recipeEnd{state: types.RecipeRunSucceeded, reason: kubeFirst(x.doneMessage, fmt.Sprintf("Every step of recipe %s is set up.", x.state.Recipe.Metadata.Name))}
+}
+
+// cancelledDuring: a project run's step that ended with status and code
+// was stopped by the run's cancel at one of its action's safe points.
+func (x *recipeExec) cancelledDuring(status, code string) bool {
+	return x.project != nil && status == types.RecipeStepFailed && code == stepCancelledCode
+}
+
+// cleanup: the run is a project recipe's Clean up.
+func (x *recipeExec) cleanup() bool {
+	return x.project != nil && x.project.cleanup
+}
+
+// cancelledStepMessage is the message of a project run's step its cancel
+// stopped at a safe point, in the run's words: who cancelled it, during
+// this step, and that the recipe's Clean up (not a part's Delete) removes
+// what the step made by then.
+func (x *recipeExec) cancelledStepMessage() string {
+	who := "Cancelled"
+	if req := inflight.cancelRequest(x.opID); req != nil {
+		who = req.Reason()
+	}
+	if x.cleanup() {
+		return who + " during this step. What it had not removed yet stays: Clean up again removes it."
+	}
+	return who + " during this step. What it set up by then stays: the recipe's Clean up removes it."
 }
 
 // andList joins items as "a", "a and b", "a, b and c".
@@ -1009,6 +1057,8 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 		return types.RecipeStepFailed, stepStopped(x.runCtx, err), stepStoppedCode(x.runCtx), nil
 	case res == nil:
 		return types.RecipeStepFailed, "The step ended without reporting a result.", "internal", nil
+	case !res.Success && x.cancelledDuring(types.RecipeStepFailed, res.ErrorCode):
+		return types.RecipeStepFailed, x.cancelledStepMessage(), res.ErrorCode, nil
 	case !res.Success:
 		return types.RecipeStepFailed, res.Message, res.ErrorCode, nil
 	}

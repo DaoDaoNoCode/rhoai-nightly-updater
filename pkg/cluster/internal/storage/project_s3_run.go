@@ -340,13 +340,13 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 				})
 			})
 			if err != nil {
-				kept = append(kept, fmt.Sprintf("%s %s", kind, ProjectS3ObjectName(kind)))
+				kept = append(kept, fmt.Sprintf("%s %s", plainKind(kind), ProjectS3ObjectName(kind)))
 			}
 		}
 		if len(kept) == 0 {
 			return " What this run created was deleted again."
 		}
-		return fmt.Sprintf(" %s stayed, recorded as this tool's: Delete removes %s.", strings.Join(kept, ", "), kube.Verb(len(kept), "it", "them"))
+		return fmt.Sprintf(" %s stayed. This tool still manages %s, so Delete removes %s.", strings.Join(kept, ", "), kube.Verb(len(kept), "it", "them"), kube.Verb(len(kept), "it", "them"))
 	}
 	stepOf := map[string]string{kindPVC: ProjectS3StepStorage, kindSecret: ProjectS3StepStorage, kindNetworkPolicy: ProjectS3StepFence, kindDeployment: ProjectS3StepServer, kindService: ProjectS3StepServer}
 	for _, kind := range ProjectS3Kinds {
@@ -440,10 +440,10 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 	case failure != "":
 		return r.fail(ProjectS3StepReady, fmt.Sprintf("The storage's pod cannot be created in %s: %s.%s", project, failure, rollback()), "forbidden", "pod refused")
 	case err != nil:
-		return r.fail(ProjectS3StepReady, fmt.Sprintf("Cannot read whether the storage is ready: %v. It stays, recorded as this tool's; its status shows when it is.", err), kube.ErrorCodeFromK8sErr(err), "readiness unreadable")
+		return r.fail(ProjectS3StepReady, fmt.Sprintf("Cannot read whether the storage is ready: %v. It stays, and this tool still manages it; its status shows when it is ready.", err), kube.ErrorCodeFromK8sErr(err), "readiness unreadable")
 	case !ready:
 		why := kube.FirstNonEmpty(last.replicaFailure(), "the pod is not ready yet")
-		return r.fail(ProjectS3StepReady, fmt.Sprintf("The storage is not ready after %s (%s). It stays, recorded as this tool's; its status shows when it is ready, and Delete removes it.", ProjectS3ReadyTimeout, why), "in_progress", "not ready")
+		return r.fail(ProjectS3StepReady, fmt.Sprintf("The storage is not ready after %s (%s). It stays, and this tool still manages it: its status shows when it is ready, and Delete removes it.", ProjectS3ReadyTimeout, why), "in_progress", "not ready")
 	}
 	r.step(ProjectS3StepReady, "success", "OK: The storage is ready")
 	slog.Info("project storage applied", "project", project, "repair", repair, "user", kube.GetUser(c))
@@ -508,7 +508,7 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 			volume, volumeThere = meta, found
 		}
 		if found && !rec.Owns(kind, meta) {
-			kept = append(kept, fmt.Sprintf("%s %s (not created by this tool)", kind, ProjectS3ObjectName(kind)))
+			kept = append(kept, fmt.Sprintf("%s %s (not created by this tool)", plainKind(kind), ProjectS3ObjectName(kind)))
 			found = false
 			// A Deployment of that name that is not the recorded one may
 			// run a pod the NetworkPolicy fences: the policy stays while
@@ -524,7 +524,7 @@ func (r *projectS3Run) delete(dataUID string) (*types.OperationResponse, error) 
 		return r.done(fmt.Sprintf("No S3 storage of this tool remains in %s.", project))
 	}
 	if !deleteData && live[kindPVC].found {
-		kept = append(kept, fmt.Sprintf("PersistentVolumeClaim %s (its data; delete it by typing its name)", ProjectS3PVC))
+		kept = append(kept, fmt.Sprintf("the storage volume %s and its files (to delete them, use the storage's Delete and type the volume's name)", ProjectS3PVC))
 	}
 	// Any volume of that name but the one reviewed refuses, the tool's
 	// (made again by Repair) or not (made again outside the tool).
@@ -803,4 +803,13 @@ func projectS3WaitReason(c *kube.Client, project string) string {
 		}
 	}
 	return ""
+}
+
+// plainKind is how a message names an object of kind: a volume, not a
+// PersistentVolumeClaim; other kinds by their name.
+func plainKind(kind string) string {
+	if kind == kindPVC {
+		return "storage volume"
+	}
+	return kind
 }

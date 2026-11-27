@@ -502,6 +502,43 @@ func TestProjectRecipeCancel(t *testing.T) {
 	}
 }
 
+// A cancel that stops a step at one of its action's safe points (the
+// action answers errorCode cancelled) ends the run cancelled, not failed:
+// the step says it was cancelled during it and that the recipe's Clean up
+// removes what it made, never the part's own Delete; the steps after it
+// did not run.
+func TestProjectRecipeCancelDuringStep(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	f.result["workbench"] = &types.OperationResponse{Success: false, ErrorCode: "cancelled",
+		Message: "Cancelled by the user who started it before this step. Its storage stays, and Delete storage removes it."}
+	started, release := f.hold()
+	startProjectRecipe(t, "workbench", "playground")
+	<-started
+	if _, made := inflight.requestCancel(locks.projectOp("uid-team-a"), "alice", false); !made {
+		t.Fatal("alice could not cancel her run")
+	}
+	close(release)
+	f.wait(t)
+	run := f.record(t)
+	if run.State != types.RecipeRunStopped || run.ErrorCode != "cancelled" {
+		t.Fatalf("run cancelled during a step ended %s (%s): %s", run.State, run.ErrorCode, run.StopReason)
+	}
+	if want := "Cancelled during Workbench, as asked. What the run set up by then stays: Clean up removes it, or Resume continues with Workbench."; run.StopReason != want {
+		t.Errorf("stop reason %q, want %q", run.StopReason, want)
+	}
+	step := run.Steps[0]
+	if step.Status != types.RecipeStepFailed || step.ErrorCode != "cancelled" ||
+		step.Message != "Cancelled by the user who started it during this step. What it set up by then stays: the recipe's Clean up removes it." {
+		t.Errorf("cancelled step: %+v", step)
+	}
+	if run.Steps[1].Status != types.RecipeStepPending {
+		t.Errorf("the step after the cancel: %+v", run.Steps[1])
+	}
+	if st := projectRecipeStatus(nil, "team-a", "uid-team-a", "alice", false); !slices.Equal(st.Cleanup, []string{"workbench"}) {
+		t.Errorf("Clean up offers %v, want the workbench the step made", st.Cleanup)
+	}
+}
+
 // Another member sees the run's steps, states and error codes only: no
 // names, messages, stop reason, pod or operation. A step's failed check
 // is recorded with its status or category, never the API server's words

@@ -144,7 +144,7 @@ func TestPlaygroundSetupCancelAtEverySafePoint(t *testing.T) {
 		want      string
 	}{
 		{"before the install", "", false, false, "install", "Cancelled by the user who started it before this step. Nothing was changed."},
-		{"while the install runs", "install", false, true, "ready", "Cancelled by the user who started it before this step. The dashboard was already asked to set up the playground in proj, so it stays, recorded as this tool's"},
+		{"while the install runs", "install", false, true, "ready", "Cancelled by the user who started it before this step. The dashboard was already asked to set up the playground in proj, so it stays, and this tool still manages it"},
 		{"during the ready wait", "ready", true, true, "ready", "Cancelled by a cluster-admin before this step. The dashboard was already asked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

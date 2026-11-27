@@ -49,21 +49,50 @@ const (
 // projectStepOrder is the run order of the project steps.
 var projectStepOrder = []string{StepProjectS3, StepProjectPipelineServer, StepWorkbench, StepModel, StepPlayground, StepMLflowSamples}
 
-// projectStepDef is a project step: its titles and the project actions
-// (pkg/cluster ProjectActions IDs) of its setup and its removal.
+// projectStepDef is a project step: its titles, what it sets up in plain
+// words (description), the project actions (pkg/cluster ProjectActions
+// IDs) of its setup and its removal, how long it usually takes and at
+// most, and the steps whose parts its setup needs first.
 type projectStepDef struct {
 	title, removeTitle string
+	description        string
 	setup, remove      string
 	typical, most      time.Duration
+	needs              []string
 }
 
 var projectStepDefs = map[string]projectStepDef{
-	StepProjectS3:             {"Project S3 storage", "Remove the project S3 storage", "project-s3.setup", "project-s3.delete", time.Minute, 10 * time.Minute},
-	StepProjectPipelineServer: {"Pipeline server on the project storage", "Remove the pipeline server", "project-pipeline-server.setup", "project-pipeline-server.teardown", 2 * time.Minute, 15 * time.Minute},
-	StepWorkbench:             {"Workbench", "Remove the workbench", "workbench.setup", "workbench.teardown", 30 * time.Second, 15 * time.Minute},
-	StepModel:                 {"Model", "Remove the model", "models.setup", "models.teardown", 5 * time.Minute, 15 * time.Minute},
-	StepPlayground:            {"Playground", "Remove the playground", "playground.setup", "playground.teardown", 2 * time.Minute, 9 * time.Minute},
-	StepMLflowSamples:         {"MLflow samples", "Remove the MLflow samples", "mlflow-samples.add", "mlflow-samples.remove", time.Minute, 15 * time.Minute},
+	StepProjectS3: {
+		title: "Project S3 storage", removeTitle: "Remove the project S3 storage",
+		description: "S3 storage (SeaweedFS) for the project's pipeline server, reachable only inside the cluster.",
+		setup:       "project-s3.setup", remove: "project-s3.delete", typical: time.Minute, most: 10 * time.Minute,
+	},
+	StepProjectPipelineServer: {
+		title: "Pipeline server (on the project's S3 storage)", removeTitle: "Remove the pipeline server",
+		description: "A pipeline server that keeps its runs on the project's S3 storage, with a connection workbenches can use.",
+		setup:       "project-pipeline-server.setup", remove: "project-pipeline-server.teardown", typical: 2 * time.Minute, most: 15 * time.Minute,
+		needs: []string{StepProjectS3},
+	},
+	StepWorkbench: {
+		title: "Workbench", removeTitle: "Remove the workbench",
+		description: "A Jupyter workbench, " + workbench.Name + ", with its own storage.",
+		setup:       "workbench.setup", remove: "workbench.teardown", typical: 30 * time.Second, most: 15 * time.Minute,
+	},
+	StepModel: {
+		title: "Model", removeTitle: "Remove the model",
+		description: "A small CPU model of this tool's catalog, reachable only inside the cluster.",
+		setup:       "models.setup", remove: "models.teardown", typical: 5 * time.Minute, most: 15 * time.Minute,
+	},
+	StepPlayground: {
+		title: "Playground", removeTitle: "Remove the playground",
+		description: "A Gen AI playground with the project's chat models.",
+		setup:       "playground.setup", remove: "playground.teardown", typical: 2 * time.Minute, most: 9 * time.Minute,
+	},
+	StepMLflowSamples: {
+		title: "MLflow sample data", removeTitle: "Remove the MLflow sample data",
+		description: "Example data in the project's MLflow workspace.",
+		setup:       "mlflow-samples.add", remove: "mlflow-samples.remove", typical: time.Minute, most: 15 * time.Minute,
+	},
 }
 
 // clusterStepNames are the environment recipes' steps, which act outside
@@ -99,7 +128,10 @@ func ProjectStepCatalog() []types.ProjectRecipeStep {
 	out := make([]types.ProjectRecipeStep, 0, len(projectStepOrder))
 	for _, id := range projectStepOrder {
 		d := projectStepDefs[id]
-		out = append(out, types.ProjectRecipeStep{ID: id, Title: d.title, Action: d.setup})
+		out = append(out, types.ProjectRecipeStep{
+			ID: id, Title: d.title, Action: d.setup, Description: d.description,
+			TypicalSeconds: int(d.typical / time.Second), MaxSeconds: int(d.most / time.Second), Needs: slices.Clone(d.needs),
+		})
 	}
 	return out
 }
