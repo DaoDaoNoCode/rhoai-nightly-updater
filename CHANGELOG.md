@@ -527,8 +527,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   up, Delete or Clean up of that part records the object as the tool's if it
   still carries the nonce, or forgets the entry once the object is gone or
   is someone else's. Tabs show such an object as "not recorded yet
-  (pending)". Users' pending entries count in the records caps, so the
-  record write after a create is never refused as full. No RBAC change
+  (pending)", with the Set up (or Repair) that records it. The object is
+  recorded as made by whoever created it, only when it was made within the
+  create's time window; a create that timed out keeps its entry until the
+  server can no longer store the object. Users' pending entries count in
+  the records caps, so the record write after a create is never refused as
+  full. No RBAC change
   (RUNBOOK §10 "Created but not recorded", SECURITY.md "Pending creates").
 
 - **Clean up everything stopped at distributed workloads right after
