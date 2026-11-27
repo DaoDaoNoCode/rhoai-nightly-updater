@@ -327,6 +327,7 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
       </Stack>
     );
   }
+  if (read.data?.pending) body = <Stack hasGutter><StackItem>{body}</StackItem><StackItem><Note>{read.data.pending}</Note></StackItem></Stack>;
   return <Part title="S3 storage" id="user-env-s3">{body}</Part>;
 };
 
@@ -625,6 +626,7 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
       </Stack>
     );
   }
+  if (read.data?.pending) body = <Stack hasGutter><StackItem>{body}</StackItem><StackItem><Note>{read.data.pending}</Note></StackItem></Stack>;
   return <Part title="Workbench" id="user-env-workbench">{body}</Part>;
 };
 

@@ -141,6 +141,7 @@ const WorkbenchPart: React.FC<WorkbenchTabProps & { project: string }> = ({ work
     <PartItem id="workbench" title="Workbench" scope={`In project ${project}`} status={status} statusText={word} unmanaged={unmanaged}
       actions={canStart || canStop || canOpen ? actions : undefined} menu={menu}>
       <Content component="p">{text}</Content>
+      {workbench?.pending && <Content component="p">{workbench.pending}</Content>}
       {unreadable && (
         <Alert variant="warning" isInline component="div" title="The workbench cannot be read" actionLinks={<AlertActionLink onClick={onRetry}>Retry</AlertActionLink>}>
           <Content component="p">{workbench?.itemsProblem ?? "The read failed."} This tool does not set up or delete anything here until it can read it.</Content>

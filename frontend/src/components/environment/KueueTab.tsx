@@ -164,6 +164,7 @@ export const KueueTab: React.FC<KueueTabProps> = (props) => {
               A queue for the project with a CPU and memory quota, as the RHOAI docs set it up (the objects are listed below and under What this creates). Its LocalQueue is never named <code>default</code>, because Kueue would put every workload of the project that has no queue label into a LocalQueue named <code>default</code>.
             </Content>
             {k?.projectGone && <Content component="p">{k.projectGone}</Content>}
+            {k?.pending && <Content component="p">{k.pending}</Content>}
             {k?.refusal && !setUp && !(next?.kind === "set-up" && reason === k.refusal) && <Content component="p">{k.refusal}</Content>}
             {k && k.instance.found && (
               <Content component="p">{k.instance.ready ? "Kueue is running." : `Kueue is not running yet${k.instance.message ? `: ${k.instance.message}` : ""}.`}</Content>

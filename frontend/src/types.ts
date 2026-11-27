@@ -1461,6 +1461,8 @@ export interface ModelsStatus {
   items?: ModelState[] | null;
   /** This tool's models in projects that are no longer data science projects (not in the project picker). */
   outside?: ModelState[] | null;
+  /** One neutral line while a create of this part could not be recorded yet (a pending create, adopted by the next Set up, Delete or Clean up). */
+  pending?: string;
 }
 
 /** The body of POST /api/resources/models/stream (pkg/types ModelsRequest). */
@@ -1680,6 +1682,8 @@ export interface WorkbenchStatus {
   plan?: WorkbenchPlan;
   planProblem?: string;
   planProblemCode?: string;
+  /** One neutral line while a create of this part could not be recorded yet (a pending create, adopted by the next Set up, Delete or Clean up). */
+  pending?: string;
 }
 
 export interface WorkbenchPlan {
@@ -1767,6 +1771,8 @@ export interface ProjectStorageStatus {
   usersProblem?: string;
   problem?: string;
   problemCode?: string;
+  /** One neutral line while a create of this part could not be recorded yet (a pending create, adopted by the next Set up, Delete or Clean up). */
+  pending?: string;
 }
 
 /** POST /api/resources/project-s3/stream (an admin of the project). */
@@ -2247,6 +2253,8 @@ export interface KueueStatus {
   queues?: string[] | null;
   /** The queues could not be read. */
   queuesUnknown?: boolean;
+  /** One neutral line while a create of this part could not be recorded yet (a pending create, adopted by the next Set up, Delete or Clean up). */
+  pending?: string;
 }
 
 /** The body of POST /api/resources/kueue/stream. */
