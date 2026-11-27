@@ -653,9 +653,23 @@ func TestRestoreComponents(t *testing.T) {
 		}
 		return pc
 	}
+	t.Run("a model being deleted keeps kserve", func(t *testing.T) {
+		// The Kserve module CR waits for every LLMInferenceService, one
+		// being deleted too (dsc.RemovalUsers): turning kserve back now
+		// would hang its deletion.
+		pc := setUp(t, "models")
+		pc.f.putJSON("/apis/serving.kserve.io/v1alpha2/namespaces/p/llminferenceservices/gone", `{"metadata":{"name":"gone","namespace":"p","deletionTimestamp":"2026-11-18T00:00:00Z"}}`)
+		n := len(pc.f.mutations())
+		res, err := features.RestoreComponents(pc.c, []string{"kserve"})
+		if err != nil || !res.Success || !strings.Contains(res.Message, "Not turned back: kserve (in use: LLMInferenceService p/gone (being deleted))") {
+			t.Fatalf("restore: %+v %v", res, err)
+		}
+		if len(pc.f.mutations()) != n || componentState(pc.f, "kserve") == "Removed" {
+			t.Fatal("kserve turned back while a model is being deleted")
+		}
+	})
 	t.Run("restores", func(t *testing.T) {
 		pc := setUp(t, "models")
-		pc.f.putJSON("/apis/serving.kserve.io/v1alpha2/namespaces/p/llminferenceservices/gone", `{"metadata":{"deletionTimestamp":"2026-11-18T00:00:00Z"}}`)
 		n := len(pc.f.mutations())
 		res, err := features.RestoreComponents(pc.c, []string{"kserve"})
 		if err != nil || !res.Success || !strings.Contains(res.Message, "kserve is Removed again") {

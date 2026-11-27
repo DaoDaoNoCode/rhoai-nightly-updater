@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/mlflow"
@@ -17,11 +18,149 @@ import (
 // being deleted do not count). A read that fails is returned: the caller
 // keeps the component on (fail closed).
 func ComponentUsers(c *kube.Client, key string) ([]string, error) {
+	users, err := componentUsers(c, key)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
-	live := func(meta kube.ObjectMeta, kind string) {
-		if meta.DeletionTimestamp == "" {
-			out = append(out, fmt.Sprintf("%s %s/%s", kind, meta.Namespace, meta.Name))
+	for _, u := range users {
+		if !u.deleting {
+			out = append(out, u.text)
 		}
+	}
+	return out, nil
+}
+
+// RemovalUsers names what keeps a component from being set to Removed:
+// what ComponentUsers names, and what holds its module CR's finalizer
+// (componentUser.holdsModule) even while it is being deleted, as the module
+// waits for it until it is gone. A read that fails is returned (fail
+// closed).
+func RemovalUsers(c *kube.Client, key string) ([]string, error) {
+	users, err := componentUsers(c, key)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, u := range users {
+		switch {
+		case u.holdsModule && u.deleting:
+			out = append(out, u.text+" (being deleted)")
+		case !u.deleting:
+			out = append(out, u.text)
+		}
+	}
+	return out, nil
+}
+
+// componentUser is one object on the cluster that uses a component.
+type componentUser struct {
+	text     string
+	deleting bool
+	// holdsModule: the component's module operator keeps the finalizer of
+	// its module CR while this object exists, so removing the module (set
+	// to Removed, or torn down by a hard reset) hangs until it is gone.
+	// An object being deleted holds it too until it is gone.
+	holdsModule bool
+}
+
+// moduleHoldHint says what to do about users that hold a component's
+// module (componentUser.holdsModule).
+var moduleHoldHint = map[string]string{
+	"mlflowoperator": "delete MLflow first (Environment page)",
+	"kserve":         "delete those models first",
+}
+
+// holdText words a user that holds a module for a removal block.
+func (u componentUser) holdText() string {
+	if u.deleting {
+		return u.text + " (being deleted; wait until it is gone)"
+	}
+	return u.text
+}
+
+// holdReason is the block of a component whose module the users holds hold.
+func holdReason(component string, holds []string) string {
+	return fmt.Sprintf("in use by %s, so its removal would hang; %s", strings.Join(holds, ", "), moduleHoldHint[component])
+}
+
+// moduleHoldBlocker is why component's module CR could not finish
+// deleting now: what holds its finalizer (componentUser.holdsModule), or a
+// read that failed (fail closed). "" when nothing holds it, or when the
+// tool knows nothing that holds this component's module.
+func moduleHoldBlocker(c *kube.Client, component string) string {
+	if moduleHoldHint[component] == "" {
+		return ""
+	}
+	users, err := componentUsers(c, component)
+	if err != nil {
+		return fmt.Sprintf("could not check what still uses %s: %v", component, err)
+	}
+	var holds []string
+	for _, u := range users {
+		if u.holdsModule {
+			holds = append(holds, u.holdText())
+		}
+	}
+	if len(holds) == 0 {
+		return ""
+	}
+	return holdReason(component, holds)
+}
+
+// llmISvcAPIServed says, from discovery (readable by every authenticated
+// user), whether serving.kserve.io/v1alpha2 serves llminferenceservices: a
+// 404 on the collection means "not installed" only when discovery agrees.
+func llmISvcAPIServed(c *kube.Client) (bool, error) {
+	body, found, err := c.GetOptional("/apis/serving.kserve.io/v1alpha2")
+	if err != nil || !found {
+		return false, err
+	}
+	var doc struct {
+		Resources []struct {
+			Name string `json:"name"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return false, fmt.Errorf("parse serving.kserve.io/v1alpha2 discovery: %w", err)
+	}
+	for _, r := range doc.Resources {
+		if r.Name == "llminferenceservices" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// itemsList is a list answer whose items must be present: an answer without
+// them is not an empty list (it would read as "nothing uses it").
+type itemsList struct {
+	Items *[]struct {
+		Metadata kube.ObjectMeta `json:"metadata"`
+	} `json:"items"`
+}
+
+func parseItems(body []byte, what string) ([]kube.ObjectMeta, error) {
+	var list itemsList
+	if err := json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", what, err)
+	}
+	if list.Items == nil {
+		return nil, fmt.Errorf("parse %s: the answer has no items", what)
+	}
+	out := make([]kube.ObjectMeta, 0, len(*list.Items))
+	for _, it := range *list.Items {
+		out = append(out, it.Metadata)
+	}
+	return out, nil
+}
+
+// componentUsers lists what uses a component, objects being deleted
+// included (marked), sorted by text.
+func componentUsers(c *kube.Client, key string) ([]componentUser, error) {
+	var out []componentUser
+	add := func(meta kube.ObjectMeta, kind string, holdsModule bool) {
+		out = append(out, componentUser{text: fmt.Sprintf("%s %s/%s", kind, meta.Namespace, meta.Name), deleting: meta.DeletionTimestamp != "", holdsModule: holdsModule})
 	}
 	switch key {
 	case "aipipelines", "datasciencepipelines":
@@ -33,9 +172,13 @@ func ComponentUsers(c *kube.Client, key string) ([]string, error) {
 			return nil, err
 		}
 		for _, d := range dspas {
-			live(d.Meta, "pipeline server")
+			add(d.Meta, "pipeline server", false)
 		}
 	case "mlflowoperator":
+		// Only the MLflow CR named mlflow: the ServiceAccount may get that
+		// one and list none (deploy/template.yaml), and a list would be a
+		// new RBAC request. RHOAI's MLflow is that CR; an MLflow of another
+		// name, which the dashboard does not make, is not seen here.
 		cr, err := mlflow.ReadCR(c)
 		if kube.IsK8sNotFound(err) {
 			return nil, nil
@@ -43,32 +186,61 @@ func ComponentUsers(c *kube.Client, key string) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read the MLflow CR: %w", err)
 		}
-		if cr.Metadata.DeletionTimestamp == "" {
-			out = append(out, "MLflow "+cr.Metadata.Name)
-		}
+		// The MLflowOperator CR's finalizer waits until no MLflow CR exists
+		// (mlflow-operator internal/controller/mlflowoperator_controller.go:
+		// it lists every MLflow, being deleted or not, and keeps the
+		// finalizer while the list is not empty).
+		out = append(out, componentUser{text: "MLflow " + cr.Metadata.Name, deleting: cr.Metadata.DeletionTimestamp != "", holdsModule: true})
 	case "kserve":
 		models, err := serving.ListLLMInferenceServices(c)
-		if err != nil && !errors.Is(err, serving.ErrLLMISvcAPIMissing) {
+		if errors.Is(err, serving.ErrLLMISvcAPIMissing) {
+			// A 404 on the collection: not installed only when discovery
+			// does not serve it either (fail closed).
+			served, derr := llmISvcAPIServed(c)
+			switch {
+			case derr != nil:
+				return nil, fmt.Errorf("list LLMInferenceServices: the collection answered 404 and discovery failed: %w", derr)
+			case served:
+				return nil, errors.New("list LLMInferenceServices: the collection answered 404 although discovery serves it")
+			}
+			err = nil
+		}
+		if err != nil {
 			return nil, err
 		}
+		// Every LLMInferenceService holds the Kserve module CR's finalizer
+		// (kserve-module.opendatahub.io/finalizer). Evidence, the kserve
+		// repository (red-hat-data-services rhoai-3.7 d0ff8ca, opendatahub-io
+		// master ddb1c88): kserve-module/pkg/kservemodule/reconciler.go
+		// Reconcile keeps the finalizer, with Degraded=True reason
+		// DeletionBlocked, while cleanupLLMISVCConfigsOnDelete
+		// (llmisvcconfig_cleanup.go) finds a well-known
+		// LLMInferenceServiceConfig of the applications namespace (annotation
+		// serving.kserve.io/well-known-config) that status.referencedBy shows
+		// in use; and pkg/controller/v1alpha2/llmisvc/llmisvcconfig_controller.go
+		// referencingServices counts a well-known default config in the
+		// KServe namespace as referenced by every LLMInferenceService in the
+		// cluster, being deleted or not. Seen live on RHOAI 3.7.0-ea.1
+		// (2026-11-27): one LLMInferenceService kept Kserve default-kserve
+		// deleting for the whole hard reset. The tool counts the
+		// LLMInferenceServices themselves, which it already lists, rather
+		// than the configs' status. The same Reconcile also waits for
+		// ModelExpressServers that carry its auth-delegator finalizer,
+		// which this tool does not read.
 		for _, m := range models {
-			live(m.Metadata, "LLMInferenceService")
+			add(m.Metadata, "LLMInferenceService", true)
 		}
 		body, found, err := c.GetOptional(rhoai.ClusterPath("serving.kserve.io/v1beta1", "inferenceservices", ""))
 		if err != nil {
 			return nil, fmt.Errorf("list InferenceServices: %w", err)
 		}
 		if found {
-			var list struct {
-				Items []struct {
-					Metadata kube.ObjectMeta `json:"metadata"`
-				} `json:"items"`
+			metas, err := parseItems(body, "InferenceServices")
+			if err != nil {
+				return nil, err
 			}
-			if err := json.Unmarshal(body, &list); err != nil {
-				return nil, fmt.Errorf("parse InferenceServices: %w", err)
-			}
-			for _, it := range list.Items {
-				live(it.Metadata, "InferenceService")
+			for _, m := range metas {
+				add(m, "InferenceService", false)
 			}
 		}
 	case "ogx", "llamastackoperator", "dashboard":
@@ -78,21 +250,17 @@ func ComponentUsers(c *kube.Client, key string) ([]string, error) {
 			return nil, fmt.Errorf("list OGXServers: %w", err)
 		}
 		if read.Body != nil {
-			var list struct {
-				Items []struct {
-					Metadata kube.ObjectMeta `json:"metadata"`
-				} `json:"items"`
+			metas, err := parseItems(read.Body, "OGXServers")
+			if err != nil {
+				return nil, err
 			}
-			if err := json.Unmarshal(read.Body, &list); err != nil {
-				return nil, fmt.Errorf("parse OGXServers: %w", err)
-			}
-			for _, it := range list.Items {
-				live(it.Metadata, "playground server")
+			for _, m := range metas {
+				add(m, "playground server", false)
 			}
 		}
 	default:
 		return nil, fmt.Errorf("component %s is not one this tool turns on", key)
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].text < out[j].text })
 	return out, nil
 }

@@ -539,6 +539,8 @@ type dscPlanned struct {
 	// sets are checked in the API server's answer: a value it pruned
 	// silently would otherwise pass as done.
 	sets []components.DSCAssign
+	// holderChecks: removalCheck.holderChecks, run again before the write.
+	holderChecks []string
 }
 
 func (v *dscView) newPlan(action string) *dscPlanned {
@@ -568,7 +570,7 @@ func (v *dscView) finish(c *kube.Client, p *dscPlanned, teardown bool) *dscPlann
 	afterSpec, _ := after["spec"].(map[string]any)
 	afterComps, _ := afterSpec["components"].(map[string]any)
 	p.plan.Changes = v.changesBetween(v.defaultedComponents(v.components()), v.defaultedComponents(afterComps))
-	v.removalBlocks(c, v.components(), afterComps, teardown).applyTo(p.plan)
+	v.removalBlocks(c, v.components(), afterComps, teardown).applyTo(p)
 	p.plan.Warnings = append(p.plan.Warnings, v.orphanWarnings(v.components(), afterComps)...)
 	p.plan.Token = planToken(p.plan.Action, v.uid, v.apiVersion, p.ops, p.plan.KeepEnabled)
 	return p
@@ -727,9 +729,10 @@ func (v *dscView) modulesOf(comps map[string]any, top components.DSCToggle) []st
 // (fail closed). teardown is the hard reset, which deletes every module
 // and creates after: a module after deploys again gets the teardown rules
 // (the standing refusals of refusedComponents do not apply, and what only
-// stops working while the components are down is a warning); a module
-// after leaves Removed gets the rules of removing it, and what still uses
-// it blocks.
+// stops working while the components are down is a warning, but what keeps
+// the module CR's finalizer, componentUser.holdsModule, blocks: the
+// teardown would wait for it until it times out); a module after leaves
+// Removed gets the rules of removing it, and what still uses it blocks.
 func (v *dscView) removalBlocks(c *kube.Client, before, after map[string]any, teardown bool) removalCheck {
 	rc := NewRemovalChecker(c)
 	var blocks []types.DSCRemovalBlock
@@ -760,19 +763,34 @@ func (v *dscView) removalBlocks(c *kube.Client, before, after map[string]any, te
 			}
 			name := top.Key()
 			if UsersCheckedComponents[name] {
-				users, err := ComponentUsers(c, name)
-				switch {
-				case err != nil:
+				users, err := componentUsers(c, name)
+				if err != nil {
 					reasons = append(reasons, fmt.Sprintf("could not check what still uses %s: %v", name, err))
-				case len(users) > 0 && (!teardown || !isOn || name == "mlflowoperator"):
-					what := "; remove them first"
-					if name == "mlflowoperator" {
-						// The MLflowOperator CR's finalizer waits for every MLflow CR.
-						what = ", so its removal would hang; delete MLflow first (Environment page)"
+				}
+				// What holds the module CR's finalizer blocks every removal,
+				// a teardown's too (the module would never finish deleting);
+				// what only needs the component blocks unless it comes back.
+				var holds, others []string
+				for _, u := range users {
+					switch {
+					case u.holdsModule:
+						holds = append(holds, u.holdText())
+					case !u.deleting:
+						others = append(others, u.text)
 					}
-					reasons = append(reasons, fmt.Sprintf("in use by %s%s", strings.Join(users, ", "), what))
-				case len(users) > 0:
-					out.addStopsWorking(name, users...)
+				}
+				if len(holds) > 0 {
+					reasons = append(reasons, holdReason(name, holds))
+				}
+				if moduleHoldHint[name] != "" {
+					// Checked again right before the write (holdersAppeared).
+					out.holderChecks = append(out.holderChecks, name)
+				}
+				switch {
+				case len(others) > 0 && (!teardown || !isOn):
+					reasons = append(reasons, fmt.Sprintf("in use by %s; remove them first", strings.Join(others, ", ")))
+				case len(others) > 0:
+					out.addStopsWorking(name, others...)
 				}
 			}
 			if len(reasons) > 0 {
@@ -808,6 +826,23 @@ type removalCheck struct {
 	blocked        []types.DSCRemovalBlock
 	stopsWorking   []types.DSCStopsWorking
 	conversionCRDs []types.DSCConversionCRD
+	// holderChecks are the components whose module CR the change deletes
+	// and that something can hold (moduleHoldHint): checked again right
+	// before the write, as a model or MLflow made since would hang it.
+	holderChecks []string
+}
+
+// holdersAppeared checks the components again right before the write that
+// removes their modules: the blocks of those something holds now, or a
+// read that fails (fail closed). nil when none.
+func holdersAppeared(c *kube.Client, components []string) []types.DSCRemovalBlock {
+	var blocks []types.DSCRemovalBlock
+	for _, name := range components {
+		if why := moduleHoldBlocker(c, name); why != "" {
+			blocks = addBlock(blocks, types.DSCRemovalBlock{Component: name, Reasons: []string{why}})
+		}
+	}
+	return blocks
 }
 
 // addStopsWorking records resources that stop working while component is
@@ -825,8 +860,9 @@ func (r *removalCheck) addStopsWorking(component string, resources ...string) {
 }
 
 // applyTo puts the result in the plan.
-func (r removalCheck) applyTo(p *types.DSCPlan) {
-	p.Blocked, p.StopsWorking, p.ConversionCRDs = r.blocked, r.stopsWorking, r.conversionCRDs
+func (r removalCheck) applyTo(p *dscPlanned) {
+	p.plan.Blocked, p.plan.StopsWorking, p.plan.ConversionCRDs = r.blocked, r.stopsWorking, r.conversionCRDs
+	p.holderChecks = r.holderChecks
 }
 
 func uniqueInOrder(in []string) []string {
@@ -1231,6 +1267,11 @@ func (v *dscView) write(c *kube.Client, p *dscPlanned) (res *types.OperationResp
 	path := dscObjectPath(v.version, v.name)
 	if _, err := patchDSCFields(c, path, ops, true); err != nil {
 		return dscWriteError(err, true), kube.IsK8sError(err, http.StatusUnprocessableEntity)
+	}
+	// What holds a module the change removes, again right before the write:
+	// one made since the plan would hang the module's deletion.
+	if blocks := holdersAppeared(c, p.holderChecks); len(blocks) > 0 {
+		return refusedResult(&types.DSCPlan{Blocked: blocks}), false
 	}
 	body, err := patchDSCFields(c, path, ops, false)
 	if err != nil {

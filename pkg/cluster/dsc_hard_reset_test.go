@@ -3,6 +3,7 @@ package cluster
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -99,10 +100,13 @@ func TestHardResetDeletesWaitsAndCreatesTheReleaseDefault(t *testing.T) {
 	if len(deletes) != 2 || !deletes[0].dryRun() || deletes[1].dryRun() || deletes[0].Query.Has("dryRun") {
 		t.Fatalf("deletes = %+v", deletes)
 	}
-	for _, d := range deletes {
-		if !strings.Contains(d.Body, `"preconditions":{"uid":"ba54ddbf-ad4a-4257-9ab4-977eb541dc1c"}`) {
-			t.Fatalf("delete without the UID precondition: %s", d.Body)
-		}
+	// The dry run checks the UID; the delete is bound to the UID and to the
+	// resourceVersion read right before it (deleteCheck).
+	if !strings.Contains(deletes[0].Body, `"preconditions":{"uid":"ba54ddbf-ad4a-4257-9ab4-977eb541dc1c"}`) {
+		t.Fatalf("dry run without the UID precondition: %s", deletes[0].Body)
+	}
+	if !regexp.MustCompile(`"preconditions":\{"resourceVersion":"[0-9]+","uid":"ba54ddbf-ad4a-4257-9ab4-977eb541dc1c"\}`).MatchString(deletes[1].Body) {
+		t.Fatalf("delete without the UID and resourceVersion preconditions: %s", deletes[1].Body)
 	}
 	posts := f.callsTo(http.MethodPost, dscV3List)
 	if len(posts) != 2 || posts[0].Query.Get("dryRun") != "All" || posts[1].Query.Get("fieldValidation") != "Strict" || posts[1].Query.Get("fieldManager") != dsc.ComponentsManager {

@@ -571,6 +571,35 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **A hard reset no longer hangs on KServe while LLMInferenceServices
+  exist.** Live on RHOAI 3.7.0-ea.1, a hard reset that brings `kserve` back
+  listed an LLMInferenceService only under what stops working, deleted the
+  DataScienceCluster, then failed after 10 minutes: the Kserve module CR
+  stayed deleting (Degraded, `DeletionBlocked`), because the kserve module
+  operator keeps its finalizer while any LLMInferenceService references its
+  well-known LLMInferenceServiceConfigs, which every LLMInferenceService
+  does. The hard reset, the soft reset and setting `kserve` to Removed now
+  refuse before changing anything while an LLMInferenceService exists
+  ("in use by LLMInferenceService <ns>/<name>, so its removal would hang;
+  delete those models first"); one being deleted refuses until it is gone,
+  and so does an MLflow CR being deleted for `mlflowoperator`. The check
+  runs again right before the write: the hard reset's delete (after the
+  dry runs and the end of a Dashboard Dev session) is now bound to the
+  DSC's resourceVersion read at that check and refused when its spec
+  changed since the review; the toggle, the soft reset and the Diagnostics
+  fix check again right before their patch. The version-matched repair and
+  Clean up turning `kserve` back to Removed check it too. The hard reset
+  also checks the module CRs the DSC owns, not only the components its
+  spec enables. A read that fails refuses, and so do a list answer without
+  items and a 404 on the LLMInferenceService collection that discovery
+  does not confirm. InferenceServices still only stop working while KServe
+  is down. Not checked: ModelExpressServers, which also hold the Kserve CR
+  (reading them needs a new permission). Diagnostics (Platform modules)
+  now shows, for a module CR stuck deleting, the condition in which it says
+  why its deletion is blocked (status True, a reason naming a deletion) and
+  says to remove what it names; a False Ready condition is shown as
+  evidence only. A hard reset that times out on such a CR quotes it, and
+  its activity entry keeps only the CR and the reason.
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed
   "Incomplete in recipe-dev" and its LocalQueue as "Not created yet": an

@@ -185,6 +185,14 @@ func Repair(c *kube.Client, name, mode, expectedOperatorVersion, expectedAPIVers
 			if maas := guard.rc.maasBlocker(name); maas != "" {
 				why = append(append([]string{}, why...), maas)
 			}
+			// What holds the module CR's finalizer (a model for kserve),
+			// here at the repair for the same reason: setting a component
+			// to Removed deletes its module CR, whose deletion would hang.
+			if !strings.Contains(name, ".") {
+				if held := moduleHoldBlocker(c, name); held != "" {
+					why = append(append([]string{}, why...), held)
+				}
+			}
 			if len(why) > 0 {
 				blocked = append(blocked, name)
 				reasons = append(reasons, fmt.Sprintf("%s: %s", name, strings.Join(why, "; ")))
