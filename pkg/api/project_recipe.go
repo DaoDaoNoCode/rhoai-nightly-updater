@@ -201,6 +201,9 @@ func (p *projectScope) gate(ctx context.Context, step cluster.RecipeStep) (bool,
 	if uid, err := readProjectUID(u, p.project); err != nil || uid != p.uid {
 		return admin, halt(fmt.Sprintf("Project %s is not the project the run started in any more (it was deleted, or cannot be read). Nothing was changed.", p.project), "conflict")
 	}
+	if admin && adminClusterLockAction(step.Action) {
+		return admin, halt(adminClusterLockRefusal(step.Title)+" Nothing was changed.", notForClusterAdminsCode)
+	}
 	v := verdictOf(projectActionVerdicts(u, admin, []string{step.Action}, p.project, step.Target), step.Action)
 	if v.reason != "" {
 		return admin, halt(v.reason+" Nothing was changed.", v.code)
@@ -222,6 +225,30 @@ func withProjectRecipeAuth(fn func(w http.ResponseWriter, r *http.Request, usern
 		}
 		fn(w, r, username)
 	}
+}
+
+// adminClusterLockAction reports whether a cluster-admin's run of the
+// project action id takes the cluster lock as a single action
+// (projectRoute.adminClusterLock: the MLflow samples, whose Add can change
+// the cluster-wide MLflow CR). A project recipe holds only its project's
+// lock, so it refuses such a step for a cluster-admin.
+func adminClusterLockAction(id string) bool {
+	a, ok := cluster.ProjectActionByID(id)
+	if !ok {
+		return false
+	}
+	for _, r := range projectActionRoutes {
+		if r.adminClusterLock && r.feature == a.Feature {
+			return true
+		}
+	}
+	return false
+}
+
+// adminClusterLockRefusal refuses a cluster-admin a project recipe step
+// that would need the cluster lock.
+func adminClusterLockRefusal(title string) string {
+	return title + " is not a step of a cluster-admin's project recipe: a cluster-admin's MLflow sample changes can change the cluster's MLflow server, so they run on their own (the MLflow samples card)."
 }
 
 // projectRecipeCaller is a request that passed the gate's checks before
@@ -360,6 +387,9 @@ func projectRecipeRefusal(u *cluster.Client, admin bool, spec types.ProjectRecip
 	var problems []types.RecipeProblem
 	for _, s := range steps {
 		v := verdictOf(verdicts, s.Action)
+		if admin && adminClusterLockAction(s.Action) && v.reason == "" {
+			v = actionVerdict{status: http.StatusForbidden, code: notForClusterAdminsCode, reason: adminClusterLockRefusal(s.Title)}
+		}
 		if v.reason == "" {
 			continue
 		}

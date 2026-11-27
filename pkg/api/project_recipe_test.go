@@ -218,6 +218,13 @@ func TestProjectRecipeRefusedStepRefusesTheRun(t *testing.T) {
 	if len(f.ranSteps()) != 0 || len(f.saved) != 0 || locks.projectOp("uid-team-a") != "" {
 		t.Fatal("a refused run ran a step, was recorded or kept the lock")
 	}
+	// A cluster-admin's MLflow samples take the cluster lock on their own
+	// (they can change the cluster's MLflow server): refused in a project
+	// recipe, which holds only the project's lock.
+	w = projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", "user:admin", `{"project":"team-a","steps":["workbench","mlflow-samples"]}`)
+	if w.Code != http.StatusForbidden || decodeError(t, w)["errorCode"] != notForClusterAdminsCode || !strings.Contains(w.Body.String(), "MLflow samples") {
+		t.Fatalf("admin's MLflow samples: %d %s", w.Code, w.Body.String())
+	}
 	// A cluster-admin does not set up project S3 storage: refused too.
 	w = projectRecipeCall(t, HandleProjectRecipeRun, "/api/recipes/project/run", "user:admin", `{"project":"team-a","steps":["project-s3","workbench"]}`)
 	if w.Code != http.StatusForbidden || decodeError(t, w)["errorCode"] != notForClusterAdminsCode {
