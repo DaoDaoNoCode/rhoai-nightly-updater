@@ -11,6 +11,8 @@ import {
   FormSection,
   Grid,
   GridItem,
+  HelperText,
+  HelperTextItem,
   Radio,
   Stack,
   Switch,
@@ -369,10 +371,12 @@ export const RecipeEditor: React.FC<{
         </GridItem>
       </Grid>
       <ActionGroup>
-        <TooltipButton variant="primary" type="submit" isLoading={reviewing} isDisabled={reviewing} disabledReason={blocker}>
+        <TooltipButton variant="primary" type="submit" isLoading={reviewing} isDisabled={reviewing} disabledReason={blocker} aria-describedby={blocker ? "recipe-run-blocked" : undefined}>
           Review and run
         </TooltipButton>
       </ActionGroup>
+      {/* Why Review and run is off, visible and not only on hover. */}
+      {blocker && <HelperText id="recipe-run-blocked"><HelperTextItem>{blocker}</HelperTextItem></HelperText>}
     </Form>
   );
 };

@@ -347,6 +347,11 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   into a "More" menu that names the selected tab. Distributed workloads
   without a chosen project shows an empty state that says to choose one, and
   Turn back (the Kueue component) is a link that says what it restores.
+  Recipes: a run that ended shows its outcome, Resume and Clean up above the
+  steps, collapses the steps done before a failure, and each failed step says
+  why; run labels use one vocabulary (Running, Done, Failed, Stopped...) with
+  an icon each; and why Review and run, Stop, Resume, Clean up or Delete are
+  off shows under them, not only on hover.
 
 - **Dashboard Dev no longer pauses the dashboard operator.** Deploy opts
   `dashboard-operator` out of Platform management (`opendatahub.io/managed:
