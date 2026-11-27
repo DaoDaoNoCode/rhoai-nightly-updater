@@ -563,6 +563,18 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Fixed
 
+- **The Distributed workloads tab says plainly when its recorded project no
+  longer exists.** Live, after `recipe-dev` was deleted, the tab showed
+  "Incomplete in recipe-dev" and its LocalQueue as "Not created yet": an
+  action had already stored the record with the gone project's entries
+  forgotten (its UID cleared, its name kept), and the status named the
+  project gone only while the record still held its UID. A recorded project
+  that the namespace read answers 404 for is now "Project <name> no longer
+  exists; clean up, or make it again and set up.", its LocalQueue shows as
+  gone with the project, and Clean up stays offered for the cluster-wide
+  queue objects. The other admin tabs (pipelines, workbench, models,
+  playground) list what is in live projects only, so they name no project
+  that is gone.
 - **A project recipe's Clean up now finds a part its step made through a
   create that was left pending.** When a project recipe step's create of the
   project S3 storage, the workbench or the model could be neither recorded

@@ -315,18 +315,24 @@ func GetStatus(sa, u *kube.Client, project string) (*types.KueueStatus, error) {
 	}
 	// The project read first: when it is gone or was made again, the
 	// record's project entries no longer describe it (projectEntriesValid),
-	// and what has the tool's names there is shown as someone else's.
+	// and what has the tool's names there is shown as someone else's. A
+	// recorded project the read answers 404 for is gone, also when the
+	// record forgot its entries already (an action stored forgetProject,
+	// keeping the project's name): the status says so plainly, and Clean
+	// up stays offered for the cluster-wide parts.
 	var ns Namespace
 	var nsFound bool
 	var nsErr error
 	if st.Project != "" {
 		ns, nsFound, nsErr = readNamespace(u, st.Project)
-		if nsErr == nil && rec.Project != "" && rec.ProjectUID != "" && !rec.projectEntriesValid(ns, nsFound) {
+		switch {
+		case nsErr != nil || rec.Project == "":
+		case !nsFound:
 			rec.forgetProject()
-			st.ProjectGone = fmt.Sprintf("Project %s is gone; clean up, or make it again and set up.", rec.Project)
-			if nsFound {
-				st.ProjectGone, st.ProjectRemade = fmt.Sprintf("Project %s was deleted and made again since this tool's setup; set up again.", rec.Project), true
-			}
+			st.ProjectGone = fmt.Sprintf("Project %s no longer exists; clean up, or make it again and set up.", rec.Project)
+		case rec.ProjectUID != "" && !rec.projectEntriesValid(ns, nsFound):
+			rec.forgetProject()
+			st.ProjectGone, st.ProjectRemade = fmt.Sprintf("Project %s was deleted and made again since this tool's setup; set up again.", rec.Project), true
 		}
 	}
 	// Queue objects are fetched only after Kueue's API is served.
