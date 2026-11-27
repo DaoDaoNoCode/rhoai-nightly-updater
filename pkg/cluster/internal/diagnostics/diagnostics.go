@@ -977,11 +977,10 @@ func nodePullSecretHealth(c *kube.Client, controlPlane string) CheckOutput {
 				return CheckOutput{
 					Check: report.CheckResult{Name: "Pull secret", Status: "fail", Detail: "additional-pull-secret is valid, but Quay rejects the nodes' login to quay.io/rhoai"},
 					Problems: []report.Problem{{
-						ID:       "node-pull-login-rejected",
-						Severity: "critical",
-						Title:    "Quay rejects the nodes' login to quay.io/rhoai",
-						// The fix carries rhoai.ConsoleFormHint already.
-						Description:  strings.TrimSuffix(rhoai.NodeLoginRejected(robot, controlPlane, true), " "+rhoai.ConsoleFormHint) + " " + description + "Until the nodes can log in, Update stops at the catalog check with ErrImagePull and changes nothing.",
+						ID:           "node-pull-login-rejected",
+						Severity:     "critical",
+						Title:        "Quay rejects the nodes' login to quay.io/rhoai",
+						Description:  rhoai.NodeLoginRejected(robot, controlPlane, true) + " " + description + "Until the nodes can log in, Update stops at the catalog check with ErrImagePull and changes nothing.",
 						Evidence:     []string{topology, catalogSrc, "The catalog pod's pull: " + kube.TruncateText(detail, 600)},
 						Fix:          fix,
 						LearnMore:    "The nodes pick up the change within a few minutes, without a reboot; oc get mcp shows UPDATED True for every pool when they all have it.",

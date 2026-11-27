@@ -73,5 +73,8 @@ func NodeLoginRejected(robot, controlPlane string, savedWorks bool) string {
 	} else {
 		update += nodePullCommandPlace
 	}
-	return lead + update + ", then click Check that the nodes can pull. " + ConsoleFormHint
+	// No ConsoleFormHint here: the advice that follows in the same message
+	// (nodePullAdviceFor), and the Diagnostics fix, carry it next to the
+	// command.
+	return lead + update + ", then click Check that the nodes can pull."
 }
