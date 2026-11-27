@@ -251,6 +251,9 @@ export const DashboardDevPage: React.FC = () => {
   /** operatorLabel at the start of a sentence. */
   const OperatorLabel = operatorLabel.charAt(0).toUpperCase() + operatorLabel.slice(1);
   const operatorRef = operatorName ? `${dashState?.operatorNamespace ?? override?.operatorNamespace ?? nsLabel}/${operatorName}` : operatorLabel;
+  /** The operator's Deployment in a sentence: its name as code when known, else the words. */
+  const operatorDeployment = operatorName ? <>Deployment <code>{operatorRef}</code></> : <>{OperatorLabel}&apos;s Deployment</>;
+  const operatorTarget = operatorName ? <code>{operatorRef}</code> : <>{operatorLabel}</>;
 
   const run = async (action: Action) => {
     setConfirm(null);
@@ -295,24 +298,23 @@ export const DashboardDevPage: React.FC = () => {
   };
 
   const sessionOwner = override?.startedBy ? `${override.startedBy}'s session (${override.startedAt ? formatRelativeTime(override.startedAt) : "start unknown"})` : "the active session";
-  const tagsFor = (kind: "pr" | "main") => {
+  // The image tags of a build, as code; the words around them are not.
+  const tagsFor = (kind: "pr" | "main"): React.ReactNode => {
     const n = kind === "pr" ? `${parsedPR}` : "";
-    if (legacy) return kind === "pr" ? `pr-${n}` : "main";
-    if (chosenFlavor === "odh") return kind === "pr" ? `pr-${n}` : "main";
-    return kind === "pr" ? `odh-pr-${n} (or pr-${n} where no Konflux build exists)` : "odh-stable (or main where no Konflux build exists)";
+    if (legacy || chosenFlavor === "odh") return <code>{kind === "pr" ? `pr-${n}` : "main"}</code>;
+    return kind === "pr"
+      ? <><code>odh-pr-{n}</code> (or <code>pr-{n}</code> where no Konflux build exists)</>
+      : <><code>odh-stable</code> (or <code>main</code> where no Konflux build exists)</>;
   };
 
   const deployChanges = (kind: "pr" | "main"): React.ReactNode[] => legacy ? [
-    <>Deployment <code>{nsLabel}/rhods-dashboard</code> runs the <code>{tagsFor(kind)}</code> image and is marked <code>opendatahub.io/managed: &quot;false&quot;</code> so the operator leaves it alone until you revert.</>,
+    <>Deployment <code>{nsLabel}/rhods-dashboard</code> runs the {tagsFor(kind)} image and is marked <code>opendatahub.io/managed: &quot;false&quot;</code> so the operator leaves it alone until you revert.</>,
   ] : [
-    <>Deployment <code>{operatorRef}</code> is opted out of Platform management (<code>opendatahub.io/managed: &quot;false&quot;</code>); the Platform then leaves it alone until you revert.</>,
-    <>Its image variables for all {containers || "the"} dashboard containers are set: those with a <code>{tagsFor(kind)}</code> build get it (pinned by digest); the others keep their release image. {OperatorLabel} then rolls the dashboard out itself.</>,
+    <>{operatorDeployment} is opted out of Platform management (<code>opendatahub.io/managed: &quot;false&quot;</code>); the Platform then leaves it alone until you revert.</>,
+    <>Its image variables for all {containers || "the"} dashboard containers are set: those with a {tagsFor(kind)} build get it (pinned by digest); the others keep their release image. {OperatorLabel} then rolls the dashboard out itself.</>,
     operatorBuild === "build"
-      ? <>{OperatorLabel} itself runs the <code>odh-dashboard-operator</code> build of <code>{tagsFor(kind)}</code> (pinned by digest), with the installed release&apos;s CRDs and RBAC.</>
+      ? <>{OperatorLabel} itself runs the <code>odh-dashboard-operator</code> build of {tagsFor(kind)} (pinned by digest), with the installed release&apos;s CRDs and RBAC.</>
       : <>{OperatorLabel} keeps the installed operator image.</>,
-    ...(operatorBuild === "build" ? [
-      <><strong>That image runs with the installed operator&apos;s cluster permissions</strong> (its ServiceAccount and ClusterRole){kind === "pr" ? <>: the pull request&apos;s author decides what code runs with them on this cluster. Deploy it only from a pull request you trust.</> : "."}</>,
-    ] : []),
     ...(sessionActive ? [<>This replaces {sessionOwner}.</>] : []),
   ];
 
@@ -463,30 +465,14 @@ export const DashboardDevPage: React.FC = () => {
                     )}
                     <StackItem>
                       <Form onSubmit={(e) => { e.preventDefault(); }}>
-                        {flavors.length > 1 && (
-                          <FormGroup role="radiogroup" fieldId="dashboard-flavor" label="Build" isStack>
-                            <Radio id="flavor-rhoai" name="dashboard-flavor" label="RHOAI build (Konflux)" isChecked={chosenFlavor === "rhoai"} onChange={() => setFlavor("rhoai")}
-                              description={<>RHOAI branding and docs links; tags <code>odh-pr-N</code> and <code>odh-stable</code>.</>} />
-                            <Radio id="flavor-odh" name="dashboard-flavor" label="ODH build (OpenShift CI)" isChecked={chosenFlavor === "odh"} onChange={() => setFlavor("odh")}
-                              description={<>Open Data Hub branding; tags <code>pr-N</code> and <code>main</code>. Fewer components have a PR build.</>} />
-                          </FormGroup>
-                        )}
-                        {!legacy && (
-                          <FormGroup role="radiogroup" fieldId="dashboard-operator-build" label="Operator build" isStack>
-                            <Radio id="operator-installed" name="dashboard-operator-build" label="Installed operator" isChecked={operatorBuild === "installed"} onChange={() => setOperatorBuild("installed")}
-                              description={<>{OperatorLabel} keeps the image the installed RHOAI release runs.</>} />
-                            <Radio id="operator-build" name="dashboard-operator-build" label="Operator of the same build" isChecked={operatorBuild === "build"} onChange={() => setOperatorBuild("build")}
-                              description={<>Runs <code>quay.io/opendatahub/odh-dashboard-operator</code> from the same PR or main build. It runs with the installed release&apos;s CRDs and RBAC; the tool never changes either, so a build that needs new fields or permissions fails.</>} />
-                          </FormGroup>
-                        )}
                         <FormGroup role="radiogroup" fieldId="dashboard-target" label="What to deploy" isStack>
                           <Radio id="target-pr" name="dashboard-target" label="A pull request" isChecked={chosen === "pr"} onChange={() => setTarget("pr")}
                             description="The images an opendatahub-io/odh-dashboard pull request published."
                             body={chosen === "pr" && (
                               <Stack>
-                                <StackItem>
+                                <StackItem style={{ maxWidth: "20rem" }}>
                                   <TextInput id="dashboard-pr" aria-label="Pull request number" type="text" inputMode="numeric" value={prNumber} onChange={(_e, val) => setPrNumber(val.trim())} placeholder="Pull request number, e.g. 10085"
-                                    validated={prError ? "error" : "default"} aria-describedby="dashboard-pr-help" style={{ maxWidth: "20rem" }} />
+                                    validated={prError ? "error" : "default"} aria-describedby="dashboard-pr-help" />
                                 </StackItem>
                                 <StackItem>
                                   <HelperText id="dashboard-pr-help">
@@ -504,6 +490,22 @@ export const DashboardDevPage: React.FC = () => {
                           <Radio id="target-main" name="dashboard-target" label="The latest main build" isChecked={chosen === "main"} onChange={() => setTarget("main")}
                             isDisabled={!!mainReason} description={mainReason ?? "The newest build of the odh-dashboard main branch."} />
                         </FormGroup>
+                        {flavors.length > 1 && (
+                          <FormGroup role="radiogroup" fieldId="dashboard-flavor" label="Build" isStack>
+                            <Radio id="flavor-rhoai" name="dashboard-flavor" label="RHOAI build (Konflux)" isChecked={chosenFlavor === "rhoai"} onChange={() => setFlavor("rhoai")}
+                              description={<>RHOAI branding and docs links; tags <code>odh-pr-N</code> and <code>odh-stable</code>.</>} />
+                            <Radio id="flavor-odh" name="dashboard-flavor" label="ODH build (OpenShift CI)" isChecked={chosenFlavor === "odh"} onChange={() => setFlavor("odh")}
+                              description={<>Open Data Hub branding; tags <code>pr-N</code> and <code>main</code>. Fewer components have a PR build.</>} />
+                          </FormGroup>
+                        )}
+                        {!legacy && (
+                          <FormGroup role="radiogroup" fieldId="dashboard-operator-build" label="Operator build" isStack>
+                            <Radio id="operator-installed" name="dashboard-operator-build" label="Installed operator" isChecked={operatorBuild === "installed"} onChange={() => setOperatorBuild("installed")}
+                              description={<>{OperatorLabel} keeps the image the installed RHOAI release runs.</>} />
+                            <Radio id="operator-build" name="dashboard-operator-build" label="Operator of the same build" isChecked={operatorBuild === "build"} onChange={() => setOperatorBuild("build")}
+                              description={<>Runs <code>quay.io/opendatahub/odh-dashboard-operator</code> from the same PR or main build. It runs with the installed release&apos;s CRDs and RBAC; the tool never changes either, so a build that needs new fields or permissions fails.</>} />
+                          </FormGroup>
+                        )}
                         <ActionGroup>
                           <TooltipButton variant="primary" onClick={deploy} isLoading={running === chosen} disabledReason={deployReason}
                             aria-describedby={deployReason ? "dashboard-deploy-blocked" : undefined}>
@@ -572,25 +574,39 @@ export const DashboardDevPage: React.FC = () => {
       <ConfirmActionModal
         isOpen={confirm === "pr" || confirm === "main"}
         title={confirm === "pr" ? `Deploy PR #${parsedPR}?` : "Deploy the latest main build?"}
+        // What is deployed and what it means first, then every change, then the operator build's risk.
+        summary={
+          <Stack hasGutter>
+            {flavors.length > 1 && !legacy && <StackItem><Content component="p">Build: <strong>{flavorName(chosenFlavor)}</strong>.</Content></StackItem>}
+            {!legacy && <StackItem><Content component="p">Operator: <strong>{operatorBuild === "build" ? "the operator of the same build" : "the installed operator"}</strong>.</Content></StackItem>}
+            <StackItem><Content component="p">The dashboard restarts and may be unavailable briefly. RHOAI updates do not reach the dashboard until you revert.</Content></StackItem>
+          </Stack>
+        }
+        changesOpen
         changes={confirm === "pr" || confirm === "main" ? deployChanges(confirm) : []}
         confirmLabel={confirm === "pr" ? `Deploy PR #${parsedPR}` : "Deploy latest main"}
+        titleIconVariant={!legacy && operatorBuild === "build" ? "warning" : undefined}
         isLoading={running === "pr" || running === "main"}
         onConfirm={() => { if (confirm) void run(confirm); }}
         onCancel={() => setConfirm(null)}
       >
-        {flavors.length > 1 && !legacy && <Content component="p">Build: <strong>{flavorName(chosenFlavor)}</strong>.</Content>}
-        {!legacy && <Content component="p">Operator: <strong>{operatorBuild === "build" ? "the operator of the same build" : "the installed operator"}</strong>.</Content>}
-        <Content component="p">The dashboard restarts and may be unavailable briefly. RHOAI updates do not reach the dashboard until you revert.</Content>
+        {!legacy && operatorBuild === "build" && (
+          <Alert variant="warning" isInline component="p" title="That image runs with the installed operator's cluster permissions">
+            Its ServiceAccount and ClusterRole{confirm === "pr" ? <>: the pull request&apos;s author decides what code runs with them on this cluster. Deploy it only from a pull request you trust.</> : "."}
+          </Alert>
+        )}
       </ConfirmActionModal>
 
       <ConfirmActionModal
         isOpen={confirm === "revert"}
         title="Revert the dashboard to the installed release?"
+        summary={<Content component="p">The dashboard restarts and may be unavailable briefly. Reverting twice is safe. Objects a dev operator created are left in place.</Content>}
+        changesOpen
         changes={legacy ? [
           <>Deployment <code>{nsLabel}/rhods-dashboard</code>: the operator takes it back and restores the release image.</>,
         ] : [
-          ...(override?.operatorPaused ? [<>Deployment <code>{operatorRef}</code> is scaled back up from 0 replicas, left by an older Dashboard Dev (to its saved count, or 1).</>] : []),
-          <>The opt-out is removed from <code>{operatorRef}</code>, and {override?.platform ? <>Platform <code>{override.platform}</code></> : "its Platform"} is asked to reconcile once (annotation <code>rhoai-nightly-updater/reconcile-requested</code>, removed again afterwards).</>,
+          ...(override?.operatorPaused ? [<>{operatorDeployment} is scaled back up from 0 replicas, left by an older Dashboard Dev (to its saved count, or 1).</>] : []),
+          <>The opt-out is removed from {operatorTarget}, and {override?.platform ? <>Platform <code>{override.platform}</code></> : "its Platform"} is asked to reconcile once (annotation <code>rhoai-nightly-updater/reconcile-requested</code>, removed again afterwards).</>,
           <>The Platform puts the release image and variables back on {operatorLabel} and owns it again, and it then puts the release images back on all {containers || "the"} dashboard containers.</>,
           <>The saved session on {operatorLabel} is removed once that is observed{override?.startedBy ? `, ending ${sessionOwner}` : ""}.</>,
         ]}
@@ -598,9 +614,7 @@ export const DashboardDevPage: React.FC = () => {
         isLoading={running === "revert"}
         onConfirm={() => void run("revert")}
         onCancel={() => setConfirm(null)}
-      >
-        <Content component="p">The dashboard restarts and may be unavailable briefly. Reverting twice is safe. Objects a dev operator created are left in place.</Content>
-      </ConfirmActionModal>
+      />
 
       <ConfirmActionModal
         isOpen={confirm === "assist"}

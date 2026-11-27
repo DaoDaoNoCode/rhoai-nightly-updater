@@ -239,7 +239,7 @@ const TestUsers: React.FC<{ k: KeycloakStatus }> = ({ k }) => {
                     {p ? (
                       <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }} flexWrap={{ default: "nowrap" }}>
                         <FlexItem>
-                          <ClipboardCopy isReadOnly isCode hoverTip={`Copy the password of ${u.username}`} clickTip="Copied" variant="inline-compact">{p.password}</ClipboardCopy>
+                          <ClipboardCopy className="pf-v6-u-text-nowrap" isReadOnly isCode hoverTip={`Copy the password of ${u.username}`} clickTip="Copied" variant="inline-compact">{p.password}</ClipboardCopy>
                         </FlexItem>
                         <FlexItem>
                           <Button variant="link" isInline aria-label={`Hide the password of ${u.username}`} onClick={() => setPasswords(({ [u.username]: _gone, ...rest }) => rest)}>Hide</Button>
