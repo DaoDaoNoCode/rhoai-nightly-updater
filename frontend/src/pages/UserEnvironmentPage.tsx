@@ -84,14 +84,11 @@ export const UserEnvironmentPage: React.FC = () => {
       <PageSection isFilled>
         <Stack hasGutter>
           <StackItem>
-            <Alert variant="info" isInline isPlain component="div" title="A cluster-admin sets up the shared parts">
-              <Content component="p">
-                S3 storage, the inference gateway, Models as a Service and the operators these features need, and the
-                project's pipeline server on the cluster's shared storage. You can set up and remove the workbench, the
-                playground, the MLflow sample data and the models of this tool's catalog here when your role in the
-                project allows it, and a pipeline server on the project's own S3 storage, which the project's admins set up.
-              </Content>
-            </Alert>
+            <Form onSubmit={(e) => e.preventDefault()}>
+              <FormGroup label="Project" fieldId="user-env-project">
+                <ProjectSelect id="user-env-project" projects={projects.map((name) => ({ name }))} selected={project} onSelect={choose} />
+              </FormGroup>
+            </Form>
           </StackItem>
           {missing && (
             <StackItem>
@@ -101,11 +98,14 @@ export const UserEnvironmentPage: React.FC = () => {
             </StackItem>
           )}
           <StackItem>
-            <Form onSubmit={(e) => e.preventDefault()}>
-              <FormGroup label="Project" fieldId="user-env-project">
-                <ProjectSelect id="user-env-project" projects={projects.map((name) => ({ name }))} selected={project} onSelect={choose} />
-              </FormGroup>
-            </Form>
+            <Alert variant="info" isInline isExpandable toggleAriaLabel="Show what a cluster-admin sets up" component="div" title="A cluster-admin sets up the shared parts">
+              <Content component="p">
+                S3 storage, the inference gateway, Models as a Service and the operators these features need, and the
+                project's pipeline server on the cluster's shared storage. You can set up and remove the workbench, the
+                playground, the MLflow sample data and the models of this tool's catalog here when your role in the
+                project allows it, and a pipeline server on the project's own S3 storage, which the project's admins set up.
+              </Content>
+            </Alert>
           </StackItem>
           <StackItem>
             <UserProjectView project={project} refreshKey={refreshKey} />

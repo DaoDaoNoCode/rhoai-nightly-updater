@@ -17,6 +17,7 @@ import { projectStatus } from "../../test/userFixtures";
 /** The capabilities of team-a, the playground refused. */
 function capabilities(url: string) {
   const caps: ProjectCapabilities = contract.capabilitiesUser(new URL(url, "http://x").searchParams.get("project") ?? "team-a");
+  caps.actions["project-pipeline-server.setup"] = { ...caps.actions["project-pipeline-server.setup"], allowed: true, missing: [], blockedBy: [] };
   caps.actions["playground.setup"] = { ...caps.actions["playground.setup"], allowed: false, missing: [], blockedBy: [], reason: "Ask an admin of project team-a to give you the edit role there.", code: "missing_permissions" };
   caps.actions["workbench.setup"] = { ...caps.actions["workbench.setup"], allowed: true, missing: [], blockedBy: [] };
   caps.actions["project-s3.setup"] = { ...caps.actions["project-s3.setup"], allowed: true, missing: [], blockedBy: [] };
@@ -36,6 +37,17 @@ function recordedRun(state: RecipeRun["state"], overrides: Partial<RecipeRun> = 
   };
 }
 
+/** The project without the parts a recipe sets up (storage, pipeline server, workbench, playground): the default team-a has them all. */
+function withoutParts(): Record<string, unknown> {
+  const status = projectStatus("team-a");
+  return {
+    "/api/resources/project-s3": { ...contract.projectStorageUser("team-a"), deployed: false, ready: false, objects: [], usedBy: [] },
+    "/api/resources/workbench": { ...contract.workbenchUser("team-a"), items: [] },
+    "/api/resources/status": () => jsonResponse({ ...status, pipelineServers: [] }),
+    "/api/resources/playground": () => jsonResponse({ ...contract.playground("team-a"), items: [] }),
+  };
+}
+
 /** A Clean up request that only asks for its preview. */
 const isPreview = (init?: RequestInit): boolean => typeof init?.body === "string" && (JSON.parse(init.body) as { preview?: boolean }).preview === true;
 
@@ -44,6 +56,7 @@ const card = () => screen.findByRole("region", { name: "Run a recipe in this pro
 describe("a project recipe", () => {
   it("offers the steps the user may run, disables the others with the reason, and runs the chosen ones in order", async () => {
     const api = stubUserApi({
+      ...withoutParts(),
       "/api/resources/projects/capabilities": capabilities,
       "/api/recipes/project/run": (url: string) => jsonResponse(projectRecipe(new URL(url, "http://x").searchParams.get("project") ?? "team-a")),
       "POST /api/recipes/project/run": () => jsonResponse({ runId: "0123456789abcdef" }, 202),
@@ -52,23 +65,41 @@ describe("a project recipe", () => {
     const region = await card();
     const playground = await within(region).findByRole("checkbox", { name: "Playground" });
     await waitFor(() => expect(playground).toBeDisabled());
-    expect(within(region).getByText("Ask an admin of project team-a to give you the edit role there.")).toBeInTheDocument();
+    // The refusal is said under the part, not only in a tooltip.
+    expect(await within(region).findByText("Ask an admin of project team-a to give you the edit role there.")).toBeInTheDocument();
+    // Each part says what it sets up and how long it usually takes.
+    expect(within(region).getByText(/A Jupyter workbench, nightly-workbench, with its own storage\. Usually under a minute\./)).toBeInTheDocument();
+    // Run is not a grey button without a reason: it says what is missing.
     const run = within(region).getByRole("button", { name: "Run recipe" });
-    expect(run).toHaveAttribute("aria-disabled", "true");
+    expect(run).not.toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(run);
+    expect(await within(region).findByText("Choose at least one part to set up.")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // A part that needs another first says so, and Run says it too.
+    const pipeline = within(region).getByRole("checkbox", { name: "Pipeline server (on the project's S3 storage)" });
+    await waitFor(() => expect(pipeline).not.toBeDisabled());
+    fireEvent.click(pipeline);
+    expect(within(region).getByText("Needs Project S3 storage first: choose it too.")).toBeInTheDocument();
+    fireEvent.click(run);
+    expect(await within(region).findByText("Pipeline server (on the project's S3 storage) needs Project S3 storage first: choose it too.")).toBeInTheDocument();
+    fireEvent.click(pipeline);
     const workbench = within(region).getByRole("checkbox", { name: "Workbench" });
     await waitFor(() => expect(workbench).not.toBeDisabled());
     fireEvent.click(workbench);
     fireEvent.click(within(region).getByRole("checkbox", { name: "Project S3 storage" }));
-    await waitFor(() => expect(run).not.toHaveAttribute("aria-disabled", "true"));
+    expect(within(region).getByText(/Usually takes 2 minutes, at most 25 minutes\./)).toBeInTheDocument();
     fireEvent.click(run);
-    // Nothing starts before the confirmation, which lists the parts.
+    // Nothing starts before the confirmation, which lists what each part makes.
     const dialog = await screen.findByRole("dialog");
     expect(api.bodies["POST /api/recipes/project/run"]).toBeUndefined();
-    expect(within(dialog).getByText("This changes project team-a:")).toBeInTheDocument();
-    expect(within(dialog).getByText("Project S3 storage")).toBeInTheDocument();
-    expect(within(dialog).getByText("Workbench")).toBeInTheDocument();
+    expect(within(dialog).getByText("This sets up in team-a:")).toBeInTheDocument();
+    expect(within(dialog).getByText("S3 storage (SeaweedFS) in team-a, reachable only inside the cluster")).toBeInTheDocument();
+    expect(within(dialog).getByText(/^Workbench nightly-workbench: .* of storage$/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/You can leave this page; the run goes on\./)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Run recipe" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/run"]).toEqual([{ project: "team-a", steps: ["project-s3", "workbench"] }]));
+    // A started run clears the choices.
+    await waitFor(() => expect(within(region).getByRole("checkbox", { name: "Workbench" })).not.toBeChecked());
   });
 
   it("shows the starter a running run with Stop and Cancel, and someone else only its progress", async () => {
@@ -79,8 +110,12 @@ describe("a project recipe", () => {
     });
     const { unmount } = render(<UserProjectView project="team-a" refreshKey={0} />);
     const region = await card();
-    expect(await within(region).findByText("Creating the workbench")).toBeInTheDocument();
+    expect(await within(region).findByText(/^Creating the workbench\. Usually under a minute, up to 15 minutes\.$/)).toBeInTheDocument();
+    expect(within(region).getByRole("heading", { name: "Current run" })).toBeInTheDocument();
     expect(within(region).queryByRole("button", { name: "Run recipe" })).toBeNull();
+    // The page says the recipe holds the project, and the part it sets up says so.
+    expect(await screen.findByText(/A recipe is running in team-a/)).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Workbench" })).getByText("Being set up by the recipe")).toBeInTheDocument();
     fireEvent.click(within(region).getByRole("button", { name: "Stop after this step" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/stop"]).toEqual([{ project: "team-a" }]));
     fireEvent.click(within(region).getByRole("button", { name: "Cancel" }));
@@ -107,6 +142,9 @@ describe("a project recipe", () => {
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const region = await card();
     expect(await within(region).findByText(/Resume continues with Workbench/)).toBeInTheDocument();
+    // A step the stop kept from running reads "Not run", not "Waiting".
+    expect(within(region).getByText("Not run.")).toBeInTheDocument();
+    expect(within(region).getByRole("heading", { name: "Last run" })).toBeInTheDocument();
     fireEvent.click(within(region).getByRole("button", { name: "Resume" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/resume"]).toEqual([{ project: "team-a", runId: "0123456789abcdef" }]));
     fireEvent.click(within(region).getByRole("button", { name: "Clean up" }));
@@ -170,7 +208,7 @@ describe("a project recipe", () => {
     await waitFor(() => expect(run).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(run);
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Model SmolLM2 135M, reached only inside the cluster/)).toBeInTheDocument();
+    expect(within(dialog).getByText("Model SmolLM2 135M. Reachable only inside the cluster: the Gen AI playground cannot use it.")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Run recipe" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/run"]).toEqual([{ project: "team-a", steps: ["model"], model: "smollm2-135m-instruct" }]));
   });
@@ -179,8 +217,11 @@ describe("a project recipe", () => {
     stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { run: recordedRun("stopped", { user: "" }), blockedByOtherRun: true })) });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const region = await card();
-    expect(await within(region).findByText("Another member's recipe run is not finished")).toBeInTheDocument();
+    expect(await within(region).findByText("Another member's recipe run isn't finished")).toBeInTheDocument();
     expect(within(region).getByRole("button", { name: "Run recipe" })).toHaveAttribute("aria-disabled", "true");
+    // The parts cannot be chosen either, and the steps that never ran read "Not run".
+    expect(within(region).getByRole("checkbox", { name: "Model" })).toBeDisabled();
+    expect(within(region).getByText("Not run.")).toBeInTheDocument();
     expect(within(region).queryByRole("button", { name: "Resume" })).toBeNull();
   });
 
@@ -210,7 +251,7 @@ describe("a project recipe", () => {
 
   it("disables the playground step, with why, when no chat model of the project can be used by the playground (MaaS ones do not count)", async () => {
     stubUserApi({
-      "/api/resources/playground": () => jsonResponse({ ...contract.playground("team-a"), project: "team-a",
+      "/api/resources/playground": () => jsonResponse({ ...contract.playground("team-a"), project: "team-a", items: [],
         // A Models as a Service model does not count: the Playground part's Set up does not offer it to users.
         models: [{ name: "smol", source: "namespace", ready: true, chat: true, unusable: "KServe currently reports its address without the port." },
           { name: "maas-chat", source: "maas", ready: true, chat: true }] }),
@@ -218,8 +259,11 @@ describe("a project recipe", () => {
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const region = await card();
     const playground = await within(region).findByRole("checkbox", { name: "Playground" });
-    await waitFor(() => expect(within(region).getByText(/None of the project's chat models can be used by the playground/)).toBeInTheDocument());
+    // One line under the part; the long why behind "Why?".
+    await waitFor(() => expect(within(region).getByText("Needs a chat model the playground can reach.")).toBeInTheDocument());
     expect(playground).toBeDisabled();
+    fireEvent.click(within(region).getByRole("button", { name: "Why?" }));
+    expect(await screen.findByText(/None of the project's chat models can be used by the playground/)).toBeInTheDocument();
   });
 
   it("offers a Clean up that stopped as Clean up again, with its preview and confirmation, not a bare Resume", async () => {
@@ -249,5 +293,35 @@ describe("a project recipe", () => {
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]?.[1]).toEqual(
       { project: "team-a", runId: "0123456789abcdef", confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
   });
-});
 
+  it("reads a run cancelled during a step as cancelled: its step, its outcome, and the steps after it not run", async () => {
+    const run = recordedRun("stopped", {
+      errorCode: "cancelled", stopReason: "Cancelled during Project S3 storage, as asked. What the run set up by then stays: Clean up removes it, or Resume continues with Project S3 storage.",
+      steps: [
+        { id: "project-s3", title: "Project S3 storage", status: "failed", errorCode: "cancelled", message: "Cancelled by the user who started it during this step. What it set up by then stays: the recipe's Clean up removes it.", typicalSeconds: 60, maxSeconds: 600 },
+        { id: "workbench", title: "Workbench", status: "pending", typicalSeconds: 30, maxSeconds: 900 },
+      ],
+    });
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run, cleanup: ["project-s3"] })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText(/^Cancelled during Project S3 storage, as asked\./)).toBeInTheDocument();
+    expect(within(region).getAllByText("Cancelled").length).toBeGreaterThan(0);
+    expect(within(region).queryByText("Failed")).toBeNull();
+    expect(within(region).getByText(/during this step\. What it set up by then stays: the recipe's Clean up removes it\./)).toBeInTheDocument();
+    expect(within(region).getByText("Not run.")).toBeInTheDocument();
+    // Its own actions sit with it; removal in the secondary danger style, not a second filled button.
+    expect(within(region).getByRole("button", { name: "Resume" })).toHaveClass("pf-m-secondary");
+    expect(within(region).getByRole("button", { name: "Clean up" })).toHaveClass("pf-m-danger");
+    expect(within(region).getByRole("button", { name: "Clean up" })).toHaveClass("pf-m-secondary");
+  });
+
+  it("shows a part the project has already as set up, not as a choice", async () => {
+    stubUserApi({ "/api/resources/projects/capabilities": capabilities });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    const workbench = await within(region).findByRole("checkbox", { name: "Workbench" });
+    await waitFor(() => expect(within(region).getAllByText("Already set up in team-a.").length).toBeGreaterThan(0));
+    expect(workbench).toBeDisabled();
+  });
+});

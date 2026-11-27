@@ -24,11 +24,15 @@ describe("Environment for a user who is not a cluster-admin", () => {
     await settleApps();
     expect(await screen.findByRole("combobox", { name: "Project" })).toHaveValue("dev-project");
     expect(screen.getByText("A cluster-admin sets up the shared parts", { exact: false })).toBeInTheDocument();
+    // The note's detail is one click away (an expandable alert under the project picker).
+    fireEvent.click(screen.getByRole("button", { name: "Show what a cluster-admin sets up" }));
     expect(screen.getByText(/S3 storage, the inference gateway, Models as a Service and the operators/)).toBeInTheDocument();
 
     // Pipelines: the server and the sample pipeline.
     await within(part("Pipelines")).findByText("Ready");
     expect(within(part("Pipelines")).getByRole("link", { name: "Open pipelines in dev-project" })).toHaveAttribute("href", expect.stringContaining("/pipelines/definitions/dev-project"));
+    // The sample pipeline's how-to sits in the Pipelines card, collapsed.
+    fireEvent.click(within(part("Pipelines")).getByRole("button", { name: /How to run a sample pipeline/ }));
     expect(await screen.findByRole("region", { name: "Run a sample pipeline" })).toBeInTheDocument();
     expect(await screen.findByRole("link", { name: "Download sample-artifact-check.yaml" })).toBeInTheDocument();
     // Models, playground, MLflow sample data.
