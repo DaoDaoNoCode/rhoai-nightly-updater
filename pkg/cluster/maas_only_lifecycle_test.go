@@ -91,7 +91,7 @@ func toolModelItems(t *testing.T, mc *modelsCluster) []types.ModelState {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return serving.ModelItems(mc.c, models, map[string]bool{"proj": true}, rec)
+	return serving.ModelItems(mc.c, models, map[string]bool{"proj": true}, rec, nil)
 }
 
 // Publishing as part of a MaaS-only setup records that the model had no

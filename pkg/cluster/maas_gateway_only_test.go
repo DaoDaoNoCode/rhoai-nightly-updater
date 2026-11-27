@@ -469,12 +469,12 @@ func TestMaaSStatus_SomeoneAddedAGatewayToTheSecondModel(t *testing.T) {
 func TestModelState_SaysWhenTheModelRoutesThroughMaaS(t *testing.T) {
 	mc := modelReadyForMaaS(t)
 	model, _, _ := serving.ReadToolModel(mc.c, "proj", "qwen25-05b-instruct")
-	if raw, _ := json.Marshal(serving.ModelState(mc.c, model, false, serving.ModelsRecord{})); strings.Contains(string(raw), "maasPublished") {
+	if raw, _ := json.Marshal(serving.ModelState(mc.c, model, false, serving.ModelsRecord{}, nil)); strings.Contains(string(raw), "maasPublished") {
 		t.Fatalf("unpublished model state = %s", raw)
 	}
 	setModelRefs(mc, []any{tMaaSGatewayRef})
 	model, _, _ = serving.ReadToolModel(mc.c, "proj", "qwen25-05b-instruct")
-	if raw, _ := json.Marshal(serving.ModelState(mc.c, model, false, serving.ModelsRecord{})); !strings.Contains(string(raw), `"maasPublished":true`) {
+	if raw, _ := json.Marshal(serving.ModelState(mc.c, model, false, serving.ModelsRecord{}, nil)); !strings.Contains(string(raw), `"maasPublished":true`) {
 		t.Fatalf("published model state = %s", raw)
 	}
 }

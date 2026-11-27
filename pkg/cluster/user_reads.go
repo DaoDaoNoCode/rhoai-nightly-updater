@@ -107,8 +107,10 @@ func GetProjectStatus(sa, u *Client, project string) (*types.ProjectStatus, erro
 		if recErr != nil {
 			rec = nil
 		}
+		// One read of the mirror rules for every model of this status.
+		var mirrors serving.MirrorRules
 		for _, m := range models {
-			s := serving.ModelState(u, m, true, rec)
+			s := serving.ModelState(u, m, true, rec, &mirrors)
 			// The address that connects: KServe may report the model's
 			// Service without its port (serving.WithServicePort), read
 			// with the user's token.

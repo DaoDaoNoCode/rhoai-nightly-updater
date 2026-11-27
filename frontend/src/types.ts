@@ -1419,7 +1419,7 @@ export interface ModelState extends ResourceState {
   vllmArgs?: string;
   /** The preset's image is not in the registry (a nightly build's): setting it up with the newest released image fixes it. */
   presetImageMissing?: boolean;
-  /** With presetImageMissing: a registry answered "manifest unknown" while another refused the node's credentials, so the image may be missing or the node may lack the pull secret. */
+  /** With presetImageMissing: the pull failed for longer than a setup waits and a registry answered "manifest unknown", while another refused the node's credentials or a cluster mirror the node has not tried covers the image, so the image may be missing or the node may not use that source yet. */
   presetImageUncertain?: boolean;
   /** Routes through the MaaS gateway (published on the MaaS tab): used through MaaS, and its direct address answers 404. */
   maasPublished?: boolean;

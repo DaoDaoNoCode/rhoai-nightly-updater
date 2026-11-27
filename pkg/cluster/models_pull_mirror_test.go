@@ -23,11 +23,11 @@ const (
 	testICSPPath    = "/apis/operator.openshift.io/v1alpha1/imagecontentsourcepolicies/rhoai-icsp"
 )
 
-// putInitPullFailure stores the model's pod with its storage-initializer
-// failing to pull testInitImage with msg.
+// putInitPullFailure stores the model's pod, started now, with its
+// storage-initializer failing to pull testInitImage with msg.
 func putInitPullFailure(mc *modelsCluster, msg string) {
 	mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
-		"status":{"initContainerStatuses":[{"name":"storage-initializer","image":"`+testInitImage+`","state":{"waiting":{"reason":"ErrImagePull","message":"`+msg+`"}}}]}}`)
+		"status":{"startTime":"`+kube.Clock().Now().UTC().Format(time.RFC3339)+`","initContainerStatuses":[{"name":"storage-initializer","image":"`+testInitImage+`","state":{"waiting":{"reason":"ErrImagePull","message":"`+msg+`"}}}]}}`)
 }
 
 // putQuayMirror stores the image mirror of the live case, created age ago.
@@ -47,7 +47,7 @@ func TestModelsSetup_ManifestUnknownWithoutAMirrorFailsAtOnce(t *testing.T) {
 	putInitPullFailure(mc, testSourceOnly)
 	start := kube.Clock().Now()
 	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
-	if res.Success || !strings.Contains(res.Message, "manifest unknown") || strings.Contains(res.Message, "mirror") {
+	if res.Success || !strings.Contains(res.Message, "manifest unknown") || strings.Contains(res.Message, "has not tried") || strings.Contains(res.Message, "quay.io/rhaii") {
 		t.Fatalf("got %+v", res)
 	}
 	if waited := kube.Clock().Since(start); waited >= time.Minute {

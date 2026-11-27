@@ -389,9 +389,9 @@ func (r *projectModelRun) ready(p *modelPlan) (*types.OperationResponse, error) 
 	case res.err != nil:
 		return r.fail("model-ready", fmt.Sprintf("Stopped waiting for the model: %v.%s", res.err, deleteIt), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(res.err), "cancelled"), "model wait failed")
 	case res.imageMissing:
-		return r.fail("model-ready", "The model cannot start: the cluster preset's image is not in the registry (this nightly build's runtime image is not published yet). Set it up again with the newest released Red Hat image, which replaces only the model's image. Technical details: "+res.problem, "image_unavailable", "preset image missing")
+		return r.fail("model-ready", "The model cannot start: the runtime image that the cluster preset names (container main) is not in the registry (this nightly build's runtime image is not published yet). Set it up again with the newest released Red Hat image, which replaces only the model's runtime image. Technical details: "+res.problem, "image_unavailable", "preset image missing")
 	case res.imageMaybeMissing:
-		return r.fail("model-ready", "The model cannot start: "+res.problem+" A registry answered that the image does not exist (\"manifest unknown\"): if this nightly build's runtime image is not published yet, set it up again with the newest released Red Hat image.", "image_unavailable", "preset image may be missing")
+		return r.fail("model-ready", "The model cannot start: "+res.problem+" A registry answered that the runtime image does not exist (\"manifest unknown\"): if this nightly build's runtime image is not published yet, set it up again with the newest released Red Hat image.", "image_unavailable", "preset image may be missing")
 	case res.problem != "":
 		return r.fail("model-ready", "The model cannot start: "+res.problem+deleteIt+" Or fix the cause and set it up again.", "not_ready", "model not starting")
 	case !res.ready && res.pulling != "":

@@ -461,7 +461,7 @@ func TestDescribeModelPods(t *testing.T) {
 		{"oom restart", []serving.ModelPod{pod(`{"containerStatuses":[{"name":"main","ready":false,"state":{"running":{}},"lastState":{"terminated":{"reason":"OOMKilled","exitCode":137}}}]}`)}, nil, "Restarted after running out of memory (OOMKilled); starting vLLM again", ""},
 		{"crash loop", []serving.ModelPod{pod(`{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"reason":"OOMKilled","exitCode":137}}}]}`)}, nil, "", "container main keeps crashing. Last exit: OOMKilled, code 137. It ran out of memory. Its logs say why."},
 		// A failing pull is waited on (modelPullGrace); the wait fails it.
-		{"pull back-off", []serving.ModelPod{pod(`{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"ImagePullBackOff","message":"unauthorized"}}}]}`)}, nil, "Pulling the image of main failed (ImagePullBackOff: unauthorized); the node keeps retrying.", ""},
+		{"pull back-off", []serving.ModelPod{pod(`{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"ImagePullBackOff","message":"unauthorized"}}}]}`)}, nil, "Pulling the image of container main (the model's runtime) failed (ImagePullBackOff: unauthorized); the node keeps retrying.", ""},
 	}
 	for _, tc := range cases {
 		got := serving.DescribeModelPods(tc.pods, tc.event)
@@ -1036,7 +1036,7 @@ func TestModelsSetup_RecordsAFittingHardwareProfile(t *testing.T) {
 	if !said {
 		t.Error("the run does not name the hardware profile")
 	}
-	st := serving.ModelState(mc.c, readModelForTest(t, mc), false, serving.ModelsRecord{})
+	st := serving.ModelState(mc.c, readModelForTest(t, mc), false, serving.ModelsRecord{}, nil)
 	if st.HardwareProfile != "redhat-ods-applications/default-profile" {
 		t.Errorf("status hardware profile = %q", st.HardwareProfile)
 	}

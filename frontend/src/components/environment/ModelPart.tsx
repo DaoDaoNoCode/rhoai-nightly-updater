@@ -127,7 +127,7 @@ export const ModelPart: React.FC<ModelsTabProps> = ({ status, project, model: na
           actionLinks={!readOnly && !baseReason ? <AlertActionLink onClick={useReleased}>Use the newest released Red Hat image</AlertActionLink> : undefined}>
           {model.presetImageUncertain && (
             <Content component="p">
-              The image pull has failed for several minutes. One registry answered that the image does not exist, and another refused the node&apos;s credentials, so either the image is not published or the node lacks the pull secret. Details: {model.message}
+              The image pull has failed for longer than a setup waits, and a registry answered that the image does not exist. Either the image is not published, or the node cannot use the source that has it yet: another registry refused the node&apos;s credentials, or a cluster mirror covers the image but the node has not tried it. Details: {model.message}
             </Content>
           )}
           <Content component="p">

@@ -125,7 +125,7 @@ func TestModelOwnership_AModelMadeAgainElsewhereIsNotTheTools(t *testing.T) {
 	}
 	deleteFakeObject(mc, testModelPath)
 	forgeModel(mc, "proj", "qwen25-05b-instruct")
-	if st := serving.ModelState(mc.c, readModelForTest(t, mc), false, mustReadModelsRecord(t, mc)); st.ManagedByTool {
+	if st := serving.ModelState(mc.c, readModelForTest(t, mc), false, mustReadModelsRecord(t, mc), nil); st.ManagedByTool {
 		t.Fatalf("the model made again is shown as the tool's: %+v", st)
 	}
 	if res, _ := serving.TeardownModels(mc.c, "proj"); res.Success || res.ErrorCode != "not_managed" || !mc.f.has(testModelPath) {
