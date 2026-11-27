@@ -433,6 +433,18 @@ describe("Recipes page", () => {
     expect(api.bodies["POST /api/recipes/resume"]).toEqual([{ runId: "run1" }]);
   });
 
+  it("a step found set up without a message still reads Already set up; running steps wait", async () => {
+    const run = steps(1, "running").map((st) => (st.id === "rhoai" ? { ...st, message: undefined } : st));
+    stubApi({ ...editorReads, "GET /api/recipes/run": runStatus({ state: "failed", finishedAt: new Date().toISOString(), steps: run.map((st) => (st.status === "running" ? { ...st, status: "failed" as const, message: "It broke." } : st)) }) });
+    renderPage(<RecipesPage />, "/recipes");
+    await settleApps();
+    await settle();
+    const list = screen.getByRole("list", { name: "Recipe dev: steps" });
+    expect(within(list).getByText("Already set up")).toBeInTheDocument();
+    expect(within(list).getAllByText("Not run").length).toBeGreaterThan(0);
+    expect(within(list).queryByText(/^Usually/)).toBeNull();
+  });
+
   it("interrupted: the record says running but its updater pod is gone; Resume", async () => {
     stubApi({ ...editorReads, "GET /api/recipes/run": runStatus({ pod: "pod-old", steps: steps(4, "running") }, { interrupted: true }) });
     renderPage(<RecipesPage />, "/recipes");
@@ -441,7 +453,13 @@ describe("Recipes page", () => {
     expect(screen.getByText("The run was interrupted")).toBeInTheDocument();
     expect(screen.getByText(/The updater pod pod-old stopped during step 5 of 8, S3 storage/)).toHaveTextContent("Nothing resumes by itself.");
     expect(screen.getByText("Interrupted", { selector: ".pf-v6-c-label__text" })).toBeInTheDocument();
-    expect(within(screen.getByRole("list", { name: "Recipe dev: steps" })).getByText("Was running when the updater stopped.")).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "Recipe dev: steps" });
+    // The run vocabulary on the steps: the one that was running is Interrupted, the ones after it Not run.
+    expect(within(list).getByText("Interrupted: it was running when the updater stopped.")).toBeInTheDocument();
+    expect(within(list).getAllByText("Not run")).toHaveLength(3);
+    // The steps done first are collapsed; the one found set up says Already set up (once).
+    fireEvent.click(screen.getByRole("button", { name: "4 steps done" }));
+    expect(within(screen.getByRole("list", { name: "Recipe dev: steps done" })).getByText("Already set up: RHOAI 3.6.0 is installed.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
     await settleApps();
   });

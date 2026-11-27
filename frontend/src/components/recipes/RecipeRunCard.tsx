@@ -25,7 +25,7 @@ import type { RecipeRun, RecipeRunStatus, RecipeRunStep } from "../../types";
 import { ConfirmActionModal } from "../ConfirmActionModal";
 import { OutcomeAlert } from "../OutcomeAlert";
 import { RelativeTime } from "../RelativeTime";
-import { RunStatusLabel, type RunStatus } from "../environment/resourceStatus";
+import { RunStatusLabel, runStatusText, runStepStatus, type RunStatus } from "../environment/resourceStatus";
 import { TooltipButton } from "../TooltipButton";
 import { StepProgress, type StepState } from "../environment/StepProgress";
 import { shortDigest } from "../../build";
@@ -123,7 +123,13 @@ export const RecipeRunCard: React.FC<{
 
   const states: Record<string, StepState> = {};
   for (const s of run.steps) {
-    if (s.status === "pending") continue;
+    // The run vocabulary (runStepStatus): once the run ended, a step that never started is "Not run", a step still marked running "Interrupted".
+    const rs = runStepStatus(s.status, !live);
+    if (rs === "waiting") continue;
+    if (rs === "not-run") {
+      states[s.id] = { status: "skipped", message: runStatusText(rs) };
+      continue;
+    }
     let message = s.message ?? "";
     if (s.status === "running" && live) {
       const started = s.startedAt ? Date.parse(s.startedAt) : NaN;
@@ -142,10 +148,11 @@ export const RecipeRunCard: React.FC<{
         : `${phaseText} ${usuallySentence(s.typicalSeconds, s.maxSeconds)}`;
     } else if (s.status === "running") {
       // An interrupted run's record: the step that was running when its updater pod stopped.
-      message = "Was running when the updater stopped.";
+      message = `${runStatusText("interrupted")}: it was running when the updater stopped.`;
     }
-    // A step found already set up is set up: drawn as done, its message says so.
-    states[s.id] = { status: s.status === "running" && !live ? "failed" : s.status === "skipped" ? "success" : s.status, message };
+    // A step found already set up is drawn as done and says so.
+    if (rs === "already-set-up" && !message.startsWith(runStatusText(rs))) message = message ? `${runStatusText(rs)}: ${message}` : runStatusText(rs);
+    states[s.id] = { status: rs === "failed" || rs === "interrupted" ? "failed" : rs === "running" ? "running" : "success", message };
   }
 
   const stop = async () => {
@@ -221,7 +228,7 @@ export const RecipeRunCard: React.FC<{
     case "failed":
       // The failed step's own message: the title already names the step.
       outcome = (
-        <OutcomeAlert result={{ success: false, message: failedSteps.length > 1 ? "Each failed step below says why." : failed?.message ? "The failed step below says why." : run.stopReason || "The run failed.", errorCode: run.errorCode, logs: null }}
+        <OutcomeAlert result={{ success: false, message: failedSteps.length > 0 && failedSteps.every((f) => !!f.message) ? (failedSteps.length > 1 ? "Each failed step below says why." : "The failed step below says why.") : run.stopReason || "The run failed.", errorCode: run.errorCode, logs: null }}
           failedTitle={failedSteps.length > 1 ? `${failedSteps.length} steps failed: ${listText(failedSteps.map((s) => s.title))}`
             : failed ? `Step ${stepNumber(run, failed)} failed: ${failed.title}` : "The run failed"} />
       );

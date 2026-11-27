@@ -96,10 +96,10 @@ export function usable(state: ResourceState | undefined): boolean {
 
 /**
  * The run vocabulary: one word, colour and icon per state of a run or of
- * one of its steps, the same on every page that shows a run (the admin
- * Recipes page, a project's recipe, the Environment page's runs). A
- * resource's health uses EnvStatus instead: a step is "Done", the part it
- * set up is "Ready".
+ * one of its steps, meant for every view of a run. The admin Recipes page
+ * uses it (its run label and its steps); other run views adopt it as they
+ * change. A resource's health uses EnvStatus instead: a step is "Done",
+ * the part it set up is "Ready".
  * - waiting (grey, pending icon): not started yet; it will run.
  * - running (blue, spinner): running now.
  * - stopping (blue, spinner): running, and the run ends after it.
