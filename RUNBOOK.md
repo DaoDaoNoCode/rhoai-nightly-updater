@@ -238,10 +238,12 @@ A recipe run (5.0.0, `POST /api/recipes/run`) is one operation that holds the lo
 A project recipe run (5.0.0, `POST /api/recipes/project/run`) runs a user's chosen parts in one data science project with their own token, one after the other, and holds that project's lock (not the cluster lock) for its whole length: the banner shows "Project recipe" in that project, a cluster operation is refused until it ends, and its user cannot start another project action. Its record is the operation ConfigMap's `recipeRun.p.<namespace UID>` key.
 
 - **Stopped before a step with `missing_permissions` or `forbidden_for_user`:** the user's role in the project changed while the run ran (each step checks it again). Nothing of that step ran. Restore the role, then Resume; or Clean up what the run created.
-- **A cluster-admin's Resume or Clean up** runs with the cluster-admin's own token; the record never holds a token. A cluster-admin does not set up project S3 storage or a pipeline server on it: a Resume skips those parts when they are set up and is refused otherwise.
+- **A cluster-admin's Resume or Clean up** runs with the cluster-admin's own token; the starter stays the run's owner (the admin shows as "last run by" to them and other admins only); the record never holds a token. A run that succeeded answers Resume with `already_done`.
+- **`other_members_run`:** the project's record holds another member's run that stopped, failed or left parts not cleaned up. Its starter (or a cluster-admin) resumes or cleans it up; a cluster-admin may also start a new run, which replaces that record. A cluster-admin does not set up project S3 storage or a pipeline server on it: a Resume skips those parts when they are set up and is refused otherwise.
 - **Interrupted** (the pod restarted): the record says running and no pod holds the project's lock; Resume runs it again, each part skipping what is set up.
 - **`records_full`:** 32 project recipe runs are recorded and all of them run; one ends, then retry. Records older than 7 days and those of deleted projects are pruned when a run starts.
-- **Clean up** removes only the parts the run recorded as created, each with its page's Delete (the workbench's storage and the project S3 storage's data volume are kept: delete them on the Environment page). A part someone deleted meanwhile is skipped.
+- **Clean up** removes only the parts the run recorded as created, each with its page's Delete, and only while the very object the run made (its UID) is there (the workbench's storage and the project S3 storage's data volume are kept: delete them on the Environment page). A part deleted meanwhile, or deleted and made again by someone, shows "Nothing to remove" and is left unchanged.
+- **A step failed or was cancelled half-way:** what its action made by then is recorded as the run's (by UID), so Clean up removes it.
 
 ## 6. Update / Install a different build failed
 

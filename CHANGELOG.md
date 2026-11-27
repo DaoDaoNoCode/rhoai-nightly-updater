@@ -38,9 +38,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   away mid-run stops it before the next part), and is recorded under
   `recipeRun.p.<namespace UID>` in the operation ConfigMap (at most 8 KiB
   each, 32 kept, pruned after 7 days or once the project is gone). Stop,
-  Cancel, Resume and Clean up (only what the run created, storage volumes
-  kept) are for whoever started it and for cluster-admins; a cluster-admin's
-  Resume runs with their own token. No new ServiceAccount or user-token
+  Cancel, Resume and Clean up (only what the run created, matched by UID;
+  storage volumes kept) are for whoever started it and for cluster-admins;
+  a cluster-admin's Resume runs with their own token and the starter stays
+  the owner. Every step writes only in the project, a cluster-admin's too.
+  Other members see the steps' states only, and a new run does not replace
+  another member's unfinished one. No new ServiceAccount or user-token
   permission (golden counts only).
 
 - **Dashboard Dev runs a dev dashboard-operator.** An "Operator build" choice
