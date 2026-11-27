@@ -81,13 +81,13 @@ func keycloakHTTPS(host, path string) (string, error) {
 	return "https://" + host + path, nil
 }
 
-// keycloakIssuerHost is the host of a https issuer URL of this realm.
-func keycloakIssuerHost(issuer string) (string, error) {
+// keycloakIssuerCheck refuses a URL that is not this realm's https issuer.
+func keycloakIssuerCheck(issuer string) error {
 	u, err := url.Parse(issuer)
-	if err != nil || u.Scheme != "https" || u.Path != "/realms/"+keycloakRealm || u.User != nil || u.RawQuery != "" {
-		return "", fmt.Errorf("%q is not this realm's https issuer", issuer)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "/realms/"+keycloakRealm || u.User != nil || u.RawQuery != "" {
+		return fmt.Errorf("%q is not this realm's https issuer", issuer)
 	}
-	return u.Host, nil
+	return nil
 }
 
 // keycloakDo sends one request with client and reads up to 64 KiB of the
@@ -131,9 +131,20 @@ func keycloakTrustWarning(ctx context.Context, issuer string) string {
 	return fmt.Sprintf("The issuer's discovery document cannot be read with only publicly trusted certificates (%s). The router's default certificate is probably not signed by a public CA, and MaaS's gateway then likely cannot fetch the realm's keys: OIDC tokens get 401 (%s, no CA field in spec.oidc yet). Check shows the result.", why, KeycloakTrustTicket)
 }
 
+// keycloakOAuthErrors are the error codes of RFC 6749 section 5.2: the only
+// part of a refused token request that is shown. The error_description and
+// any other field are free-form server text (it could quote what was sent)
+// and are never shown, returned or logged.
+var keycloakOAuthErrors = map[string]bool{
+	"invalid_request": true, "invalid_client": true, "invalid_grant": true, "unauthorized_client": true,
+	"unsupported_grant_type": true, "invalid_scope": true,
+}
+
 // keycloakPasswordToken gets user's access token with the password grant
 // (Keycloak's token endpoint), the client authenticating with its secret.
-// The token is returned to the caller only; an error never quotes it.
+// The token is returned to the caller only; an error says the HTTP status
+// and the OAuth error code, never server text, and never the password or
+// the client secret.
 func keycloakPasswordToken(ctx context.Context, issuer, clientSecret, user, password string) (string, error) {
 	form := url.Values{
 		"grant_type": {"password"}, "client_id": {KeycloakClientID}, "client_secret": {clientSecret},
@@ -141,16 +152,25 @@ func keycloakPasswordToken(ctx context.Context, issuer, clientSecret, user, pass
 	}
 	status, body, err := keycloakDo(ctx, keycloakHTTPClient, http.MethodPost, issuer+"/protocol/openid-connect/token", "application/x-www-form-urlencoded", []byte(form.Encode()), "")
 	if err != nil {
-		return "", fmt.Errorf("keycloak's token endpoint did not answer: %s", kube.TruncateText(err.Error(), 200))
+		text := kube.TruncateText(err.Error(), 200)
+		for _, v := range []string{password, clientSecret, url.QueryEscape(password), url.QueryEscape(clientSecret)} {
+			if v != "" {
+				text = strings.ReplaceAll(text, v, "[redacted]")
+			}
+		}
+		return "", fmt.Errorf("keycloak's token endpoint did not answer: %s", text)
 	}
 	var tok struct {
 		AccessToken string `json:"access_token"`
 		Error       string `json:"error"`
-		Description string `json:"error_description"`
 	}
 	_ = json.Unmarshal(body, &tok)
 	if status != http.StatusOK || tok.AccessToken == "" {
-		return "", fmt.Errorf("keycloak issued no token (HTTP %d %s)", status, kube.TruncateText(strings.TrimSpace(tok.Error+" "+tok.Description), 200))
+		code := ""
+		if keycloakOAuthErrors[tok.Error] {
+			code = " " + tok.Error
+		}
+		return "", fmt.Errorf("keycloak issued no token (HTTP %d%s)", status, code)
 	}
 	return tok.AccessToken, nil
 }
@@ -276,12 +296,29 @@ func CheckKeycloakUser(c *kube.Client, name string) (*types.KeycloakCheck, error
 	if rec.Issuer == "" || !rec.RealmDone {
 		return nil, &KeycloakUnavailable{Reason: "The test sign-in is not set up: there is no realm to sign in to."}
 	}
+	// The issuer the password goes to is checked first, from the live
+	// Keycloak CR and its admitted Route (keycloakLiveIssuer).
+	ten, tenFound, err := readKeycloakTenant(c)
+	if err != nil {
+		return nil, err
+	}
+	var tp *keycloakTenant
+	if tenFound {
+		tp = &ten
+	}
+	issuer, why, err := keycloakLiveIssuer(c, rec, tp)
+	if err != nil {
+		return nil, err
+	}
+	if why != "" {
+		return nil, &KeycloakUnavailable{Reason: "No password is sent to the realm: " + why + "."}
+	}
 	clientSecret, password, err := keycloakSecrets(c, u)
 	if err != nil {
 		return nil, err
 	}
 	res := &types.KeycloakCheck{User: name, Claims: []types.KeycloakClaim{}}
-	token, err := keycloakPasswordToken(c.Context(), rec.Issuer, clientSecret, u.Username, password)
+	token, err := keycloakPasswordToken(c.Context(), issuer, clientSecret, u.Username, password)
 	if err != nil {
 		res.TokenProblem = kube.SentenceStart(err.Error())
 		return res, nil
@@ -291,7 +328,7 @@ func CheckKeycloakUser(c *kube.Client, name string) (*types.KeycloakCheck, error
 		res.TokenProblem = kube.SentenceStart(err.Error())
 		return res, nil
 	}
-	res.Claims = keycloakClaimChecks(claims, rec.Issuer, u)
+	res.Claims = keycloakClaimChecks(claims, issuer, u)
 	host, err := keycloakGatewayHost(c)
 	switch {
 	case err != nil:
@@ -362,7 +399,8 @@ func KeycloakPasswordCommand(name string) string {
 	return "oc get secret " + keycloakRealmSecret + " -n " + KeycloakNamespace + " -o jsonpath='{.data." + u.Key + "}' | base64 -d; echo"
 }
 
-// keycloakKeysLeft is what revoking a test user's keys left.
+// keycloakKeysLeft is what revoking a test user's keys did: how many were
+// revoked, and why revocation is not verified ("" when it is).
 type keycloakKeysLeft struct {
 	user    string
 	revoked int
@@ -370,11 +408,13 @@ type keycloakKeysLeft struct {
 }
 
 // revokeKeycloakUserKeys lists test user u's active MaaS API keys and
-// revokes each, with u's own Keycloak token (maas-api: POST
-// /v1/api-keys/search lists the caller's own keys, DELETE /v1/api-keys/:id
-// revokes one; models-as-a-service rhoai-3.7-ea.1 maas-api/cmd/main.go).
-// Keys made by a Keycloak user keep working after spec.oidc is removed
-// (spike), so this runs before it is.
+// revokes each, with u's own Keycloak token (maas-api rhoai-3.7-ea.1
+// cmd/main.go: POST /v1/api-keys/search scopes a non-admin to its own keys,
+// DELETE /v1/api-keys/:id lets the owner revoke). Keys made by a Keycloak
+// user keep working after spec.oidc is removed (spike), so this runs
+// before it is. An empty list is trusted only once a strict-auth route
+// (GET /v1/api-keys/config) accepted the same token: the search route
+// answers an empty list to a request with no identity at all.
 func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret string, u keycloakTestUser, password string) keycloakKeysLeft {
 	out := keycloakKeysLeft{user: u.Username}
 	token, err := keycloakPasswordToken(ctx, issuer, clientSecret, u.Username, password)
@@ -382,16 +422,22 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 		out.problem = err.Error()
 		return out
 	}
-	search, err := keycloakHTTPS(host, "/maas-api/v1/api-keys/search")
-	if err != nil {
+	config, err1 := keycloakHTTPS(host, "/maas-api/v1/api-keys/config")
+	search, err2 := keycloakHTTPS(host, "/maas-api/v1/api-keys/search")
+	if err := errors.Join(err1, err2); err != nil {
 		out.problem = err.Error()
 		return out
 	}
+	if status, _, err := keycloakDo(ctx, keycloakHTTPClient, http.MethodGet, config, "", nil, token); err != nil || status != http.StatusOK {
+		out.problem = fmt.Sprintf("MaaS did not accept the test user's token on a route that requires it (HTTP %d%s), so an empty key list would prove nothing", status, errSuffixText(err))
+		return out
+	}
+	revoked := map[string]bool{}
 	// A revoked key leaves the active list, so the first page is read
-	// again until it is empty (bounded).
+	// again until it lists nothing new (bounded).
 	for range 20 {
 		body, _ := json.Marshal(map[string]any{
-			"filters":    map[string]any{"status": []string{"active"}, "includeEphemeral": true},
+			"filters":    map[string]any{"username": u.Username, "status": []string{"active"}, "includeEphemeral": true},
 			"pagination": map[string]any{"limit": 100, "offset": 0},
 		})
 		status, data, err := keycloakDo(ctx, keycloakHTTPClient, http.MethodPost, search, "application/json", body, token)
@@ -400,30 +446,41 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 			return out
 		}
 		var list struct {
-			Data []struct {
+			Object string `json:"object"`
+			Data   *[]struct {
 				ID       string `json:"id"`
 				Username string `json:"username"`
 				Status   string `json:"status"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(data, &list); err != nil {
-			out.problem = "the key list is not JSON"
+		if err := json.Unmarshal(data, &list); err != nil || list.Object != "list" || list.Data == nil {
+			out.problem = "the key list is not the list maas-api answers"
 			return out
 		}
-		if len(list.Data) == 0 {
-			return out
-		}
-		for _, k := range list.Data {
-			if k.ID == "" || (k.Username != "" && k.Username != u.Username) {
-				out.problem = "the key list names a key of another user; nothing more was revoked"
+		var todo []string
+		for _, k := range *list.Data {
+			if k.ID == "" || k.Username != u.Username {
+				out.problem = "the key list names a key that is not this test user's; nothing more was revoked"
 				return out
 			}
-			target, _ := keycloakHTTPS(host, "/maas-api/v1/api-keys/"+url.PathEscape(k.ID))
+			if !revoked[k.ID] {
+				todo = append(todo, k.ID)
+			}
+		}
+		if len(todo) == 0 {
+			if len(*list.Data) > 0 {
+				out.problem = "keys revoked in this run are still listed as active"
+			}
+			return out
+		}
+		for _, id := range todo {
+			target, _ := keycloakHTTPS(host, "/maas-api/v1/api-keys/"+url.PathEscape(id))
 			status, _, err := keycloakDo(ctx, keycloakHTTPClient, http.MethodDelete, target, "", nil, token)
 			if err != nil || (status != http.StatusOK && status != http.StatusNoContent) {
-				out.problem = fmt.Sprintf("revoking key %s failed (HTTP %d%s)", kube.TruncateText(k.ID, 64), status, errSuffixText(err))
+				out.problem = fmt.Sprintf("revoking key %s failed (HTTP %d%s)", kube.TruncateText(id, 64), status, errSuffixText(err))
 				return out
 			}
+			revoked[id] = true
 			out.revoked++
 		}
 	}
@@ -438,15 +495,31 @@ func errSuffixText(err error) string {
 	return ": " + kube.TruncateText(err.Error(), 200)
 }
 
-// KeycloakAdminKeyCommands lists and revokes a test user's MaaS API keys
-// with the admin's own token, for when self-revocation failed: it sends
-// that token to the MaaS gateway, so it says so.
-func KeycloakAdminKeyCommands(host, user string) string {
-	h := kube.FirstNonEmpty(host, "<MaaS gateway host>")
-	return "# This sends your OpenShift token to the MaaS gateway; any project with a route there can read it (SECURITY.md).\n" +
-		"TOKEN=$(oc whoami -t)\n" +
-		"curl -sS -H \"Authorization: Bearer $TOKEN\" -H 'Content-Type: application/json' \\\n" +
-		"  -d '{\"filters\":{\"username\":\"" + user + "\",\"status\":[\"active\"]}}' https://" + h + "/maas-api/v1/api-keys/search\n" +
-		"# For each id listed:\n" +
-		"curl -sS -X DELETE -H \"Authorization: Bearer $TOKEN\" https://" + h + "/maas-api/v1/api-keys/<id>"
+// KeycloakAdminKeyCommands list and revoke test users' MaaS API keys by
+// hand, for when Clean up could not verify their revocation, without
+// crossing the MaaS gateway (where a project editor can attach a route and
+// read what is sent): a port-forward to the maas-api Service in infra
+// (MaaSInfraNamespace: the tenant's status.infraNamespace,
+// redhat-ai-gateway-infra on RHOAI 3.7) and requests on localhost. maas-api
+// takes the caller from the identity headers its gateway's AuthPolicy sets
+// (rhoai-3.7-ea.1 maas-api/internal/token/handler.go ExtractUserInfo; it
+// checks no bearer token), so the requests carry the test user's own
+// identity: search lists only that user's keys and DELETE lets the owner
+// revoke them. No token is sent anywhere.
+func KeycloakAdminKeyCommands(infra string, users []string) string {
+	ns := kube.FirstNonEmpty(infra, "<maas-api namespace: oc get maastenantconfig default-tenant -n models-as-a-service -o jsonpath='{.status.infraNamespace}'>")
+	var b strings.Builder
+	b.WriteString("# Without the MaaS gateway: a port-forward to maas-api, which takes the caller from these headers (no token is sent)\n")
+	b.WriteString("NS=" + ns + "\n")
+	b.WriteString("PORT=$(oc get svc maas-api -n \"$NS\" -o jsonpath='{.spec.ports[0].port}')\n")
+	b.WriteString("SCHEME=http; [ \"$(oc get svc maas-api -n \"$NS\" -o jsonpath='{.spec.ports[0].name}')\" = https ] && SCHEME=https\n")
+	b.WriteString("oc port-forward -n \"$NS\" svc/maas-api 18443:\"$PORT\" >/dev/null & PF=$!; sleep 2\n")
+	for _, u := range users {
+		hdr := "-H 'X-MaaS-Username: " + u + "' -H 'X-MaaS-Group: [\"system:authenticated\",\"" + keycloakUsersGroup + "\"]'"
+		b.WriteString("# " + u + ": list its active keys, then revoke each id listed\n")
+		b.WriteString("curl -sk " + hdr + " -H 'Content-Type: application/json' \\\n  -d '{\"filters\":{\"username\":\"" + u + "\",\"status\":[\"active\"],\"includeEphemeral\":true}}' \"$SCHEME://localhost:18443/v1/api-keys/search\"\n")
+		b.WriteString("curl -sk " + hdr + " -X DELETE \"$SCHEME://localhost:18443/v1/api-keys/<id>\"\n")
+	}
+	b.WriteString("kill $PF")
+	return b.String()
 }

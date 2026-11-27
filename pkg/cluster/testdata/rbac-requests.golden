@@ -830,7 +830,7 @@ get kubeflow.org/notebooks name=nightly-workbench ns=project scan
 list /pods name= ns=project scan
 list kubeflow.org/notebooks name= ns=project scan
 
-## excluded call sites (65)
+## excluded call sites (66)
 access_review.go:ProjectUID
 access_review.go:reviewOne
 authz.go:CheckUserPermissionWithToken
@@ -855,6 +855,7 @@ kueue_reads.go:readNamespace
 kueue_reads.go:readProfile
 kueue_reads.go:readSample
 kueue_reads.go:v1beta2Served
+maas_keycloak_issuer.go:readKeycloakRoute
 maas_keycloak_reads.go:keycloakServedVersion
 maas_keycloak_reads.go:readKeycloakCR
 maas_keycloak_reads.go:readKeycloakCSVPhase

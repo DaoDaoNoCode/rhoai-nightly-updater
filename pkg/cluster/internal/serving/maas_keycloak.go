@@ -118,7 +118,7 @@ func keycloakUser(name string) (keycloakTestUser, bool) {
 func KeycloakUsers() []types.KeycloakUser {
 	out := make([]types.KeycloakUser, 0, len(keycloakUsers))
 	for _, u := range keycloakUsers {
-		out = append(out, types.KeycloakUser{Username: u.Username, Kind: u.Kind, Description: u.Description})
+		out = append(out, types.KeycloakUser{Username: u.Username, Kind: u.Kind, Description: u.Description, PasswordCommand: KeycloakPasswordCommand(u.Username)})
 	}
 	return out
 }
@@ -166,16 +166,27 @@ type KeycloakRecord struct {
 	TenantNamespace string `json:"tenantNamespace,omitempty"`
 	TenantSecretUID string `json:"tenantSecretUID,omitempty"`
 	// TenantPatched: this tool set spec.oidc and its mark.
-	TenantPatched bool   `json:"tenantPatched,omitempty"`
-	At            string `json:"at,omitempty"`
-	By            string `json:"by,omitempty"`
+	TenantPatched bool `json:"tenantPatched,omitempty"`
+	// WasConnected: the tenant accepted the realm's tokens at some point,
+	// so test users may have made MaaS API keys. It stays until Clean up
+	// verified their revocation (or the admin confirmed it).
+	WasConnected bool `json:"wasConnected,omitempty"`
+	// KeysUnverified are the test users whose keys Clean up could not
+	// verify as revoked.
+	KeysUnverified []string `json:"keysUnverified,omitempty"`
+	// AuthIssuerPending is the issuer Clean up removed from spec.oidc and
+	// has not yet seen leave the gateway's AuthPolicy: every Clean up waits
+	// for that before it deletes Keycloak.
+	AuthIssuerPending string `json:"authIssuerPending,omitempty"`
+	At                string `json:"at,omitempty"`
+	By                string `json:"by,omitempty"`
 }
 
 // Empty: nothing Clean up removes is recorded (the namespace and the
 // Subscription stay).
 func (r KeycloakRecord) Empty() bool {
 	return r.DBSecretUID == "" && r.RealmSecretUID == "" && r.DBUID == "" && r.DBServiceUID == "" && r.KeycloakUID == "" &&
-		r.RealmImportUID == "" && r.TenantSecretUID == "" && !r.TenantPatched
+		r.RealmImportUID == "" && r.TenantSecretUID == "" && !r.TenantPatched && !r.WasConnected && len(r.KeysUnverified) == 0 && r.AuthIssuerPending == ""
 }
 
 // ReadKeycloakRecord reads the record (zero when there is none).

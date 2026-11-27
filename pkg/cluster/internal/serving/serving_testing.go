@@ -49,6 +49,12 @@ func SetKeycloakHTTPClientForTest(client *http.Client) (restore func()) {
 	return func() { keycloakHTTPClient, keycloakPublicTrustClient = prev, prevPublic }
 }
 
+// KeycloakModelsCallForTest is Check's models call with token.
+func KeycloakModelsCallForTest(host, token string) (int, string) {
+	mustBeTest("KeycloakModelsCallForTest")
+	return keycloakModelsCall(context.Background(), host, token)
+}
+
 // SetLookupReleasedImageForTest makes lookup find the newest released
 // image of a repository.
 func SetLookupReleasedImageForTest(lookup func(ctx context.Context, repo string) (ReleasedImage, error)) (restore func()) {

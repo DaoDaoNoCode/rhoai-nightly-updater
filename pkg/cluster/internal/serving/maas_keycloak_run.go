@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +43,10 @@ var (
 	// issuer on the gateway's AuthPolicy, or take it off (the spike: within
 	// 40 s).
 	keycloakAuthTimeout = 3 * time.Minute
-	keycloakGoneTimeout = 3 * time.Minute
+	// keycloakRouteTimeout bounds the wait for the default router to admit
+	// the Route of Keycloak's Ingress.
+	keycloakRouteTimeout = 2 * time.Minute
+	keycloakGoneTimeout  = 3 * time.Minute
 )
 
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
@@ -68,7 +72,7 @@ func RunKeycloak(c *kube.Client, req types.KeycloakRequest, onStep func(types.Up
 	if req.Action == "setup" {
 		return keycloakSetup(m)
 	}
-	return keycloakTeardown(m)
+	return keycloakTeardown(m, req)
 }
 
 // keycloakStopped is the run's end at a safe point: a cancel was requested
@@ -108,7 +112,12 @@ func keycloakCreate(c *kube.Client, collection string, obj map[string]any) (kube
 // record.CreateTracked (kind, in namespace project, name; its manifest from
 // obj, sent to collection, deleted again at path by UID when it cannot be
 // recorded). It returns the object's UID.
-func keycloakEnsure(c *kube.Client, desc string, cur kube.ObjectMeta, found bool, recorded string, kind record.PendingKind, project, name, collection, path string, obj func() (map[string]any, error)) (string, error) {
+//
+// secret: the object holds generated values (a Secret): an error of its
+// create is said by its HTTP status or category only, since the API
+// server's message can quote the object sent (as maasDBPlan.Redact guards
+// the database URL).
+func keycloakEnsure(c *kube.Client, desc string, cur kube.ObjectMeta, found bool, recorded string, kind record.PendingKind, project, name, collection, path string, secret bool, obj func() (map[string]any, error)) (string, error) {
 	if found {
 		if recorded != "" && cur.UID == recorded {
 			return recorded, nil
@@ -129,13 +138,19 @@ func keycloakEnsure(c *kube.Client, desc string, cur kube.ObjectMeta, found bool
 			return err
 		},
 	})
+	errText := func(err error) string {
+		if secret {
+			return kube.FactReadProblem(err)
+		}
+		return err.Error()
+	}
 	switch res.Outcome {
 	case record.TrackedRecorded, record.TrackedChanged:
 		return res.Meta.UID, nil
 	case record.TrackedNotStarted:
 		return "", &keycloakCreateError{"cannot create " + desc + ": " + record.ErrorSentence(c, res.Err), res.Err}
 	case record.TrackedCreateFailed:
-		msg := fmt.Sprintf("create %s: %v.", desc, res.Err)
+		msg := fmt.Sprintf("create %s: %s.", desc, errText(res.Err))
 		if res.Kept {
 			msg += record.PendingKeptNote
 		}
@@ -143,7 +158,7 @@ func keycloakEnsure(c *kube.Client, desc string, cur kube.ObjectMeta, found bool
 	case record.TrackedKept:
 		return "", &keycloakCreateError{record.NotRecordedNorUndone(desc, res.Err, res.UndoErr), res.Err}
 	}
-	return "", &keycloakCreateError{fmt.Sprintf("%s was created, but this tool could not record it as its own (%v), so it was deleted again", desc, res.Err), res.Err}
+	return "", &keycloakCreateError{fmt.Sprintf("%s was created, but this tool could not record it as its own (%s), so it was deleted again", desc, kube.FactReadProblem(res.Err)), res.Err}
 }
 
 // keycloakCreateError is a tracked create's outcome in words, with the
@@ -185,17 +200,23 @@ func keycloakWaitOperator(c *kube.Client, progress func(string)) (keycloakOperat
 		if p.csv == "" {
 			p.text = "OLM is resolving the Subscription (" + kube.FirstNonEmpty(sub.Status.State, "no state yet") + ")"
 		} else {
-			phase, err := readKeycloakCSVPhase(cc, p.csv)
+			phase, msg, err := readKeycloakCSVPhase(cc, p.csv)
 			if err != nil {
 				return false, err
 			}
 			switch {
 			case phase == "Failed":
-				p.failed = "CSV " + p.csv + " failed"
+				p.failed = "CSV " + p.csv + " failed: " + kube.TruncateText(kube.FirstNonEmpty(msg, "no message"), 300)
 			case phase == "Succeeded" && (sub.Status.CurrentCSV == "" || sub.Status.CurrentCSV == p.csv):
 				p.done = true
 			}
 			p.text = p.csv + ": " + kube.FirstNonEmpty(phase, "being created")
+			if msg != "" && !p.done {
+				p.text += " (" + kube.TruncateText(msg, 200) + ")"
+			}
+			if sub.Status.CurrentCSV != "" && sub.Status.CurrentCSV != p.csv {
+				p.text += "; upgrading to " + sub.Status.CurrentCSV
+			}
 		}
 		if p.text != last.text && progress != nil {
 			progress(p.text)
@@ -314,12 +335,13 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	progress, err := keycloakWaitOperator(c, func(text string) {
 		m.Step("keycloak-operator", "running", text)
 	})
-	if err != nil || !progress.done {
-		why := kube.FirstNonEmpty(progress.failed, fmt.Sprintf("OLM did not finish within %s (%s)", envkit.OperatorTimeout, kube.FirstNonEmpty(progress.text, "no progress")))
-		if err != nil {
-			why = err.Error()
-		}
-		return m.Fail("keycloak-operator", "The RHBK operator is not installed: "+why+". "+next, "timeout", "operator wait")
+	switch {
+	case err != nil:
+		return m.Fail("keycloak-operator", "Stopped waiting for the RHBK operator: "+err.Error()+". "+next, kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "cancelled"), "operator wait failed")
+	case progress.failed != "":
+		return m.Fail("keycloak-operator", "The RHBK operator does not install: "+progress.failed+". Its Subscription "+KeycloakNamespace+"/"+keycloakSubName+" stays; a cluster-admin checks it (oc describe subscription "+keycloakSubName+" -n "+KeycloakNamespace+"). "+next, "prerequisites", "operator install failed")
+	case !progress.done:
+		return m.Fail("keycloak-operator", fmt.Sprintf("The RHBK operator is not installed after %s (%s). %s", envkit.OperatorTimeout, kube.FirstNonEmpty(progress.text, "no progress"), next), "timeout", "operator not ready")
 	}
 	var api string
 	ok, err := keycloakWait(c, keycloakAPITimeout, func(cc *kube.Client) (bool, error) {
@@ -355,7 +377,7 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 			return m.Fail("keycloak-secrets", fmt.Sprintf("Cannot read Secret %s/%s: %v. %s", KeycloakNamespace, s.name, err, next), keycloakCode(err), "secret read failed")
 		}
 		uid, err := keycloakEnsure(c, "Secret "+KeycloakNamespace+"/"+s.name, meta, found, *s.uid, keycloakSecretPending(s.name), KeycloakNamespace, s.name,
-			rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, ""), s.path, func() (map[string]any, error) {
+			rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, ""), s.path, true, func() (map[string]any, error) {
 				data := map[string]string{}
 				if s.name == keycloakDBSecret {
 					data["username"] = keycloakDBUser
@@ -390,7 +412,7 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 		return m.Fail("keycloak-database", fmt.Sprintf("Cannot read StatefulSet %s/%s: %v. %s", KeycloakNamespace, keycloakDBName, err, next), keycloakCode(err), "db read failed")
 	}
 	if rec.DBUID, err = keycloakEnsure(c, "StatefulSet "+KeycloakNamespace+"/"+keycloakDBName, db.Metadata, found, rec.DBUID, keycloakDBPending(), KeycloakNamespace, keycloakDBName,
-		rhoai.NamespacedPath("apps/v1", "statefulsets", KeycloakNamespace, ""), rhoai.NamespacedPath("apps/v1", "statefulsets", KeycloakNamespace, keycloakDBName),
+		rhoai.NamespacedPath("apps/v1", "statefulsets", KeycloakNamespace, ""), rhoai.NamespacedPath("apps/v1", "statefulsets", KeycloakNamespace, keycloakDBName), false,
 		func() (map[string]any, error) { return keycloakDBObject(image), nil }); err != nil {
 		return m.Fail("keycloak-database", err.Error()+". "+next, keycloakCode(err), "db")
 	}
@@ -402,7 +424,7 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 		return m.Fail("keycloak-database", fmt.Sprintf("Cannot read Service %s/%s: %v. %s", KeycloakNamespace, keycloakDBName, err, next), keycloakCode(err), "db service read failed")
 	}
 	if rec.DBServiceUID, err = keycloakEnsure(c, "Service "+KeycloakNamespace+"/"+keycloakDBName, svc, found, rec.DBServiceUID, keycloakDBServicePending(), KeycloakNamespace, keycloakDBName,
-		rhoai.NamespacedPath("v1", "services", KeycloakNamespace, ""), rhoai.NamespacedPath("v1", "services", KeycloakNamespace, keycloakDBName),
+		rhoai.NamespacedPath("v1", "services", KeycloakNamespace, ""), rhoai.NamespacedPath("v1", "services", KeycloakNamespace, keycloakDBName), false,
 		func() (map[string]any, error) { return keycloakDBServiceObject(), nil }); err != nil {
 		return m.Fail("keycloak-database", err.Error()+". "+next, keycloakCode(err), "db service")
 	}
@@ -428,7 +450,7 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 		return m.Fail("keycloak-server", fmt.Sprintf("Cannot read Keycloak %s/%s: %v. %s", KeycloakNamespace, keycloakCRName, err, next), keycloakCode(err), "keycloak read failed")
 	}
 	if rec.KeycloakUID, err = keycloakEnsure(c, "Keycloak "+KeycloakNamespace+"/"+keycloakCRName, kc.Metadata, found, rec.KeycloakUID, keycloakCRPending(), KeycloakNamespace, keycloakCRName,
-		rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloaks", KeycloakNamespace, ""), rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloaks", KeycloakNamespace, keycloakCRName),
+		rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloaks", KeycloakNamespace, ""), rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloaks", KeycloakNamespace, keycloakCRName), false,
 		func() (map[string]any, error) { return keycloakObject(api), nil }); err != nil {
 		return m.Fail("keycloak-server", err.Error()+". "+next, keycloakCode(err), "keycloak")
 	}
@@ -455,8 +477,27 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 		return m.Fail("keycloak-server", fmt.Sprintf("Keycloak is not Ready within %s. %s", keycloakServerTimeout, next), "timeout", "keycloak wait")
 	}
 	issuer := keycloakIssuer(kc.Spec.Hostname.Hostname)
-	if _, err := keycloakIssuerHost(issuer); err != nil || kc.Spec.Hostname.Hostname == "" {
+	if err := keycloakIssuerCheck(issuer); err != nil || kc.Spec.Hostname.Hostname == "" {
 		return m.Fail("keycloak-server", "Keycloak is Ready but its operator set no usable host name (spec.hostname.hostname). "+next, "prerequisites", "no keycloak host")
+	}
+	// The host must be this tool's: the default router admitted the Route
+	// of Keycloak's Ingress for it, not one someone else made first
+	// (keycloakLiveIssuer).
+	var routeWhy string
+	ok, err = keycloakWait(c, keycloakRouteTimeout, func(cc *kube.Client) (bool, error) {
+		why, err := readKeycloakRoute(cc, kc.Spec.Hostname.Hostname)
+		if err == nil {
+			// The last poll may fail on the ended deadline: the reason
+			// before it stays.
+			routeWhy = why
+		}
+		return err == nil && why == "", err
+	})
+	switch {
+	case err != nil:
+		return m.Fail("keycloak-server", "Cannot read Keycloak's Route: "+err.Error()+". "+next, keycloakCode(err), "route read failed")
+	case !ok:
+		return m.Fail("keycloak-server", "Keycloak's host is not this tool's: "+routeWhy+". MaaS is not pointed at it. "+next, "not_managed", "route not admitted")
 	}
 	if rec.TenantPatched && rec.Issuer != "" && rec.Issuer != issuer {
 		return m.Fail("keycloak-server", "Keycloak's host changed since the tenant was connected ("+rec.Issuer+" is in spec.oidc). Clean up, then set up again. "+next, "conflict", "issuer changed")
@@ -485,7 +526,7 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 			return m.Fail("keycloak-realm", fmt.Sprintf("Cannot read KeycloakRealmImport %s/%s: %v. %s", KeycloakNamespace, keycloakImportCR, err, next), keycloakCode(err), "import read failed")
 		}
 		if rec.RealmImportUID, err = keycloakEnsure(c, "KeycloakRealmImport "+KeycloakNamespace+"/"+keycloakImportCR, imp.Metadata, found, rec.RealmImportUID, keycloakImportPending(), KeycloakNamespace, keycloakImportCR,
-			rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, ""), rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, keycloakImportCR),
+			rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, ""), rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, keycloakImportCR), false,
 			func() (map[string]any, error) { return keycloakRealmImportObject(api, host, rec.OrgID), nil }); err != nil {
 			return m.Fail("keycloak-realm", err.Error()+". "+next, keycloakCode(err), "import")
 		}
@@ -585,7 +626,7 @@ func keycloakConnectTenant(m *Run, rec *KeycloakRecord, issuer, next string) *ty
 		return res
 	}
 	uid, err := keycloakEnsure(c, "Secret "+tns+"/"+keycloakTenantSecret, meta, found, rec.TenantSecretUID, keycloakTenantSecretPending(), tns, keycloakTenantSecret,
-		rhoai.NamespacedPath("v1", "secrets", tns, ""), rhoai.NamespacedPath("v1", "secrets", tns, keycloakTenantSecret), func() (map[string]any, error) {
+		rhoai.NamespacedPath("v1", "secrets", tns, ""), rhoai.NamespacedPath("v1", "secrets", tns, keycloakTenantSecret), true, func() (map[string]any, error) {
 			_, data, ok, err := readKeycloakSecret(c, keycloakRealmSecret)
 			if err != nil {
 				return nil, err
@@ -606,6 +647,33 @@ func keycloakConnectTenant(m *Run, rec *KeycloakRecord, issuer, next string) *ty
 	}
 	if ten.oidcOwner(issuer) == "ours" && ten.issuer() == issuer {
 		return nil
+	}
+	// Right before the patch: the legacy Tenant again (MaaS migrates its
+	// externalOIDC to the AITenant), and the issuer from the live CR and
+	// its admitted Route.
+	legacy, err := readLegacyTenantOIDC(c)
+	switch {
+	case err != nil:
+		res, _ := m.Fail("keycloak-tenant", fmt.Sprintf("Cannot read the legacy Tenant %s/default-tenant again, so this tool cannot tell whether someone set its external OIDC: %v. %s", MaaSTenantNamespace, err, next), keycloakCode(err), "legacy tenant read failed")
+		return res
+	case legacy:
+		res, _ := m.Fail("keycloak-tenant", "The legacy Tenant "+MaaSTenantNamespace+"/default-tenant has spec.externalOIDC now, which MaaS migrates to the AITenant; this tool does not change another sign-in setup. "+next, "not_managed", "legacy oidc")
+		return res
+	}
+	live, why, err := keycloakLiveIssuer(c, *rec, &ten)
+	switch {
+	case err != nil:
+		res, _ := m.Fail("keycloak-tenant", "Cannot check Keycloak's issuer: "+err.Error()+". "+next, keycloakCode(err), "issuer check failed")
+		return res
+	case why != "" || live != issuer:
+		res, _ := m.Fail("keycloak-tenant", "MaaS is not pointed at the realm: "+kube.FirstNonEmpty(why, "the issuer changed")+". "+next, "not_managed", "issuer check refused")
+		return res
+	}
+	// Keys may exist from the patch on: recorded before it.
+	rec.WasConnected = true
+	if err := writeKeycloakRecord(c, *rec); err != nil {
+		res, _ := m.Fail("keycloak-tenant", err.Error(), keycloakCode(err), "record write failed")
+		return res
 	}
 	path := rhoai.NamespacedPath(MaaSAPI(c), "aitenants", maasAITenantNamespace, keycloakAITenant)
 	if _, _, err := c.Do(http.MethodPatch, path, "application/merge-patch+json", keycloakTenantPatch(issuer, ten.Metadata.ResourceVersion, false), keycloakFieldManager()); err != nil {
@@ -641,7 +709,33 @@ func keycloakDelete(c *kube.Client, path, uid string) (gone bool, err error) {
 	return false, err
 }
 
-func keycloakTeardown(m *Run) (*types.OperationResponse, error) {
+// keycloakTenantRefersTo says whether ten's spec.oidc names the client
+// secret's copy in namespace ns (clientSecretRef, read in the tenant
+// namespace).
+func keycloakTenantRefersTo(ten keycloakTenant, found bool, ns string) bool {
+	if !found || len(ten.Spec.OIDC) == 0 || ten.Status.TenantNamespace != ns {
+		return false
+	}
+	ref, _ := ten.Spec.OIDC["clientSecretRef"].(map[string]any)
+	name, _ := ref["name"].(string)
+	return name == keycloakTenantSecret
+}
+
+// keycloakExpectedIssuer is the issuer Clean up holds as this tool's: the
+// recorded one, else the tenant's mark when it is this realm's issuer.
+func keycloakExpectedIssuer(rec KeycloakRecord, ten keycloakTenant, found bool) string {
+	if rec.Issuer != "" {
+		return rec.Issuer
+	}
+	if found && ten.mark() != "" {
+		if err := keycloakIssuerCheck(ten.mark()); err == nil {
+			return ten.mark()
+		}
+	}
+	return ""
+}
+
+func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationResponse, error) {
 	c := m.Client
 	const next = "What is left stays recorded: Clean up again goes on."
 	m.Step("keycloak-check", "running", "Checking what this tool's Set up created")
@@ -654,51 +748,83 @@ func keycloakTeardown(m *Run) (*types.OperationResponse, error) {
 	if err != nil {
 		return m.Fail("keycloak-check", fmt.Sprintf("Cannot read AITenant %s/%s, so this tool cannot tell whether its sign-in is still this tool's: %v. Nothing was changed.", maasAITenantNamespace, keycloakAITenant, err), keycloakCode(err), "tenant read failed")
 	}
-	owner := "none"
-	if tenFound {
-		owner = ten.oidcOwner(rec.Issuer)
-	}
-	staleMark := tenFound && owner == "none" && ten.mark() != ""
-	if rec.Empty() && owner != "ours" && !staleMark {
+	expected := keycloakExpectedIssuer(rec, ten, tenFound)
+	marked := tenFound && ten.mark() != ""
+	if rec.Empty() && !marked {
 		m.Step("keycloak-check", "success", "Nothing to clean up")
 		return m.Done("This tool's record names nothing of a test sign-in to clean up.")
 	}
 	m.Step("keycloak-check", "success", "Found what Set up created")
 	var kept []string
 
-	// 1. The test users' API keys, with their own tokens, while MaaS still
-	// accepts the realm.
+	// 1. The test users' API keys, each with its own token, while MaaS
+	// still accepts the realm. Never assumed revoked: what cannot be
+	// verified is reported, with the commands that revoke it by hand.
 	m.Step("keycloak-keys", "running", "Revoking the test users' MaaS API keys, each with its own Keycloak token")
+	var keyCommands string
 	switch {
-	case owner != "ours" || rec.Issuer == "" || !rec.RealmDone:
-		m.Step("keycloak-keys", "skipped", "The tenant does not accept the realm's tokens, so no test user could have made a key since")
+	case req.ConfirmKeysRevoked:
+		rec.KeysUnverified, rec.WasConnected = nil, false
+		if err := writeKeycloakRecord(c, rec); err != nil {
+			return m.Fail("keycloak-keys", err.Error(), keycloakCode(err), "record write failed")
+		}
+		m.Step("keycloak-keys", "skipped", "You confirmed that the test users' keys are revoked")
+	case !rec.WasConnected && len(rec.KeysUnverified) == 0 && !marked:
+		m.Step("keycloak-keys", "skipped", "The tenant never accepted the realm's tokens, so no test user made a key")
 	default:
+		var why, issuer string
+		switch {
+		case expected == "":
+			why = "no issuer of this tool's realm is recorded"
+		case !tenFound || ten.issuer() != expected:
+			why = "the tenant's spec.oidc no longer accepts the realm's tokens"
+		default:
+			tp := ten
+			if ten.mark() == "" {
+				// Its mark was removed, but spec.oidc still names the
+				// realm: the gateway still accepts its tokens.
+				tp.Metadata.Annotations = map[string]string{KeycloakIssuerAnnotation: expected}
+			}
+			var err error
+			issuer, why, err = keycloakLiveIssuer(c, rec, &tp)
+			if err != nil {
+				why = "Keycloak's issuer cannot be checked (" + kube.FactReadProblem(err) + ")"
+			}
+		}
 		host, herr := keycloakGatewayHost(c)
 		_, data, found, serr := readKeycloakSecret(c, keycloakRealmSecret)
-		var lines, commands []string
+		var lines, outstanding []string
 		for _, u := range keycloakUsers {
 			var left keycloakKeysLeft
 			switch {
+			case why != "":
+				left = keycloakKeysLeft{user: u.Username, problem: why}
 			case herr != nil || host == "":
 				left = keycloakKeysLeft{user: u.Username, problem: "the MaaS gateway has no host name" + errSuffixText(herr)}
 			case serr != nil || !found:
-				left = keycloakKeysLeft{user: u.Username, problem: "the realm's Secret is unreadable" + errSuffixText(serr)}
+				left = keycloakKeysLeft{user: u.Username, problem: "the realm's Secret is unreadable"}
 			default:
-				left = revokeKeycloakUserKeys(c.Context(), host, rec.Issuer, data[keycloakClientSecretKey], u, data[u.Key])
+				left = revokeKeycloakUserKeys(c.Context(), host, issuer, data[keycloakClientSecretKey], u, data[u.Key])
 			}
 			line := fmt.Sprintf("%s: %d revoked", u.Username, left.revoked)
 			if left.problem != "" {
-				line += "; not finished (" + left.problem + ")"
-				commands = append(commands, KeycloakAdminKeyCommands(host, u.Username))
-				kept = append(kept, "MaaS API keys of "+u.Username+" may be left (they keep working after the realm is gone); the run's log has the commands that revoke them")
+				line += "; not verified (" + left.problem + ")"
+				outstanding = append(outstanding, u.Username)
 			}
 			lines = append(lines, line)
 		}
-		if len(commands) > 0 {
-			msg := "Some keys may be left: " + strings.Join(lines, ". ") + ". Clean up goes on. A cluster-admin can revoke them:\n" + strings.Join(commands, "\n")
-			m.Logs = append(m.Logs, msg)
+		rec.KeysUnverified = outstanding
+		rec.WasConnected = len(outstanding) > 0
+		if err := writeKeycloakRecord(c, rec); err != nil {
+			return m.Fail("keycloak-keys", err.Error(), keycloakCode(err), "record write failed")
+		}
+		if len(outstanding) > 0 {
+			infra, _ := MaaSInfraNamespace(c)
+			keyCommands = KeycloakAdminKeyCommands(infra, outstanding)
+			msg := "Not verified: " + strings.Join(lines, ". ") + ". Clean up goes on; revoke them by hand (the commands do not cross the MaaS gateway)"
+			m.Logs = append(m.Logs, msg+":\n"+keyCommands)
 			if m.Emit != nil {
-				m.Emit(types.UpdateStepEvent{Step: "keycloak-keys", Status: "success", Message: "Some keys may be left: " + strings.Join(lines, ". "), Detail: strings.Join(commands, "\n")})
+				m.Emit(types.UpdateStepEvent{Step: "keycloak-keys", Status: "failed", Message: msg, Detail: keyCommands, ErrorCode: "keys_unverified"})
 			}
 		} else {
 			m.Step("keycloak-keys", "success", strings.Join(lines, ". "))
@@ -708,11 +834,27 @@ func keycloakTeardown(m *Run) (*types.OperationResponse, error) {
 		return res, nil
 	}
 
-	// 2. The tenant's spec.oidc and the mark, only while they are this tool's.
+	// 2. The tenant's spec.oidc and the mark, only while they are this
+	// tool's, at the resourceVersion read after the keys step.
 	m.Step("keycloak-tenant", "running", "Removing the realm from MaaS's tenant")
-	path := rhoai.NamespacedPath(MaaSAPI(c), "aitenants", maasAITenantNamespace, keycloakAITenant)
+	ten, tenFound, err = readKeycloakTenant(c)
+	if err != nil {
+		return m.Fail("keycloak-tenant", fmt.Sprintf("Cannot read AITenant %s/%s again: %v. %s", maasAITenantNamespace, keycloakAITenant, err, next), keycloakCode(err), "tenant read failed")
+	}
+	owner := "none"
+	if tenFound {
+		owner = ten.oidcOwner(expected)
+	}
+	staleMark := tenFound && owner == "none" && ten.mark() != ""
 	switch {
 	case owner == "ours" || staleMark:
+		if owner == "ours" {
+			rec.AuthIssuerPending = ten.issuer()
+			if err := writeKeycloakRecord(c, rec); err != nil {
+				return m.Fail("keycloak-tenant", err.Error(), keycloakCode(err), "record write failed")
+			}
+		}
+		path := rhoai.NamespacedPath(MaaSAPI(c), "aitenants", maasAITenantNamespace, keycloakAITenant)
 		if _, _, err := c.Do(http.MethodPatch, path, "application/merge-patch+json", keycloakTenantPatch("", ten.Metadata.ResourceVersion, true), keycloakFieldManager()); err != nil {
 			why := err.Error()
 			if kube.IsK8sConflict(err) {
@@ -724,33 +866,60 @@ func keycloakTeardown(m *Run) (*types.OperationResponse, error) {
 		if err := writeKeycloakRecord(c, rec); err != nil {
 			return m.Fail("keycloak-tenant", err.Error(), keycloakCode(err), "record write failed")
 		}
-		if owner == "ours" {
-			issuer := ten.issuer()
-			ok, err := keycloakWait(c, keycloakAuthTimeout, func(cc *kube.Client) (bool, error) {
-				has, err := readKeycloakGatewayAuth(cc, issuer)
-				return !has, err
-			})
-			if err != nil || !ok {
-				return m.Fail("keycloak-tenant", fmt.Sprintf("spec.oidc is removed, but the MaaS gateway's AuthPolicy still names the realm after %s%s. %s", keycloakAuthTimeout, errSuffixText(err), next), "timeout", "authpolicy wait")
-			}
-		}
-		m.Step("keycloak-tenant", "success", "MaaS's tenant has no external OIDC sign-in again; OpenShift sign-in and API keys are as before")
+		ten.Spec.OIDC = nil
 	case owner == "drifted":
 		kept = append(kept, "The tenant's spec.oidc: it carries this tool's mark but names issuer "+ten.issuer()+", so someone changed it; it is left as it is")
+	}
+	// Every attempt observes the realm's issuer gone from the gateway's
+	// AuthPolicy before Keycloak is deleted: also when an earlier Clean up
+	// removed spec.oidc and stopped before it saw that.
+	var issuers []string
+	for _, i := range []string{rec.AuthIssuerPending, expected} {
+		if i != "" && !slices.Contains(issuers, i) {
+			issuers = append(issuers, i)
+		}
+	}
+	if tenFound && len(ten.Spec.OIDC) > 0 && slices.Contains(issuers, ten.issuer()) {
+		return m.Fail("keycloak-tenant", "The tenant's spec.oidc still names this realm ("+ten.issuer()+") but is no longer this tool's (its mark "+KeycloakIssuerAnnotation+" is gone), so this tool does not remove it, and Keycloak stays while MaaS trusts it. Remove spec.oidc (or put the mark back), then Clean up again. "+next, "not_managed", "tenant still names the realm")
+	}
+	if len(issuers) > 0 {
+		ok, err := keycloakWait(c, keycloakAuthTimeout, func(cc *kube.Client) (bool, error) {
+			for _, i := range issuers {
+				has, err := readKeycloakGatewayAuth(cc, i)
+				if err != nil || has {
+					return false, err
+				}
+			}
+			return true, nil
+		})
+		if err != nil || !ok {
+			return m.Fail("keycloak-tenant", fmt.Sprintf("The MaaS gateway's AuthPolicy still names the realm after %s%s, so Keycloak is kept (MaaS would still trust it). %s", keycloakAuthTimeout, errSuffixText(err), next), "timeout", "authpolicy wait")
+		}
+		if rec.AuthIssuerPending != "" {
+			rec.AuthIssuerPending = ""
+			if err := writeKeycloakRecord(c, rec); err != nil {
+				return m.Fail("keycloak-tenant", err.Error(), keycloakCode(err), "record write failed")
+			}
+		}
+	}
+	switch {
+	case owner == "drifted":
 		m.Step("keycloak-tenant", "skipped", "The tenant's spec.oidc names issuer "+ten.issuer()+", not this tool's: left as it is")
+	case owner == "ours" || staleMark:
+		m.Step("keycloak-tenant", "success", "MaaS's tenant has no external OIDC sign-in again, and its gateway no longer accepts the realm; OpenShift sign-in and API keys are as before")
 	default:
-		rec.TenantPatched = false
 		m.Step("keycloak-tenant", "skipped", "The tenant's spec.oidc is not this tool's: nothing to remove")
 	}
 
-	// 3. The client secret's copy in the tenant namespace.
+	// 3. The client secret's copy in the tenant namespace, unless the live
+	// spec.oidc still names it.
 	m.Step("keycloak-tenant-secret", "running", "Deleting the client secret's copy in the tenant namespace")
 	switch {
 	case rec.TenantSecretUID == "":
 		m.Step("keycloak-tenant-secret", "skipped", "This tool recorded no copy")
-	case owner == "drifted":
-		kept = append(kept, "Secret "+rec.TenantNamespace+"/"+keycloakTenantSecret+", which the changed spec.oidc may still name")
-		m.Step("keycloak-tenant-secret", "skipped", "Kept: the changed spec.oidc may still name it")
+	case keycloakTenantRefersTo(ten, tenFound, rec.TenantNamespace):
+		kept = append(kept, "Secret "+rec.TenantNamespace+"/"+keycloakTenantSecret+", which the tenant's spec.oidc still names")
+		m.Step("keycloak-tenant-secret", "skipped", "Kept: the tenant's spec.oidc still names it")
 	default:
 		gone, err := keycloakDelete(c, rhoai.NamespacedPath("v1", "secrets", rec.TenantNamespace, keycloakTenantSecret), rec.TenantSecretUID)
 		if err != nil {
@@ -759,11 +928,13 @@ func keycloakTeardown(m *Run) (*types.OperationResponse, error) {
 		if !gone {
 			kept = append(kept, "Secret "+rec.TenantNamespace+"/"+keycloakTenantSecret+" (another object of that name now)")
 		}
-		rec.TenantSecretUID = ""
+		desc := "Secret " + rec.TenantNamespace + "/" + keycloakTenantSecret
+		// The namespace, the UID and the evidence go together.
+		rec.TenantSecretUID, rec.TenantNamespace = "", ""
 		if err := writeKeycloakRecord(c, rec); err != nil {
 			return m.Fail("keycloak-tenant-secret", err.Error(), keycloakCode(err), "record write failed")
 		}
-		m.Step("keycloak-tenant-secret", "success", "Deleted Secret "+rec.TenantNamespace+"/"+keycloakTenantSecret)
+		m.Step("keycloak-tenant-secret", "success", "Deleted "+desc)
 	}
 	if res, stop := keycloakStopped(m, "keycloak-server", next); stop {
 		return res, nil
@@ -796,7 +967,7 @@ func keycloakTeardown(m *Run) (*types.OperationResponse, error) {
 					return err == nil && (!found || k.Metadata.UID != uid), err
 				})
 				if err != nil || !ok {
-					return m.Fail("keycloak-server", fmt.Sprintf("Keycloak %s is still being deleted after %s%s. %s", keycloakCRName, keycloakGoneTimeout, errSuffixText(err), next), "timeout", "keycloak gone wait")
+					return m.Fail("keycloak-server", fmt.Sprintf("Keycloak %s is still being deleted after %s%s; its database stays until it is gone. %s", keycloakCRName, keycloakGoneTimeout, errSuffixText(err), next), "timeout", "keycloak gone wait")
 				}
 			} else {
 				kept = append(kept, "Keycloak "+KeycloakNamespace+"/"+keycloakCRName+" (another object of that name now)")
@@ -828,7 +999,12 @@ func keycloakTeardown(m *Run) (*types.OperationResponse, error) {
 			return m.Fail("keycloak-server", err.Error(), keycloakCode(err), "record write failed")
 		}
 	}
-	rec.RealmDone, rec.Issuer, rec.TrustWarning, rec.OrgID, rec.TenantNamespace = false, "", "", "", ""
+	// The realm is gone; its issuer stays recorded while anything still
+	// needs it (keys to verify, the tenant Secret kept).
+	rec.RealmDone, rec.TrustWarning, rec.OrgID = false, "", ""
+	if len(rec.KeysUnverified) == 0 && rec.TenantSecretUID == "" {
+		rec.Issuer = ""
+	}
 	if err := writeKeycloakRecord(c, rec); err != nil {
 		return m.Fail("keycloak-server", err.Error(), keycloakCode(err), "record write failed")
 	}
@@ -838,5 +1014,11 @@ func keycloakTeardown(m *Run) (*types.OperationResponse, error) {
 		done += " Also left: " + strings.Join(kept, ". ") + "."
 	}
 	done += " To remove the operator by hand: oc delete namespace " + KeycloakNamespace + "."
+	if len(rec.KeysUnverified) > 0 {
+		msg := done + " Not verified: the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " may still work (keys outlive the realm). Revoke them with the commands in the log (they do not cross the MaaS gateway), then choose that you revoked them on the MaaS tab."
+		res, _ := m.Fail("keycloak-keys", msg, "keys_unverified", "keys not verified")
+		res.Logs = append(res.Logs, keyCommands)
+		return res, nil
+	}
 	return m.Done(done)
 }

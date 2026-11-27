@@ -166,6 +166,7 @@ var rbacUserTokenReads = map[string]string{
 	"maas_keycloak_reads.go:readKeycloakTenant":       "AITenant ai-tenants/models-as-a-service (spec.oidc and this tool's mark)",
 	"maas_keycloak_reads.go:readLegacyTenantOIDC":     "the legacy Tenant models-as-a-service/default-tenant (spec.externalOIDC)",
 	"maas_keycloak_reads.go:readKeycloakGatewayAuth":  "the AuthPolicies in openshift-ingress, for the realm on the MaaS gateway's",
+	"maas_keycloak_issuer.go:readKeycloakRoute":       "the Routes in rhoai-nightly-updater-keycloak, for the one of Keycloak's Ingress the default router admitted",
 }
 
 // Best-effort reads of paths found by API discovery at run time, whose API

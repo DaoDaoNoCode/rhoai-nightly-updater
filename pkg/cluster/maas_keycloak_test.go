@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ const (
 	kcTenantSec = "/api/v1/namespaces/models-as-a-service/secrets/rhoai-nightly-updater-keycloak-client"
 	kcAuth      = "/apis/kuadrant.io/v1/namespaces/openshift-ingress/authpolicies/maas-gateway-auth"
 	kcGateway   = "/apis/gateway.networking.k8s.io/v1/namespaces/openshift-ingress/gateways/maas-default-gateway"
+	kcRoute     = "/apis/route.openshift.io/v1/namespaces/" + serving.KeycloakNamespace + "/routes/keycloak-ingress-x7k2p"
 )
 
 // kcIdP fakes Keycloak's token endpoint and the MaaS gateway on one https
@@ -48,6 +50,34 @@ type kcIdP struct {
 	tokens []string            // every token issued
 	// searchStatus, when set, answers the key search with it.
 	searchStatus int
+	// foreignKey adds another user's key to every key list.
+	foreignKey bool
+	// refuseGrant answers every password grant 401 with a description that
+	// quotes the password sent; refuseCode is its error field ("" the
+	// standard invalid_grant).
+	refuseGrant bool
+	refuseCode  string
+	// configStatus, when set, answers the strict-auth route with it (the
+	// gateway did not authenticate the token) while the search still
+	// answers an empty list, as maas-api's optional-auth search does.
+	configStatus int
+	// timeline is every gateway and Keycloak request and the cluster
+	// writes that matter, in the order they happened.
+	timeline []string
+}
+
+func (idp *kcIdP) note(s string) {
+	idp.mu.Lock()
+	idp.timeline = append(idp.timeline, s)
+	idp.mu.Unlock()
+}
+
+// acceptsRealm: the tenant's spec.oidc names the realm, as the gateway's
+// AuthPolicy then accepts its tokens (it stops once Clean up removed it).
+func (idp *kcIdP) acceptsRealm() bool {
+	ten := idp.f.get(kcTenant)
+	oidc, _ := ensureMap(ten, "spec")["oidc"].(map[string]any)
+	return oidc["issuerUrl"] == "https://"+idp.host+"/realms/rnu-maas-test"
 }
 
 func newKCIdP(t *testing.T, f *resourceFake) *kcIdP {
@@ -97,6 +127,15 @@ func (idp *kcIdP) serve(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		user := r.PostForm.Get("username")
 		key := map[string]string{"rnu-kc-org-admin": "password-org-admin", "rnu-kc-org-member": "password-org-member", "rnu-kc-no-org": "password-no-org"}[user]
+		if idp.refuseGrant {
+			w.WriteHeader(http.StatusUnauthorized)
+			code := "invalid_grant"
+			if idp.refuseCode != "" {
+				code = idp.refuseCode + r.PostForm.Get("password")
+			}
+			writeJSON(w, map[string]any{"error": code, "error_description": "Invalid user credentials: " + r.PostForm.Get("password") + " / " + r.PostForm.Get("client_secret")})
+			return
+		}
 		if r.PostForm.Get("grant_type") != "password" || r.PostForm.Get("client_id") != serving.KeycloakClientID || r.PostForm.Get("client_secret") != idp.secret("client-secret") || key == "" || r.PostForm.Get("password") != idp.secret(key) {
 			w.WriteHeader(http.StatusUnauthorized)
 			writeJSON(w, map[string]any{"error": "invalid_grant"})
@@ -111,6 +150,7 @@ func (idp *kcIdP) serve(w http.ResponseWriter, r *http.Request) {
 			claims["roles"] = []any{"admins"}
 		}
 		tok := jwtOf(claims)
+		idp.note("token " + user)
 		idp.mu.Lock()
 		idp.tokens = append(idp.tokens, tok)
 		idp.events = append(idp.events, "token "+user)
@@ -122,13 +162,20 @@ func (idp *kcIdP) serve(w http.ResponseWriter, r *http.Request) {
 		idp.bearer = append(idp.bearer, auth)
 		idp.mu.Unlock()
 		user := idp.userOf(auth)
-		if user == "" {
+		if user == "" || !idp.acceptsRealm() {
+			idp.note("401 " + r.Method + " " + r.URL.Path)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		idp.mu.Lock()
 		defer idp.mu.Unlock()
 		switch {
+		case r.URL.Path == "/maas-api/v1/api-keys/config":
+			if idp.configStatus != 0 {
+				w.WriteHeader(idp.configStatus)
+				return
+			}
+			writeJSON(w, map[string]any{"maxExpirationDays": 90})
 		case r.URL.Path == "/maas-api/v1/models":
 			writeJSON(w, map[string]any{"data": []any{map[string]any{"id": "qwen"}}})
 		case r.URL.Path == "/maas-api/v1/api-keys/search" && r.Method == http.MethodPost:
@@ -136,7 +183,20 @@ func (idp *kcIdP) serve(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(idp.searchStatus)
 				return
 			}
+			var req struct {
+				Filters struct {
+					Username string `json:"username"`
+				} `json:"filters"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Filters.Username != user {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			data := []any{}
+			if idp.foreignKey {
+				data = append(data, map[string]any{"id": "theirs", "username": "kube:admin", "status": "active"})
+			}
 			for _, id := range idp.keys[user] {
 				data = append(data, map[string]any{"id": id, "username": user, "status": "active"})
 			}
@@ -149,6 +209,7 @@ func (idp *kcIdP) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			idp.keys[user] = slices.DeleteFunc(idp.keys[user], func(k string) bool { return k == id })
 			idp.events = append(idp.events, "revoke "+user+" "+id)
+			idp.timeline = append(idp.timeline, "revoke "+user+" "+id)
 			writeJSON(w, map[string]any{"id": id, "status": "revoked"})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -172,13 +233,21 @@ type kcCluster struct {
 	// observed ready, in order.
 	reads map[string]int
 	seen  []string
+	// route: OpenShift makes the Route of Keycloak's Ingress, admitted by
+	// the default router, once Keycloak is Ready.
+	route bool
+	// authKeeps: the AuthPolicy keeps naming this issuer (maas-controller
+	// does not reconcile).
+	authKeeps string
+	// subStatus, when set, is the Subscription's status at its n-th read.
+	subStatus func(n int) map[string]any
 }
 
 func newKCCluster(t *testing.T) *kcCluster {
 	t.Helper()
 	f, sa := newResourceFake(t)
 	t.Setenv("NAMESPACE", "rhoai-nightly-updater")
-	k := &kcCluster{f: f, sa: sa, reads: map[string]int{}}
+	k := &kcCluster{f: f, sa: sa, reads: map[string]int{}, route: true}
 	k.idp = newKCIdP(t, f)
 	k.u = userClientOf(sa, fakeUserToken)
 	k.u.SetUsername("kube:admin")
@@ -191,12 +260,23 @@ func newKCCluster(t *testing.T) *kcCluster {
 		"channels":[{"name":"stable-v26.6","currentCSV":"rhbk-operator.v26.6.9-opr.2","currentCSVDesc":{"version":"26.6.9-opr.2","installModes":[{"type":"OwnNamespace","supported":true},{"type":"AllNamespaces","supported":false}]}}]}}`)
 	f.putJSON(kcCSV, `{"status":{"phase":"Succeeded"}}`)
 	f.listOnGet = map[string]bool{"authpolicies": true}
+	f.beforeServe = func(method, path string) {
+		if (method == http.MethodPatch && path == kcTenant) || (method == http.MethodDelete && path == kcCR) {
+			k.idp.note(method + " " + path)
+		}
+	}
 	f.onGet = func(key fakeKey, obj map[string]any) {
 		path := fakePath(key)
 		k.reads[path]++
 		status := ensureMap(obj, "status")
 		switch path {
 		case kcSub:
+			if k.subStatus != nil {
+				for key, v := range k.subStatus(k.reads[path]) {
+					status[key] = v
+				}
+				break
+			}
 			status["installedCSV"], status["currentCSV"], status["state"] = "rhbk-operator.v26.6.9-opr.2", "rhbk-operator.v26.6.9-opr.2", "AtLatestKnown"
 		case kcDB:
 			if k.reads[path] >= 2 {
@@ -208,6 +288,17 @@ func newKCCluster(t *testing.T) *kcCluster {
 				ensureMap(ensureMap(obj, "spec"), "hostname")["hostname"] = k.idp.host
 				status["conditions"] = []any{map[string]any{"type": "Ready", "status": "True"}}
 				k.note("keycloak ready")
+				if k.route {
+					rk, _ := parseFakePath(kcRoute)
+					if f.objects[rk] == nil {
+						f.putLocked(kcRoute, map[string]any{
+							"metadata": map[string]any{"ownerReferences": []any{map[string]any{"kind": "Ingress", "name": "keycloak-ingress", "uid": "ing-1"}}},
+							"spec":     map[string]any{"host": k.idp.host},
+							"status": map[string]any{"ingress": []any{map[string]any{"host": k.idp.host, "routerName": "default",
+								"conditions": []any{map[string]any{"type": "Admitted", "status": "True"}}}}},
+						})
+					}
+				}
 			}
 		case kcImport:
 			if k.reads[path] >= 2 {
@@ -218,7 +309,9 @@ func newKCCluster(t *testing.T) *kcCluster {
 			ten := f.objects[fakeKey{gv: "maas.opendatahub.io/v1alpha1", ns: "ai-tenants", plural: "aitenants", name: "models-as-a-service"}]
 			oidc, _ := ensureMap(ten, "spec")["oidc"].(map[string]any)
 			auth := ensureMap(ensureMap(ensureMap(ensureMap(obj, "spec"), "defaults"), "rules"), "authentication")
-			if iss, _ := oidc["issuerUrl"].(string); iss != "" {
+			if k.authKeeps != "" {
+				auth["oidc-identities"] = map[string]any{"jwt": map[string]any{"issuerUrl": k.authKeeps}}
+			} else if iss, _ := oidc["issuerUrl"].(string); iss != "" {
 				auth["oidc-identities"] = map[string]any{"jwt": map[string]any{"issuerUrl": iss}}
 				k.note("auth has issuer")
 			} else {
@@ -285,13 +378,32 @@ func TestKeycloakSetupOrderAndWaitsByObservation(t *testing.T) {
 	if strings.Join(muts, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("writes:\n%s\nwant:\n%s", strings.Join(muts, "\n"), strings.Join(want, "\n"))
 	}
-	if strings.Join(k.seen, ",") != "auth without issuer,db ready,keycloak ready,realm done,auth has issuer" && strings.Join(k.seen, ",") != "db ready,keycloak ready,realm done,auth has issuer" {
+	var first []string
+	for _, e := range k.seen {
+		if e != "auth without issuer" && !slices.Contains(first, e) {
+			first = append(first, e)
+		}
+	}
+	if strings.Join(first, ",") != "db ready,keycloak ready,realm done,auth has issuer" {
 		t.Fatalf("observed: %v", k.seen)
 	}
 	// Each create came after the read that showed what it needs ready.
 	reqs := k.f.requests
 	firstAfter := func(req string) int { return slices.Index(reqs, req) }
-	if firstAfter("POST "+kcAPI+"/keycloaks") < lastIndex(reqs, "GET "+kcDB) || firstAfter("POST "+kcAPI+"/keycloakrealmimports") < lastIndex(reqs, "GET "+kcCR) || firstAfter("PATCH "+kcTenant) < firstAfter("DELETE "+kcImport) {
+	nth := func(req string, n int) int {
+		for i, r := range reqs {
+			if r == req {
+				if n--; n == 0 {
+					return i
+				}
+			}
+		}
+		return len(reqs)
+	}
+	// PostgreSQL reads ready on its 2nd read, Keycloak on its 3rd, the
+	// realm import on its 2nd.
+	if firstAfter("POST "+kcAPI+"/keycloaks") < nth("GET "+kcDB, 2) || firstAfter("POST "+kcAPI+"/keycloakrealmimports") < nth("GET "+kcCR, 3) ||
+		firstAfter("DELETE "+kcImport) < nth("GET "+kcImport, 2) || firstAfter("PATCH "+kcTenant) < firstAfter("DELETE "+kcImport) {
 		t.Fatalf("order of reads and writes:\n%s", strings.Join(reqs, "\n"))
 	}
 	var patch fakeCall
@@ -339,15 +451,6 @@ func TestKeycloakSetupOrderAndWaitsByObservation(t *testing.T) {
 		}
 	}
 	k.assertOnlyTheUsersToken(t)
-}
-
-func lastIndex(list []string, s string) int {
-	for i := len(list) - 1; i >= 0; i-- {
-		if list[i] == s {
-			return i
-		}
-	}
-	return -1
 }
 
 // Every request but the tool's own record carries the admin's own token,
@@ -471,53 +574,41 @@ func TestKeycloakCleanupOrder(t *testing.T) {
 	k.assertOnlyTheUsersToken(t)
 }
 
-// A self-revocation that fails does not stop Clean up: the step says which
-// keys may be left and gives the admin's commands, which name the risk of
-// sending an OpenShift token to the gateway.
-func TestKeycloakCleanupSelfRevocationFallback(t *testing.T) {
-	k := newKCCluster(t)
-	k.setUp(t)
-	k.idp.keys = map[string][]string{"rnu-kc-org-member": {"k9"}}
-	k.idp.searchStatus = http.StatusNotFound
-	res, events := k.run(t, "teardown")
-	if !res.Success || !strings.Contains(res.Message, "rnu-kc-org-member") {
-		t.Fatalf("teardown: %+v", res)
-	}
-	var detail string
-	for _, e := range events {
-		if e.Step == "keycloak-keys" && e.Detail != "" {
-			detail = e.Detail
-		}
-	}
-	if !strings.Contains(detail, "oc whoami -t") || !strings.Contains(detail, "/maas-api/v1/api-keys/search") || !strings.Contains(detail, "SECURITY.md") {
-		t.Fatalf("detail: %q", detail)
-	}
-	if k.f.has(kcCR) || ensureMap(k.f.get(kcTenant), "spec")["oidc"] != nil {
-		t.Fatal("Clean up stopped after the failed revocation")
-	}
-	k.assertOnlyTheUsersToken(t)
-}
-
 // A spec.oidc that carries the mark but names another issuer is left as it
-// is, with the client secret's copy it may name; the rest is deleted.
+// is, with the client secret's copy it still names; the keys cannot be
+// verified (the gateway no longer accepts the realm), so Clean up says so;
+// the rest is deleted. A second Clean up finds the same, and the record
+// keeps the copy's namespace and UID together.
 func TestKeycloakCleanupLeavesDriftedOIDC(t *testing.T) {
 	k := newKCCluster(t)
 	k.setUp(t)
-	mergePatch(k.f.get(kcTenant), map[string]any{"spec": map[string]any{"oidc": map[string]any{"issuerUrl": "https://other.example.com/realms/x"}}})
-	before := len(k.f.mutations())
-	res, events := k.run(t, "teardown")
-	if !res.Success || !strings.Contains(res.Message, "other.example.com") {
-		t.Fatalf("teardown: %+v", res)
+	mergePatch(k.f.get(kcTenant), map[string]any{
+		"metadata": map[string]any{"annotations": map[string]any{serving.KeycloakIssuerAnnotation: "https://other.example.com/realms/x"}},
+		"spec":     map[string]any{"oidc": map[string]any{"issuerUrl": "https://other.example.com/realms/x"}},
+	})
+	for round := range 2 {
+		before := len(k.f.mutations())
+		res, events := k.run(t, "teardown")
+		if res.Success || res.ErrorCode != "keys_unverified" || !strings.Contains(res.Message, "other.example.com") || !strings.Contains(res.Message, "which the tenant's spec.oidc still names") {
+			t.Fatalf("round %d: %+v", round, res)
+		}
+		muts := k.f.mutations()[before:]
+		if slices.Contains(muts, "PATCH "+kcTenant) || slices.Contains(muts, "DELETE "+kcTenantSec) {
+			t.Fatalf("round %d writes: %v", round, muts)
+		}
+		if round == 0 && !slices.Contains(muts, "DELETE "+kcCR) {
+			t.Fatalf("Keycloak kept: %v", muts)
+		}
+		if lastStatus(events, "keycloak-tenant") != "skipped" || lastStatus(events, "keycloak-tenant-secret") != "skipped" {
+			t.Fatalf("events: %+v", events)
+		}
+		rec := k.record(t)
+		if rec.TenantSecretUID == "" || rec.TenantNamespace != "models-as-a-service" || rec.Issuer == "" || rec.KeycloakUID != "" {
+			t.Fatalf("round %d record: %+v", round, rec)
+		}
 	}
-	muts := k.f.mutations()[before:]
-	if slices.Contains(muts, "PATCH "+kcTenant) || slices.Contains(muts, "DELETE "+kcTenantSec) || !slices.Contains(muts, "DELETE "+kcCR) {
-		t.Fatalf("writes: %v", muts)
-	}
-	if lastStatus(events, "keycloak-tenant") != "skipped" || lastStatus(events, "keycloak-keys") != "skipped" {
-		t.Fatalf("events: %+v", events)
-	}
-	if ensureMap(k.f.get(kcTenant), "spec")["oidc"] == nil {
-		t.Fatal("the changed spec.oidc was removed")
+	if ensureMap(k.f.get(kcTenant), "spec")["oidc"] == nil || !k.f.has(kcTenantSec) {
+		t.Fatal("the changed spec.oidc or the Secret it names was removed")
 	}
 }
 
@@ -679,5 +770,416 @@ func TestKeycloakPendingCreateKeptThenAdopted(t *testing.T) {
 	}
 	if st, _ := GetKeycloakStatus(k.u); st.Pending != "" {
 		t.Fatalf("pending line: %q", st.Pending)
+	}
+}
+
+// The mark removed while spec.oidc still names the realm: the keys can
+// still be revoked (the gateway accepts the realm), but spec.oidc is not
+// this tool's to remove, so the Secret it names and Keycloak stay, twice,
+// with the record unchanged.
+func TestKeycloakCleanupAfterMarkRemoval(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	delete(ensureMap(ensureMap(k.f.get(kcTenant), "metadata"), "annotations"), serving.KeycloakIssuerAnnotation)
+	k.idp.keys = map[string][]string{"rnu-kc-org-admin": {"k1"}}
+	for round := range 2 {
+		res, _ := k.run(t, "teardown")
+		if res.Success || res.ErrorCode != "not_managed" || !strings.Contains(res.Message, "still names this realm") {
+			t.Fatalf("round %d: %+v", round, res)
+		}
+		if !k.f.has(kcCR) || !k.f.has(kcTenantSec) || ensureMap(k.f.get(kcTenant), "spec")["oidc"] == nil {
+			t.Fatalf("round %d deleted what MaaS still uses", round)
+		}
+		rec := k.record(t)
+		if rec.TenantSecretUID == "" || rec.TenantNamespace == "" || rec.KeycloakUID == "" || rec.Issuer == "" || len(rec.KeysUnverified) != 0 {
+			t.Fatalf("round %d record: %+v", round, rec)
+		}
+	}
+	if len(k.idp.keys["rnu-kc-org-admin"]) != 0 {
+		t.Fatalf("keys left: %v", k.idp.keys)
+	}
+}
+
+// The real request timeline: every key is revoked with the test user's
+// own token while the gateway accepts the realm, before the tenant patch;
+// after the patch the gateway refuses the realm's tokens, and Keycloak is
+// deleted only after that.
+func TestKeycloakCleanupTimeline(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.idp.keys = map[string][]string{"rnu-kc-org-admin": {"k1", "k2"}, "rnu-kc-no-org": {"k3"}}
+	k.idp.mu.Lock()
+	k.idp.timeline = nil
+	k.idp.mu.Unlock()
+	if res, _ := k.run(t, "teardown"); !res.Success {
+		t.Fatalf("%+v", res)
+	}
+	tl := k.idp.timeline
+	patch, del := slices.Index(tl, "PATCH "+kcTenant), slices.Index(tl, "DELETE "+kcCR)
+	if patch < 0 || del < patch {
+		t.Fatalf("timeline: %v", tl)
+	}
+	for _, e := range []string{"revoke rnu-kc-org-admin k1", "revoke rnu-kc-org-admin k2", "revoke rnu-kc-no-org k3"} {
+		if i := slices.Index(tl, e); i < 0 || i > patch {
+			t.Fatalf("%s not before the patch: %v", e, tl)
+		}
+	}
+	for _, e := range tl[patch:] {
+		if strings.HasPrefix(e, "token ") || strings.HasPrefix(e, "revoke ") {
+			t.Fatalf("a token request after the realm was removed: %v", tl)
+		}
+	}
+	// The gateway now refuses the realm's tokens.
+	k.idp.mu.Lock()
+	tok := k.idp.tokens[0]
+	k.idp.mu.Unlock()
+	if status, _ := serving.KeycloakModelsCallForTest(k.idp.host, tok); status != http.StatusUnauthorized {
+		t.Fatalf("after detach: %d", status)
+	}
+}
+
+// Another user's key in a test user's list stops the revocation: it is
+// not verified, and nothing of that other user is touched.
+func TestKeycloakCleanupAnotherUsersKey(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.idp.foreignKey = true
+	k.idp.keys = map[string][]string{"rnu-kc-org-admin": {"k1"}}
+	res, _ := k.run(t, "teardown")
+	if res.Success || res.ErrorCode != "keys_unverified" || !strings.Contains(strings.Join(res.Logs, "\n"), "not this test user's") {
+		t.Fatalf("%+v", res)
+	}
+	for _, e := range k.idp.events {
+		if strings.Contains(e, "theirs") {
+			t.Fatalf("revoked another user's key: %v", k.idp.events)
+		}
+	}
+}
+
+// The gateway's AuthPolicy keeps the issuer: Clean up fails before it
+// deletes Keycloak, and the next attempt waits for it again instead of
+// going on (the outstanding wait is recorded).
+func TestKeycloakCleanupWaitsForTheAuthPolicy(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	issuer := "https://" + k.idp.host + "/realms/rnu-maas-test"
+	k.authKeeps = issuer
+	for round := range 2 {
+		res, _ := k.run(t, "teardown")
+		if res.Success || res.ErrorCode != "timeout" || !strings.Contains(res.Message, "AuthPolicy still names the realm") {
+			t.Fatalf("round %d: %+v", round, res)
+		}
+		if !k.f.has(kcCR) || !k.f.has(kcSecrets+"/keycloak-realm-secrets") {
+			t.Fatalf("round %d deleted Keycloak while MaaS trusts it", round)
+		}
+		if rec := k.record(t); rec.AuthIssuerPending != issuer {
+			t.Fatalf("round %d record: %+v", round, rec)
+		}
+	}
+	if st, _ := GetKeycloakStatus(k.u); !st.GatewayNamesRealm {
+		t.Fatalf("status: %+v", st)
+	}
+	k.authKeeps = ""
+	if res, _ := k.run(t, "teardown"); !res.Success || k.f.has(kcCR) {
+		t.Fatalf("after reconcile: %+v", res)
+	}
+}
+
+// Keycloak's delete is waited for: the database stays until the CR is gone.
+func TestKeycloakCleanupWaitsForKeycloakGone(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	mergePatch(k.f.get(kcCR), map[string]any{"metadata": map[string]any{"finalizers": []any{"keycloak.org/cleanup"}}})
+	prev := k.f.onGet
+	k.f.onGet = func(key fakeKey, obj map[string]any) {
+		prev(key, obj)
+		if fakePath(key) == kcCR && ensureMap(obj, "metadata")["deletionTimestamp"] != nil && k.reads[kcCR] > 8 {
+			delete(k.f.objects, key)
+		}
+	}
+	early := false
+	prevServe := k.f.beforeServe
+	k.f.beforeServe = func(method, path string) {
+		prevServe(method, path)
+		if method == http.MethodDelete && path == kcDB && k.f.has(kcCR) {
+			early = true
+		}
+	}
+	res, _ := k.run(t, "teardown")
+	if !res.Success || early || k.f.has(kcDB) {
+		t.Fatalf("the database was deleted before Keycloak was gone (%v): %+v", early, res)
+	}
+}
+
+// A cancel between steps stops Set up there: nothing after it is created.
+func TestKeycloakSetupCancelBetweenSteps(t *testing.T) {
+	k := newKCCluster(t)
+	u := *k.u
+	cu := u.WithContext(WithCancelCheck(context.Background(), func() *ActionCancelledError {
+		if k.f.has(kcDBSvc) {
+			return &ActionCancelledError{}
+		}
+		return nil
+	}))
+	res, events := RunKeycloak(cu, types.KeycloakRequest{Action: "setup"}, nil)
+	_ = events
+	if res.Success || res.ErrorCode != "cancelled" {
+		t.Fatalf("%+v", res)
+	}
+	if creates(k.f, kcAPI+"/keycloaks") != 0 || !k.f.has(kcDB) {
+		t.Fatalf("writes: %v", k.f.mutations())
+	}
+}
+
+// A same-name object, namespace or Subscription someone else made is
+// refused as not_managed, before anything of that kind is written.
+func TestKeycloakSetupRefusesForeignObjects(t *testing.T) {
+	for name, fix := range map[string]func(k *kcCluster){
+		"namespace": func(k *kcCluster) { k.f.putJSON(kcNS, `{"metadata":{"labels":{}}}`) },
+		"subscription": func(k *kcCluster) {
+			k.f.putJSON(kcNS, `{"metadata":{"labels":`+toolLabelJSON+`}}`)
+			k.f.putJSON(kcSub, `{"spec":{"name":"rhbk-operator"}}`)
+		},
+		"service": func(k *kcCluster) { k.f.putJSON(kcDBSvc, `{"spec":{"type":"ClusterIP"}}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newKCCluster(t)
+			fix(k)
+			res, _ := k.run(t, "setup")
+			if res.Success || res.ErrorCode != "not_managed" {
+				t.Fatalf("%+v", res)
+			}
+			if creates(k.f, kcAPI+"/keycloaks") != 0 {
+				t.Fatal("went on after a foreign object")
+			}
+		})
+	}
+}
+
+// Set up, Clean up, Set up: the kept namespace and operator are used
+// again, and everything else is made anew.
+func TestKeycloakSetupCleanupSetup(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	if res, _ := k.run(t, "teardown"); !res.Success {
+		t.Fatalf("teardown: %+v", res)
+	}
+	k.reads = map[string]int{}
+	rk, _ := parseFakePath(kcRoute)
+	k.f.mu.Lock()
+	delete(k.f.objects, rk)
+	k.f.mu.Unlock()
+	k.setUp(t)
+	if n := creates(k.f, "/api/v1/namespaces"); n != 1 {
+		t.Fatalf("namespace created %d times", n)
+	}
+	if n := creates(k.f, kcAPI+"/keycloaks"); n != 2 {
+		t.Fatalf("Keycloak created %d times", n)
+	}
+	if st, _ := GetKeycloakStatus(k.u); !st.Connected {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// A host someone else claimed first: OpenShift's Route for Keycloak's
+// Ingress is not admitted, so Set up stops before the tenant patch; and a
+// Check or Clean up after the Route lost its admission sends no password.
+func TestKeycloakHostClaimedElsewhere(t *testing.T) {
+	k := newKCCluster(t)
+	k.route = false
+	k.f.putJSON(kcRoute, `{"metadata":{"ownerReferences":[{"kind":"Ingress","name":"keycloak-ingress"}]},"spec":{"host":"x"},"status":{}}`)
+	res, _ := k.run(t, "setup")
+	if res.Success || res.ErrorCode != "not_managed" || slices.Contains(k.f.mutations(), "PATCH "+kcTenant) {
+		t.Fatalf("%+v %v", res, k.f.mutations())
+	}
+
+	k = newKCCluster(t)
+	k.setUp(t)
+	route := k.f.get(kcRoute)
+	ensureMap(route, "status")["ingress"] = []any{map[string]any{"host": k.idp.host, "routerName": "default",
+		"conditions": []any{map[string]any{"type": "Admitted", "status": "False", "reason": "HostAlreadyClaimed"}}}}
+	k.idp.mu.Lock()
+	k.idp.events = nil
+	k.idp.mu.Unlock()
+	if _, err := CheckKeycloakUser(k.u, "rnu-kc-org-admin"); err == nil || !strings.Contains(err.Error(), "HostAlreadyClaimed") {
+		t.Fatalf("check: %v", err)
+	}
+	if res, _ := k.run(t, "teardown"); res.Success || res.ErrorCode != "keys_unverified" {
+		t.Fatalf("teardown: %+v", res)
+	}
+	for _, e := range k.idp.events {
+		if strings.HasPrefix(e, "token ") {
+			t.Fatalf("a password went to an unverified issuer: %v", k.idp.events)
+		}
+	}
+}
+
+// The issuer is taken from the live CR: a host name changed under the
+// record refuses Check.
+func TestKeycloakIssuerFromTheLiveCR(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	prev := k.f.onGet
+	k.f.onGet = func(key fakeKey, obj map[string]any) {
+		prev(key, obj)
+		if fakePath(key) == kcCR {
+			ensureMap(ensureMap(obj, "spec"), "hostname")["hostname"] = "evil.example.com"
+		}
+	}
+	if _, err := CheckKeycloakUser(k.u, "rnu-kc-no-org"); err == nil || !strings.Contains(err.Error(), "evil.example.com") {
+		t.Fatalf("check: %v", err)
+	}
+}
+
+// The legacy Tenant gets externalOIDC while Set up runs: the final patch
+// is refused.
+func TestKeycloakSetupRechecksTheLegacyTenant(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		k := newKCCluster(t)
+		armAfterCreate(k.f, "/api/v1/namespaces/models-as-a-service/secrets", func() {
+			if fail {
+				k.f.fail["GET "+kcLegacy] = http.StatusInternalServerError
+			} else {
+				k.f.putLocked(kcLegacy, map[string]any{"spec": map[string]any{"externalOIDC": map[string]any{"issuerUrl": "https://idp.example.com/x"}}})
+			}
+		})
+		res, _ := k.run(t, "setup")
+		if res.Success || slices.Contains(k.f.mutations(), "PATCH "+kcTenant) {
+			t.Fatalf("fail %v: %+v", fail, res)
+		}
+	}
+}
+
+// A refused Secret create quotes what was sent (as an API server's
+// validation message can): no generated value reaches the result, the
+// stream or the activity.
+func TestKeycloakSecretCreateErrorsAreRedacted(t *testing.T) {
+	for _, path := range []string{"POST " + kcSecrets, "POST /api/v1/namespaces/models-as-a-service/secrets"} {
+		k := newKCCluster(t)
+		if strings.Contains(path, "models-as-a-service") {
+			k.setUp(t)
+			k.run(t, "teardown")
+			k.reads = map[string]int{}
+		}
+		k.f.failEcho[path] = http.StatusUnprocessableEntity
+		res, events := k.run(t, "setup")
+		// The activity entry and the records: every ConfigMap write.
+		var activity []string
+		for _, c := range k.f.calls {
+			if strings.Contains(c.Path, "/configmaps") && c.Method != http.MethodGet {
+				activity = append(activity, c.Body)
+			}
+		}
+		if res.Success || len(k.f.echoed) == 0 {
+			t.Fatalf("%s: %+v", path, res)
+		}
+		var sent struct {
+			StringData map[string]string `json:"stringData"`
+		}
+		_ = json.Unmarshal([]byte(k.f.echoed[0]), &sent)
+		out, _ := json.Marshal([]any{res, events, activity})
+		for key, v := range sent.StringData {
+			if key != "username" && strings.Contains(string(out), v) {
+				t.Fatalf("%s: the value of %s leaked", path, key)
+			}
+		}
+	}
+}
+
+// The token endpoint's free-form text never reaches a result: only the
+// HTTP status and an OAuth error code.
+func TestKeycloakTokenErrorsAreNotEchoed(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.idp.refuseGrant = true
+	res, err := CheckKeycloakUser(k.u, "rnu-kc-no-org")
+	if err != nil || res.TokenProblem == "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	raw, _ := json.Marshal(res)
+	if strings.Contains(string(raw), k.idp.secret("password-no-org")) || strings.Contains(string(raw), k.idp.secret("client-secret")) ||
+		strings.Contains(string(raw), "Invalid user credentials") || !strings.Contains(res.TokenProblem, "HTTP 401 invalid_grant") {
+		t.Fatalf("%s", raw)
+	}
+	// A non-standard error field that quotes the password is not shown.
+	k.idp.refuseCode = "bad:"
+	res, err = CheckKeycloakUser(k.u, "rnu-kc-no-org")
+	raw, _ = json.Marshal(res)
+	if err != nil || strings.Contains(string(raw), k.idp.secret("password-no-org")) || !strings.Contains(res.TokenProblem, "HTTP 401)") {
+		t.Fatalf("%s %v", raw, err)
+	}
+}
+
+// OLM's outcomes as envkit reports them: a failed CSV and a resolution
+// that keeps failing stop with prerequisites and OLM's own words; a CSV
+// being replaced is waited for until its successor succeeded; a
+// Subscription that never resolves stops with timeout.
+func TestKeycloakOperatorWait(t *testing.T) {
+	const v1, v2 = "rhbk-operator.v26.6.8", "rhbk-operator.v26.6.9-opr.2"
+	csv := func(name string) string {
+		return "/apis/operators.coreos.com/v1alpha1/namespaces/" + serving.KeycloakNamespace + "/clusterserviceversions/" + name
+	}
+	for _, tc := range []struct {
+		name, code, says string
+		status           func(n int) map[string]any
+		csvs             map[string]string
+	}{
+		{"failed CSV", "prerequisites", "install strategy failed: deployment rhbk-operator not available",
+			func(int) map[string]any { return map[string]any{"installedCSV": v2, "currentCSV": v2} },
+			map[string]string{v2: `{"status":{"phase":"Failed","message":"install strategy failed: deployment rhbk-operator not available"}}`}},
+		{"resolution failure", "prerequisites", "constraints not satisfiable",
+			func(int) map[string]any {
+				return map[string]any{"state": "UpgradePending", "conditions": []any{map[string]any{"type": "ResolutionFailed", "status": "True", "message": "constraints not satisfiable"}}}
+			}, nil},
+		{"never resolves", "timeout", "OLM is resolving the Subscription",
+			func(int) map[string]any { return map[string]any{"state": "UpgradePending"} }, nil},
+		{"superseded CSV", "", "",
+			func(n int) map[string]any {
+				if n < 4 {
+					return map[string]any{"installedCSV": v1, "currentCSV": v2}
+				}
+				return map[string]any{"installedCSV": v2, "currentCSV": v2}
+			},
+			map[string]string{v1: `{"status":{"phase":"Replacing","message":"being replaced by a CSV"}}`, v2: `{"status":{"phase":"Succeeded"}}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newKCCluster(t)
+			k.subStatus = tc.status
+			for name, body := range tc.csvs {
+				k.f.putJSON(csv(name), body)
+			}
+			res, events := k.run(t, "setup")
+			if tc.code == "" {
+				if !res.Success {
+					t.Fatalf("%+v", res)
+				}
+				saw := false
+				for _, e := range events {
+					saw = saw || (e.Step == "keycloak-operator" && strings.Contains(e.Message, "upgrading to "+v2))
+				}
+				if !saw {
+					t.Fatalf("events: %+v", events)
+				}
+				return
+			}
+			if res.Success || res.ErrorCode != tc.code || !strings.Contains(res.Message, tc.says) {
+				t.Fatalf("%+v", res)
+			}
+			if creates(k.f, kcSecrets) != 0 {
+				t.Fatal("went on without the operator")
+			}
+		})
+	}
+}
+
+// An empty key list proves nothing unless MaaS accepted the token on a
+// route that requires it: when it did not, the keys are not verified.
+func TestKeycloakCleanupEmptyListNeedsAnAcceptedToken(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.idp.configStatus = http.StatusUnauthorized
+	res, _ := k.run(t, "teardown")
+	if res.Success || res.ErrorCode != "keys_unverified" || len(k.record(t).KeysUnverified) != 3 {
+		t.Fatalf("%+v", res)
 	}
 }

@@ -51,6 +51,18 @@ type KeycloakStatus struct {
 	// not be recorded yet (record.PendingNote); the next Set up or Clean
 	// up records or forgets it.
 	Pending string `json:"pending,omitempty"`
+	// StaleMark: the tenant carries this tool's mark without spec.oidc;
+	// Clean up removes it.
+	StaleMark bool `json:"staleMark,omitempty"`
+	// GatewayNamesRealm: the MaaS gateway's AuthPolicy still names this
+	// realm's issuer (after Clean up removed it from spec.oidc, until
+	// maas-controller reconciles).
+	GatewayNamesRealm bool `json:"gatewayNamesRealm,omitempty"`
+	// KeysUnverified are the test users whose MaaS API keys Clean up could
+	// not verify as revoked; KeysCommands revoke them by hand without
+	// crossing the MaaS gateway.
+	KeysUnverified []string `json:"keysUnverified,omitempty"`
+	KeysCommands   string   `json:"keysCommands,omitempty"`
 }
 
 // KeycloakPart is one piece of the test sign-in, as read.
@@ -68,12 +80,17 @@ type KeycloakUser struct {
 	// Kind: org-admin, org-member or no-org.
 	Kind        string `json:"kind"`
 	Description string `json:"description"`
+	// PasswordCommand reads this user's password with oc.
+	PasswordCommand string `json:"passwordCommand"`
 }
 
 // KeycloakRequest is POST /api/resources/maas/keycloak/stream: set up or
 // clean up the test sign-in.
 type KeycloakRequest struct {
 	Action string `json:"action"`
+	// ConfirmKeysRevoked (teardown): the admin revoked by hand the keys
+	// Clean up could not verify, so it forgets them.
+	ConfirmKeysRevoked bool `json:"confirmKeysRevoked,omitempty"`
 }
 
 // KeycloakCheck is what GET /api/resources/maas/keycloak/check?user= found

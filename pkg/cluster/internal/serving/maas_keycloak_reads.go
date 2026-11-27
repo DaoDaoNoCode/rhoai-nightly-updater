@@ -88,21 +88,23 @@ func readKeycloakSubscription(c *kube.Client) (keycloakSubscription, bool, error
 	return sub, found, err
 }
 
-// readKeycloakCSVPhase is the phase of the operator's installed CSV.
-func readKeycloakCSVPhase(c *kube.Client, csv string) (string, error) {
+// readKeycloakCSVPhase is the phase of the operator's installed CSV and
+// its status message.
+func readKeycloakCSVPhase(c *kube.Client, csv string) (string, string, error) {
 	if err := keycloakUserOnly(c); err != nil {
-		return "", err
+		return "", "", err
 	}
 	var obj struct {
 		Status struct {
-			Phase string `json:"phase"`
+			Phase   string `json:"phase"`
+			Message string `json:"message"`
 		} `json:"status"`
 	}
 	found, err := c.GetIntoOptional(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", KeycloakNamespace, csv), &obj)
 	if err != nil || !found {
-		return "", err
+		return "", "", err
 	}
-	return obj.Status.Phase, nil
+	return obj.Status.Phase, obj.Status.Message, nil
 }
 
 // readKeycloakSecret reads one of the tool's Secrets in its namespace: the
@@ -484,7 +486,7 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	case sub.Status.InstalledCSV == "":
 		opPart.State, opPart.Message = "waiting", "OLM is installing it ("+kube.FirstNonEmpty(sub.Status.State, "no state yet")+")"
 	default:
-		phase, err := readKeycloakCSVPhase(c, sub.Status.InstalledCSV)
+		phase, _, err := readKeycloakCSVPhase(c, sub.Status.InstalledCSV)
 		switch {
 		case err != nil:
 			problem("CSV "+sub.Status.InstalledCSV, err)
@@ -588,6 +590,36 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 			st.CleanupPlan = append(st.CleanupPlan, "Secret "+keycloakTenantSecret+" in "+rec.TenantNamespace)
 		}
 		st.CleanupPlan = append(st.CleanupPlan, "Keycloak "+keycloakCRName+" (the operator deletes its pods, Service, Ingress and Route) and any realm import left, then StatefulSet "+keycloakDBName+" with its volume, Service "+keycloakDBName+" and Secrets "+keycloakDBSecret+" and "+keycloakRealmSecret+": each only with the UID this tool recorded")
+	}
+	// What Clean up still owes: a stale mark, the gateway's reconciliation,
+	// and keys whose revocation is not verified.
+	st.StaleMark = tenErr == nil && tenFound && len(ten.Spec.OIDC) == 0 && ten.mark() != ""
+	if !st.Connected {
+		for _, i := range []string{rec.AuthIssuerPending, rec.Issuer} {
+			if i == "" {
+				continue
+			}
+			has, err := readKeycloakGatewayAuth(c, i)
+			if err != nil {
+				problem("the MaaS gateway's AuthPolicy", err)
+				break
+			}
+			st.GatewayNamesRealm = st.GatewayNamesRealm || has
+		}
+	}
+	if st.GatewayNamesRealm {
+		tenantPart.State = "waiting"
+		tenantPart.Message = "The tenant no longer names the realm, but the MaaS gateway's AuthPolicy still does: maas-controller has not reconciled it yet. Clean up waits for it before it deletes Keycloak."
+		st.Parts[len(st.Parts)-1] = tenantPart
+	}
+	if len(rec.KeysUnverified) > 0 {
+		st.KeysUnverified = rec.KeysUnverified
+		infra, _ := MaaSInfraNamespace(c)
+		st.KeysCommands = KeycloakAdminKeyCommands(infra, rec.KeysUnverified)
+		st.CleanupPlan = append([]string{"Try again to revoke the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " (each with its own token), or forget them once you revoked them by hand"}, st.CleanupPlan...)
+	}
+	if st.StaleMark && !st.Recorded {
+		st.CleanupPlan = append(st.CleanupPlan, "AITenant "+maasAITenantNamespace+"/"+keycloakAITenant+": this tool's mark "+KeycloakIssuerAnnotation+", left without spec.oidc, removed")
 	}
 	st.ReadProblem = strings.Join(problems, "; ")
 	st.Pending = KeycloakPendingNote(c)
