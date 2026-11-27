@@ -7,9 +7,6 @@ import {
   PageSection,
   Stack,
   StackItem,
-  Tab,
-  Tabs,
-  TabTitleText,
 } from "@patternfly/react-core";
 import type { OperationResponse } from "../types";
 import { ConfirmActionModal } from "./ConfirmActionModal";
@@ -60,7 +57,8 @@ import {
 import { FeatureLoading, LoadFailed } from "./environment/Loading";
 import { PrerequisitesSection, RECOMMENDED_EXPOSURE, headerWithPrerequisites, prerequisitesConfirm, prerequisitesReason, usePrerequisites } from "./environment/Prerequisites";
 import type { ModelExposureKind, PrerequisiteFeature } from "../types";
-import { BUSY_REASON, PROJECT_TABS, TAB_PARTS, TAB_TITLES, ENVIRONMENT_TABS, type EnvironmentTab } from "./environment/environmentTabs";
+import { EnvironmentTabBar, ENVIRONMENT_TAB_PANEL } from "./environment/EnvironmentTabBar";
+import { BUSY_REASON, PROJECT_TABS, TAB_PARTS, TAB_TITLES, type EnvironmentTab } from "./environment/environmentTabs";
 import { useEnvironmentLocation } from "./environment/useEnvironmentLocation";
 import { useResourcePolling, useResourceStatus } from "./environment/useResourceStatus";
 import { environmentActions } from "./environment/environmentRuns";
@@ -307,20 +305,15 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
     <>
       {renderHeader?.({ loading: statusLoading, lastRefreshed, onRefresh: checkAgain })}
       <PageSection type="tabs">
-        {/* Tabs that do not fit go into a "More" menu, which names the selected one: no tab is clipped or hidden behind a scroll arrow. */}
-        <Tabs activeKey={tab} onSelect={(_e, k) => navigate({ tab: k as EnvironmentTab })} usePageInsets aria-label="Environment features"
-          isOverflowHorizontal={{ showTabCount: true }}>
-          {ENVIRONMENT_TABS.map((key) => (
-            <Tab key={key} eventKey={key} id={`environment-tab-${key}`} title={<TabTitleText>{TAB_TITLES[key]}</TabTitleText>} tabContentId="environment-tab-content" />
-          ))}
-        </Tabs>
+        <EnvironmentTabBar tab={tab} onSelect={(k) => navigate({ tab: k })} />
       </PageSection>
       {/*
         Mount only the selected tab so on-demand fetches drop when you leave (e.g. storage keys).
         Before data arrives, show skeleton layout—not blank or "not set up". Unreadable status
         surfaces an error with Retry instead.
       */}
-      <PageSection isFilled id="environment-tab-content" role="tabpanel" aria-labelledby={`environment-tab-${tab}`}>
+      {/* Named by its tab's title: the selected tab may sit in the "More" menu, where no element carries the tab's id. */}
+      <PageSection isFilled id={ENVIRONMENT_TAB_PANEL} role="tabpanel" aria-label={TAB_TITLES[tab]}>
         <Stack hasGutter>
           {resError && resStatus && tab !== "maas" && tab !== "observability" && (
             <StackItem>
