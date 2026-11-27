@@ -15,7 +15,11 @@
 # before U (and U is after mark). trim then removes the entries of the
 # subdirectories 00..ff whose mtime is not newer than the marker: the job
 # used none of them. The files at the top (README, trim.txt) and any other
-# names stay. trim prints the cache's file count before and after.
+# names stay. A subdirectory that is a symbolic link is skipped, and find
+# runs with -P (links not followed) and removes only files and
+# directories, so trim never removes anything outside GOCACHE. trim
+# prints the cache's file count before and after (files only: each count
+# is a walk of the whole cache).
 # The cache comes from GOCACHE, else `go env GOCACHE`; a cache directory
 # that does not exist (or GOCACHE=off) is not an error. The marker is
 # GO_CACHE_TRIM_MARKER, default ${TMPDIR:-/tmp}/ci-trim-go-cache.marker,
@@ -41,12 +45,16 @@ utc() {
 	TZ=UTC0 date -d "@$2" "+$1" 2>/dev/null || TZ=UTC0 date -r "$2" "+$1"
 }
 
+# files DIR: the number of files under DIR.
+files() {
+	find -P "$1" -type f | wc -l | tr -d ' '
+}
+
 # count DIR: "DIR: N files, M KiB", or that it does not exist.
 count() {
 	if [ -d "$1" ]; then
-		files=$(find "$1" -type f | wc -l | tr -d ' ')
 		kib=$(du -sk "$1" | cut -f1)
-		echo "$1: $files files, $kib KiB"
+		echo "$1: $(files "$1") files, $kib KiB"
 	else
 		echo "$1: no such directory"
 	fi
@@ -97,12 +105,14 @@ if [ "$dir" = off ] || [ ! -d "$dir" ]; then
 	echo "$dir: no build cache; nothing to trim"
 	exit 0
 fi
-echo "Before trim: $(count "$dir")"
+echo "Before trim: $dir: $(files "$dir") files"
 for sub in "$dir"/[0-9a-f][0-9a-f]; do
+	# A symbolic link could lead out of the cache.
+	[ -L "$sub" ] && continue
 	[ -d "$sub" ] || continue
 	# The subdirectory's own entries (-prune: not the files inside a
 	# cached executable's directory, whose mtime Go does not refresh).
-	find "$sub/." ! -name . -prune \( -name '*-a' -o -name '*-d' \) \
-		! -newer "$marker" -exec rm -rf {} +
+	find -P "$sub/." ! -name . -prune \( -type f -o -type d \) \
+		\( -name '*-a' -o -name '*-d' \) ! -newer "$marker" -exec rm -rf {} +
 done
-echo "After trim: $(count "$dir")"
+echo "After trim: $dir: $(files "$dir") files"

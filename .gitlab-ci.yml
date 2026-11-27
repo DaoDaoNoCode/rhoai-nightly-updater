@@ -145,6 +145,8 @@ variables:
   variables:
     GOMODCACHE: $CI_PROJECT_DIR/.cache/go-mod
     GOCACHE: $CI_PROJECT_DIR/.cache/go-build
+    # The trim's marker: this job's own, outside the cached paths.
+    GO_CACHE_TRIM_MARKER: /tmp/ci-trim-go-cache-$CI_JOB_ID.marker
     GO_CACHE_POLICY: pull-push
   cache:
     key:
