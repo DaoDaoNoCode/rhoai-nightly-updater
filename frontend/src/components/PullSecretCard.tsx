@@ -71,13 +71,14 @@ interface PullSecretSetupProps {
 /** The pull secret is saved and valid, and the nodes are known to have it (or use it). */
 export function nodePullState(pullSecret: PullSecretInfo, nodeCheck: OperationResponse | null | undefined): "ready" | "unchecked" | "failed" | "not-applicable" {
   if (!pullSecret.nodes || !pullSecret.exists || !pullSecret.valid) return "not-applicable";
-  if (pullSecret.nodes.pulled || nodeCheck?.success) return "ready";
-  return nodeCheck && nodeCheck.errorCode === "catalog_image_pull" ? "failed" : "unchecked";
+  // A failed check is newer evidence than a READY catalog, which may run an image a node had cached.
+  if (nodeCheck && !nodeCheck.success && nodeCheck.errorCode === "catalog_image_pull") return "failed";
+  return pullSecret.nodes.pulled || nodeCheck?.success ? "ready" : "unchecked";
 }
 
-/** Next to the command, which takes the base64 user:password token (rhoai.ConsoleFormHint): "<robot>:<token>" typed into the console's Password field makes a login Quay rejects. */
 /** After "Check that the nodes can pull" (rhoai.NodeRolloutWait): live, the kubelet kept the old login for minutes after the machine-config daemon wrote the new one. */
 const NODE_ROLLOUT_WAIT = "After the change, the nodes update without a reboot; the kubelet can keep using the old login for a few minutes, so wait about 5 minutes before you try again.";
+/** Next to the command, which takes the base64 user:password token (rhoai.ConsoleFormHint): "<robot>:<token>" typed into the console's Password field makes a login Quay rejects. */
 const CONSOLE_FORM_HINT = "In the web console's form, Username is the robot name and Password is only the token after the colon.";
 
 const NODE_PULL_RESULT_TITLE: Record<string, string> = {
@@ -158,8 +159,10 @@ const NodePullSecret: React.FC<{
     </Stack>
   );
 
-  const intro = nodes.pulled
-    ? "The nodes pull with the cluster pull secret, openshift-config/pull-secret. The nightly catalog runs its quay.io/rhoai image, so they can pull."
+  // A failed check outranks the READY catalog: live, the catalog ran an image a node had cached while a new pull failed.
+  const checkFailed = !!result && !result.success && result.errorCode === "catalog_image_pull";
+  const intro = nodes.pulled && !checkFailed
+    ? "The nodes pull with the cluster pull secret, openshift-config/pull-secret. The nightly catalog runs its quay.io/rhoai image, so the nodes pulled it once; a node that had it cached does not ask Quay again. Check that the nodes can pull asks Quay now."
     : selfManaged
       ? "This cluster is self-managed: its nodes pull with the cluster pull secret, openshift-config/pull-secret. The token saved above is the updater's own copy, for its Quay lookups. Add to the nodes' pull secret copies it there with your own permissions; every other registry login in that secret stays as it is."
       : managed
@@ -172,7 +175,7 @@ const NodePullSecret: React.FC<{
   // updater cannot read openshift-config/pull-secret; the dialog reads it
   // with the user's permissions).
   const own = nodes.addedByTool;
-  const canPull = nodes.pulled || !!result?.success;
+  const canPull = !checkFailed && (nodes.pulled || !!result?.success);
   const setBy = own ? "tool" : canPull ? "other" : "unknown";
   const ownWhen = own ? [own.by && own.by !== "unknown" ? `by ${own.by}` : "", formatBuildDate(own.at)].filter(Boolean).join(", ") : "";
   const setByText = {
@@ -226,28 +229,25 @@ const NodePullSecret: React.FC<{
         {/* Wraps on a narrow card: up to three long button labels. */}
         <Flex gap={{ default: "gapMd" }} flexWrap={{ default: "wrap" }}>
           {addButton}
-          {!nodes.pulled && (
-            <FlexItem>
-              <TooltipButton
-                variant="secondary"
-                onClick={() => void handleCheck()}
-                isLoading={checking || undefined}
-                isDisabled={checking}
-                disabledReason={checkReason}
-              >
-                Check that the nodes can pull
-              </TooltipButton>
-            </FlexItem>
-          )}
+          {/* Always offered: a READY catalog may run a cached image, and messages point here. */}
+          <FlexItem>
+            <TooltipButton
+              variant="secondary"
+              onClick={() => void handleCheck()}
+              isLoading={checking || undefined}
+              isDisabled={checking}
+              disabledReason={checkReason}
+            >
+              Check that the nodes can pull
+            </TooltipButton>
+          </FlexItem>
           {removeButton}
         </Flex>
-        {!nodes.pulled && (
-          <Content component="p" className="pf-v6-u-text-color-subtle pf-v6-u-mt-sm">
-            {checking
-              ? "Waiting for a temporary catalog pod to pull the image. This takes up to two minutes."
-              : `Check that the nodes can pull runs a temporary catalog pod with the newest nightly catalog image, then removes it. Nothing else changes. ${NODE_ROLLOUT_WAIT}`}
-          </Content>
-        )}
+        <Content component="p" className="pf-v6-u-text-color-subtle pf-v6-u-mt-sm">
+          {checking
+            ? "Waiting for a temporary catalog pod to pull the image. This takes up to two minutes."
+            : `Check that the nodes can pull runs a temporary catalog pod with the newest nightly catalog image, then removes it. Nothing else changes. ${NODE_ROLLOUT_WAIT}`}
+        </Content>
       </StackItem>
       {result && (
         <StackItem>
