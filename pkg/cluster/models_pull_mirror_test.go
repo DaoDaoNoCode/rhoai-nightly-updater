@@ -172,3 +172,82 @@ func TestProjectModel_ManifestUnknownWithAYoungMirrorWaits(t *testing.T) {
 		}
 	}
 }
+
+// A mirror decision belongs to the image it was made for: the
+// storage-initializer's pull waits on its mirror and recovers, then the
+// runtime image, which no mirror covers, answers "manifest unknown": that
+// fails at once.
+func TestModelsSetup_AMirrorWaitDoesNotCarryOverToAnotherImage(t *testing.T) {
+	mc := newModelsCluster(t)
+	mc.readyAfter = 0
+	putQuayMirror(mc, time.Minute)
+	putInitPullFailure(mc, testSourceOnly)
+	var switchedAt time.Time
+	onModelRead(mc, func(n int) {
+		if n == 20 {
+			switchedAt = kube.Clock().Now()
+			mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+				"status":{"initContainerStatuses":[{"name":"storage-initializer","image":"`+testInitImage+`","state":{"terminated":{"reason":"Completed"}}}],
+				"containerStatuses":[{"name":"main","image":"`+testPresetImage+`","state":{"waiting":{"reason":"ErrImagePull","message":"initializing source docker://`+testPresetImage+`: reading manifest sha256:978a7c7b in registry.redhat.io/rhaii/vllm-cpu-rhel9: manifest unknown"}}}]}}`)
+		}
+	})
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
+	if switchedAt.IsZero() {
+		t.Fatalf("the runtime image never failed: %+v", res)
+	}
+	if res.Success || res.ErrorCode != "image_unavailable" || strings.Contains(res.Message, "has not tried") {
+		t.Fatalf("got %+v", res)
+	}
+	if waited := kube.Clock().Since(switchedAt); waited >= time.Minute {
+		t.Errorf("the runtime image's missing manifest was waited on for %s", waited)
+	}
+	if !strings.Contains(strings.Join(eventMessages(events, "model-ready"), "\n"), "Waiting up to 8:00") {
+		t.Errorf("the storage-initializer's pull was not waited on: %v", eventMessages(events, "model-ready"))
+	}
+}
+
+// A pull waited on for its mirror does not hide another current pod's
+// crash loop.
+func TestModelsSetup_AMirrorWaitDoesNotHideAnotherPodsCrash(t *testing.T) {
+	mc := newModelsCluster(t)
+	mc.readyAfter = 0
+	putQuayMirror(mc, time.Minute)
+	putInitPullFailure(mc, testSourceOnly)
+	mc.f.putJSON("/api/v1/namespaces/proj/pods/qwen25-05b-instruct-kserve-b", `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+		"status":{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}`)
+	start := kube.Clock().Now()
+	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
+	if res.Success || !strings.Contains(res.Message, "keeps crashing") {
+		t.Fatalf("got %+v", res)
+	}
+	if waited := kube.Clock().Since(start); waited >= time.Minute {
+		t.Errorf("waited %s on a crash loop", waited)
+	}
+}
+
+// The mirror rules are read whole or not at all: when the ImageDigestMirrorSets
+// can be listed but the ImageContentSourcePolicies cannot, no mirror is
+// taken as known, and the missing manifest fails at once with the pull's
+// diagnostic.
+func TestModelsSetup_AnUnreadableMirrorKindIsNoMirrorWait(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			mc := newModelsCluster(t)
+			mc.readyAfter = 0
+			putQuayMirror(mc, time.Minute)
+			mc.f.fail["GET /apis/operator.openshift.io/v1alpha1/imagecontentsourcepolicies"] = status
+			putInitPullFailure(mc, testSourceOnly)
+			start := kube.Clock().Now()
+			res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
+			if res.Success || !strings.Contains(res.Message, "manifest unknown") || strings.Contains(res.Message, "has not tried") {
+				t.Fatalf("got %+v", res)
+			}
+			if waited := kube.Clock().Since(start); waited >= time.Minute {
+				t.Errorf("waited %s", waited)
+			}
+			if strings.Contains(strings.Join(eventMessages(events, "model-ready"), "\n"), "Waiting up to") {
+				t.Errorf("progress: %v", eventMessages(events, "model-ready"))
+			}
+		})
+	}
+}

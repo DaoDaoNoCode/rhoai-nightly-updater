@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -104,10 +105,11 @@ type pullMirror struct {
 // ImageContentSourcePolicies; the first two kinds serve pulls by digest.
 var pullMirrorKinds = []string{"ImageDigestMirrorSet", "ImageContentSourcePolicy", "ImageTagMirrorSet"}
 
-// readPullMirrors lists the cluster's mirror rules that serve image
-// (pullMirrorsServing). A collection the cluster does not serve (404) has
-// none.
-func readPullMirrors(c *kube.Client, image string) ([]pullMirror, error) {
+// readMirrorRules lists every mirror rule of the cluster, unfiltered (a
+// wait matches them to each failing image: pullMirrorsServing). A
+// collection the cluster does not serve (404) has none; any other failure
+// is an error, and no rule is taken as read.
+func readMirrorRules(c *kube.Client) ([]pullMirror, error) {
 	type entry struct {
 		Source  string   `json:"source"`
 		Mirrors []string `json:"mirrors"`
@@ -142,7 +144,7 @@ func readPullMirrors(c *kube.Client, image string) ([]pullMirror, error) {
 			}
 		}
 	}
-	return pullMirrorsServing(rules, image), nil
+	return rules, nil
 }
 
 // pullMirrorsServing are the rules a node uses for a pull of image, with
@@ -198,23 +200,55 @@ func pullMirrorsServing(rules []pullMirror, image string) []pullMirror {
 	return out
 }
 
-// untriedPullMirrors are the rules of mirrors that a failed pull did not
-// try: a node names every source it tried in the pull's error ("(Mirrors
-// also failed: [<mirror reference>: <error>]): <source reference>:
-// <error>", containers/image docker/docker_image_src.go newImageSource),
-// so a location the message does not name is one the node does not use
-// yet.
-func untriedPullMirrors(mirrors []pullMirror, msg string) []pullMirror {
-	var out []pullMirror
+// The fields of a failed pull's error that name the sources a node tried
+// (containers/image v5.36.0): newImageSource (docker/docker_image_src.go)
+// joins its attempts as "(Mirrors also failed: [<reference>: <error>]...):
+// <reference>: <error>", and each attempt's manifest read fails as
+// "reading manifest <tag or digest> in <repository>: <error>"
+// (docker/docker_client.go fetchManifest).
+var (
+	pullMirrorAttempt  = regexp.MustCompile(`\[(\S+?): `)
+	pullPrimaryAttempt = regexp.MustCompile(`\]\): (\S+?): `)
+	pullManifestRead   = regexp.MustCompile(`reading manifest \S+ in (\S+?): `)
+)
+
+// pullAttempts are the repositories a failed pull's message names as
+// tried, whole (registry host included); ok is false when the message
+// has none of the recognized fields.
+func pullAttempts(msg string) (tried map[string]bool, ok bool) {
+	tried = map[string]bool{}
+	if _, attempts, found := strings.Cut(msg, "(Mirrors also failed: "); found {
+		for _, re := range []*regexp.Regexp{pullMirrorAttempt, pullPrimaryAttempt} {
+			for _, m := range re.FindAllStringSubmatch(attempts, -1) {
+				tried[ImageRepository(m[1])] = true
+			}
+		}
+	}
+	for _, m := range pullManifestRead.FindAllStringSubmatch(msg, -1) {
+		tried[m[1]] = true
+	}
+	return tried, len(tried) > 0
+}
+
+// untriedPullMirrors are the rules with a mirror location that a failed
+// pull did not try: a location its message does not name as tried is one
+// the node does not use yet. conclusive is false when the message is in
+// no recognized form: then nothing shows that the node has not tried a
+// mirror, and the pull is not waited on for one.
+func untriedPullMirrors(mirrors []pullMirror, msg string) (untried []pullMirror, conclusive bool) {
+	tried, ok := pullAttempts(msg)
+	if !ok {
+		return nil, false
+	}
 	for _, r := range mirrors {
 		for _, loc := range r.locations {
-			if !strings.Contains(msg, loc+"@") && !strings.Contains(msg, loc+":") {
-				out = append(out, r)
+			if !tried[loc] {
+				untried = append(untried, r)
 				break
 			}
 		}
 	}
-	return out
+	return untried, true
 }
 
 // pullMirrorGrace is the window for a pull that the untried mirrors may
