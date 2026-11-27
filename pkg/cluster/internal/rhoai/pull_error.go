@@ -152,7 +152,7 @@ var sandboxPullWording = regexp.MustCompile(`(?i)pull|manifest|unauthori[sz]ed|a
 // and namespace are known, the command that shows the full answer.
 // Otherwise it is the message.
 func EventDetail(reason, message, pod, namespace string) string {
-	kind := ""
+	var kind string
 	switch {
 	case strings.Contains(strings.ToLower(message), "pull") && (reason == "Failed" || IsImagePullReason(reason)):
 		kind = PullErrorKind(message)
