@@ -603,6 +603,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   that fails no longer makes every action unknown: only the actions, and
   the choices, whose runs need its request say they cannot be checked
   (fail closed); the others keep their answer.
+- **The RBAC golden says where each project action's namespace comes
+  from.** Each action of its `project action requests` section ends with
+  an `ns from:` line counting its rows by provenance (the action table,
+  the API's cluster scope, the project's own namespace, a hand list), so a
+  reviewer sees which namespace classes the table asserts. The rows are
+  unchanged.
 - **The permission check follows the choices of the request.** Deleting
   a workbench while keeping its storage no longer needs the right to
   delete PersistentVolumeClaims, and adding one MLflow sample needs the
