@@ -34,20 +34,32 @@ export const TruncatedText: React.FC<{ children: React.ReactNode; lines?: number
   );
 };
 
+/** Words whose period does not end a sentence ("e.g. Quay"). */
+const ABBREVIATIONS = new Set(["e.g", "i.e", "etc", "vs", "cf", "approx"]);
+
 /**
  * The first sentence of a backend message, and the rest: the text up to the
- * first ". " (or "? ", "! ") followed by a capital letter, outside
- * parentheses and brackets, so a kubelet or registry answer quoted in them
- * stays whole. "quay.io/rhoai" has no space after its dot.
+ * first ".", "?" or "!" followed by whitespace and a capital letter, or up to
+ * the first line break, outside parentheses and brackets (so a quoted
+ * registry answer stays whole). "quay.io/rhoai" has no space after its dot,
+ * and an abbreviation such as "e.g." does not end a sentence. A fallback:
+ * backend messages are one string (an operation's message, step events,
+ * the activity log), so the summary is found in it.
  */
 export function splitFirstSentence(text: string): [string, string] {
   let depth = 0;
-  for (let i = 0; i + 2 < text.length; i++) {
+  for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === "(" || ch === "[") depth++;
     else if ((ch === ")" || ch === "]") && depth > 0) depth--;
-    else if (depth === 0 && ".?!".includes(ch) && text[i + 1] === " " && /[A-Z]/.test(text[i + 2])) {
-      return [text.slice(0, i + 1), text.slice(i + 2)];
+    else if (depth > 0) continue;
+    else if (ch === "\n") {
+      const first = text.slice(0, i).trimEnd();
+      if (first) return [first, text.slice(i + 1).trim()];
+    } else if (".?!".includes(ch)) {
+      const after = /^\s+(?=[A-Z])/.exec(text.slice(i + 1));
+      const word = text.slice(0, i).split(/\s/).pop()?.replace(/^\(/, "").toLowerCase() ?? "";
+      if (after && !(ch === "." && ABBREVIATIONS.has(word))) return [text.slice(0, i + 1), text.slice(i + 1 + after[0].length)];
     }
   }
   return [text, ""];

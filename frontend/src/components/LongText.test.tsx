@@ -13,6 +13,10 @@ describe("splitFirstSentence", () => {
     ["a pull failure without a lead keeps the kubelet's answer whole", DETAILS, DETAILS.replace(" Nothing was changed.", ""), "Nothing was changed."],
     ["one sentence", "The check found no answer.", "The check found no answer.", ""],
     ["no sentence end followed by a capital", "registry quay.io/rhoai. then more", "registry quay.io/rhoai. then more", ""],
+    ["an abbreviation does not end the sentence", "Check the registry, e.g. Quay, for the robot. Then retry.", "Check the registry, e.g. Quay, for the robot.", "Then retry."],
+    ["a line break ends the first sentence", "The check failed: unauthorized\nThe kubelet's answer is in the events.", "The check failed: unauthorized", "The kubelet's answer is in the events."],
+    ["two spaces after the period", "Quay rejected the login.  The token was accepted.", "Quay rejected the login.", "The token was accepted."],
+    ["a line break inside brackets keeps the answer whole", "Failed (ErrImagePull: [a\nb]). Next.", "Failed (ErrImagePull: [a\nb]).", "Next."],
   ])("%s", (_name, text, first, rest) => {
     expect(splitFirstSentence(text)).toEqual([first, rest]);
   });

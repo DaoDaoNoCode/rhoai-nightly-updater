@@ -22,7 +22,7 @@ import { GITOPS_UPDATE_STEPS, PIPELINE_TITLES, RESTORE_STEP, STEP_SETS, type Ope
 import { formatElapsed } from "../utils";
 import { TagLabel } from "./StatusLabel";
 import { InlineItems } from "./InlineItems";
-import { SummaryWithMore } from "./LongText";
+import { SummaryWithMore, splitFirstSentence } from "./LongText";
 
 export type { OperationKind as OperationType } from "../operationSteps";
 
@@ -102,6 +102,16 @@ export function pipelineStepsFor(kind: OperationKind, events: UpdateStep[], gitO
  * Step-by-step view of a streamed operation. Purely presentational: the
  * operation store decides when the operation has finished.
  */
+/**
+ * A step's line under its title: its message, or for a failed catalog pull
+ * only the first sentence; the failure's alert below has the rest under
+ * Show more.
+ */
+function stepDescription(event: UpdateStep | undefined): string | undefined {
+  if (event?.status === "failed" && event.errorCode === "catalog_image_pull") return splitFirstSentence(event.message)[0];
+  return event?.message;
+}
+
 export const UpdatePipeline: React.FC<UpdatePipelineProps> = ({
   steps: events,
   active,
@@ -188,7 +198,7 @@ export const UpdatePipeline: React.FC<UpdatePipelineProps> = ({
                     isCurrent={def.id === currentStepId}
                     icon={stepIcon(event)}
                     aria-label={`${def.label}${event ? `: ${event.status}` : ""}`}
-                    description={event?.message || def.description}
+                    description={stepDescription(event) || def.description}
                   >
                     <Flex alignItems={{ default: "alignItemsCenter" }} gap={{ default: "gapSm" }}>
                       <FlexItem>{def.label}</FlexItem>
