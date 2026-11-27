@@ -302,7 +302,8 @@ func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project 
 		}
 		apps = ns
 	}
-	reviews, err := reviewProjectActions(u, review, project, apps)
+	// A run's preflight sends only the reviews its choices need.
+	reviews, err := reviewProjectActions(u, review, project, apps, targets)
 	for _, id := range review {
 		a, _ := cluster.ProjectActionByID(id)
 		rv, answered := reviews[id]
@@ -340,8 +341,8 @@ func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project 
 // targets (nil for any): not told when a review it needs failed (fail
 // closed), else refused with what it misses, or allowed.
 func reviewedVerdict(label string, rv cluster.ActionReview, targets []string, project string) actionVerdict {
-	if len(cluster.MissingFor(rv.Unchecked, targets, project)) > 0 {
-		return actionVerdict{status: http.StatusServiceUnavailable, code: "authorization_unavailable", reason: fmt.Sprintf("Cannot check your permissions for %s in %s (%v); try again.", label, project, rv.ReviewErr)}
+	if unchecked := cluster.MissingFor(rv.Unchecked, targets, project); len(unchecked) > 0 {
+		return actionVerdict{status: http.StatusServiceUnavailable, code: "authorization_unavailable", reason: fmt.Sprintf("Cannot check your permissions for %s in %s (%v); try again.", label, project, cluster.UncheckedProblem(unchecked))}
 	}
 	missing := cluster.MissingFor(rv.Missing, targets, project)
 	if len(missing) == 0 {

@@ -69,7 +69,7 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 	isUserProject = func(_ *cluster.Client, project string) (bool, error) {
 		return project == "team-a" || project == "team-b", nil
 	}
-	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string, _ []string) (map[string]cluster.ActionReview, error) {
 		out := map[string]cluster.ActionReview{}
 		for _, id := range ids {
 			rv := cluster.ActionReview{}
@@ -748,9 +748,9 @@ func TestProjectRecipeCredentials(t *testing.T) {
 		seen[what] = token
 	}
 	review := reviewProjectActions
-	reviewProjectActions = func(u *cluster.Client, ids []string, project, apps string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(u *cluster.Client, ids []string, project, apps string, targets []string) (map[string]cluster.ActionReview, error) {
 		note("review", u.BearerToken())
-		return review(u, ids, project, apps)
+		return review(u, ids, project, apps, targets)
 	}
 	isUserProject = func(u *cluster.Client, project string) (bool, error) {
 		note("projects", u.BearerToken())

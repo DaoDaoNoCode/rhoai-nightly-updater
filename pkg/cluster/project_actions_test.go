@@ -81,7 +81,7 @@ func TestReviewProjectActionsDedupesAndListsMissing(t *testing.T) {
 	f := &ssarFake{allow: func(r AccessRequest) bool { return r.Verb != "delete" }}
 	u := newSSARClient(t, f)
 	ids := []string{"workbench.setup", "workbench.teardown"}
-	missing, err := ReviewProjectActions(u, ids, "team-a", "apps-ns")
+	missing, err := ReviewProjectActions(u, ids, "team-a", "apps-ns", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,31 +124,31 @@ func TestReviewProjectActionsDedupesAndListsMissing(t *testing.T) {
 func TestReviewProjectActionsFailsClosed(t *testing.T) {
 	f := &ssarFake{allow: func(r AccessRequest) bool { return r.Verb != "patch" }, fail: func(r AccessRequest) bool { return r.Resource == "pods" }}
 	u := newSSARClient(t, f)
-	r, err := ReviewProjectActions(u, []string{"workbench.teardown", "workbench.stop"}, "team-a", "apps-ns")
+	r, err := ReviewProjectActions(u, []string{"workbench.teardown", "workbench.stop"}, "team-a", "apps-ns", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The teardown lists the project's pods: not told.
 	td := r["workbench.teardown"]
-	if len(td.Unchecked) != 1 || td.Unchecked[0].Request.Resource != "pods" || !errors.Is(td.ReviewErr, authz.ErrAccessReviewFailed) || !strings.Contains(td.ReviewErr.Error(), "HTTP 500") || len(td.Missing) != 0 || td.Err != nil {
+	if len(td.Unchecked) != 1 || td.Unchecked[0].Request.Resource != "pods" || td.Unchecked[0].Problem != "HTTP 500" || len(td.Missing) != 0 || td.Err != nil {
 		t.Fatalf("the teardown: %+v", td)
 	}
 	// The stop sends no pods request: its verdict stands (patch denied).
 	st := r["workbench.stop"]
-	if len(st.Unchecked) != 0 || st.ReviewErr != nil || len(st.Missing) != 1 || st.Missing[0].Request.Verb != "patch" {
+	if len(st.Unchecked) != 0 || len(st.Missing) != 1 || st.Missing[0].Request.Verb != "patch" {
 		t.Fatalf("the stop: %+v", st)
 	}
 	// Without the applications namespace only the action that reads there
 	// cannot be told; the others are reviewed.
 	f.fail = nil
-	if r, err := ReviewProjectActions(u, []string{"workbench.setup", "workbench.stop"}, "team-a", ""); err != nil || !errors.Is(r["workbench.setup"].Err, ErrAppsNamespaceUnknown) || r["workbench.stop"].Err != nil {
+	if r, err := ReviewProjectActions(u, []string{"workbench.setup", "workbench.stop"}, "team-a", "", nil); err != nil || !errors.Is(r["workbench.setup"].Err, ErrAppsNamespaceUnknown) || r["workbench.stop"].Err != nil {
 		t.Fatalf("no applications namespace: %+v %v", r, err)
 	}
-	if _, err := ReviewProjectActions(u, []string{"mlflow-samples.regenerate"}, "team-a", "apps"); err == nil {
+	if _, err := ReviewProjectActions(u, []string{"mlflow-samples.regenerate"}, "team-a", "apps", nil); err == nil {
 		t.Fatal("a cluster-admin's action was reviewed for a user")
 	}
 	sa := newTestClient(testClientOptions{BaseURL: u.BaseURL(), Token: "sa", Ctx: context.Background()})
-	if _, err := ReviewProjectActions(sa, []string{"workbench.stop"}, "team-a", ""); !errors.Is(err, authz.ErrNotUserClient) {
+	if _, err := ReviewProjectActions(sa, []string{"workbench.stop"}, "team-a", "", nil); !errors.Is(err, authz.ErrNotUserClient) {
 		t.Fatalf("the ServiceAccount's client reviewed: %v", err)
 	}
 }
@@ -159,7 +159,7 @@ func TestReviewProjectActionsFailsClosed(t *testing.T) {
 func TestReviewProjectActionsKeepsSharedRequestsForEveryRun(t *testing.T) {
 	f := &ssarFake{allow: func(r AccessRequest) bool { return r.Verb != "get" || r.Resource != "registeredmodels" }}
 	u := newSSARClient(t, f)
-	r, err := ReviewProjectActions(u, []string{"mlflow-samples.add"}, "team-a", "")
+	r, err := ReviewProjectActions(u, []string{"mlflow-samples.add"}, "team-a", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestWorkbenchPreflightReviewsLocalQueuesOnlyWhereRead(t *testing.T) {
 				return true
 			}
 			u := userClientOf(c, fakeUserToken)
-			missing, err := ReviewProjectActions(u, []string{"workbench.setup"}, "proj", wbApps)
+			missing, err := ReviewProjectActions(u, []string{"workbench.setup"}, "proj", wbApps, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -383,20 +383,20 @@ func TestAccessReviewDecisionAndErrorText(t *testing.T) {
 	}}
 	u := newSSARClient(t, f)
 	got, err := authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}, {Verb: "delete", Resource: "pods", Namespace: "p"}})
-	if err != nil || len(got.Denied) != 1 || got.Denied[0].Verb != "delete" || len(got.Failed) != 0 || got.Problem != nil {
+	if err != nil || len(got.Denied) != 1 || got.Denied[0].Verb != "delete" || len(got.Failed) != 0 {
 		t.Fatalf("%+v err %v", got, err)
 	}
 	for name, body := range map[string]string{"no decision": `{"status":{"evaluationError":"` + secret + `"}}`, "not JSON": secret} {
 		f.body = func(AccessRequest) string { return body }
 		got, err := authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}})
-		if err != nil || len(got.Failed) != 1 || len(got.Denied) != 0 || !errors.Is(got.Problem, authz.ErrAccessReviewFailed) || strings.Contains(got.Problem.Error(), "team-b") {
+		if err != nil || len(got.Failed) != 1 || len(got.Denied) != 0 || got.Failed[0].Problem != "no decision" {
 			t.Fatalf("%s: %+v %v", name, got, err)
 		}
 	}
 	f.body = nil
 	f.fail = func(AccessRequest) bool { return true }
 	got, err = authz.ReviewUserAccess(u, []AccessRequest{{Verb: "get", Resource: "pods", Namespace: "p"}})
-	if err != nil || len(got.Failed) != 1 || !errors.Is(got.Problem, authz.ErrAccessReviewFailed) || !strings.Contains(got.Problem.Error(), "HTTP 500") || strings.Contains(got.Problem.Error(), "Failure") {
+	if err != nil || len(got.Failed) != 1 || got.Failed[0].Problem != "HTTP 500" {
 		t.Fatalf("a refused review: %+v %v", got, err)
 	}
 }

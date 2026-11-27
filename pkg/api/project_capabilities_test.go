@@ -229,7 +229,7 @@ func TestMissingVerdictIsNotAllowed(t *testing.T) {
 		t.Fatalf("%+v", v)
 	}
 	newProjectGateEnv(t, roleEditor)
-	reviewProjectActions = func(*cluster.Client, []string, string, string) (map[string]cluster.ActionReview, error) {
+	reviewProjectActions = func(*cluster.Client, []string, string, string, []string) (map[string]cluster.ActionReview, error) {
 		// An answer that leaves an action out.
 		return map[string]cluster.ActionReview{"workbench.stop": {}}, nil
 	}

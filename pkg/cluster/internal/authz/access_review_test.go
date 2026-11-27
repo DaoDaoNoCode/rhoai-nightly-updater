@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -160,8 +159,8 @@ func TestAccessReviewsAreBounded(t *testing.T) {
 	}
 }
 
-// One review that fails fails its own request only: the others keep their
-// answers (allowed, denied). A 401 answers no review: the whole call fails.
+// One review that fails fails its own request only, with its own status:
+// the others keep their answers (allowed, denied). A 401 answers no review: the whole call fails.
 func TestAccessReviewFailureIsPerRequest(t *testing.T) {
 	status := map[string]int{}
 	fakeAPIServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -182,10 +181,12 @@ func TestAccessReviewFailureIsPerRequest(t *testing.T) {
 		fmt.Fprintf(w, `{"status":{"allowed":%v}}`, name != "pod-1")
 	})
 	u := kube.NewUserClient(context.Background(), "user-token")
+	// Two reviews fail, each its own way: each says its own status.
 	status["pod-2"] = http.StatusInternalServerError
+	status["pod-3"] = http.StatusTooManyRequests
 	got, err := ReviewUserAccess(u, reqs(4))
-	if err != nil || len(got.Denied) != 1 || got.Denied[0].Name != "pod-1" || len(got.Failed) != 1 || got.Failed[0].Name != "pod-2" ||
-		!errors.Is(got.Problem, ErrAccessReviewFailed) || !strings.Contains(got.Problem.Error(), "HTTP 500") {
+	if err != nil || len(got.Denied) != 1 || got.Denied[0].Name != "pod-1" || len(got.Failed) != 2 || got.Failed[0].Request.Name != "pod-2" ||
+		got.Failed[0].Problem != "HTTP 500" || got.Failed[1].Request.Name != "pod-3" || got.Failed[1].Problem != "HTTP 429" {
 		t.Fatalf("%+v %v", got, err)
 	}
 	status["pod-3"] = http.StatusUnauthorized

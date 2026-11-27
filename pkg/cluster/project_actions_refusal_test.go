@@ -258,7 +258,7 @@ func TestUserAddNeverResetsAnExistingDemo(t *testing.T) {
 func TestMLflowAddPreflightCoversTheRollback(t *testing.T) {
 	f := &ssarFake{allow: func(r AccessRequest) bool { return r.Group != mlflow.AuthGroup || r.Verb != "delete" }}
 	u := newSSARClient(t, f)
-	missing, err := ReviewProjectActions(u, []string{"mlflow-samples.add"}, "team-a", "")
+	missing, err := ReviewProjectActions(u, []string{"mlflow-samples.add"}, "team-a", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

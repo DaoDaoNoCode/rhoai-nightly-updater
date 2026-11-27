@@ -473,27 +473,50 @@ type MissingPermission struct {
 	// Target: the body's choice the request is made for
 	// (ProjectRequest.Target), "" for every run.
 	Target string `json:"-"`
+	// Problem, for a request whose review failed (ActionReview.Unchecked),
+	// says how: an HTTP status or a category, never the API's words.
+	Problem string `json:"-"`
 }
 
 // ActionReview is the preflight's answer for one action: what the user's
 // RBAC does not allow (none: allowed), or Err when it could not be told
 // (fail closed: the action is not allowed).
 //
-// Unchecked are its requests whose access review failed, with ReviewErr
-// saying how: a run that needs one cannot be told (fail closed), a run
-// that needs none of them (another target's) is answered by Missing.
+// Unchecked are its requests whose access review failed, each with how
+// (MissingPermission.Problem): a run that needs one cannot be told (fail
+// closed, UncheckedProblem), a run that needs none of them (another
+// target's) is answered by Missing.
 type ActionReview struct {
 	Missing   []MissingPermission
 	Unchecked []MissingPermission
-	ReviewErr error
 	Err       error
+}
+
+// ErrAccessReviewFailed: an access review with the user's token could not
+// be made or came back without a decision.
+var ErrAccessReviewFailed = authz.ErrAccessReviewFailed
+
+// UncheckedProblem says why a run whose needed requests are unchecked (as
+// MissingFor gives them for its targets) cannot be told: each way their
+// reviews failed, once.
+func UncheckedProblem(unchecked []MissingPermission) error {
+	var how []string
+	for _, m := range unchecked {
+		if !slices.Contains(how, m.Problem) {
+			how = append(how, m.Problem)
+		}
+	}
+	return fmt.Errorf("%w (%s; %d of the requests it needs not checked)", ErrAccessReviewFailed, strings.Join(how, ", "), len(unchecked))
 }
 
 // ReviewProjectActions reviews the requests of the actions ids in project
 // with the user's own token (u; apps is RHOAI's applications namespace, ""
 // when it is not known) and returns each action's answer. Each distinct
 // request is reviewed once, however many actions send it, and a
-// conditional request (When) only where the action makes it. An action
+// conditional request (When) only where the action makes it. With targets
+// (what a run's body chooses), a request made only for another target is
+// not reviewed: a run waits for, and fails on, its own reviews only; nil
+// targets (the capabilities) review every target's. An action
 // whose requests cannot be resolved (it needs the applications namespace,
 // or its condition cannot be read) gets its own Err, the others are still
 // reviewed. A review that fails concerns only the actions that send its
@@ -501,7 +524,7 @@ type ActionReview struct {
 // fails closed: an action users may not run, a client that is not the
 // user's, or a token the API server does not accept (401) is an error for
 // the whole call.
-func ReviewProjectActions(u *Client, ids []string, project, apps string) (map[string]ActionReview, error) {
+func ReviewProjectActions(u *Client, ids []string, project, apps string, targets []string) (map[string]ActionReview, error) {
 	type key = AccessRequest
 	out := map[string]ActionReview{}
 	index := map[key]int{}
@@ -510,9 +533,9 @@ func ReviewProjectActions(u *Client, ids []string, project, apps string) (map[st
 	// sources: per action, the source of each request that has its own
 	// wording (the same request may be another action's with another).
 	sources := map[string]map[key]string{}
-	// targets: per action, the target a request is made for; "" when one
-	// of its rows is made for every run (then every run needs it).
-	targets := map[string]map[key]string{}
+	// made: per action, the target a request is made for; "" when one of
+	// its rows is made for every run (then every run needs it).
+	made := map[string]map[key]string{}
 	type cond struct {
 		v   bool
 		err error
@@ -540,7 +563,7 @@ actions:
 		}
 		var reqs []key
 		sources[id] = map[key]string{}
-		targets[id] = map[key]string{}
+		made[id] = map[key]string{}
 		for _, r := range a.Requests {
 			if r.When != "" {
 				if apps == "" {
@@ -563,13 +586,18 @@ actions:
 			}
 			if !slices.Contains(reqs, req) {
 				reqs = append(reqs, req)
-				targets[id][req] = r.Target
-			} else if targets[id][req] != r.Target {
-				targets[id][req] = ""
+				made[id][req] = r.Target
+			} else if made[id][req] != r.Target {
+				made[id][req] = ""
 			}
 			if r.Source != SourceScan && sources[id][req] == "" {
 				sources[id][req] = r.Source
 			}
+		}
+		if len(targets) > 0 {
+			reqs = slices.DeleteFunc(reqs, func(req key) bool {
+				return made[id][req] != "" && !slices.Contains(targets, made[id][req])
+			})
 		}
 		per[id] = reqs
 		for _, req := range reqs {
@@ -583,29 +611,27 @@ actions:
 	if err != nil {
 		return nil, err
 	}
-	no, failed := map[key]bool{}, map[key]bool{}
+	no, failed := map[key]bool{}, map[key]string{}
 	for _, d := range reviews.Denied {
 		no[d] = true
 	}
 	for _, f := range reviews.Failed {
-		failed[f] = true
+		failed[f.Request] = f.Problem
 	}
 	for id, reqs := range per {
 		r := ActionReview{}
 		for _, req := range reqs {
-			if !no[req] && !failed[req] {
+			problem, bad := failed[req]
+			if !no[req] && !bad {
 				continue
 			}
 			src := sources[id][req]
-			m := MissingPermission{Request: req, Text: missingText(req, src, project), Source: src, Target: targets[id][req]}
-			if failed[req] {
+			m := MissingPermission{Request: req, Text: missingText(req, src, project), Source: src, Target: made[id][req], Problem: problem}
+			if bad {
 				r.Unchecked = append(r.Unchecked, m)
 			} else {
 				r.Missing = append(r.Missing, m)
 			}
-		}
-		if len(r.Unchecked) > 0 {
-			r.ReviewErr = fmt.Errorf("%w; %d of the %d requests it needs not checked", reviews.Problem, len(r.Unchecked), len(reqs))
 		}
 		out[id] = r
 	}

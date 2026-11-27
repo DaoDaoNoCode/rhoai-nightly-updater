@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 )
@@ -53,3 +54,10 @@ func SetUserAgentVersion(v string) {
 
 // FactReadProblem is kube.FactReadProblem.
 func FactReadProblem(err error) string { return kube.FactReadProblem(err) }
+
+// SetTransportForTest is kube.SetTransportForTest: the API server's
+// transport of every client, for a test's fake API server (it panics
+// outside a test binary).
+func SetTransportForTest(t *http.Transport) (restore func()) {
+	return kube.SetTransportForTest(t)
+}

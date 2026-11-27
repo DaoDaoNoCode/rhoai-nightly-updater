@@ -72,10 +72,14 @@ var ErrAccessReviewFailed = errors.New("an access review with your token could n
 // still answer what does not need it.
 type AccessReviews struct {
 	Denied []AccessRequest
-	Failed []AccessRequest
-	// Problem, when a review failed, says how the first one failed
-	// (ErrAccessReviewFailed, with its category only).
-	Problem error
+	Failed []FailedReview
+}
+
+// FailedReview is a request whose review failed, with how: an HTTP status
+// or a category ("HTTP 429", "no decision"), never the API server's words.
+type FailedReview struct {
+	Request AccessRequest
+	Problem string
 }
 
 // ReviewUserAccess asks the API server, with the signed-in user's own token
@@ -86,8 +90,8 @@ type AccessReviews struct {
 // bound to system:authenticated).
 //
 // A review that cannot be sent, is refused, or comes back without a
-// decision fails its own request only (AccessReviews.Failed, with the
-// Problem): the others keep their answers. A 401 fails the whole call
+// decision fails its own request only (AccessReviews.Failed, with how
+// it failed): the others keep their answers. A 401 fails the whole call
 // (ErrUnauthenticated): the token answers no review; so does a call whose
 // context ended (ErrAccessReviewFailed). The failures are logged with
 // their category only.
@@ -130,7 +134,7 @@ func ReviewUserAccess(u *kube.Client, reqs []AccessRequest) (AccessReviews, erro
 		case isUnauthenticated(err):
 			return AccessReviews{}, fmt.Errorf("access review: %w", ErrUnauthenticated)
 		default:
-			out.Failed = append(out.Failed, reqs[i])
+			out.Failed = append(out.Failed, FailedReview{Request: reqs[i], Problem: reviewProblem(err)})
 			if first == nil {
 				first = err
 			}
@@ -138,7 +142,6 @@ func ReviewUserAccess(u *kube.Client, reqs []AccessRequest) (AccessReviews, erro
 	}
 	if len(out.Failed) > 0 {
 		kube.LogFactReadFailure("access reviews with the user's token failed", "SelfSubjectAccessReview", first, "failed", len(out.Failed), "of", len(reqs))
-		out.Problem = fmt.Errorf("%w (%s)", ErrAccessReviewFailed, reviewProblem(first))
 	}
 	return out, nil
 }
