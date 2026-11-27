@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { Alert, Content, Stack, StackItem } from "@patternfly/react-core";
+import { Alert, Content, HelperText, HelperTextItem, Stack, StackItem } from "@patternfly/react-core";
+import LockIcon from "@patternfly/react-icons/dist/esm/icons/lock-icon";
 import type { MLflowSamplesRequest } from "../../services/api";
 import type { PlaygroundRequest, ProjectCapabilities, ProjectTargetCapability, ProjectModelRequest, ProjectPipelineServerRequest, ProjectStorageRequest, UpdateStep, WorkbenchRequest } from "../../types";
 import { getProjectCapabilities, streamMLflowSamples, streamPlayground, streamProjectModel, streamProjectPipelineServer, streamProjectStorage, streamWorkbench, toApiError, type ApiError } from "../../services/api";
@@ -73,7 +74,11 @@ export type CapabilityTarget = string | { any: true };
  * target is allowed; without a per-target answer, the action's holds.
  */
 export function useProjectCapability(project: string, action: string, target?: CapabilityTarget): ProjectCapabilityAnswer {
-  const value = useContext(CapabilitiesContext);
+  return capabilityOf(useContext(CapabilitiesContext), project, action, target);
+}
+
+/** The answer of useProjectCapability, from the context's value. */
+function capabilityOf(value: CapabilitiesValue | null, project: string, action: string, target?: CapabilityTarget): ProjectCapabilityAnswer {
   if (!value || value.project !== project) return { allowed: false, reason: CAPABILITY_UNKNOWN };
   if (value.error) {
     return { allowed: false, reason: isNotForUser(value.error) ? value.error.message : CAPABILITY_UNKNOWN };
@@ -92,6 +97,33 @@ export function useProjectCapability(project: string, action: string, target?: C
   if (!cap.allowed) return { allowed: false, reason: cap.reason || CAPABILITY_UNKNOWN, code: cap.code };
   return { allowed: true, reason: null };
 }
+
+/**
+ * Why the user may not use some of a part's controls, said once under them
+ * (not only in each disabled button's tooltip): the distinct refusals the
+ * capabilities gave for actions, each with a lock. Controls that are only
+ * waiting for the answer, or that the user may use, add nothing.
+ */
+export const CapabilityReasons: React.FC<{
+  project: string;
+  actions: { action: string; target?: CapabilityTarget }[];
+  /** Other reasons a control of the part is disabled (the part's state), said first, without a lock. */
+  notes?: (string | null | undefined | false)[];
+}> = ({ project, actions, notes = [] }) => {
+  const value = useContext(CapabilitiesContext);
+  const said = notes.filter((n): n is string => !!n);
+  const reasons = [...new Set(actions.map((a) => capabilityOf(value, project, a.action, a.target)).filter((c) => !c.allowed && !!c.code && !!c.reason).map((c) => c.reason as string))];
+  if (said.length === 0 && reasons.length === 0) return null;
+  // A StackItem of its own: nothing at all (no gap) when there is nothing to say.
+  return (
+    <StackItem>
+      <HelperText>
+        {said.map((n) => <HelperTextItem key={n}>{n}</HelperTextItem>)}
+        {reasons.map((r) => <HelperTextItem key={r} icon={<LockIcon />}>{r}</HelperTextItem>)}
+      </HelperText>
+    </StackItem>
+  );
+};
 
 /** The per-target answers of action in project (a model's), or null when there are none (yet). */
 export function useCapabilityTargets(project: string, action: string): Record<string, ProjectTargetCapability> | null {
@@ -185,15 +217,17 @@ export const ProjectActionButton: React.FC<{
   action: string;
   busy: boolean;
   variant?: "primary" | "secondary" | "danger" | "link";
+  /** A removal: a secondary or link button in the danger style (the filled danger style is the confirmation's). */
+  isDanger?: boolean;
   /** Why the action cannot work in the project's current state, after what RBAC says. */
   blockedReason?: string | null;
   /** The object it acts on, for an action that answers per target (useProjectCapability). */
   target?: CapabilityTarget;
   onClick: () => void;
   children: React.ReactNode;
-}> = ({ project, action, busy, variant = "secondary", blockedReason, target, onClick, children }) => {
+}> = ({ project, action, busy, variant = "secondary", isDanger, blockedReason, target, onClick, children }) => {
   const { reason } = useProjectCapability(project, action, target);
   const disabledReason = reason ?? blockedReason ?? (busy ? "Another action of this page is running in this project." : null);
   // Link variant blends with text links (e.g. Open in MLflow): inline, without extra padding or muted disabled chrome.
-  return <TooltipButton variant={variant} isInline={variant === "link"} size="sm" disabledReason={disabledReason} onClick={onClick}>{children}</TooltipButton>;
+  return <TooltipButton variant={variant} isDanger={isDanger} isInline={variant === "link"} size="sm" disabledReason={disabledReason} onClick={onClick}>{children}</TooltipButton>;
 };

@@ -2506,6 +2506,13 @@ export interface ProjectRecipeStep {
   id: string;
   title: string;
   action: string;
+  /** What the step sets up, in plain words. */
+  description: string;
+  /** How long the step usually takes, and at most. */
+  typicalSeconds: number;
+  maxSeconds: number;
+  /** The steps whose parts it needs first (step IDs). */
+  needs?: string[];
 }
 
 /** GET /api/recipes/project/run?project= (pkg/types ProjectRecipeStatus). */
