@@ -93,6 +93,79 @@ func TestPlatformModules_StuckDashboardWithPausedOperator(t *testing.T) {
 	assertWrites(t, f)
 }
 
+// A module CR that says in its status why its deletion does not finish
+// (live 2026-11-27, RHOAI 3.7.0-ea.1: Kserve default-kserve, Degraded=True
+// DeletionBlocked, its configs referenced by an LLMInferenceService) gets
+// that message as evidence and a fix that says to remove what it names,
+// instead of only "read its logs". The rule is generic: a condition whose
+// reason names a deletion, else a False Ready condition with a message.
+func TestPlatformModules_StuckModuleShowsWhyItsDeletionIsBlocked(t *testing.T) {
+	old := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	blocked := "deletion blocked: rel-kserve-config-llm-template (referenced by recipe-dev/qwen25-05b-instruct); rel-kserve-config-llm-scheduler (referenced by recipe-dev/qwen25-05b-instruct)"
+	for _, tc := range []struct {
+		name, conditions, want, reason string
+	}{
+		{"deletion reason", `[{"type":"Ready","status":"True","reason":"Ready","message":"all good"},{"type":"Degraded","status":"True","reason":"DeletionBlocked","message":"` + blocked + `"}]`,
+			"Its status says why: Degraded=True (DeletionBlocked): " + blocked, "Degraded condition (DeletionBlocked) says what it waits for"},
+		{"false Ready", `[{"type":"Ready","status":"False","reason":"InstancesPresent","message":"cannot delete Kserve while 1 instance(s) still exist"}]`,
+			"Its status says why: Ready=False (InstancesPresent): cannot delete Kserve while 1 instance(s) still exist", "Ready condition (InstancesPresent) says what it waits for"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFakeAPI(t)
+			serveLive36Kinds(f)
+			serveLive36ModuleOperators(f)
+			serveRunningKserveModuleOperator(f)
+			f.json("GET", "/apis/components.platform.opendatahub.io/v1alpha1/kserves", http.StatusOK,
+				`{"items":[{"metadata":{"name":"default-kserve","deletionTimestamp":"`+old+`","finalizers":["kserve-module.opendatahub.io/finalizer"]},"status":{"conditions":`+tc.conditions+`}}]}`)
+			out := diagnostics.CheckPlatformModules(c)
+			var p *Problem
+			for i := range out.Problems {
+				if out.Problems[i].ID == "module-stuck-deleting-kserve" {
+					p = &out.Problems[i]
+				}
+			}
+			if p == nil {
+				t.Fatalf("problems = %+v", out.Problems)
+			}
+			if !strings.Contains(strings.Join(p.Evidence, "\n"), tc.want) {
+				t.Fatalf("evidence = %q", p.Evidence)
+			}
+			if !strings.Contains(p.Fix, tc.reason) || !strings.Contains(p.Fix, "remove what it names") || strings.Contains(p.Fix, "read its logs") {
+				t.Fatalf("fix = %q", p.Fix)
+			}
+			assertWrites(t, f)
+		})
+	}
+	// A True Ready condition, or none, says nothing about the deletion.
+	f, c := newFakeAPI(t)
+	serveLive36Kinds(f)
+	serveLive36ModuleOperators(f)
+	serveRunningKserveModuleOperator(f)
+	f.json("GET", "/apis/components.platform.opendatahub.io/v1alpha1/kserves", http.StatusOK,
+		`{"items":[{"metadata":{"name":"default-kserve","deletionTimestamp":"`+old+`","finalizers":["kserve-module.opendatahub.io/finalizer"]},"status":{"conditions":[{"type":"Ready","status":"True","reason":"Ready","message":"all good"}]}}]}`)
+	out := diagnostics.CheckPlatformModules(c)
+	found := false
+	for _, p := range out.Problems {
+		if p.ID != "module-stuck-deleting-kserve" {
+			continue
+		}
+		found = true
+		if strings.Contains(strings.Join(p.Evidence, " "), "Its status says why") || !strings.Contains(p.Fix, "read its logs") {
+			t.Fatalf("problem = %+v", p)
+		}
+	}
+	if !found {
+		t.Fatalf("problems = %+v", out.Problems)
+	}
+}
+
+// serveRunningKserveModuleOperator serves the kserve module operator's
+// Deployment ready.
+func serveRunningKserveModuleOperator(f *fakeAPI) {
+	f.json("GET", "/apis/apps/v1/namespaces/redhat-ods-applications/deployments/kserve-module-controller-manager", http.StatusOK,
+		`{"spec":{"replicas":1},"status":{"replicas":1,"updatedReplicas":1,"readyReplicas":1,"availableReplicas":1}}`)
+}
+
 func TestManagedConfig_ReportsUnmanagedAndLeftovers(t *testing.T) {
 	f, c := newFakeAPI(t)
 	serveDSCI(f, "redhat-ods-applications")

@@ -3,6 +3,7 @@ package dsc
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -86,12 +87,20 @@ type ownedModuleCR struct {
 	Name       string
 	Finalizers []string
 	Deleting   string
+	// Blocked is what the CR's status says about why its deletion does
+	// not finish (components.ModuleCRItem.DeletionCondition), "" when
+	// nothing.
+	Blocked string
 }
 
 func (o ownedModuleCR) text() string {
 	s := o.Kind.Kind + " " + o.Name
 	if o.Deleting != "" {
-		s += fmt.Sprintf(" (deleting since %s, finalizers %s)", o.Deleting, kube.NonEmpty(strings.Join(o.Finalizers, ", "), "none"))
+		s += fmt.Sprintf(" (deleting since %s, finalizers %s", o.Deleting, kube.NonEmpty(strings.Join(o.Finalizers, ", "), "none"))
+		if o.Blocked != "" {
+			s += "; its status: " + o.Blocked
+		}
+		s += ")"
 	}
 	return s
 }
@@ -115,7 +124,11 @@ func moduleCRsOwnedBy(c *kube.Client, uid string) ([]ownedModuleCR, error) {
 		for _, it := range items {
 			for _, ref := range it.Metadata.OwnerReferences {
 				if ref.UID == uid {
-					out = append(out, ownedModuleCR{Kind: k, Name: it.Metadata.Name, Finalizers: it.Metadata.Finalizers, Deleting: it.Metadata.DeletionTimestamp})
+					cr := ownedModuleCR{Kind: k, Name: it.Metadata.Name, Finalizers: it.Metadata.Finalizers, Deleting: it.Metadata.DeletionTimestamp}
+					if cd, ok := it.DeletionCondition(); ok {
+						cr.Blocked = components.ConditionText(cd, 400)
+					}
+					out = append(out, cr)
 					break
 				}
 			}
@@ -300,7 +313,11 @@ func (s TeardownState) Stuck() string {
 		for _, cr := range s.ModuleCRs {
 			names = append(names, cr.text())
 		}
-		return "these module CRs it owned are still there: " + strings.Join(names, "; ") + ". Each one's module operator removes its finalizer; Diagnostics (Platform modules) names the operator and why it does not finish. Do not remove the finalizers by hand: the module's cleanup would be skipped"
+		msg := "these module CRs it owned are still there: " + strings.Join(names, "; ") + ". Each one's module operator removes its finalizer; Diagnostics (Platform modules) names the operator and why it does not finish."
+		if slices.ContainsFunc(s.ModuleCRs, func(cr ownedModuleCR) bool { return cr.Blocked != "" }) {
+			msg += " Where a module CR's status says what it waits for, remove what it names (for example the models it lists); its deletion then completes."
+		}
+		return msg + " Do not remove the finalizers by hand: the module's cleanup would be skipped"
 	case len(s.Operators) > 0:
 		var names []string
 		for _, o := range s.Operators {

@@ -65,6 +65,45 @@ type ModuleCRItem struct {
 		DeletionTimestamp string     `json:"deletionTimestamp"`
 		OwnerReferences   []OwnerRef `json:"ownerReferences"`
 	} `json:"metadata"`
+	Status struct {
+		Conditions []kube.Condition `json:"conditions"`
+	} `json:"status"`
+}
+
+// DeletionCondition is the condition in which a module CR being deleted
+// says why its deletion does not finish; ok is false when it is not being
+// deleted or reports none. Module operators word it in their own way, so
+// it is the first condition with a message whose reason names a deletion
+// (the kserve module: Degraded=True, reason DeletionBlocked, "deletion
+// blocked: <config> (referenced by <ns>/<model>); ...", kserve
+// kserve-module/pkg/kservemodule/llmisvcconfig_cleanup.go
+// setDeletionBlocked), else a Ready condition that is False with a message
+// (mlflow-operator: Ready=False, reason MLflowInstancesPresent, "cannot
+// delete MLflowOperator while 1 MLflow instance(s) still exist",
+// internal/controller/mlflowoperator_controller.go).
+func (it ModuleCRItem) DeletionCondition() (kube.Condition, bool) {
+	if it.Metadata.DeletionTimestamp == "" {
+		return kube.Condition{}, false
+	}
+	for _, cd := range it.Status.Conditions {
+		if cd.Message != "" && strings.Contains(strings.ToLower(cd.Reason), "delet") {
+			return cd, true
+		}
+	}
+	if cd, ok := kube.FindCondition(it.Status.Conditions, "Ready"); ok && cd.Status == "False" && cd.Message != "" {
+		return cd, true
+	}
+	return kube.Condition{}, false
+}
+
+// ConditionText words a condition as "Type=Status (Reason): message", the
+// message cut to limit characters.
+func ConditionText(cd kube.Condition, limit int) string {
+	s := cd.Type + "=" + kube.NonEmpty(cd.Status, "Unknown")
+	if cd.Reason != "" {
+		s += " (" + cd.Reason + ")"
+	}
+	return s + ": " + kube.TruncateText(cd.Message, limit)
 }
 
 // ListModuleCRs lists the CRs of one module (lower-case kind).

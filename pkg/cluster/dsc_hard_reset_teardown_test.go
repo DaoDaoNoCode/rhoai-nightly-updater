@@ -121,6 +121,34 @@ func TestHardResetWaitsForTheModuleTeardown(t *testing.T) {
 	}
 }
 
+// A module CR that stays and says in its status why (live 2026-11-27: the
+// Kserve CR, Degraded=True DeletionBlocked, its configs referenced by an
+// LLMInferenceService): the failure carries that reason and says to
+// remove what it names. Any module kind: the rule is generic.
+func TestHardResetTimeoutNamesWhyAModuleCRSaysItIsBlocked(t *testing.T) {
+	f, c := teardownWorld(t)
+	operatorRemovesDSCAfter(f, 1)
+	serveModulesOnceDeleted(f)
+	obj := f.get(kueueCRPath)
+	ensureMap(obj, "metadata")["deletionTimestamp"] = "2026-11-19T00:00:00Z"
+	obj["status"] = map[string]any{"conditions": []any{
+		map[string]any{"type": "Ready", "status": "True", "reason": "Ready", "message": "ready"},
+		map[string]any{"type": "Degraded", "status": "True", "reason": "DeletionBlocked", "message": "deletion blocked: rel-config-llm-template (referenced by recipe-dev/qwen25-05b-instruct)"},
+	}}
+	f.put(kueueCRPath, obj)
+	res, steps := runHardReset(t, c, nil)
+	want := "Kueue default-kueue (deleting since 2026-11-19T00:00:00Z, finalizers platform.opendatahub.io/finalizer; its status: Degraded=True (DeletionBlocked): deletion blocked: rel-config-llm-template (referenced by recipe-dev/qwen25-05b-instruct))"
+	if res.Success || res.ErrorCode != "timeout" || !strings.Contains(res.Message, want) || !strings.Contains(res.Message, "remove what it names") {
+		t.Fatalf("result = %+v", res)
+	}
+	if !strings.Contains(stepsText(steps), want) {
+		t.Fatalf("steps lack %q:\n%s", want, stepsText(steps))
+	}
+	if posts := f.callsTo(http.MethodPost, dscV3List); len(posts) != 0 {
+		t.Fatalf("created: %+v", posts)
+	}
+}
+
 // A module CR that stays: the reset stops, creates nothing, names it and
 // says what to check; Finish refuses while it is there.
 func TestHardResetTimesOutOnAModuleCRAndFinishWaits(t *testing.T) {
