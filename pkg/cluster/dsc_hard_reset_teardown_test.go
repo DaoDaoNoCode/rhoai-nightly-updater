@@ -185,7 +185,7 @@ func TestHardResetTimesOutOnAModuleCRAndFinishWaits(t *testing.T) {
 	if posts := f.callsTo(http.MethodPost, dscV3List); len(posts) != 0 {
 		t.Fatalf("created: %+v", posts)
 	}
-	pending, err := dsc.PendingHardReset(c)
+	pending, err := dsc.PendingHardReset(c, "")
 	if err != nil || pending == nil {
 		t.Fatalf("pending %+v %v", pending, err)
 	}

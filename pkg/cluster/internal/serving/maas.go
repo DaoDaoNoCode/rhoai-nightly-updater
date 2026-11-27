@@ -102,6 +102,9 @@ const (
 	// (dsc.restoreFieldOwners).
 	MaaSPortalAnnotation = "rhoai-nightly-updater/maas-portal-previous"
 	MaaSPortalManager    = "rhoai-nightly-updater-maas-portal"
+	// MaaSPortalUnset is MaaSPortalAnnotation's value when the portal's
+	// managementState was not set before.
+	MaaSPortalUnset = "unset"
 	// MaaSModelFinalizer is maas-controller's on a MaaSModelRef
 	// (maasmodelref_controller.go).
 	MaaSModelFinalizer = "maas.opendatahub.io/model-cleanup"

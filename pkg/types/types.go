@@ -668,7 +668,17 @@ type DSCHardResetRecord struct {
 	// reset sets each on the new DSC once it exists. One for a field it
 	// does not keep is dropped.
 	AnnotationMarks []DSCAnnotationMark `json:"annotationMarks,omitempty"`
+	// Phase is "" until the new DSC exists, then DSCHardResetRestoring
+	// while the reset puts back FieldOwners and AnnotationMarks on it
+	// (NewUID): a stop then leaves the record, so Finish the hard reset puts
+	// back what is left on that DSC. The record is cleared once that is done.
+	Phase  string `json:"phase,omitempty"`
+	NewUID string `json:"newUID,omitempty"`
 }
+
+// DSCHardResetRestoring is DSCHardResetRecord.Phase once the new DSC exists
+// and the reset puts back this tool's marks on it.
+const DSCHardResetRestoring = "restoring-marks"
 
 // DSCAnnotationMark is an annotation this tool keeps on a
 // DataScienceCluster as its mark on a field.
@@ -700,6 +710,9 @@ type DSCPendingHardReset struct {
 	StartedAt       string `json:"startedAt"`
 	// Token binds "Finish the hard reset" to this object.
 	Token string `json:"token"`
+	// Phase is DSCHardResetRestoring when the DataScienceCluster exists (the
+	// one the reset created) and only this tool's marks are left to put back.
+	Phase string `json:"phase,omitempty"`
 }
 
 // DSCFinishRequest is the body of POST /api/components/dsc/hard-reset/finish.

@@ -32,7 +32,7 @@ const (
 	captureUserManager    = "rhoai-nightly-updater-capture-user"
 	portalAnnotation      = serving.MaaSPortalAnnotation
 	portalManager         = serving.MaaSPortalManager
-	unsetValue            = "unset"
+	unsetValue            = serving.MaaSPortalUnset
 	componentsGroup       = "components.platform.opendatahub.io"
 )
 

@@ -97,11 +97,13 @@ func leaves(prefix string, v any) map[string]any {
 // (none: 409, "uid mismatch", as the apply would otherwise create it),
 // metadata.resourceVersion its current one (409); a field applied with
 // another value than the stored one is a conflict (409; never forced: a
-// force is refused here); otherwise the manager's Apply entry owns each
-// applied field besides its other owners, and no value changes. writes,
-// when set, runs before each apply is checked (a controller's write
-// in between).
-func serveDSCApply(f *resourceFake, before func(n int, obj map[string]any)) {
+// force is refused here); otherwise the manager's Apply entry owns exactly
+// the applied fields, besides their other owners, and no applied value
+// changes. As the API server does, a field the manager's earlier apply
+// owned that this one leaves out is dropped from the entry, and removed
+// from the object when no other entry owns it. before, when set, runs
+// before each apply is checked (a controller's write in between).
+func serveDSCApply(t *testing.T, f *resourceFake, before func(n int, obj map[string]any)) {
 	n := 0
 	f.intercept = func(w http.ResponseWriter, r *http.Request, body []byte) bool {
 		if r.Method != http.MethodPatch || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/apply-patch") || !strings.Contains(r.URL.Path, "/datascienceclusters/") {
@@ -150,8 +152,24 @@ func serveDSCApply(f *resourceFake, before func(n int, obj map[string]any)) {
 		nextMeta := ensureMap(next, "metadata")
 		entries, _ := nextMeta["managedFields"].([]any)
 		manager := r.URL.Query().Get("fieldManager")
-		entries = append(entries, map[string]any{"manager": manager, "operation": "Apply", "fieldsV1": fieldsOf(owned...)})
-		nextMeta["managedFields"] = entries
+		var kept []any
+		var before []string
+		for _, e := range entries {
+			em, _ := e.(map[string]any)
+			if em["manager"] == manager && em["operation"] == "Apply" && em["subresource"] == nil {
+				fv, _ := em["fieldsV1"].(map[string]any)
+				before = fieldLeaves("", fv)
+				continue
+			}
+			kept = append(kept, e)
+		}
+		for _, p := range before {
+			if slices.Contains(owned, p) || ownedByAnother(kept, p) {
+				continue
+			}
+			setPath(t, next, p, nil) // pruned: nobody owns it any more
+		}
+		nextMeta["managedFields"] = append(kept, map[string]any{"manager": manager, "operation": "Apply", "fieldsV1": fieldsOf(owned...)})
 		f.bumpRV(nextMeta)
 		f.objects[k] = next
 		f.write(w, 200, next)
@@ -216,6 +234,41 @@ func activityNames(f *resourceFake, want ...string) bool {
 			all = all && strings.Contains(call.Body, w)
 		}
 		if all {
+			return true
+		}
+	}
+	return false
+}
+
+// fieldLeaves returns the dotted paths a fieldsV1 tree owns (its "f:"
+// leaves).
+func fieldLeaves(prefix string, node map[string]any) []string {
+	var out []string
+	for k, child := range node {
+		name, ok := strings.CutPrefix(k, "f:")
+		if !ok {
+			continue
+		}
+		p := strings.TrimPrefix(prefix+"."+name, ".")
+		cm, _ := child.(map[string]any)
+		if sub := fieldLeaves(p, cm); len(sub) > 0 {
+			out = append(out, sub...)
+		} else {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ownedByAnother reports whether one of entries owns the dotted path.
+func ownedByAnother(entries []any, path string) bool {
+	for _, e := range entries {
+		em, _ := e.(map[string]any)
+		if em["subresource"] != nil {
+			continue
+		}
+		fv, _ := em["fieldsV1"].(map[string]any)
+		if slices.Contains(fieldLeaves("", fv), path) {
 			return true
 		}
 	}
@@ -371,7 +424,7 @@ func assertApplies(t *testing.T, f *resourceFake) {
 func TestHardResetKeepsTheToolsFieldOwners(t *testing.T) {
 	f, c := ownedFieldsWorld(t)
 	operatorRemovesDSCAfter(f, 2)
-	serveDSCApply(f, func(n int, obj map[string]any) {
+	serveDSCApply(t, f, func(n int, obj map[string]any) {
 		if n == 1 { // the operator's status write moves the resourceVersion
 			f.bumpRV(ensureMap(obj, "metadata"))
 		}
@@ -455,8 +508,8 @@ func TestFinishHardResetRestoresTheRecordedFieldOwners(t *testing.T) {
 	f.mu.Unlock()
 	f.put("/apis/dscinitialization.opendatahub.io/v2/dscinitializations/default-dsci", map[string]any{
 		"metadata": map[string]any{"name": "default-dsci"}, "status": map[string]any{"release": map[string]any{"name": dsc.SelfManagedPlatform}}})
-	serveDSCApply(f, nil)
-	pending, err := dsc.PendingHardReset(c)
+	serveDSCApply(t, f, nil)
+	pending, err := dsc.PendingHardReset(c, "")
 	if err != nil || pending == nil {
 		t.Fatalf("pending = %+v, %v", pending, err)
 	}
@@ -479,6 +532,7 @@ func TestHardResetWarnsWhenTheOwnersAreNotRestored(t *testing.T) {
 		serve    func(f *resourceFake)
 		want     []string
 		activity string
+		notWant  []string
 	}{
 		{"refused", func(f *resourceFake) {
 			f.intercept = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
@@ -491,9 +545,9 @@ func TestHardResetWarnsWhenTheOwnersAreNotRestored(t *testing.T) {
 		}, []string{
 			"aigateway.modelsAsAService.managementState (the API server refused the apply: forbidden): Clean up of MaaS will then ask you to turn MaaS off yourself",
 			"kueue.managementState (the API server refused the apply: forbidden): Clean up will then not turn kueue back",
-		}, "kueue.managementState (" + kueueManager + ")"},
+		}, "kept fields lost this tool's mark: kueue.managementState (" + kueueManager + ")", nil},
 		{"changed after the create", func(f *resourceFake) {
-			serveDSCApply(f, nil)
+			serveDSCApply(t, f, nil)
 			prev := f.onGet
 			f.onGet = func(k fakeKey, obj map[string]any) {
 				prev(k, obj)
@@ -504,9 +558,27 @@ func TestHardResetWarnsWhenTheOwnersAreNotRestored(t *testing.T) {
 					setPath(t, obj, "spec.components.kueue.managementState", "Removed")
 				}
 			}
-		}, []string{"kueue.managementState (it was set to another value after the create): Clean up will then not turn kueue back"}, "kueue.managementState (" + kueueManager + ")"},
+		}, []string{"These kept fields were changed after the create, so they are no longer this tool's: kueue.managementState (set to another value after the create)."},
+			"changed after the create: kueue.managementState (" + kueueManager + ")", []string{"Clean up will then not turn kueue back"}},
+		{"the read that confirms them fails", func(f *resourceFake) {
+			serveDSCApply(t, f, nil)
+			applies := f.intercept
+			marked := false
+			f.intercept = func(w http.ResponseWriter, r *http.Request, body []byte) bool {
+				if r.URL.Path == dscV3Path && r.Method == http.MethodPatch && strings.Contains(string(body), serving.MaaSPortalAnnotation) {
+					marked = true // the last write; the next read confirms
+				} else if r.URL.Path == dscV3Path && r.Method == http.MethodGet && marked {
+					marked = false
+					f.status(w, http.StatusInternalServerError, "etcd timeout")
+					return true
+				}
+				return applies(w, r, body)
+			}
+		}, []string{"This tool could not confirm its mark on: kueue.managementState (the DataScienceCluster could not be read: ",
+			"annotation " + serving.MaaSPortalAnnotation + " (the DataScienceCluster could not be read: "},
+			"could not confirm the tool's mark on: ", []string{"lost this tool's mark", "Clean up will then", "Clean up of MaaS will then"}},
 		{"the portal's mark refused", func(f *resourceFake) {
-			serveDSCApply(f, nil)
+			serveDSCApply(t, f, nil)
 			applies := f.intercept
 			f.intercept = func(w http.ResponseWriter, r *http.Request, body []byte) bool {
 				if r.Method == http.MethodPatch && r.URL.Path == dscV3Path && strings.HasPrefix(r.Header.Get("Content-Type"), "application/merge-patch") && strings.Contains(string(body), serving.MaaSPortalAnnotation) {
@@ -516,14 +588,14 @@ func TestHardResetWarnsWhenTheOwnersAreNotRestored(t *testing.T) {
 				return applies(w, r, body)
 			}
 		}, []string{"annotation " + serving.MaaSPortalAnnotation + " (the API server refused the patch: forbidden): Clean up of MaaS will then leave the MaaS portal on"},
-			"annotation " + serving.MaaSPortalAnnotation + " (" + serving.MaaSPortalManager + ")"},
+			"kept fields lost this tool's mark: annotation " + serving.MaaSPortalAnnotation + " (" + serving.MaaSPortalManager + ")", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, c := ownedFieldsWorld(t)
 			operatorRemovesDSCAfter(f, 2)
 			tc.serve(f)
 			res, steps := runHardResetKeeping(t, c, true)
-			if !res.Success || !strings.Contains(res.Message, "lost this tool's mark, so this tool now treats them as set by someone else") {
+			if !res.Success || !strings.Contains(res.Message, "The DataScienceCluster exists. ") {
 				t.Fatalf("result = %+v", res)
 			}
 			for _, w := range tc.want {
@@ -537,10 +609,18 @@ func TestHardResetWarnsWhenTheOwnersAreNotRestored(t *testing.T) {
 					create = s.Message
 				}
 			}
-			if !strings.Contains(create, "lost this tool's mark") {
+			if !strings.Contains(create, "The DataScienceCluster exists. ") {
 				t.Errorf("create step = %q", create)
 			}
-			if !activityNames(f, "kept fields lost this tool's mark: ", tc.activity) {
+			for _, bad := range tc.notWant {
+				if strings.Contains(res.Message, bad) {
+					t.Errorf("message has %q: %s", bad, res.Message)
+				}
+			}
+			if hardResetRecordOf(t, f) != "" {
+				t.Error("the record is left after the restore ended")
+			}
+			if !activityNames(f, "default-dsc: created; ", tc.activity) {
 				t.Error("no activity entry names the fields")
 			}
 			if tc.name == "changed after the create" {
@@ -568,7 +648,7 @@ func TestHardResetReassertsOnlyKeptToolOwnedFields(t *testing.T) {
 			putMaaSRecord(t, f, serving.MaaSRecord{})
 		}
 		operatorRemovesDSCAfter(f, 2)
-		serveDSCApply(f, nil)
+		serveDSCApply(t, f, nil)
 		res, _ := runHardResetKeeping(t, c, keep)
 		if !res.Success {
 			t.Fatalf("keep %v: result = %+v", keep, res)

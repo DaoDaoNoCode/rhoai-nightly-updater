@@ -43,12 +43,33 @@ import (
 // One mark is an annotation instead (dscAnnotationMarks): the MaaS portal's.
 // The new DSC gets it back the same way, when the reset keeps the portal
 // with the same value; it is dropped otherwise.
+//
+// Both are read from the DSC the delete is bound to (deleteCheck), and only
+// known pairs are kept (knownOwnerPair, knownMark), here and when Finish the
+// hard reset reads them back from the record. The record stays until they
+// are put back (phase DSCHardResetRestoring, with the new DSC's UID): a stop
+// in between leaves it, and Finish puts back what is left.
 
-// fieldGuardManager reports whether manager is one whose ownership of a
-// DataScienceCluster field this tool reads as "still as this tool set it":
-// an Environment feature's component manager or MaaS's.
-func fieldGuardManager(manager string) bool {
-	return manager == serving.MaaSDSCManager || strings.HasPrefix(manager, envkit.DSCComponentManagerPrefix)
+// knownOwnerPair reports whether o is a pair this tool writes: MaaS's
+// manager on aigateway or aigateway.modelsAsAService, or an Environment
+// feature's component manager on its own top-level component, each the
+// managementState of a toggle in byKey (the CRD's tree).
+func knownOwnerPair(o types.DSCFieldOwner, byKey map[string]components.DSCToggle) bool {
+	n := len(o.Path)
+	if n < 4 || o.Path[0] != "spec" || o.Path[1] != "components" || o.Path[n-1] != "managementState" {
+		return false
+	}
+	key := strings.Join(o.Path[2:n-1], ".")
+	if t, ok := byKey[key]; !ok || !t.Toggle {
+		return false
+	}
+	switch {
+	case o.Manager == serving.MaaSDSCManager:
+		return key == "aigateway" || key == "aigateway.modelsAsAService"
+	case strings.HasPrefix(o.Manager, envkit.DSCComponentManagerPrefix):
+		return n == 4 && strings.TrimPrefix(o.Manager, envkit.DSCComponentManagerPrefix) == key
+	}
+	return false
 }
 
 // fieldsV1Path is path as a chain of fieldsV1 keys ("f:spec", ...).
@@ -104,10 +125,47 @@ func annotationMarkFor(key, manager string, path []string) (dscAnnotationMark, b
 	return dscAnnotationMark{}, false
 }
 
-// keptPaths returns the fields the new DSC obj keeps from the old one with
-// the same value: the managementState of each kept toggle, and the
+// knownMark reports whether mk is a mark this tool keeps, on a toggle of
+// byKey, with a value the mark can have: a state the toggle's schema allows
+// or serving.MaaSPortalUnset (the state before was not set).
+func knownMark(mk types.DSCAnnotationMark, byKey map[string]components.DSCToggle) bool {
+	if _, ok := annotationMarkFor(mk.Annotation, mk.Manager, mk.Path); !ok {
+		return false
+	}
+	t, ok := byKey[strings.Join(mk.Path[2:len(mk.Path)-1], ".")]
+	return ok && t.Toggle && (mk.Value == serving.MaaSPortalUnset || slices.Contains(t.Allowed, mk.Value))
+}
+
+// recordedMarksRefusal checks what a record names against the CRD's toggles
+// (byKey) before Finish uses it: "" when every owner and mark is one this
+// tool writes, else why not.
+func recordedMarksRefusal(owners []types.DSCFieldOwner, marks []types.DSCAnnotationMark, byKey map[string]components.DSCToggle) string {
+	for _, o := range owners {
+		if !knownOwnerPair(o, byKey) {
+			return fmt.Sprintf("the recorded hard reset names field manager %s on %s, which is not a field this tool marks", o.Manager, strings.Join(o.Path, "."))
+		}
+	}
+	for _, mk := range marks {
+		if !knownMark(mk, byKey) {
+			return fmt.Sprintf("the recorded hard reset names annotation %s=%q by %s on %s, which is not a mark this tool keeps", mk.Annotation, mk.Value, mk.Manager, strings.Join(mk.Path, "."))
+		}
+	}
+	return ""
+}
+
+// togglesByKey indexes the CRD's toggle tree at a version.
+func togglesByKey(spec map[string]any) map[string]components.DSCToggle {
+	out := map[string]components.DSCToggle{}
+	for _, t := range components.DSCToggleTree(spec) {
+		out[t.Key()] = t
+	}
+	return out
+}
+
+// keptPaths returns the fields the new DSC obj keeps from the old one (old)
+// with the same value: the managementState of each kept toggle, and the
 // protected fields.
-func (v *dscView) keptPaths(kept []string, obj map[string]any) [][]string {
+func (v *dscView) keptPaths(old map[string]any, kept []string, obj map[string]any) [][]string {
 	var paths [][]string
 	for _, key := range kept {
 		if t, ok := v.byKey[key]; ok {
@@ -119,9 +177,9 @@ func (v *dscView) keptPaths(kept []string, obj map[string]any) [][]string {
 	}
 	var out [][]string
 	for _, p := range paths {
-		old, inOld := components.LookupPath(v.obj, p)
+		was, inOld := components.LookupPath(old, p)
 		now, inNew := components.LookupPath(obj, p)
-		if inOld && inNew && kube.JSONEqual(old, now) {
+		if inOld && inNew && kube.JSONEqual(was, now) {
 			out = append(out, p)
 		}
 	}
@@ -129,20 +187,21 @@ func (v *dscView) keptPaths(kept []string, obj map[string]any) [][]string {
 }
 
 // keptAnnotationMarks returns this tool's annotation marks on the old DSC
-// whose field the new DSC obj keeps with the same value. A mark on a field
-// the reset does not keep is left out: the field is the release default's
-// now, not what this tool set.
-func (v *dscView) keptAnnotationMarks(kept []string, obj map[string]any) []types.DSCAnnotationMark {
-	paths := v.keptPaths(kept, obj)
+// (old, its metadata meta) whose field the new DSC obj keeps with the same
+// value. A mark on a field the reset does not keep is left out: the field
+// is the release default's now, not what this tool set.
+func (v *dscView) keptAnnotationMarks(old map[string]any, meta kube.ObjectMeta, kept []string, obj map[string]any) []types.DSCAnnotationMark {
+	paths := v.keptPaths(old, kept, obj)
 	var out []types.DSCAnnotationMark
 	for _, m := range dscAnnotationMarks {
-		value, ok := v.meta.Annotations[m.key]
+		value, ok := meta.Annotations[m.key]
 		if !ok {
 			continue
 		}
 		for _, p := range m.paths {
-			if slices.ContainsFunc(paths, func(k []string) bool { return slices.Equal(k, p) }) {
-				out = append(out, types.DSCAnnotationMark{Annotation: m.key, Value: value, Manager: m.manager, Path: p})
+			mk := types.DSCAnnotationMark{Annotation: m.key, Value: value, Manager: m.manager, Path: p}
+			if slices.ContainsFunc(paths, func(k []string) bool { return slices.Equal(k, p) }) && knownMark(mk, v.byKey) {
+				out = append(out, mk)
 				break
 			}
 		}
@@ -151,16 +210,17 @@ func (v *dscView) keptAnnotationMarks(kept []string, obj map[string]any) []types
 }
 
 // keptFieldOwners returns, for each field the new DSC obj keeps from the
-// old one with the same value (keptPaths), the managers that guard a field
-// (fieldGuardManager) and own it in the old DSC as read. A field kept that
-// no such manager owns has none.
-func (v *dscView) keptFieldOwners(kept []string, obj map[string]any) []types.DSCFieldOwner {
+// old one (old, its metadata meta) with the same value (keptPaths), the
+// managers that own it there and write it (knownOwnerPair). A field kept
+// that no such manager owns has none.
+func (v *dscView) keptFieldOwners(old map[string]any, meta kube.ObjectMeta, kept []string, obj map[string]any) []types.DSCFieldOwner {
 	var out []types.DSCFieldOwner
-	for _, p := range v.keptPaths(kept, obj) {
+	for _, p := range v.keptPaths(old, kept, obj) {
 		var managers []string
-		for _, e := range v.meta.ManagedFields {
-			if e.Subresource == "" && fieldGuardManager(e.Manager) && !slices.Contains(managers, e.Manager) &&
-				v.meta.OwnsFieldPath([]string{e.Manager}, fieldsV1Path(p)...) {
+		for _, e := range meta.ManagedFields {
+			o := types.DSCFieldOwner{Manager: e.Manager, Path: p}
+			if e.Subresource == "" && !slices.Contains(managers, e.Manager) && knownOwnerPair(o, v.byKey) &&
+				meta.OwnsFieldPath([]string{e.Manager}, fieldsV1Path(p)...) {
 				managers = append(managers, e.Manager)
 			}
 		}
@@ -172,9 +232,9 @@ func (v *dscView) keptFieldOwners(kept []string, obj map[string]any) []types.DSC
 	return out
 }
 
-// fieldOwnerAttempts bounds the applies of one manager: the operator's
-// status writes move the resourceVersion the apply is bound to, and each
-// attempt reads the DSC again first.
+// fieldOwnerAttempts bounds the writes of one manager or mark: the
+// operator's status writes move the resourceVersion they are bound to, and
+// each attempt reads the DSC again first.
 const fieldOwnerAttempts = 3
 
 // readDSCObject reads the DSC at path: the object, its metadata, and
@@ -207,62 +267,163 @@ func setFieldIn(obj map[string]any, path []string, value any) {
 	m[path[len(path)-1]] = value
 }
 
+// appliedLeaves returns the fields manager owns through its Apply entry on
+// the object (meta), as paths of field names; ok is false when the entry
+// owns something an apply of field values cannot name (a list item, a
+// set, or a map owned as a whole).
+func appliedLeaves(meta kube.ObjectMeta, manager string) (paths [][]string, ok bool) {
+	ok = true
+	var walk func(raw json.RawMessage, path []string)
+	walk = func(raw json.RawMessage, path []string) {
+		var node map[string]json.RawMessage
+		if json.Unmarshal(raw, &node) != nil {
+			ok = false
+			return
+		}
+		children := 0
+		for k, child := range node {
+			if k == "." {
+				continue
+			}
+			name, isField := strings.CutPrefix(k, "f:")
+			if !isField {
+				ok = false
+				continue
+			}
+			children++
+			walk(child, append(slices.Clone(path), name))
+		}
+		_, whole := node["."]
+		switch {
+		case children == 0 && whole:
+			ok = false
+		case children == 0 && len(path) > 0:
+			paths = append(paths, path)
+		}
+	}
+	for _, e := range meta.ManagedFields {
+		if e.Manager != manager || e.Operation != "Apply" || e.Subresource != "" {
+			continue
+		}
+		for k, child := range e.FieldsV1 {
+			name, isField := strings.CutPrefix(k, "f:")
+			if !isField {
+				ok = false
+				continue
+			}
+			walk(child, []string{name})
+		}
+	}
+	return paths, ok
+}
+
+// markOutcome is what became of one owner or mark.
+type markOutcome int
+
+const (
+	marked      markOutcome = iota // written; confirmed by the read after
+	refused                        // the API server (or this tool, to drop nothing) refused the write
+	changed                        // its field has another value than created: someone set it since
+	unconfirmed                    // the DSC could not be read, was replaced, or the run stopped
+)
+
+type outcome struct {
+	kind markOutcome
+	why  string
+}
+
+// failed classifies a failed write: a stopped run or a read that failed
+// cannot tell, anything else the API server refused.
+func failed(c *kube.Client, what string, err error) outcome {
+	if c.Context().Err() != nil {
+		return outcome{unconfirmed, "the run was stopped: " + stopCause(c.Context())}
+	}
+	return outcome{refused, "the API server refused the " + what + ": " + rhoai.ConversionMessage(err)}
+}
+
+// readFailed classifies a read of the DSC that did not give the one this
+// reset created.
+func readFailed(c *kube.Client, err error, found bool) outcome {
+	switch {
+	case err != nil && c.Context().Err() != nil:
+		return outcome{unconfirmed, "the run was stopped: " + stopCause(c.Context())}
+	case err != nil:
+		return outcome{unconfirmed, "the DataScienceCluster could not be read: " + rhoai.ConversionMessage(err)}
+	case !found:
+		return outcome{unconfirmed, "the DataScienceCluster this reset created is gone"}
+	}
+	return outcome{unconfirmed, "the DataScienceCluster was replaced since this reset created it"}
+}
+
 // applyFieldOwner makes manager an owner again of fields in the DSC at
 // path: a server-side apply as manager (not forced, fieldValidation=Strict)
 // of each field's value, bound to the DSC this reset created (its uid) as
 // read right before (its resourceVersion), and only for a field whose
-// value is still the one created (obj). It returns why each field was not
-// applied ("" when it was).
-func applyFieldOwner(c *kube.Client, path, uid string, obj map[string]any, manager string, fields []types.DSCFieldOwner) []string {
-	reasons := make([]string, len(fields))
-	fill := func(why string) []string {
-		for i := range reasons {
-			if reasons[i] == "" {
-				reasons[i] = why
+// value is still the one created (obj). An apply replaces the manager's
+// earlier apply, and a field it owned that the new one leaves out would be
+// dropped: so the fields its Apply entry already owns (an earlier attempt's)
+// go into the body too, at their current value, and when the entry owns
+// something the body cannot name the manager is not applied at all.
+func applyFieldOwner(c *kube.Client, path, uid string, obj map[string]any, manager string, fields []types.DSCFieldOwner) []outcome {
+	out := make([]outcome, len(fields))
+	done := make([]bool, len(fields))
+	fill := func(o outcome) []outcome {
+		for i := range out {
+			if !done[i] {
+				out[i], done[i] = o, true
 			}
 		}
-		return reasons
+		return out
 	}
 	for attempt := 1; ; attempt++ {
 		live, meta, found, err := readDSCObject(c, path)
-		switch {
-		case err != nil:
-			return fill("the DataScienceCluster could not be read: " + rhoai.ConversionMessage(err))
-		case !found || uid == "" || meta.UID != uid || meta.ResourceVersion == "":
-			return fill("the DataScienceCluster this reset created was deleted or replaced since")
+		if err != nil || !found || uid == "" || meta.UID != uid || meta.ResourceVersion == "" {
+			return fill(readFailed(c, err, found))
 		}
 		body := map[string]any{"apiVersion": obj["apiVersion"], "kind": "DataScienceCluster",
 			"metadata": map[string]any{"name": meta.Name, "uid": uid, "resourceVersion": meta.ResourceVersion}}
-		applying := 0
+		var applying [][]string
 		for i, f := range fields {
-			if reasons[i] != "" {
+			if done[i] {
 				continue
 			}
 			want, _ := components.LookupPath(obj, f.Path)
 			now, ok := components.LookupPath(live, f.Path)
 			if !ok || !kube.JSONEqual(want, now) {
-				reasons[i] = "it was set to another value after the create"
+				out[i], done[i] = outcome{changed, "set to another value after the create"}, true
 				continue
 			}
 			setFieldIn(body, f.Path, now)
-			applying++
+			applying = append(applying, f.Path)
 		}
-		if applying == 0 {
-			return reasons
+		if len(applying) == 0 {
+			return out
+		}
+		owned, ok := appliedLeaves(meta, manager)
+		if !ok {
+			return fill(outcome{refused, manager + " already owns fields an apply of these alone would drop, so this tool did not apply it"})
+		}
+		for _, p := range owned {
+			if slices.ContainsFunc(applying, func(a []string) bool { return slices.Equal(a, p) }) {
+				continue
+			}
+			if v, ok := components.LookupPath(live, p); ok {
+				setFieldIn(body, p, v)
+			}
 		}
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return fill("the apply could not be encoded: " + err.Error())
+			return fill(outcome{refused, "the apply could not be encoded: " + err.Error()})
 		}
 		q := url.Values{"fieldManager": {manager}, "fieldValidation": {"Strict"}}
 		_, _, err = c.Do(http.MethodPatch, path, "application/apply-patch+yaml", raw, q)
 		switch {
 		case err == nil:
-			return reasons
+			return fill(outcome{marked, ""})
 		case kube.IsK8sConflict(err) && attempt < fieldOwnerAttempts:
 			continue
 		}
-		return fill("the API server refused the apply: " + rhoai.ConversionMessage(err))
+		return fill(failed(c, "apply", err))
 	}
 }
 
@@ -271,51 +432,37 @@ func applyFieldOwner(c *kube.Client, path, uid string, obj map[string]any, manag
 // writes it does), bound to the DSC this reset created (metadata.uid, which
 // the API server refuses to change) as read right before (its
 // resourceVersion), and only while the field it marks still has the value
-// created (obj) and the annotation is absent or already has the value. It
-// returns why it was not set ("" when it was).
-func applyAnnotationMark(c *kube.Client, path, uid string, obj map[string]any, mark types.DSCAnnotationMark) string {
+// created (obj) and the annotation is absent or already has the value.
+func applyAnnotationMark(c *kube.Client, path, uid string, obj map[string]any, mark types.DSCAnnotationMark) outcome {
 	for attempt := 1; ; attempt++ {
 		live, meta, found, err := readDSCObject(c, path)
-		switch {
-		case err != nil:
-			return "the DataScienceCluster could not be read: " + rhoai.ConversionMessage(err)
-		case !found || uid == "" || meta.UID != uid || meta.ResourceVersion == "":
-			return "the DataScienceCluster this reset created was deleted or replaced since"
+		if err != nil || !found || uid == "" || meta.UID != uid || meta.ResourceVersion == "" {
+			return readFailed(c, err, found)
 		}
 		want, _ := components.LookupPath(obj, mark.Path)
 		if now, ok := components.LookupPath(live, mark.Path); !ok || !kube.JSONEqual(want, now) {
-			return fieldName(mark.Path) + " was set to another value after the create"
+			return outcome{changed, fieldName(mark.Path) + " was set to another value after the create"}
 		}
 		if have, ok := meta.Annotations[mark.Annotation]; ok {
 			if have == mark.Value {
-				return ""
+				return outcome{marked, ""}
 			}
-			return "the DataScienceCluster has it with another value now"
+			return outcome{changed, "the DataScienceCluster has it with another value now"}
 		}
 		raw, err := json.Marshal(map[string]any{"metadata": map[string]any{"uid": uid, "resourceVersion": meta.ResourceVersion,
 			"annotations": map[string]any{mark.Annotation: mark.Value}}})
 		if err != nil {
-			return "the patch could not be encoded: " + err.Error()
+			return outcome{refused, "the patch could not be encoded: " + err.Error()}
 		}
 		_, _, err = c.Do(http.MethodPatch, path, "application/merge-patch+json", raw, url.Values{"fieldManager": {mark.Manager}})
 		switch {
 		case err == nil:
-			return ""
+			return outcome{marked, ""}
 		case kube.IsK8sConflict(err) && attempt < fieldOwnerAttempts:
 			continue
 		}
-		return "the API server refused the patch: " + rhoai.ConversionMessage(err)
+		return failed(c, "patch", err)
 	}
-}
-
-// ownersResult is what restoreFieldOwners did: a line per field that is
-// this tool's again, and per field that is not.
-type ownersResult struct {
-	restored []string
-	lost     []string
-	// lostNames are the lost fields with their managers, for the activity
-	// log (no reasons).
-	lostNames []string
 }
 
 // lostMarkMeaning says what a field without its mark means for the part of
@@ -333,112 +480,156 @@ func lostMarkMeaning(o types.DSCFieldOwner) string {
 	return "this tool will then not change it back"
 }
 
-// restoreFieldOwners makes each of owners (from keptFieldOwners) an owner
-// again of its field in the DSC at path, which this reset created (uid)
-// from obj, sets each of marks (keptAnnotationMarks), then reads the DSC
-// once more and confirms with the same tests the ownership checks make
-// (kube.ObjectMeta.OwnsFieldPath; the annotation and its value) that each
-// is there. A recorded owner that is not a guard manager, a mark that is
-// not one of dscAnnotationMarks, or a field outside spec.components, is
-// not applied (the record is read back from a ConfigMap).
+// ownersResult is what restoreFieldOwners did, a line per owner or mark in
+// each class, with the names alone (for the activity log) of those that
+// are not marked.
+type ownersResult struct {
+	restored, lost, changed, unconfirmed      []string
+	lostNames, changedNames, unconfirmedNames []string
+}
+
+func (r *ownersResult) add(o outcome, name, manager, meaning string) {
+	who := fmt.Sprintf("%s (%s)", name, manager)
+	switch o.kind {
+	case marked:
+		r.restored = append(r.restored, who)
+	case refused:
+		r.lost = append(r.lost, fmt.Sprintf("%s (%s): %s", name, o.why, meaning))
+		r.lostNames = append(r.lostNames, who)
+	case changed:
+		r.changed = append(r.changed, fmt.Sprintf("%s (%s)", name, o.why))
+		r.changedNames = append(r.changedNames, who)
+	default:
+		r.unconfirmed = append(r.unconfirmed, fmt.Sprintf("%s (%s)", name, o.why))
+		r.unconfirmedNames = append(r.unconfirmedNames, who)
+	}
+}
+
+// restoreFieldOwners makes each of owners an owner again of its field in
+// the DSC at path, which this reset created (uid) from obj, sets each of
+// marks, then reads the DSC once more and confirms with the same tests the
+// ownership checks make (kube.ObjectMeta.OwnsFieldPath; the annotation and
+// its value) that each is there. owners and marks are known pairs
+// (keptFieldOwners, keptAnnotationMarks, or a record recordedMarksRefusal
+// accepted).
 func restoreFieldOwners(c *kube.Client, path, uid string, obj map[string]any, owners []types.DSCFieldOwner, marks []types.DSCAnnotationMark) ownersResult {
 	var res ownersResult
-	lost := func(o types.DSCFieldOwner, why string) {
-		res.lost = append(res.lost, fmt.Sprintf("%s (%s): %s", fieldName(o.Path), why, lostMarkMeaning(o)))
-		res.lostNames = append(res.lostNames, fmt.Sprintf("%s (%s)", fieldName(o.Path), o.Manager))
-	}
 	byManager := map[string][]types.DSCFieldOwner{}
 	var managers []string
 	for _, o := range owners {
-		if !fieldGuardManager(o.Manager) || len(o.Path) < 3 || o.Path[0] != "spec" || o.Path[1] != "components" {
-			lost(o, "the record names a field or field manager this tool does not mark")
-			continue
-		}
 		if _, ok := byManager[o.Manager]; !ok {
 			managers = append(managers, o.Manager)
 		}
 		byManager[o.Manager] = append(byManager[o.Manager], o)
 	}
 	sort.Strings(managers)
-	var applied []types.DSCFieldOwner
+	var written []types.DSCFieldOwner
 	for _, m := range managers {
 		fields := byManager[m]
-		for i, why := range applyFieldOwner(c, path, uid, obj, m, fields) {
-			if why != "" {
-				lost(fields[i], why)
+		for i, o := range applyFieldOwner(c, path, uid, obj, m, fields) {
+			if o.kind == marked {
+				written = append(written, fields[i])
 			} else {
-				applied = append(applied, fields[i])
+				res.add(o, fieldName(fields[i].Path), m, lostMarkMeaning(fields[i]))
 			}
 		}
 	}
-	lostMark := func(mk types.DSCAnnotationMark, meaning, why string) {
-		res.lost = append(res.lost, fmt.Sprintf("annotation %s (%s): %s", mk.Annotation, why, meaning))
-		res.lostNames = append(res.lostNames, fmt.Sprintf("annotation %s (%s)", mk.Annotation, mk.Manager))
-	}
 	var set []types.DSCAnnotationMark
 	for _, mk := range marks {
-		def, ok := annotationMarkFor(mk.Annotation, mk.Manager, mk.Path)
-		if !ok {
-			lostMark(mk, "this tool will then not change its field back", "the record names an annotation this tool does not keep")
-			continue
+		def, _ := annotationMarkFor(mk.Annotation, mk.Manager, mk.Path)
+		if o := applyAnnotationMark(c, path, uid, obj, mk); o.kind != marked {
+			res.add(o, "annotation "+mk.Annotation, mk.Manager, def.meaning)
+		} else {
+			set = append(set, mk)
 		}
-		if why := applyAnnotationMark(c, path, uid, obj, mk); why != "" {
-			lostMark(mk, def.meaning, why)
-			continue
-		}
-		set = append(set, mk)
 	}
-	if len(applied)+len(set) == 0 {
+	if len(written)+len(set) == 0 {
 		return res
 	}
 	_, meta, found, err := readDSCObject(c, path)
-	for _, mk := range set {
-		def, _ := annotationMarkFor(mk.Annotation, mk.Manager, mk.Path)
+	readOK := err == nil && found && meta.UID == uid
+	for _, o := range written {
 		switch {
-		case err != nil:
-			lostMark(mk, def.meaning, "the DataScienceCluster could not be read to confirm it: "+rhoai.ConversionMessage(err))
-		case !found || meta.UID != uid:
-			lostMark(mk, def.meaning, "the DataScienceCluster this reset created was deleted or replaced since")
-		case meta.Annotations[mk.Annotation] != mk.Value:
-			lostMark(mk, def.meaning, "the DataScienceCluster does not have it after the patch")
+		case !readOK:
+			res.add(readFailed(c, err, found), fieldName(o.Path), o.Manager, "")
+		case !meta.OwnsFieldPath([]string{o.Manager}, fieldsV1Path(o.Path)...):
+			res.add(outcome{refused, "the API server did not record " + o.Manager + " as its owner"}, fieldName(o.Path), o.Manager, lostMarkMeaning(o))
 		default:
-			res.restored = append(res.restored, fmt.Sprintf("annotation %s=%s (%s)", mk.Annotation, mk.Value, mk.Manager))
+			res.add(outcome{marked, ""}, fieldName(o.Path), o.Manager, "")
 		}
 	}
-	for _, o := range applied {
+	for _, mk := range set {
+		def, _ := annotationMarkFor(mk.Annotation, mk.Manager, mk.Path)
+		name := "annotation " + mk.Annotation
 		switch {
-		case err != nil:
-			lost(o, "the DataScienceCluster could not be read to confirm it: "+rhoai.ConversionMessage(err))
-		case !found || meta.UID != uid:
-			lost(o, "the DataScienceCluster this reset created was deleted or replaced since")
-		case !meta.OwnsFieldPath([]string{o.Manager}, fieldsV1Path(o.Path)...):
-			lost(o, "the API server did not record "+o.Manager+" as its owner")
+		case !readOK:
+			res.add(readFailed(c, err, found), name, mk.Manager, "")
+		case meta.Annotations[mk.Annotation] != mk.Value:
+			res.add(outcome{refused, "the DataScienceCluster does not have it after the patch"}, name, mk.Manager, def.meaning)
 		default:
-			res.restored = append(res.restored, fmt.Sprintf("%s (%s)", fieldName(o.Path), o.Manager))
+			res.add(outcome{marked, ""}, name+"="+mk.Value, mk.Manager, "")
 		}
 	}
 	return res
 }
 
-// restoreOwners runs restoreFieldOwners (owners and marks) after the
-// create of a hard reset (activity: "hard-reset-dsc" or
-// "finish-hard-reset-dsc") of DSC name, and
-// records fields that lost this tool's mark in the activity log. It
-// returns the logs and the warning for the result ("" when every field is
-// this tool's again, or there was none).
-func restoreOwners(c *kube.Client, activity, name, path, uid string, obj map[string]any, owners []types.DSCFieldOwner, marks []types.DSCAnnotationMark) (logs []string, warning string) {
+// restoreOwners runs restoreFieldOwners after the create of a hard reset
+// (activity: "hard-reset-dsc" or "finish-hard-reset-dsc") of DSC name, and
+// records in the activity log what is not marked. It returns the logs, the
+// warning for the result ("" when every owner and mark is back, or there
+// was none), and whether the run was stopped meanwhile.
+func restoreOwners(c *kube.Client, activity, name, path, uid string, obj map[string]any, owners []types.DSCFieldOwner, marks []types.DSCAnnotationMark) (logs []string, warning string, stopped bool) {
 	if len(owners)+len(marks) == 0 {
-		return nil, ""
+		return nil, "", false
 	}
 	res := restoreFieldOwners(c, path, uid, obj, owners, marks)
+	stopped = c.Context().Err() != nil
 	if len(res.restored) > 0 {
 		logs = append(logs, "This tool's marks on the fields it kept are back: "+strings.Join(res.restored, ", "))
 	}
-	if len(res.lost) == 0 {
-		return logs, ""
+	var parts, names []string
+	if len(res.lost) > 0 {
+		parts = append(parts, "These kept fields lost this tool's mark, so this tool now treats them as set by someone else: "+strings.Join(res.lost, "; ")+".")
+		names = append(names, "kept fields lost this tool's mark: "+strings.Join(res.lostNames, ", "))
 	}
-	warning = "The DataScienceCluster exists, but these kept fields lost this tool's mark, so this tool now treats them as set by someone else: " + strings.Join(res.lost, "; ") + "."
+	if len(res.changed) > 0 {
+		parts = append(parts, "These kept fields were changed after the create, so they are no longer this tool's: "+strings.Join(res.changed, "; ")+".")
+		names = append(names, "changed after the create: "+strings.Join(res.changedNames, ", "))
+	}
+	if len(res.unconfirmed) > 0 {
+		parts = append(parts, "This tool could not confirm its mark on: "+strings.Join(res.unconfirmed, "; ")+".")
+		names = append(names, "could not confirm the tool's mark on: "+strings.Join(res.unconfirmedNames, ", "))
+	}
+	if stopped {
+		parts = append(parts, "The reset was stopped ("+stopCause(c.Context())+") while it put back these marks: use Finish the hard reset on the Components page to put back the rest.")
+	}
+	if len(parts) == 0 {
+		return logs, "", false
+	}
+	warning = "The DataScienceCluster exists. " + strings.Join(parts, " ")
 	logs = append(logs, warning)
-	record.Action(c, activity, name+": created, but kept fields lost this tool's mark: "+strings.Join(res.lostNames, ", "), false)
+	record.Action(c, activity, name+": created; "+strings.Join(names, "; "), false)
+	return logs, warning, stopped
+}
+
+// restoreAfterCreate puts back the marks rec names on the DSC at path that
+// the reset (or Finish) created (uid) from obj. While it does, the record
+// says so (phase DSCHardResetRestoring, the new UID); it is cleared once
+// done, whatever became of each mark, and kept when the run was stopped, so
+// Finish the hard reset puts back the rest.
+func restoreAfterCreate(c *kube.Client, rec *types.DSCHardResetRecord, activity, path, uid string, obj map[string]any) (logs []string, warning string) {
+	if len(rec.FieldOwners)+len(rec.AnnotationMarks) == 0 {
+		record.ClearDSCHardResetRecord(c)
+		return nil, ""
+	}
+	rec.Phase, rec.NewUID = types.DSCHardResetRestoring, uid
+	if err := record.SaveDSCHardResetRecord(c, rec); err != nil {
+		logs = append(logs, "Could not record that this tool's marks are being put back ("+err.Error()+"): if the run stops now, Finish the hard reset cannot put back the rest.")
+	}
+	more, warning, stopped := restoreOwners(c, activity, rec.Name, path, uid, obj, rec.FieldOwners, rec.AnnotationMarks)
+	logs = append(logs, more...)
+	if !stopped {
+		record.ClearDSCHardResetRecord(c)
+	}
 	return logs, warning
 }
