@@ -39,6 +39,16 @@ func SetModelCallHTTPClientForTest(client *http.Client) (restore func()) {
 	return func() { modelCallHTTPClient = prev }
 }
 
+// SetKeycloakHTTPClientForTest makes client send the test sign-in's calls
+// outside the API server (Keycloak's token endpoint, the MaaS gateway, and
+// the issuer's public-trust check).
+func SetKeycloakHTTPClientForTest(client *http.Client) (restore func()) {
+	mustBeTest("SetKeycloakHTTPClientForTest")
+	prev, prevPublic := keycloakHTTPClient, keycloakPublicTrustClient
+	keycloakHTTPClient, keycloakPublicTrustClient = client, client
+	return func() { keycloakHTTPClient, keycloakPublicTrustClient = prev, prevPublic }
+}
+
 // SetLookupReleasedImageForTest makes lookup find the newest released
 // image of a repository.
 func SetLookupReleasedImageForTest(lookup func(ctx context.Context, repo string) (ReleasedImage, error)) (restore func()) {
