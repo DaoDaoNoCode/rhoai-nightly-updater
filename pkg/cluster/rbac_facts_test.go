@@ -286,7 +286,9 @@ var wantFactsRequests = []string{
 	"list /pods name=",
 	"list admissionregistration.k8s.io/validatingwebhookconfigurations name=",
 	"list components.platform.opendatahub.io/dashboards name=",
-	// Whether a mirror serves the preset's image (the image plan).
+	// Whether a mirror serves the preset's image (the image plan), and
+	// whether a mirror the node has not used yet serves the image of a
+	// model's pull that answered "manifest unknown" (the pull's grace).
 	"list config.openshift.io/imagedigestmirrorsets name=",
 	"list config.openshift.io/imagetagmirrorsets name=",
 	"list datasciencecluster.opendatahub.io/datascienceclusters name=",
@@ -295,6 +297,9 @@ var wantFactsRequests = []string{
 	// or no for that project, serving.ProjectMaaSRefFact): the one MaaS
 	// read, in one project, before a project's model is deleted.
 	"list maas.opendatahub.io/maasmodelrefs name=",
+	// The pull's grace, as for the ImageDigestMirrorSets above (the nodes
+	// merge both kinds).
+	"list operator.openshift.io/imagecontentsourcepolicies name=",
 }
 
 // The facts client's requests, pinned by resource and name; and what it

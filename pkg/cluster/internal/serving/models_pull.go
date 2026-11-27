@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 )
 
 // A model's image pull that fails is not at once a reason to stop: live
@@ -16,7 +18,18 @@ import (
 // quay.io/rhoai had reached the new node. So the setup waits on a failing
 // pull for a grace window, longer on a young node, and only then fails
 // with what to check. A registry that does not have the image (manifest
-// unknown) still fails at once: waiting cannot help.
+// unknown) still fails at once: waiting cannot help, unless a mirror of
+// the cluster covers the image and the node has not tried it. Live (ROSA
+// HCP, RHOAI 3.7.0-ea.1 nightly, 2026-11-26) a fresh cluster's
+// ImageDigestMirrorSet (registry.redhat.io/rhoai to quay.io/rhoai, made
+// with rosa create image-mirror) was two minutes old when a model's
+// storage-initializer failed with "manifest unknown" from
+// registry.redhat.io alone: a nightly digest exists only on quay.io/rhoai,
+// and the node did not use the mirror yet. The kubelet kept retrying, and
+// the same pod ran a few minutes later with the same image by digest, once
+// the mirror configuration had reached the node. So such a pull gets the
+// grace window too, a young node's when the mirror object is young
+// (pullMirrorGrace).
 var (
 	// modelImagePullGrace is how long a failing pull is waited on.
 	modelImagePullGrace = 2 * time.Minute
@@ -68,4 +81,171 @@ func minutesText(d time.Duration) string {
 		return "1 minute"
 	}
 	return fmt.Sprintf("%d minutes", m)
+}
+
+// pullMirror is a mirror rule of the cluster that serves a failing pull's
+// image: an entry of an ImageDigestMirrorSet, ImageContentSourcePolicy or
+// ImageTagMirrorSet.
+type pullMirror struct {
+	kind, name, source string
+	mirrors            []string
+	// locations are where a node looks for the image through the rule:
+	// each mirror with the image's path below the source.
+	locations []string
+	// created is the object's creation time (zero when it cannot be read).
+	created time.Time
+	// digest: the rule's mirrors serve pulls by digest (an IDMS or ICSP);
+	// an ITMS's serve pulls by tag.
+	digest bool
+}
+
+// The mirror objects a node's registries.conf is rendered from, listed
+// with the reads the image plan already has (imageMirrored) and the
+// ImageContentSourcePolicies; the first two kinds serve pulls by digest.
+var pullMirrorKinds = []string{"ImageDigestMirrorSet", "ImageContentSourcePolicy", "ImageTagMirrorSet"}
+
+// readPullMirrors lists the cluster's mirror rules that serve image
+// (pullMirrorsServing). A collection the cluster does not serve (404) has
+// none.
+func readPullMirrors(c *kube.Client, image string) ([]pullMirror, error) {
+	type entry struct {
+		Source  string   `json:"source"`
+		Mirrors []string `json:"mirrors"`
+	}
+	var rules []pullMirror
+	for i, path := range []string{
+		rhoai.ClusterPath("config.openshift.io/v1", "imagedigestmirrorsets", ""),
+		rhoai.ClusterPath("operator.openshift.io/v1alpha1", "imagecontentsourcepolicies", ""),
+		rhoai.ClusterPath("config.openshift.io/v1", "imagetagmirrorsets", ""),
+	} {
+		var list struct {
+			Items []struct {
+				Metadata kube.ObjectMeta `json:"metadata"`
+				Spec     struct {
+					Digest     []entry `json:"imageDigestMirrors"`
+					Repository []entry `json:"repositoryDigestMirrors"`
+					Tag        []entry `json:"imageTagMirrors"`
+				} `json:"spec"`
+			} `json:"items"`
+		}
+		found, err := c.GetIntoOptional(path, &list)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		for _, o := range list.Items {
+			created, _ := time.Parse(time.RFC3339, o.Metadata.CreationTimestamp)
+			for _, e := range append(append(o.Spec.Digest, o.Spec.Repository...), o.Spec.Tag...) {
+				rules = append(rules, pullMirror{kind: pullMirrorKinds[i], name: o.Metadata.Name, source: e.Source, mirrors: e.Mirrors, created: created, digest: i < 2})
+			}
+		}
+	}
+	return pullMirrorsServing(rules, image), nil
+}
+
+// pullMirrorsServing are the rules a node uses for a pull of image, with
+// their locations: of the rules with a mirror other than their source
+// (runtime-utils registries.go mirrorsContainsARealMirror), those whose
+// source covers the image's repository most specifically (openshift/api
+// config/v1 types_image_digest_mirror_set.go: "only the objects which
+// define the most specific namespace match will be used"), and of those
+// the ones that serve its kind of pull (a digest's or a tag's,
+// containers/image sysregistriesv2 PullSourcesFromReference).
+func pullMirrorsServing(rules []pullMirror, image string) []pullMirror {
+	repo := ImageRepository(image)
+	host, _, _ := strings.Cut(repo, "/")
+	byDigest := strings.Contains(image, "@")
+	// specificity is how much of the repository a covering source
+	// matches; a wildcard matches the host.
+	specificity := func(source string) int {
+		if strings.HasPrefix(source, "*.") {
+			return len(host)
+		}
+		return len(strings.TrimSuffix(source, "/"))
+	}
+	hasRealMirror := func(r pullMirror) bool {
+		for _, m := range r.mirrors {
+			if m != r.source {
+				return true
+			}
+		}
+		return false
+	}
+	best := 0
+	for _, r := range rules {
+		if hasRealMirror(r) && MirrorCovers(r.source, repo) {
+			best = max(best, specificity(r.source))
+		}
+	}
+	var out []pullMirror
+	for _, r := range rules {
+		if !hasRealMirror(r) || !MirrorCovers(r.source, repo) || specificity(r.source) != best || r.digest != byDigest {
+			continue
+		}
+		below := repo[len(host):]
+		if !strings.HasPrefix(r.source, "*.") {
+			below = repo[len(strings.TrimSuffix(r.source, "/")):]
+		}
+		for _, m := range r.mirrors {
+			if m != r.source {
+				r.locations = append(r.locations, strings.TrimSuffix(m, "/")+below)
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// untriedPullMirrors are the rules of mirrors that a failed pull did not
+// try: a node names every source it tried in the pull's error ("(Mirrors
+// also failed: [<mirror reference>: <error>]): <source reference>:
+// <error>", containers/image docker/docker_image_src.go newImageSource),
+// so a location the message does not name is one the node does not use
+// yet.
+func untriedPullMirrors(mirrors []pullMirror, msg string) []pullMirror {
+	var out []pullMirror
+	for _, r := range mirrors {
+		for _, loc := range r.locations {
+			if !strings.Contains(msg, loc+"@") && !strings.Contains(msg, loc+":") {
+				out = append(out, r)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// pullMirrorGrace is the window for a pull that the untried mirrors may
+// serve once they reach the node, and a note on them: a young node's
+// window when the youngest of them was created less than modelYoungNodeAge
+// ago. A project user gets the reason, not the mirror object (a cluster
+// fact).
+func pullMirrorGrace(untried []pullMirror, projectUser bool) (time.Duration, string) {
+	m := untried[0]
+	for _, r := range untried[1:] {
+		if r.created.After(m.created) {
+			m = r
+		}
+	}
+	age := kube.Clock().Now().Sub(m.created)
+	young := !m.created.IsZero() && age >= 0 && age < modelYoungNodeAge
+	grace := modelImagePullGrace
+	if young {
+		grace = ModelImagePullGraceYoungNode
+	}
+	why := "a node uses a new mirror only once the mirror configuration has reached it, and until then it asks the source registry, which does not have an image that only the mirror has."
+	if projectUser {
+		when := ""
+		if young {
+			when = ", set up a few minutes ago,"
+		}
+		return grace, " A cluster image mirror" + when + " covers this image, and the node has not tried it yet: " + why
+	}
+	when := ""
+	if young {
+		when = fmt.Sprintf(", created %s ago,", minutesText(age))
+	}
+	return grace, fmt.Sprintf(" %s %s%s mirrors %s to %s, and the node has not tried that mirror yet: %s", m.kind, m.name, when, m.source, strings.Join(m.mirrors, ", "), why)
 }
