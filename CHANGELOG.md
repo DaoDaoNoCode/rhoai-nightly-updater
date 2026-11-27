@@ -32,13 +32,16 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   setup". **Check** shows a test user's token claims next to MaaS's
   requirements and calls `/maas-api/v1/models` with it; **Show password**
   reads a password on request. Set up refuses a `spec.oidc` someone else
-  set; Clean up revokes the test users' API keys with their own tokens
-  first (never the admin's OpenShift token), then removes `spec.oidc` only
-  while it is this tool's, and keeps the namespace and the operator. Every
+  set, and points MaaS only at a host whose Route the default router
+  admitted for it (the host is predictable). Clean up revokes the test
+  users' API keys with their own tokens first (never the admin's OpenShift
+  token) and reports keys it cannot verify, with commands that revoke them
+  without crossing the MaaS gateway; it removes `spec.oidc` only while it
+  is this tool's, and keeps the namespace and the operator. Every
   read and change uses the admin's own token; no ServiceAccount permission
   and no template change. New user-token requests (owner sign-off at golden
   review): creates and deletes in `rhoai-nightly-updater-keycloak`, the
-  tenant Secret's delete and the `aitenants` patch
+  tenant Secret's delete, the `aitenants` patch and the Routes `list` there
   ([SECURITY.md](SECURITY.md#maas-test-sign-in-keycloak-500)).
 
 - **Project recipes for users who are not cluster-admins.** On the

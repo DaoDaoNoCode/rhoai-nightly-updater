@@ -750,17 +750,31 @@ oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpa
 oc delete namespace rhoai-nightly-updater-keycloak
 ```
 
-Keys a test user left (Clean up names them when self-revocation failed). This sends your OpenShift token to the MaaS gateway, where any project with a route on it can read it ([SECURITY.md](SECURITY.md#which-token-is-used-where)):
+Keys Clean up could not verify as revoked (the run ends with `keys_unverified`, and the MaaS tab lists the users with these commands until you confirm). They never go through the MaaS gateway, where any project with a route on it can read what is sent ([SECURITY.md](SECURITY.md#which-token-is-used-where)), and send no token: maas-api takes the caller from the identity headers its gateway's AuthPolicy sets and checks no bearer token itself (models-as-a-service rhoai-3.7-ea.1 `maas-api/internal/token/handler.go` `ExtractUserInfo`; routes under `/v1`, `maas-api/cmd/main.go`), so through a port-forward you present the test user's own identity: search lists only that user's keys, and DELETE lets the owner revoke. The namespace is the default tenant's `status.infraNamespace` (`redhat-ai-gateway-infra` on RHOAI 3.7, as seen live; the tool reads it as `MaaSInfraNamespace` does), the Service `maas-api` (`deployment/base/maas-api/core/service.yaml`: port 8080 `http`, or 8443 `https` with the TLS overlay, so the commands read the port). A port-forward needs `pods/portforward` in that namespace, which a cluster-admin has.
 
 ```bash
-TOKEN=$(oc whoami -t)
-curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"filters":{"username":"rnu-kc-org-admin","status":["active"]}}' https://maas.<apps domain>/maas-api/v1/api-keys/search
-curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" https://maas.<apps domain>/maas-api/v1/api-keys/<id>
+NS=$(oc get maastenantconfig default-tenant -n models-as-a-service -o jsonpath='{.status.infraNamespace}')
+PORT=$(oc get svc maas-api -n "$NS" -o jsonpath='{.spec.ports[0].port}')
+SCHEME=http; [ "$(oc get svc maas-api -n "$NS" -o jsonpath='{.spec.ports[0].name}')" = https ] && SCHEME=https
+oc port-forward -n "$NS" svc/maas-api 18443:"$PORT" >/dev/null & PF=$!; sleep 2
+U=rnu-kc-org-admin   # each test user the run names
+H=(-H "X-MaaS-Username: $U" -H 'X-MaaS-Group: ["system:authenticated","maas-users"]')
+curl -sk "${H[@]}" -H 'Content-Type: application/json' \
+  -d "{\"filters\":{\"username\":\"$U\",\"status\":[\"active\"],\"includeEphemeral\":true}}" "$SCHEME://localhost:18443/v1/api-keys/search"
+curl -sk "${H[@]}" -X DELETE "$SCHEME://localhost:18443/v1/api-keys/<id>"   # each id listed
+kill $PF
 ```
+
+Then choose **I revoked them: forget them and clean up** on the MaaS tab (`confirmKeysRevoked`).
+
+**Set up's time.** Its waits are bounded one by one (the operator 10 minutes, PostgreSQL 5, Keycloak 10, the Route 2, the realm import 5, the gateway 3), so on a slow cluster the whole run can exceed the 15-minute limit of an operation and stop. What it made is recorded: **Set up again** goes on from there.
+
 
 | Symptom | Cause and fix |
 |---|---|
+| Set up refused: "Keycloak's host is not this tool's" (Route not admitted, `HostAlreadyClaimed`) | The host `keycloak-ingress-rhoai-nightly-updater-keycloak.<apps domain>` is predictable, and with the router's Strict route admission the first Route for a host wins: someone else's Route has it. MaaS is not pointed at it, and Check and Clean up send no password to it. Find it with `oc get routes -A -o json \| jq -r '.items[] \| select(.spec.host=="<host>") \| .metadata.namespace+"/"+.metadata.name'` |
+| Clean up ends with `keys_unverified` | The test users' keys could not be verified as revoked (the realm no longer accepted, the gateway refused the token, or the list was not maas-api's). Revoke them with the commands above, then confirm on the MaaS tab |
+| Clean up stops: "AuthPolicy still names the realm" | maas-controller has not reconciled the gateway's AuthPolicy yet. Keycloak stays while MaaS trusts it; every Clean up waits for it again. Check `oc get aitenant models-as-a-service -n ai-tenants -o jsonpath='{.status.conditions}'` |
 | Set up refused: "spec.oidc was set by someone else" | Another sign-in setup owns the tenant's OIDC. The tool never changes it; remove it first if it is not needed |
 | Warning: the issuer cannot be read with publicly trusted certificates; Check gets 401 | The router's default certificate is not signed by a public CA, and `spec.oidc` has no CA field, so the gateway cannot fetch the realm's keys: [RHOAIENG-103684](https://issues.redhat.com/browse/RHOAIENG-103684) (in progress) |
 | Check: `org_id` fails, or the organization admin is not one | MaaS needs `org_id` as a lowercase UUID; `org_name` and `roles` count only with it (`maasauthpolicy_identity.go`). The admin signal `roles: admins` may change ([opendatahub-io/models-as-a-service#1895](https://github.com/opendatahub-io/models-as-a-service/pull/1895)) |

@@ -251,7 +251,8 @@ Under the MaaS tab, once MaaS's tenant is Ready, **Test sign-in (Keycloak)** set
 - **Show password** reads a test user's password when you ask (never cached); the CLI command that reads it is next to it.
 - Set up refuses when someone else set the tenant's `spec.oidc`. A certificate that is not publicly trusted is a warning (MaaS cannot be given a CA yet, RHOAIENG-103684).
 - Keys a test user makes bind to the catch-all subscription with organization `null`: this version sets up no test organization subscriptions ([RUNBOOK §10.4.1](RUNBOOK.md#1041-test-sign-in-keycloak)).
-- **Clean up** revokes the test users' MaaS API keys first, with their own tokens, then removes the realm from the tenant and deletes what Set up created. The namespace `rhoai-nightly-updater-keycloak` and the RHBK operator stay, like the tool's other prerequisite operators.
+- **Clean up** revokes the test users' MaaS API keys first, with their own tokens; keys it cannot verify are reported, with commands that revoke them without crossing the MaaS gateway. Then it removes the realm from the tenant and deletes what Set up created.
+- Set up points MaaS only at a host whose Route OpenShift's default router admitted for Keycloak (the host name is predictable, and the first Route for a host wins). The namespace `rhoai-nightly-updater-keycloak` and the RHBK operator stay, like the tool's other prerequisite operators.
 
 #### Observability: MaaS usage logs and dashboards
 
