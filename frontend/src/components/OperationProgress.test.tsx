@@ -118,6 +118,9 @@ describe("OperationProgress for an Update whose catalog pull fails after the pre
     expect(alert.getByText(rest)).not.toBeVisible();
     fireEvent.click(alert.getByRole("button", { name: "Show more" }));
     expect(alert.getByText(rest)).toBeVisible();
+    // One alert for the failure: the stream's failed operation_complete repeats it.
+    expect(screen.queryByText("operation_complete failed")).not.toBeInTheDocument();
+    expect(screen.getAllByText(/failed$/).filter((el) => el.closest(".pf-v6-c-alert"))).toHaveLength(1);
     // The step's own line: the summary only, never the whole message.
     const step = document.getElementById("wait_catalog_ready") as HTMLElement;
     expect(step).toHaveTextContent(lead);

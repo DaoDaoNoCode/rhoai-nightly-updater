@@ -215,13 +215,14 @@ export const UpdatePipeline: React.FC<UpdatePipelineProps> = ({
             </ProgressStepper>
           </StackItem>
 
+          {/* The stream ends with a failed operation_complete that repeats the failed step's message: one alert per failure. */}
           {events
-            .filter((e) => e.status === "failed")
+            .filter((e) => e.status === "failed" && !(e.step === "operation_complete" && events.some((o) => o.status === "failed" && o.step !== "operation_complete")))
             .map((e) => (
               <StackItem key={`error-${e.step}`}>
                 <Alert
                   variant="danger"
-                  title={`${pipelineSteps.find((s) => s.id === e.step)?.label ?? e.step} failed`}
+                  title={`${pipelineSteps.find((s) => s.id === e.step)?.label ?? (e.step === "operation_complete" ? "The operation" : e.step)} failed`}
                   isInline
                   component="p"
                 >
