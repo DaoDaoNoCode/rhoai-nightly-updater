@@ -40,7 +40,11 @@ export interface ConfirmActionModalProps {
   isLoading?: boolean;
   /** Disable Confirm (for example while the preconditions load). */
   confirmDisabled?: boolean;
-  /** With a summary, show the changes after it, open, instead of under "Details". */
+  /**
+   * With a summary, show the changes right after it, open, instead of under
+   * "Details": the body leads with what the action does, before the
+   * choice, the data-loss alert and the extra text.
+   */
   changesOpen?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -70,6 +74,7 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
       <ModalBody>
         <Stack hasGutter>
           <StackItem>{summary ?? changeList}</StackItem>
+          {summary && changesOpen && changes.length > 0 && <StackItem>{changeList}</StackItem>}
           {choice && <StackItem>{choice}</StackItem>}
           {dataLoss && (
             <StackItem>
@@ -77,7 +82,6 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
             </StackItem>
           )}
           {children && <StackItem>{children}</StackItem>}
-          {summary && changesOpen && changes.length > 0 && <StackItem>{changeList}</StackItem>}
           {summary && !changesOpen && changes.length > 0 && (
             <StackItem>
               <ExpandableSection toggleText="Details" isExpanded={detailsOpen} onToggle={(_e, v) => setDetailsOpen(v)}>{changeList}</ExpandableSection>

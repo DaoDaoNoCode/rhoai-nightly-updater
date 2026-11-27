@@ -44,10 +44,36 @@ describe("MaaS test sign-in (Keycloak)", () => {
     expect(screen.getByRole("heading", { name: "Test sign-in (Keycloak)" })).toBeInTheDocument();
     expect(screen.getByText(KEYCLOAK_LABEL)).toBeInTheDocument();
     expect(screen.getByText(/changes sign-in for the whole tenant/)).toBeInTheDocument();
+    // Not set up: an empty state with its one action; the parts wait behind a toggle.
+    expect(screen.getByRole("heading", { name: "Test sign-in isn't set up" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Parts: 0 of 2 ready" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "What the test sign-in creates" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Set up the test sign-in" }));
     expect(setPending).toHaveBeenCalledWith({ kind: "setup-keycloak" });
     expect(screen.queryByRole("button", { name: "Clean up the test sign-in" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Check" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check rnu-kc-org-admin" })).toBeNull();
+  });
+
+  it("titles its parts one level under the section's heading", () => {
+    renderSection({ ...fresh, recorded: true });
+    expect(screen.getByRole("heading", { level: 3, name: "Test sign-in (Keycloak)" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 4, name: "MaaS tenant sign-in (spec.oidc)" })).toBeInTheDocument();
+  });
+
+  it("a half-done Set up shows its parts and offers to finish it", () => {
+    const { setPending } = renderSection({ ...fresh, recorded: true });
+    expect(screen.queryByRole("heading", { name: "Test sign-in isn't set up" })).toBeNull();
+    expect(screen.getByRole("list", { name: "What the test sign-in needs" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Finish setting up the test sign-in" }));
+    expect(setPending).toHaveBeenCalledWith({ kind: "setup-keycloak" });
+  });
+
+  it("connected: a summary first, the parts behind a toggle, and the organization caveat with its runbook link", () => {
+    renderSection(connected);
+    expect(screen.getByText(connected.issuer!)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Parts: 2 of 2 ready" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Test organization keys use the catch-all subscription")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /The runbook has the manual steps/ })).toHaveAttribute("href", expect.stringContaining("RUNBOOK.md#1041-test-sign-in-keycloak"));
   });
 
   it("is not shown to a user who is not a cluster-admin", () => {
@@ -61,20 +87,40 @@ describe("MaaS test sign-in (Keycloak)", () => {
       claims: [{ name: "iss", value: "https://x/realms/rnu-maas-test", want: "https://x/realms/rnu-maas-test", ok: true }, { name: "email_verified", value: "false", want: "true", ok: false }],
     });
     renderSection(connected);
-    fireEvent.click(screen.getAllByRole("button", { name: "Check" })[2]);
+    fireEvent.click(screen.getByRole("button", { name: "Check rnu-kc-no-org" }));
+    // The result opens under the user's row; a failing claim shows the claims open.
     await waitFor(() => expect(screen.getByRole("grid", { name: "Token claims of rnu-kc-no-org" })).toBeInTheDocument());
     expect(check).toHaveBeenCalledWith("rnu-kc-no-org");
-    expect(screen.getByText("Does not")).toBeInTheDocument();
+    expect(screen.getByText("Doesn't match")).toBeInTheDocument();
+    expect(screen.getAllByText("Meets")).toHaveLength(1);
+    expect(screen.getByText("Something is missing")).toBeInTheDocument();
     expect(screen.getByText(/MaaS refused the token \(401\)/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("Show password reads it on request and Hide drops it", async () => {
+  it("claims that all meet MaaS's needs stay collapsed; a claim not in the token reads Missing", async () => {
+    vi.spyOn(api, "checkKeycloakUser").mockResolvedValueOnce({
+      user: "rnu-kc-org-admin", ok: true, modelsStatus: 200, modelsMessage: "MaaS accepted the token",
+      claims: [{ name: "iss", value: "https://x/realms/rnu-maas-test", want: "https://x/realms/rnu-maas-test", ok: true }],
+    }).mockResolvedValueOnce({
+      user: "rnu-kc-org-member", ok: false, modelsStatus: 0,
+      claims: [{ name: "org_id", value: "(absent)", want: "a lowercase UUID", ok: false }],
+    });
+    renderSection(connected);
+    fireEvent.click(screen.getByRole("button", { name: "Check rnu-kc-org-admin" }));
+    await waitFor(() => expect(screen.getByText("Can sign in")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "All 1 token claims meet MaaS's needs" })).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "Check rnu-kc-org-member" }));
+    await waitFor(() => expect(screen.getByText("Missing")).toBeInTheDocument());
+  });
+
+  it("Show password reads it into the user's row on request and Hide drops it", async () => {
     const read = vi.spyOn(api, "getKeycloakPassword").mockResolvedValue({ user: "rnu-kc-org-admin", password: "s3cret-value", command: "oc get secret" });
     renderSection(connected);
     expect(read).not.toHaveBeenCalled();
-    fireEvent.click(screen.getAllByRole("button", { name: "Show password" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Show the password of rnu-kc-org-admin" }));
     await waitFor(() => expect(screen.getByText("s3cret-value")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide the password of rnu-kc-org-admin" }));
     expect(screen.queryByText("s3cret-value")).toBeNull();
   });
 
@@ -93,12 +139,31 @@ describe("MaaS test sign-in (Keycloak)", () => {
     expect(code).toContain("{.data.password-no-org}");
   });
 
-  it("keys that Clean up could not verify: the commands and the confirmation", () => {
-    const { setPending } = renderSection({ ...connected, recorded: true, connected: false, keysUnverified: ["rnu-kc-org-member"], keysCommands: "oc port-forward -n redhat-ai-gateway-infra svc/maas-api 18443:8443" });
-    expect(screen.getByText("Test users' MaaS API keys may still work")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "I revoked them: forget them and clean up" }));
+  it("keys that Clean up could not verify: first, with only the ways to finish the clean-up", () => {
+    // As the backend reports it after a Clean up with Keycloak stopped: recorded, the parts missing, no Set up planned.
+    const unverified: KeycloakStatus = {
+      ...fresh, recorded: true, keysUnverified: ["rnu-kc-org-member"], keysCommands: "oc port-forward -n redhat-ai-gateway-infra svc/maas-api 18443:8443",
+      setupPlan: [], setupBlockedReason: "Clean up is not finished. Finish it before you set up the test sign-in again.", cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc-org-member"],
+    };
+    const { setPending } = renderSection(unverified);
+    const alert = screen.getByText("Test users' MaaS API keys may still work");
+    // The alert comes before the parts.
+    expect(alert.compareDocumentPosition(screen.getByRole("button", { name: /^Parts:/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /setting up|Set up the test sign-in/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clean up the test sign-in" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "I revoked them, finish clean-up" }));
     expect(setPending).toHaveBeenCalledWith({ kind: "teardown-keycloak", confirmKeysRevoked: true });
-    expect(keycloakConfirm({ kind: "teardown-keycloak", confirmKeysRevoked: true }, { ...connected, keysUnverified: ["rnu-kc-org-member"] })?.title).toBe("Forget the unverified keys and clean up?");
+    fireEvent.click(screen.getByRole("button", { name: "Try to revoke them again" }));
+    expect(setPending).toHaveBeenLastCalledWith({ kind: "teardown-keycloak" });
+    const forget = keycloakConfirm({ kind: "teardown-keycloak", confirmKeysRevoked: true }, { ...unverified, cleanupPlan: [...unverified.cleanupPlan, "Secret rhoai-nightly-updater-keycloak-client"] });
+    expect(forget?.title).toBe("Finish the clean-up without checking the keys?");
+    // Not "try again to revoke": this dialog forgets them.
+    expect(forget?.changes).toHaveLength(1);
+  });
+
+  it("never offers to finish setting up while a Clean up is not finished, even if a Set up plan comes", () => {
+    renderSection({ ...fresh, recorded: true, keysUnverified: ["rnu-kc-org-member"] });
+    expect(screen.queryByRole("button", { name: "Finish setting up the test sign-in" })).toBeNull();
   });
 
   it("shows with Clean up while something is owed, also when the tenant is not Ready; Set up only when it is", () => {
@@ -124,6 +189,10 @@ describe("MaaS test sign-in (Keycloak)", () => {
     expect(setup?.changes).toHaveLength(2);
     const teardown = keycloakConfirm({ kind: "teardown-keycloak" }, connected);
     expect(teardown?.danger).toBe(true);
+    // What Clean up removes comes before what stays, which is collapsed.
+    expect(teardown?.changesIntro).toBe("Clean up does this, in order:");
+    render(<>{teardown?.extra}</>);
+    expect(screen.getByRole("button", { name: "What stays, and how to remove it by hand" })).toHaveAttribute("aria-expanded", "false");
     expect(keycloakSteps({ kind: "teardown-keycloak" }).map((s) => s.id)).toEqual(["keycloak-check", "keycloak-keys", "keycloak-tenant", "keycloak-tenant-secret", "keycloak-server"]);
     expect(keycloakSteps({ kind: "setup-keycloak" }).map((s) => s.id)).toEqual(["keycloak-check", "keycloak-operator", "keycloak-secrets", "keycloak-database", "keycloak-server", "keycloak-realm", "keycloak-tenant"]);
     expect(keycloakConfirm({ kind: "setup-observability" }, fresh)).toBeNull();

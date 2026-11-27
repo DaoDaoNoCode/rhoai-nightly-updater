@@ -306,7 +306,9 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
     <>
       {renderHeader?.({ loading: statusLoading, lastRefreshed, onRefresh: checkAgain })}
       <PageSection type="tabs">
-        <Tabs activeKey={tab} onSelect={(_e, k) => navigate({ tab: k as EnvironmentTab })} usePageInsets aria-label="Environment features">
+        {/* Tabs that do not fit go into a "More" menu, which names the selected one: no tab is clipped or hidden behind a scroll arrow. */}
+        <Tabs activeKey={tab} onSelect={(_e, k) => navigate({ tab: k as EnvironmentTab })} usePageInsets aria-label="Environment features"
+          isOverflowHorizontal={{ showTabCount: true }}>
           {ENVIRONMENT_TABS.map((key) => (
             <Tab key={key} eventKey={key} id={`environment-tab-${key}`} title={<TabTitleText>{TAB_TITLES[key]}</TabTitleText>} tabContentId="environment-tab-content" />
           ))}
@@ -434,6 +436,7 @@ const EnvironmentView: React.FC<QuickResourceCreatorProps> = ({ mutateBlocker, r
           title={modal.title}
           summary={modal.summary}
           changes={modal.changes}
+          changesIntro={modal.changesIntro}
           dataLoss={modal.dataLoss}
           choice={modal.choice}
           confirmLabel={modal.confirm}

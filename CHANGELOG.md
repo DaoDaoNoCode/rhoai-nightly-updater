@@ -334,6 +334,18 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Changed
 
+- **Admin pages follow PatternFly more closely.** The MaaS tab's test sign-in
+  leads with what needs the admin, is an empty state with one action when not
+  set up, and a summary (issuer, client, namespace) once connected, its parts
+  behind a toggle; Check results and passwords open in the test user's own
+  table row (passing claims collapsed, results read Meets, Missing or Doesn't
+  match), and the organization caveat links the runbook. The test sign-in
+  section follows MaaS's own Clean up, and each "What ... creates" toggle
+  names its feature. Confirmations that list their changes show them right
+  after the summary, before the data-loss alert; Keycloak's Clean up moves
+  what stays into a collapsed section. Environment tabs that do not fit go
+  into a "More" menu that names the selected tab.
+
 - **Dashboard Dev no longer pauses the dashboard operator.** Deploy opts
   `dashboard-operator` out of Platform management (`opendatahub.io/managed:
   "false"`), waits for the Platform to drop its owner, sets only the existing
@@ -570,6 +582,13 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   like every other page's ("Cannot load the environment" before).
 
 ### Fixed
+
+- **Test sign-in (Keycloak): no "Finish setting up" during an unfinished clean-up.**
+  After a Clean up that could not verify the test users' MaaS API keys (for
+  example with Keycloak stopped), the status plans no Set up and says the
+  clean-up comes first; the MaaS tab offers only "I revoked them, finish
+  clean-up" and "Try to revoke them again", in the warning at the top of the
+  section.
 
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed

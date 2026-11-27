@@ -128,8 +128,10 @@ export const PartItem: React.FC<{
   loading?: boolean;
   /** Custom label text for the status chip instead of the default status word ("Waiting"). */
   statusText?: string;
+  /** The title's heading level: h4 where the list sits under a section's h3 (the MaaS tab's test sign-in). */
+  headingLevel?: "h3" | "h4";
   children?: React.ReactNode;
-}> = ({ id, title, scope, status, unmanaged, actions, menu, loading, statusText, children }) => {
+}> = ({ id, title, scope, status, unmanaged, actions, menu, loading, statusText, headingLevel = "h3", children }) => {
   const hasMenu = !!menu && menu.length > 0;
   return (
     <CardListItem labelledBy={partTitleId(id)} actionsBesideFrom={actions ? "lg" : "always"} actions={actions || hasMenu ? (
@@ -145,7 +147,7 @@ export const PartItem: React.FC<{
       <Stack hasGutter>
         <StackItem>
           <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }}>
-            <FlexItem><Title headingLevel="h3" size="md" id={partTitleId(id)} tabIndex={-1}>{title}</Title></FlexItem>
+            <FlexItem><Title headingLevel={headingLevel} size="md" id={partTitleId(id)} tabIndex={-1}>{title}</Title></FlexItem>
             <FlexItem>{loading ? <LabelSkeleton what={`the state of ${title}`} /> : <EnvStatusLabel status={status} text={statusText} />}</FlexItem>
             {unmanaged && <FlexItem><NotManagedLabel /></FlexItem>}
           </Flex>
