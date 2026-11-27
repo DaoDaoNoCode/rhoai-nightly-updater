@@ -24,6 +24,13 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
 
 ### Added
 
+- **Diagnostics: webhooks whose Service is gone.** A new check, Webhook Services,
+  lists every validating and mutating admission webhook outside RHOAI whose
+  Service does not exist (seen during the RHCL 1.5 upgrade, where such
+  webhooks rejected API calls), with the commands to inspect it and, for an
+  OLM operator, whether its CSV still exists. A webhook with failurePolicy
+  Ignore is listed as info. It only reads, with permissions the app already
+  has, and deletes nothing.
 - **MaaS test sign-in (Keycloak).** On the MaaS tab, for cluster-admins
   once MaaS's tenant is Ready: a Red Hat build of Keycloak with three test
   users (`rnu-kc-org-admin`, `rnu-kc-org-member`, `rnu-kc-no-org`) connected

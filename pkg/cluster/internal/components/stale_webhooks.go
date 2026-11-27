@@ -276,6 +276,10 @@ type AdmissionConfig struct {
 
 func (a AdmissionConfig) Ref() string { return a.Kind + " " + a.Metadata.Name }
 
+// IsRHOAI reports whether the stale-webhook scan evaluates the
+// configuration (isRHOAI).
+func (a AdmissionConfig) IsRHOAI() bool { return a.isRHOAI() }
+
 // isRHOAI selects the configurations to evaluate: OLM-installed for the
 // RHOAI CSV, applied by the platform for a module, owned by an RHOAI object,
 // or carrying an RHOAI name without any OLM owner (older installs).
@@ -557,7 +561,20 @@ var webhookKinds = []struct{ kind, resource string }{
 	{"MutatingWebhookConfiguration", "mutatingwebhookconfigurations"},
 }
 
+// ListAdmissionConfigs lists the RHOAI webhook configurations (isRHOAI).
 func ListAdmissionConfigs(c *kube.Client) ([]AdmissionConfig, []string) {
+	return listAdmissionConfigs(c, AdmissionConfig.isRHOAI)
+}
+
+// ListAllAdmissionConfigs lists every validating and mutating webhook
+// configuration of the cluster.
+func ListAllAdmissionConfigs(c *kube.Client) ([]AdmissionConfig, []string) {
+	return listAdmissionConfigs(c, nil)
+}
+
+// listAdmissionConfigs lists the webhook configurations keep accepts (all
+// when keep is nil).
+func listAdmissionConfigs(c *kube.Client, keep func(AdmissionConfig) bool) ([]AdmissionConfig, []string) {
 	var out []AdmissionConfig
 	var errs []string
 	for _, wk := range webhookKinds {
@@ -572,7 +589,7 @@ func ListAdmissionConfigs(c *kube.Client) ([]AdmissionConfig, []string) {
 		}
 		for _, item := range items {
 			item.Kind, item.Resource = wk.kind, wk.resource
-			if item.isRHOAI() {
+			if keep == nil || keep(item) {
 				out = append(out, item)
 			}
 		}

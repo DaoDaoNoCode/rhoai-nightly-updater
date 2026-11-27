@@ -79,6 +79,11 @@
       "detail": "No RHOAI webhook or CRD conversion points to a Service that cannot serve it"
     },
     {
+      "name": "Webhook Services",
+      "status": "pass",
+      "detail": "Every webhook with failurePolicy Fail in 31 webhook configurations outside RHOAI calls a Service that exists; RHOAI's own webhooks are checked by Stale webhooks"
+    },
+    {
       "name": "API versions",
       "status": "fail",
       "detail": "The operator's conversion webhook fails for Platform v1alpha2, DataScienceCluster v3; 2 reads not checked (this app may not list them)"
