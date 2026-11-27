@@ -2221,3 +2221,48 @@ export function userCapabilities(project) {
   }
   return { project, role: "user", actions };
 }
+
+// --- Project recipes (pkg/api project_recipe.go, B7) --------------------------
+
+// The steps a project recipe offers, as pkg/cluster ProjectRecipeStepCatalog lists them.
+export const PROJECT_RECIPE_STEPS = [
+  { id: "project-s3", title: "Project S3 storage", action: "project-s3.setup" },
+  { id: "project-pipeline-server", title: "Pipeline server on the project storage", action: "project-pipeline-server.setup" },
+  { id: "workbench", title: "Workbench", action: "workbench.setup" },
+  { id: "model", title: "Model", action: "models.setup" },
+  { id: "playground", title: "Playground", action: "playground.setup" },
+  { id: "mlflow-samples", title: "MLflow samples", action: "mlflow-samples.add" },
+];
+
+// A project recipe run of steps (IDs) in project, the first done of them
+// done, the next running when state is "running".
+export function projectRecipeRun(project, steps, state, done, user = USER) {
+  const title = (id) => PROJECT_RECIPE_STEPS.find((s) => s.id === id)?.title ?? id;
+  return {
+    id: "a1b2c3d4e5f60718", operationId: "0f1e2d3c4b5a6978", bootId: "b-1", user, startedAt: ago(3), state,
+    recipe: { apiVersion: "", kind: "", metadata: { name: "" }, spec: {} },
+    projectRecipe: { project, projectUid: "uid-" + project, steps },
+    createdParts: steps.slice(0, done).map((part) => ({ part })),
+    steps: steps.map((id, i) => ({
+      id, title: title(id), typicalSeconds: 60, maxSeconds: 900,
+      status: i < done ? "success" : i === done && state === "running" ? "running" : "pending",
+      ...(i < done ? { message: `${title(id)} is set up.` } : {}),
+    })),
+    ...(state === "running" ? {} : { finishedAt: ago(0.5) }),
+  };
+}
+
+// GET /api/recipes/project/run of project: run (null: none) and who may control it.
+export function projectRecipe(project, run = null, canControl = true) {
+  const status = { project, steps: PROJECT_RECIPE_STEPS, running: !!run && run.state === "running", canControl: !!run && canControl };
+  if (!run) return status;
+  status.run = canControl ? run : { ...run, user: "" };
+  if (status.running) {
+    const step = run.steps.find((s) => s.status === "running");
+    if (step) status.progress = { [step.id]: { step: step.id, status: "running", message: `Setting up ${step.title}` } };
+  } else {
+    status.cleanup = (run.createdParts ?? []).map((p) => p.part);
+  }
+  return status;
+}
+

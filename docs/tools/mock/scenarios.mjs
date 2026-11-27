@@ -714,6 +714,21 @@ const PROJECT_ACTIONS = () => [
   { id: "op-3e9d", type: "playground", label: "Set up the playground", user: "ml-engineer", project: "llm-eval", startedAt: F.ago(6), cancelNote: PLAYGROUND_CANCEL },
   { id: "op-b52f", type: "mlflow-samples", label: "Add MLflow sample data", user: "data-scientist", project: "fraud-detection", startedAt: F.ago(4) },
 ];
+// Project recipes (B7): the user's run in dev-project at its second step,
+// and another person's stopped run in llm-eval (no name, no controls).
+scenarios["user-project-recipe"] = (w) => {
+  scenarios.user(w);
+  w.projectRecipes = {
+    "dev-project": { run: F.projectRecipeRun("dev-project", ["project-s3", "project-pipeline-server", "workbench"], "running", 1) },
+    "llm-eval": { run: { ...F.projectRecipeRun("llm-eval", ["model", "playground"], "stopped", 1, "ml-engineer"), stopReason: "Stopped after Model, as asked. Resume continues with Playground.", errorCode: "stopped" }, canControl: false },
+  };
+  w.gated = true;
+};
+// A run of the user's that stopped after its first step: Resume and Clean up.
+scenarios["user-project-recipe-stopped"] = (w) => {
+  scenarios.user(w);
+  w.projectRecipes = { "dev-project": { run: { ...F.projectRecipeRun("dev-project", ["workbench", "model", "playground"], "stopped", 1), stopReason: "Stopped before Model: You cannot deploy a model in dev-project: ask an admin of project dev-project to give you the edit role there. Nothing was changed.", errorCode: "missing_permissions" } } };
+};
 scenarios["user-project-actions"] = (w) => { scenarios.user(w); w.projectActions = PROJECT_ACTIONS(); };
 scenarios["admin-project-actions"] = (w) => { scenarios["env-overview-three"](w); w.status = F.updateAvailableStatus(); w.projectActions = PROJECT_ACTIONS().slice(1, 2); };
 

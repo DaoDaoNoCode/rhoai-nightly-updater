@@ -749,6 +749,72 @@ async function mlflowSamplesStream(req, res) {
 }
 
 /**
+ * Project recipes (pkg/api project_recipe.go): a user's run in one of their
+ * projects. A run moves one step on per read of its status, and ends done.
+ * Stop ends it stopped before its next step; Clean up removes what it
+ * created; Resume runs it again.
+ */
+async function projectRecipeRoute(req, res, key, u) {
+  const recipes = (world.projectRecipes ??= {});
+  const mine = (p) => world.role !== "user" || (world.userProjects ?? []).includes(p);
+  if (key === "GET /api/recipes/project/run") {
+    const project = u.searchParams.get("project") || "";
+    if (!mine(project)) return json(res, 403, { error: `Project ${project} is not one of your data science projects. Nothing was read.`, errorCode: "forbidden_for_user" });
+    const entry = recipes[project];
+    if (entry?.run?.state === "running" && !world.gated) advanceProjectRecipe(entry);
+    return json(res, 200, F.projectRecipe(project, entry?.run ?? null, entry?.canControl ?? true));
+  }
+  const { project = "", steps = [], runId = "" } = await body(req);
+  if (!mine(project)) return json(res, 403, { error: `Project ${project} is not one of your data science projects. Nothing was changed.`, errorCode: "forbidden_for_user" });
+  const entry = recipes[project];
+  if (key === "POST /api/recipes/project/stop") {
+    if (entry?.run?.state !== "running") return json(res, 409, { error: "No project recipe run of yours runs in this project in this updater process. Nothing was changed.", errorCode: "not_running" });
+    entry.stop = true;
+    return json(res, 200, { stopRequested: true });
+  }
+  if (entry?.run?.state === "running") return json(res, 409, { error: "An action (Project recipe) is running in this project since " + entry.run.startedAt.slice(11, 16) + " UTC. Wait for it to finish.", errorCode: "cluster_busy" });
+  if (key === "POST /api/recipes/project/run") {
+    recipes[project] = { run: F.projectRecipeRun(project, steps, "running", 0) };
+    return json(res, 202, { runId: recipes[project].run.id });
+  }
+  if (!entry?.run || entry.run.id !== runId) return json(res, 404, { error: `No project recipe run is recorded in ${project}. Nothing was changed.`, errorCode: "not_found" });
+  if (key === "POST /api/recipes/project/resume") {
+    const done = entry.run.steps.filter((s) => s.status === "success").length;
+    recipes[project] = { run: { ...F.projectRecipeRun(project, entry.run.projectRecipe.steps, "running", done), id: entry.run.id } };
+    return json(res, 202, { runId: entry.run.id });
+  }
+  if (key === "POST /api/recipes/project/cleanup") {
+    const parts = (entry.run.createdParts ?? []).map((p) => p.part).reverse();
+    const run = F.projectRecipeRun(project, parts, "succeeded", parts.length);
+    run.id = "b1b2c3d4e5f60718";
+    run.projectRecipe = { ...run.projectRecipe, cleanup: true, cleanupOf: entry.run.id };
+    run.createdParts = [];
+    run.steps = run.steps.map((s) => ({ ...s, title: "Remove the " + s.title.charAt(0).toLowerCase() + s.title.slice(1), message: "Removed." }));
+    recipes[project] = { run };
+    return json(res, 202, { runId: run.id });
+  }
+  return json(res, 404, { error: "not found", errorCode: "not_found" });
+}
+
+// advanceProjectRecipe moves a running project recipe run one step on.
+function advanceProjectRecipe(entry) {
+  const run = entry.run;
+  const i = run.steps.findIndex((s) => s.status === "running");
+  if (i < 0) return;
+  run.steps[i] = { ...run.steps[i], status: "success", message: `${run.steps[i].title} is set up.` };
+  run.createdParts = [...(run.createdParts ?? []), { part: run.steps[i].id }];
+  const next = run.steps[i + 1];
+  if (next && !entry.stop) {
+    run.steps[i + 1] = { ...next, status: "running" };
+    return;
+  }
+  run.state = next ? "stopped" : "succeeded";
+  run.finishedAt = new Date().toISOString();
+  run.stopReason = next ? `Stopped after ${run.steps[i].title}, as asked. Resume continues with ${next.title}.` : `Every step of the project recipe in ${run.projectRecipe.project} is set up.`;
+  if (next) run.errorCode = "stopped";
+}
+
+/**
  * Environment recipes (pkg/api recipe_handlers.go): the plan, and a run
  * that starts at its first step and moves one step on per
  * POST /__docs/advance (the poll shows each), as the runner records it.
@@ -947,6 +1013,7 @@ async function api(req, res, u) {
       return json(res, 403, { error: "This updater runs the gitops profile, where only cluster-admins can see what it reads from the cluster.", errorCode: "forbidden" });
     }
   }
+  if (u.pathname.startsWith("/api/recipes/project/")) return projectRecipeRoute(req, res, key, u);
   if (world.role === "user" && userRead(res, key, u)) return;
   if (key === "POST /api/operation/cancel") {
     // pkg/api HandleOperationCancel: a request, for the starter or a

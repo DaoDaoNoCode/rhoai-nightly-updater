@@ -2412,7 +2412,7 @@ export interface RecipeRunStep {
 }
 
 /** Why a running run starts no other step (pkg/types RecipeRunStatus Ending); "internal": the runner broke. */
-export type RecipeRunEnding = "failed" | "stopped" | "restart" | "gate" | "timeout" | "lock_lost" | "internal";
+export type RecipeRunEnding = "failed" | "stopped" | "cancelled" | "restart" | "gate" | "timeout" | "lock_lost" | "internal";
 
 /** The record of the last recipe run (pkg/types RecipeRun). */
 export interface RecipeRun {
@@ -2444,7 +2444,9 @@ export interface RecipeRun {
   exposure?: string;
   gatewayRef?: string;
   /** The cluster-wide parts the run created (they were not this tool's before): its Clean up offers those still as it created them. */
-  createdParts?: { part: "maas-platform" | "model-registry" | "kueue"; uid?: string }[];
+  createdParts?: { part: string; uid?: string }[];
+  /** Set for a project recipe run (one project, project steps only). */
+  projectRecipe?: ProjectRecipe;
 }
 
 /** GET /api/recipes/run. */
@@ -2472,6 +2474,44 @@ export interface RecipeRunStatus {
   projects?: RecipeOwnedProject[];
   /** Why those could not be read (none is offered then). */
   projectsError?: string;
+}
+
+/** What a project recipe run does (pkg/types ProjectRecipe). */
+export interface ProjectRecipe {
+  project: string;
+  projectUid: string;
+  /** Its steps, in run order. */
+  steps: string[];
+  model?: string;
+  /** The run removes what an earlier run (cleanupOf) created. */
+  cleanup?: boolean;
+  cleanupOf?: string;
+  samples?: string[];
+}
+
+/** A step a project recipe offers (pkg/types ProjectRecipeStep): action is the project action, its capability. */
+export interface ProjectRecipeStep {
+  id: string;
+  title: string;
+  action: string;
+}
+
+/** GET /api/recipes/project/run?project= (pkg/types ProjectRecipeStatus). */
+export interface ProjectRecipeStatus {
+  project: string;
+  steps: ProjectRecipeStep[];
+  /** The last run in the project; its user is left out for someone who did not start it and is not a cluster-admin. */
+  run?: RecipeRun;
+  running: boolean;
+  remote?: boolean;
+  interrupted?: boolean;
+  stopRequested?: boolean;
+  ending?: RecipeRunEnding;
+  progress?: Record<string, { step: string; status: string; message: string }>;
+  /** The signed-in user started the run or is a cluster-admin: Stop, Resume, Cancel and Clean up are theirs. */
+  canControl: boolean;
+  /** The parts Clean up removes (step IDs), none while the run runs. */
+  cleanup?: string[];
 }
 
 /** A project a recipe created, as the cluster still shows it (pkg/types RecipeOwnedProject). */
