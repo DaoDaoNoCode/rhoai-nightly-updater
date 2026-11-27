@@ -713,6 +713,16 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   token), it now adds: "In the web console's form, Username is the robot name
   and Password is only the token after the colon." The QUICKSTART says the
   same.
+- **Wait a few minutes after fixing the nodes' login.** On the same cluster,
+  after the entry was corrected the machine-config daemon wrote the nodes'
+  `/var/lib/kubelet/config.json`, yet catalog pulls two minutes later still
+  got Quay's old "Could not find robot" answer; a retry about five minutes
+  later worked. Where a message, the Diagnostics fix or the **Pull secret**
+  card says to fix the nodes' entry and then **Check that the nodes can
+  pull**, it now adds: "After the change, the nodes update without a reboot;
+  the kubelet can keep using the old login for a few minutes, so wait about 5
+  minutes before you try again." The check's own failure says it can still
+  get the old answer during those minutes.
 - **The Distributed workloads tab says plainly when its recorded project no
   longer exists.** Live, after `recipe-dev` was deleted, the tab showed
   "Incomplete in recipe-dev" and its LocalQueue as "Not created yet": an

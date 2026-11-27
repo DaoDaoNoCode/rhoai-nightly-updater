@@ -76,6 +76,8 @@ export function nodePullState(pullSecret: PullSecretInfo, nodeCheck: OperationRe
 }
 
 /** Next to the command, which takes the base64 user:password token (rhoai.ConsoleFormHint): "<robot>:<token>" typed into the console's Password field makes a login Quay rejects. */
+/** After "Check that the nodes can pull" (rhoai.NodeRolloutWait): live, the kubelet kept the old login for minutes after the machine-config daemon wrote the new one. */
+const NODE_ROLLOUT_WAIT = "After the change, the nodes update without a reboot; the kubelet can keep using the old login for a few minutes, so wait about 5 minutes before you try again.";
 const CONSOLE_FORM_HINT = "In the web console's form, Username is the robot name and Password is only the token after the colon.";
 
 const NODE_PULL_RESULT_TITLE: Record<string, string> = {
@@ -243,7 +245,7 @@ const NodePullSecret: React.FC<{
           <Content component="p" className="pf-v6-u-text-color-subtle pf-v6-u-mt-sm">
             {checking
               ? "Waiting for a temporary catalog pod to pull the image. This takes up to two minutes."
-              : "Check that the nodes can pull runs a temporary catalog pod with the newest nightly catalog image, then removes it. Nothing else changes."}
+              : `Check that the nodes can pull runs a temporary catalog pod with the newest nightly catalog image, then removes it. Nothing else changes. ${NODE_ROLLOUT_WAIT}`}
           </Content>
         )}
       </StackItem>

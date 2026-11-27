@@ -237,19 +237,27 @@ const nodePullCommandPlace = "the command under Pull secret in the cluster setup
 // Classic, 2026-11-27).
 const ConsoleFormHint = "In the web console's form, Username is the robot name and Password is only the token after the colon."
 
+// NodeRolloutWait follows the advice to fix the nodes' quay.io/rhoai entry.
+// Live on ROSA Classic (2026-11-27), the machine-config daemon wrote the
+// corrected /var/lib/kubelet/config.json at 17:20:29, catalog pulls at 17:22
+// still got Quay's old "Could not find robot" answer, and a retry after
+// about 17:27 worked: the kubelet kept the old login for minutes. No exact
+// time is claimed.
+const NodeRolloutWait = "After the change, the nodes update without a reboot; the kubelet can keep using the old login for a few minutes, so wait about 5 minutes before you try again."
+
 func nodePullAdviceFor(controlPlane string) string {
 	switch controlPlane {
 	case ControlPlaneHosted:
 		return "Check that the pull secret has access to quay.io/rhoai (Setup step 1) and that the image exists; on a new cluster the credentials can take a few minutes to reach every node"
 	case ControlPlaneSelfManaged:
 		return "This cluster is self-managed: its nodes pull with the cluster pull secret, openshift-config/pull-secret, not with additional-pull-secret, which only the updater uses here. " +
-			"A cluster-admin adds the quay.io/rhoai entry with Add to the nodes' pull secret under Pull secret in the cluster setup (Status page), or with the command there; the nodes pick it up within a few minutes. " + ConsoleFormHint + " Also check that the image exists"
+			"A cluster-admin adds the quay.io/rhoai entry with Add to the nodes' pull secret under Pull secret in the cluster setup (Status page), or with the command there. " + ConsoleFormHint + " " + NodeRolloutWait + " Also check that the image exists"
 	case ControlPlaneManaged:
 		return "This cluster is run by Red Hat (ROSA Classic or OpenShift Dedicated): its nodes pull with the cluster pull secret, openshift-config/pull-secret, not with additional-pull-secret. " +
-			"Red Hat creates that secret and documents no procedure for changing it there, so the updater does not change it; " + nodePullCommandPlace + " adds the quay.io/rhoai entry if you choose to. " + ConsoleFormHint + " Also check that the image exists"
+			"Red Hat creates that secret and documents no procedure for changing it there, so the updater does not change it; " + nodePullCommandPlace + " adds the quay.io/rhoai entry if you choose to. " + ConsoleFormHint + " " + NodeRolloutWait + " Also check that the image exists"
 	default:
 		return "The updater could not read whether this cluster has a hosted control plane. If it is self-managed, its nodes pull with the cluster pull secret, openshift-config/pull-secret, not with additional-pull-secret: " +
-			"a cluster-admin adds the quay.io/rhoai entry with " + nodePullCommandPlace + ". " + ConsoleFormHint + " On a hosted control plane (ROSA HCP), check the pull secret in Setup step 1. Also check that the image exists"
+			"a cluster-admin adds the quay.io/rhoai entry with " + nodePullCommandPlace + ". " + ConsoleFormHint + " " + NodeRolloutWait + " On a hosted control plane (ROSA HCP), check the pull secret in Setup step 1. Also check that the image exists"
 	}
 }
 

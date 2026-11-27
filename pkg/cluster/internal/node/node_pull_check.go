@@ -75,6 +75,10 @@ func CheckPull(c *kube.Client, image string) (*types.OperationResponse, error) {
 				// after the plain explanation when Quay rejected the login.
 				text := pullErr.Error()
 				msg := catalog.WithPullFailureLead(pullErr, strings.ToUpper(text[:1])+text[1:]+".")
+				// The check's own pull uses the node's cached login too, so
+				// right after a fix it can report the old answer: said right
+				// after the wait.
+				msg = strings.Replace(msg, rhoai.NodeRolloutWait, rhoai.NodeRolloutWait+" This check can still get the old answer during those minutes.", 1)
 				return &types.OperationResponse{Success: false, Message: msg, Logs: append(logs, msg), ErrorCode: "catalog_image_pull"}, nil
 			}
 		}

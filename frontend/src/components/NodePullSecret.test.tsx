@@ -85,6 +85,8 @@ describe("The pull secret's node part, by control plane", () => {
     // Live 2026-11-27: "<robot>:<token>" typed into the console's Password field made a login Quay rejects.
     expect(screen.getByText(/In the web console's form, Username is the robot name and Password is only the token after the colon\./)).toBeVisible();
     expect(screen.getByRole("button", { name: "Check that the nodes can pull" })).toBeInTheDocument();
+    // Live 2026-11-27: pulls failed with the old login for minutes after the new one reached the node.
+    expect(screen.getByText(/the kubelet can keep using the old login for a few minutes, so wait about 5 minutes before you try again\./)).toBeVisible();
   });
 
   it("when the control plane is unknown shows the command first and offers the click as an attempt", async () => {

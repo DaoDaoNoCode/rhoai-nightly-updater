@@ -313,6 +313,10 @@ func WithPullFailureLead(err error, msg string) string {
 	if msg == "" {
 		return pullErr.lead
 	}
+	// The wait after a fix is said once, after the lead's advice.
+	if strings.Contains(pullErr.lead, rhoai.NodeRolloutWait) {
+		msg = strings.Replace(msg, " "+rhoai.NodeRolloutWait, "", 1)
+	}
 	return pullErr.lead + " " + strings.ToUpper(msg[:1]) + msg[1:]
 }
 

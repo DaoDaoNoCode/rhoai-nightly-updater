@@ -75,6 +75,7 @@ func NodeLoginRejected(robot, controlPlane string, savedWorks bool) string {
 	}
 	// No ConsoleFormHint here: the advice that follows in the same message
 	// (nodePullAdviceFor), and the Diagnostics fix, carry it next to the
-	// command.
-	return lead + update + ", then click Check that the nodes can pull."
+	// command. NodeRolloutWait comes right after the check; the advice's
+	// copy is dropped from the details (catalog.WithPullFailureLead).
+	return lead + update + ", then click Check that the nodes can pull. " + NodeRolloutWait
 }
