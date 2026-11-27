@@ -969,11 +969,19 @@ func nodePullSecretHealth(c *kube.Client, controlPlane string) CheckOutput {
 	}
 	// A nightly catalog pod that Quay refuses to log in shows that the
 	// nodes cannot pull, and why: the same words as Update's catalog check
-	// (catalog.WithPullFailureLead). additional-pull-secret is valid here,
-	// so the updater's own saved token works.
+	// (catalog.WithPullFailureLead), with Quay's verdict on the saved token
+	// that checkPullSecret just recorded. The evidence is structured facts:
+	// the kubelet's message is never quoted (catalog.PodPull).
 	if csErr == nil && cs.Exists {
-		if _, detail := catalog.PodPullFailure(c, rhoai.CatalogName); detail != "" {
-			if robot, rejected := rhoai.QuayLoginRejected(detail); rejected {
+		if pull, failing := catalog.PodPullFailure(c, rhoai.CatalogName); failing {
+			if robot, rejected := rhoai.QuayLoginRejected(pull.Message); rejected {
+				evidence := []string{topology, catalogSrc, "Catalog pod " + kube.NonEmpty(pull.Pod, "(name not reported)") + ": " + pull.Reason + " (" + catalog.PullErrorKind(pull.Message) + ") pulling " + cs.Image}
+				if robot != "" {
+					evidence = append(evidence, "Quay rejected robot "+robot)
+				}
+				if pull.Pod != "" {
+					evidence = append(evidence, "The kubelet's full answer: oc describe pod "+pull.Pod+" -n "+rhoai.CatalogNS)
+				}
 				return CheckOutput{
 					Check: report.CheckResult{Name: "Pull secret", Status: "fail", Detail: "additional-pull-secret is valid, but Quay rejects the nodes' login to quay.io/rhoai"},
 					Problems: []report.Problem{{
@@ -981,8 +989,8 @@ func nodePullSecretHealth(c *kube.Client, controlPlane string) CheckOutput {
 						Severity: "critical",
 						Title:    "Quay rejects the nodes' login to quay.io/rhoai",
 						// The fix says the wait after the change.
-						Description:  strings.TrimSuffix(rhoai.NodeLoginRejected(robot, controlPlane, true), " "+rhoai.NodeRolloutWait) + " " + description + "Until the nodes can log in, Update stops at the catalog check with ErrImagePull and changes nothing.",
-						Evidence:     []string{topology, catalogSrc, "The catalog pod's pull: " + kube.TruncateText(detail, 600)},
+						Description:  strings.TrimSuffix(rhoai.NodeLoginRejected(robot, controlPlane, registry.SavedLoginVerdict(c)), " "+rhoai.NodeRolloutWait) + " " + description + "Until the nodes can log in, Update stops at the catalog check with ErrImagePull and changes nothing.",
+						Evidence:     evidence,
 						Fix:          fix,
 						LearnMore:    "The nodes pick up the change within a few minutes, without a reboot; oc get mcp shows UPDATED True for every pool when they all have it.",
 						TechnicalCmd: rhoai.NodePullSecretCommand,

@@ -685,25 +685,37 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   wall of text that buried the cause: the nodes' `openshift-config/pull-secret`
   held an old token of the robot, while the token the updater saved worked.
   When a node's pull of a quay.io/rhoai image fails because Quay rejects the
-  login (CRI-O's "unable to retrieve auth token: invalid username/password",
-  or Quay's "Could not find robot with username: ..."), the message now starts
-  with "The cluster's nodes could not log in to quay.io/rhoai: Quay rejected
-  the login of robot <name> in the nodes' pull secret", naming
-  `openshift-config/pull-secret` where the nodes use it. Only when Quay accepts
-  the updater's own saved token (the Status page's pull secret check) does a
-  second sentence say that the nodes' copy is out of date or wrong and where to
-  update it (on a self-managed cluster with **Add to the nodes' pull secret**,
-  on ROSA Classic or OpenShift Dedicated with the command; the updater still
-  does not change the pull secret there), then **Check that the nodes can
-  pull**. The full original message follows as the details. The same words
-  lead Update's and Reinstall's catalog checks, **Check that the nodes can pull**,
-  the gitops profile (without a pull secret or saved token, which it does not
-  read), the Diagnostics "Pull secret" check (a new `node-pull-login-rejected`
-  problem, read from the nightly catalog's pod) and Diagnostics' image-pull
-  problems of RHOAI pods. The robot is named only by the username in Quay's
-  answer; no token is read from it. In the UI the "did not start" alert, a
-  failed step and the check's result show that first sentence, with the rest
-  under **Show more**. No new permission.
+  login (CRI-O's "unable to retrieve auth token: invalid username/password"
+  right after the quay.io/rhoai source it pulled from, so a mirror's rejected
+  login does not count), the message now starts with "The cluster's nodes
+  could not log in to quay.io/rhoai: Quay rejected robot <name> for the
+  nodes' pull." It says only what was observed: when the setup's own pull
+  secret check has a verdict on the saved token, "The token saved in the
+  updater's setup was accepted by Quay when the setup last checked it, at
+  <time>" (or rejected too, to be replaced first); it does not say which
+  credential a node sent. Where the nodes use `openshift-config/pull-secret`,
+  it then says to check its quay.io/rhoai entry: click **Check that the nodes
+  can pull**, and if it fails, update the entry (on a self-managed cluster
+  with **Add to the nodes' pull secret**, on ROSA Classic or OpenShift
+  Dedicated with the command; the updater still does not change the pull
+  secret there). Wording the error reads no Secret and does not call Quay.
+  The same words lead Update's and Reinstall's catalog checks, **Check that
+  the nodes can pull**, the gitops profile (without a pull secret or saved
+  token, which it does not read), the Diagnostics "Pull secret" check (a new
+  `node-pull-login-rejected` problem, read from the nightly catalog's pod)
+  and Diagnostics' image-pull problems of RHOAI pods. The robot is named only
+  by the username in Quay's answer. The kubelet's message itself is no longer
+  quoted in catalog pull errors, their logs or the new Diagnostics problem, as
+  for OLM's bundle unpack: a registry error can carry a signed URL. They say
+  the reason and the kind of error (for example "ErrImagePull: unauthorized")
+  and the command that shows the kubelet's full answer (the pod's events, or
+  `oc describe pod`). In the UI the "did not start" alert, a failed step (its
+  step line and its alert) and the check's result show the first sentence,
+  with the rest under **Show more**. The Pull secret card keeps **Check that
+  the nodes can pull** while the nightly catalog runs: a READY catalog may
+  run an image a node had cached, as on that cluster, and a failed check
+  turns the card back to "Nodes can't pull" and offers **Add to the nodes'
+  pull secret** again. No new permission.
 - **The web console's pull secret form, said plainly.** On the same cluster
   the entry was then edited in the OpenShift web console with
   "<robot>:<token>" in the Password field, so the login became

@@ -521,7 +521,7 @@ func PodGroupProblem(c *kube.Client, g podIssueGroup, critical bool) report.Prob
 		// Update's catalog check (no pull secret named: the pods' nodes and
 		// the control plane are not read here).
 		if robot, rejected := rhoai.QuayLoginRejected(first.Message); rejected {
-			p.Description = rhoai.NodeLoginRejected(robot, "", false) + " " + p.Description
+			p.Description = rhoai.NodeLoginRejected(robot, "", rhoai.SavedLogin{}) + " " + p.Description
 		}
 		p.Fix = "Check the pull secret and the image mirror (IDMS) in Setup. After changing them, nodes need 2-3 minutes to pick them up."
 	case IssueContainerConfig:

@@ -63,6 +63,24 @@ func VerifyQuayCredentialsCached(basicAuth string) error {
 	return err
 }
 
+// savedLoginCache keeps, per cluster (API server URL), Quay's last
+// definitive verdict on the token in kube-system/additional-pull-secret,
+// as ReadPullSecret found it. An error message reads it (SavedLoginVerdict)
+// instead of reading the Secret or asking Quay while it is worded.
+var savedLoginCache = kube.NewLRU[string, rhoai.SavedLogin](16)
+
+// savedLoginTTL bounds how long a verdict is quoted; it says when it was
+// made, so an older one is still a fact, only a stale one.
+const savedLoginTTL = 24 * time.Hour
+
+// SavedLoginVerdict is Quay's last verdict on the token saved in the
+// setup, as the setup's own check recorded it (Known false when none is):
+// a cache read, with no Secret read and no call to Quay.
+func SavedLoginVerdict(c *kube.Client) rhoai.SavedLogin {
+	v, _ := savedLoginCache.Get(c.BaseURL())
+	return v
+}
+
 func PullSecret(c *kube.Client) (types.PullSecretInfo, error) {
 	info, _, err := ReadPullSecret(c)
 	return info, err
@@ -96,7 +114,11 @@ func ReadPullSecret(c *kube.Client) (types.PullSecretInfo, string, error) {
 		return types.PullSecretInfo{Exists: true, Detail: "No quay.io/rhoai entry found in auths"}, "", nil
 	}
 
-	if err := verifyQuayCredentials(basicAuth); err != nil {
+	err = verifyQuayCredentials(basicAuth)
+	if err == nil || IsCredentialRejection(err) {
+		savedLoginCache.Add(c.BaseURL(), rhoai.SavedLogin{Known: true, Accepted: err == nil, At: kube.Clock().Now()}, savedLoginTTL)
+	}
+	if err != nil {
 		if IsCredentialRejection(err) {
 			return types.PullSecretInfo{Exists: true, Detail: fmt.Sprintf("Credentials rejected by Quay: %v", err)}, basicAuth, nil
 		}

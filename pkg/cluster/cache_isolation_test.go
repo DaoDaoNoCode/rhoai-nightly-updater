@@ -61,6 +61,7 @@ func TestResetClusterCachesCoversEveryURLKeyedCache(t *testing.T) {
 		"models_image.go":                 {2, []string{"CapacityCache", "PlanCache"}},
 		"models_project_facts.go":         {1, []string{"capacitySnapshots"}},
 		"prerequisites.go":                {2, []string{"packageIndexCache"}},
+		"pull_secret.go":                  {2, []string{"savedLoginCache"}},
 		"rhoai_namespaces.go":             {1, []string{"NamespacesCache"}},
 		"status.go":                       {3, []string{"stableTargetCache", "consoleURLCache"}},
 		"dashboard_url_cache.go":          {2, []string{"URLCache"}},
