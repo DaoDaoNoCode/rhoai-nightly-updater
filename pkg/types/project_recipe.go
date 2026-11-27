@@ -1,0 +1,80 @@
+package types
+
+// Project recipes (the non-admin design, section 1, row "Project recipe";
+// build step B7): one run of project steps in an existing data science
+// project, by a signed-in user, or by a cluster-admin acting in the
+// project. Each step is a project action of the Environment page (project
+// S3 storage, its pipeline server, the workbench, a catalog model, the
+// playground, the MLflow samples); cluster steps (install, the
+// DataScienceCluster, project creation, Kueue, MaaS, shared S3, MLflow
+// setup, the model registry, the inference gateway) belong to environment
+// recipes, which only cluster-admins run.
+
+// ProjectRecipe is what a project recipe run does, as recorded.
+type ProjectRecipe struct {
+	// Project is the data science project the run acts in.
+	Project string `json:"project"`
+	// ProjectUID is the project's namespace UID when the run started: the
+	// key of its lock and of its record.
+	ProjectUID string `json:"projectUid"`
+	// Steps are the run's steps by ID, in run order.
+	Steps []string `json:"steps"`
+	// Model is the catalog model of the model step ("" is the catalog's
+	// default).
+	Model string `json:"model,omitempty"`
+	// Cleanup: the run removes what an earlier run of the project created
+	// (CleanupOf, that run's ID): each step is a part's removal. Samples
+	// are the MLflow samples the earlier run added.
+	Cleanup   bool     `json:"cleanup,omitempty"`
+	CleanupOf string   `json:"cleanupOf,omitempty"`
+	Samples   []string `json:"samples,omitempty"`
+}
+
+// ProjectRecipeRequest is the body of POST /api/recipes/project/run.
+type ProjectRecipeRequest struct {
+	Project string   `json:"project"`
+	Steps   []string `json:"steps"`
+	Model   string   `json:"model,omitempty"`
+}
+
+// ProjectRecipeRunRequest names the recorded run of a project: the body of
+// POST /api/recipes/project/{resume,stop,cleanup}. Stop needs no RunID.
+type ProjectRecipeRunRequest struct {
+	Project string `json:"project"`
+	RunID   string `json:"runId,omitempty"`
+}
+
+// ProjectRecipeStep is a step a project recipe offers: its ID, its title,
+// and the project action it runs (the capability that allows it).
+type ProjectRecipeStep struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Action string `json:"action"`
+}
+
+// ProjectRecipeStatus is GET /api/recipes/project/run?project=: the
+// project's last recorded project recipe run, and the steps a run offers.
+type ProjectRecipeStatus struct {
+	Project string `json:"project"`
+	// Steps are the steps a run may choose, in run order.
+	Steps []ProjectRecipeStep `json:"steps"`
+	// Run is the last run in the project, nil when none is recorded. For
+	// a user who did not start it and is not a cluster-admin its user is
+	// left out.
+	Run *RecipeRun `json:"run,omitempty"`
+	// Running: the run runs, in this updater pod or (Remote) another one.
+	Running bool `json:"running"`
+	Remote  bool `json:"remote,omitempty"`
+	// Interrupted: the record says running, and no updater pod runs it.
+	Interrupted   bool   `json:"interrupted,omitempty"`
+	StopRequested bool   `json:"stopRequested,omitempty"`
+	Ending        string `json:"ending,omitempty"`
+	// Progress is the latest progress of each running step, by step ID.
+	Progress map[string]UpdateStepEvent `json:"progress,omitempty"`
+	// CanControl: the signed-in user started the run or is a
+	// cluster-admin, so they may Stop, Resume, Cancel and Clean up.
+	CanControl bool `json:"canControl"`
+	// Cleanup are the parts Clean up removes (step IDs of what the run
+	// created), none while it runs or when it created nothing.
+	Cleanup []string `json:"cleanup,omitempty"`
+}
