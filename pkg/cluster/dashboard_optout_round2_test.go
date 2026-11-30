@@ -476,6 +476,136 @@ func TestDashboardSessionlessRevertObservesTheRestoredWorkload(t *testing.T) {
 	})
 }
 
+// A legacy opt-out on a workload the operator does not put back in time:
+// Revert restores opendatahub.io/managed but keeps the legacy record until
+// it sees the release, so a second Revert observes again instead of
+// reporting success while the dev build still runs, and Active (the guard of
+// an RHOAI operation) still reports the override. Once the operator renders
+// the release image, Revert ends and drops the record.
+func TestDashboardRevertKeepsTheLegacyRecordUntilTheRelease(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	d := f.workloads["notebooks-ui"]
+	d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}
+	d.Spec.Template.Spec.Containers[0].Image = "quay.io/opendatahub/odh-mod-arch-notebooks:odh-pr-5@sha256:" + strings.Repeat("e", 64)
+	f.workloads["notebooks-ui"] = d
+	delete(f.renders, "notebooks-ui") // the operator does not render it
+	for attempt := 1; attempt <= 2; attempt++ {
+		result, err := RevertDashboardImage(c)
+		if err != nil || result.Success || result.ErrorCode != "not_ready" || !strings.Contains(result.Message, "notebooks-ui/notebooks-ui does not run the release image yet") {
+			t.Fatalf("revert %d: %+v %v", attempt, result, err)
+		}
+		if got := f.workloads["notebooks-ui"].Metadata.Annotations; !maps.Equal(got, map[string]string{dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}) {
+			t.Fatalf("revert %d left annotations %v", attempt, got)
+		}
+	}
+	if active, operator, err := dashdev.ActiveOperator(c); err != nil || !active || operator != fixtureAppsNS+"/"+fixtureOperatorName {
+		t.Fatalf("active=%v operator=%q err=%v", active, operator, err)
+	}
+	if err := dashdev.RevertForOperation(c); err == nil || !strings.Contains(err.Error(), "does not run the release image yet") {
+		t.Fatalf("RevertForOperation: %v", err)
+	}
+	// The operator puts the release image back.
+	f.renders["notebooks-ui"] = "RELATED_IMAGE_ODH_MOD_ARCH_NOTEBOOKS_IMAGE"
+	f.renderOne("notebooks-ui")
+	if result, err := RevertDashboardImage(c); err != nil || !result.Success {
+		t.Fatalf("revert after the release: %+v %v", result, err)
+	}
+	assertRelease(t, f)
+	if got := f.workloads["notebooks-ui"].Metadata.Annotations; len(got) != 0 {
+		t.Fatalf("annotations %v", got)
+	}
+	if active, err := dashdev.Active(c); err != nil || active {
+		t.Fatalf("active=%v err=%v", active, err)
+	}
+}
+
+// The check before an RHOAI operation reads the dashboard workloads once and
+// decides only on the opted-out ones: workloads it cannot match to the
+// operator's env, or that no Dashboard owns yet, never stop the operation
+// unless they run a Dashboard Dev build opted out of the operator, which
+// Revert then names.
+func TestDashboardActiveDecidesOnlyOnOptedOutDevBuilds(t *testing.T) {
+	devImage := "quay.io/opendatahub/odh-mod-arch-notebooks:odh-pr-5@sha256:" + strings.Repeat("e", 64)
+	for _, tc := range []struct {
+		name  string
+		setup func(f *dashboardDevFixture)
+	}{
+		{"the dashboard awaits adoption (no Dashboard owner yet)", func(f *dashboardDevFixture) {
+			d := f.workloads[dashdev.DeploymentName]
+			d.Metadata.OwnerReferences = nil
+			f.workloads[dashdev.DeploymentName] = d
+		}},
+		{"no container matches the operator's env", func(f *dashboardDevFixture) {
+			for name, d := range f.workloads {
+				d.Spec.Template.Spec.Containers[0].Name, d.Spec.Template.Spec.Containers[0].Image = "c-"+name, "other-"+name
+				f.workloads[name] = d
+			}
+		}},
+		{"an opted-out workload no Dashboard owns, on a dev build", func(f *dashboardDevFixture) {
+			d := f.workloads["notebooks-ui"]
+			d.Metadata.OwnerReferences = nil
+			d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
+			d.Spec.Template.Spec.Containers[0].Image = devImage
+			f.workloads["notebooks-ui"] = d
+		}},
+		{"an opted-out workload on a release image", func(f *dashboardDevFixture) {
+			d := f.workloads["notebooks-ui"]
+			d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
+			d.Spec.Template.Spec.Containers[0].Name, d.Spec.Template.Spec.Containers[0].Image = "renamed", "other-notebooks"
+			f.workloads["notebooks-ui"] = d
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newDashboardDevFixture(t)
+			tc.setup(f)
+			if active, _, err := dashdev.ActiveOperator(c); err != nil || active {
+				t.Fatalf("active=%v err=%v", active, err)
+			}
+			if err := dashdev.RevertForOperation(c); err != nil || len(f.writes) != 0 {
+				t.Fatalf("RevertForOperation: %v, writes %v", err, f.writes)
+			}
+		})
+	}
+	t.Run("an opted-out dev build in a container nothing matches", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		d := f.workloads["notebooks-ui"]
+		d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
+		d.Spec.Template.Spec.Containers[0].Name, d.Spec.Template.Spec.Containers[0].Image = "renamed", devImage
+		f.workloads["notebooks-ui"] = d
+		if active, _, err := dashdev.ActiveOperator(c); err != nil || !active {
+			t.Fatalf("active=%v err=%v", active, err)
+		}
+		// Revert does not report success while it stays.
+		err := dashdev.RevertForOperation(c)
+		if err == nil || !strings.Contains(err.Error(), "Deployment notebooks-ui is opted out of management") || !strings.Contains(err.Error(), "container renamed still runs the Dashboard Dev build") {
+			t.Fatalf("RevertForOperation: %v", err)
+		}
+	})
+	t.Run("one read of the workloads", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		lists := func() int {
+			n := 0
+			for _, path := range f.reads {
+				if strings.HasSuffix(path, "/namespaces/"+fixtureAppsNS+"/deployments") {
+					n++
+				}
+			}
+			return n
+		}
+		if _, err := dashdev.DiscoverTarget(c); err != nil {
+			t.Fatal(err)
+		}
+		discovery := lists()
+		f.reads = nil
+		if active, _, err := dashdev.ActiveOperator(c); err != nil || active {
+			t.Fatalf("active=%v err=%v", active, err)
+		}
+		if got := lists(); got != discovery+1 {
+			t.Fatalf("%d lists of the workloads, want the discovery's %d and one", got, discovery)
+		}
+	})
+}
+
 // The PR flow before the record (before 2026-10-05) left managed=false and
 // a PR image on a Dashboard workload without a record: an override that
 // Active reports and Revert names, but never restores by itself.

@@ -436,7 +436,17 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 	if !DeploymentReady(*current) {
 		return false, fmt.Sprintf("%s: %d of %d replicas ready", name, current.Status.ReadyReplicas, dashboardOperatorReplicas(current)), nil
 	}
-	images, workloads, err := discoverDashboardWorkloads(c, current, session)
+	items, err := listDashboardNamespaceDeployments(c, ns)
+	if err != nil {
+		return false, "", err
+	}
+	// What Active decides on (optedOutDevBuilds), matched to the operator's
+	// env or not: the operator leaves such a workload alone, so waiting
+	// cannot change it, and the revert stops (the session stays).
+	if dev := optedOutDevBuilds(items, current); len(dev) > 0 {
+		return false, "", fmt.Errorf("%w: %s", errObserveFailed, devBuildOptOutText(ns, dev[0]))
+	}
+	images, workloads, err := dashboardWorkloadsIn(items, current, session)
 	if errors.Is(err, errNoDashboard) {
 		return true, "", nil
 	}
@@ -746,7 +756,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	// Dashboard-owned workload (it carries the flow's record): the operator
 	// skips such a workload, so it would never run the build. Revert
 	// restores it too.
-	restored, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, opName)
+	restored, _, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, opName, false)
 	if len(failures) > 0 {
 		return fail("Cannot restore the opendatahub.io/managed value that this tool's PR flow set on "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+".", "prerequisites")
 	}
