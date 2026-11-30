@@ -673,6 +673,16 @@ it is redeployed.
 
 ### Fixed
 
+- **Test sign-in (Keycloak): a Clean up that leaves the keys to you says so
+  first.** When Clean up could not verify that the test users' MaaS API keys
+  are revoked, its final message began with "The test sign-in is cleaned up"
+  and what it kept, and the dialog read "stopped" in red. The message now
+  starts with the step left (confirm that the keys are revoked, with the
+  commands on the MaaS tab), then what this Clean up revoked, then what was
+  deleted and what stays; the dialog and its notification show a warning,
+  "Check the test users' MaaS API keys". The error code (`keys_unverified`)
+  and what Clean up does are unchanged.
+
 - **Release notes stay within what a GitHub release allows.** The GitHub
   Release of v5.0.0-alpha.4 failed with HTTP 422 "body is too long (maximum
   is 125000 characters)": the notes carry the whole [5.0.0] section, about

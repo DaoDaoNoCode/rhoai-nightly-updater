@@ -1112,35 +1112,39 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		return m.Fail("keycloak-server", err.Error(), keycloakCode(err), "record write failed")
 	}
 	m.Step("keycloak-server", "success", "Deleted Keycloak, its database with its volume, and the Secrets")
-	done := "The test sign-in is cleaned up. Kept: namespace " + KeycloakNamespace + " with the RHBK operator (like this tool's other prerequisite operators), and the Keycloak CRDs with OLM's ClusterRoles, which OLM always leaves."
+	left := "Kept: namespace " + KeycloakNamespace + " with the RHBK operator (like this tool's other prerequisite operators), and the Keycloak CRDs with OLM's ClusterRoles, which OLM always leaves."
 	if len(kept) > 0 {
-		done += " Also left: " + strings.Join(kept, ". ") + "."
+		left += " Also left: " + strings.Join(kept, ". ") + "."
 	}
-	done += " To remove the operator by hand: oc delete namespace " + KeycloakNamespace + "."
+	left += " To remove the operator by hand: oc delete namespace " + KeycloakNamespace + "."
 	if len(rec.KeysUnverified) > 0 {
-		why := "the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " may still work (keys outlive the realm)"
-		if !sweptAt.IsZero() {
-			when := "before MaaS stopped accepting the realm"
-			if !droppedAt.IsZero() {
-				when = fmt.Sprintf("in the %s between that and MaaS no longer accepting the realm", droppedAt.Sub(sweptAt).Round(time.Second))
-			}
-			why = keyLines + "; a key made " + when + " cannot be ruled out, and keys outlive the realm"
-		}
+		// What the admin still has to do comes first, then what this run
+		// revoked, then what stays.
 		cmds, noCmds := keycloakKeyCommands(c, rec.KeysUnverified)
-		msg := done + " Not verified: " + why + ". The MaaS gateway no longer accepts the realm: list their keys with the commands in the log (they do not cross the MaaS gateway, and page through more than 100), revoke only keys you can attribute to the test user (made after the realm was connected), then choose that you revoked them on the MaaS tab."
+		msg := "One step left: confirm that the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " are revoked, because keys outlive the realm."
 		if noCmds != "" {
-			msg = done + " Not verified: " + why + ". The commands that list their keys cannot be given: " + noCmds + "."
+			msg += " The commands that list their keys cannot be given: " + noCmds + "."
+		} else {
+			msg += " The MaaS gateway no longer accepts the realm: list their keys with the commands on the MaaS tab, under Test sign-in (they do not cross the MaaS gateway, and page through more than 100), revoke only keys you can attribute to the test user (made after the realm was connected), then choose \"I revoked them, finish clean-up\" there."
 		}
 		if caution := keycloakLegacyCaution(rec.KeysUnverified); caution != "" {
 			msg += " " + caution
 		}
+		if !sweptAt.IsZero() {
+			when := "before MaaS stopped accepting the realm"
+			if !droppedAt.IsZero() {
+				when = fmt.Sprintf("in the %s between these revocations and MaaS no longer accepting the realm", droppedAt.Sub(sweptAt).Round(time.Second))
+			}
+			msg += " So far: " + keyLines + ". A key made " + when + " cannot be ruled out."
+		}
+		msg += " Deleted: Keycloak, its database with its volume, and the Secrets. " + left
 		res, _ := m.Fail("keycloak-keys", msg, "keys_unverified", "keys not verified")
 		if cmds != "" {
 			res.Logs = append(res.Logs, cmds)
 		}
 		return res, nil
 	}
-	return m.Done(done)
+	return m.Done("The test sign-in is cleaned up. " + left)
 }
 
 // keycloakConfirmRefusal says why the admin's confirmation that the test
