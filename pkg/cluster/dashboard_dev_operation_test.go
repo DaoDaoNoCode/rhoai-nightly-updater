@@ -123,6 +123,41 @@ func TestRevertForOperationWaitsForTheSpecsNotForReady(t *testing.T) {
 			t.Fatalf("RevertForOperation: %v", err)
 		}
 	})
+	t.Run("a corrupt session annotation", func(t *testing.T) {
+		// The operator is the Platform's and not opted out; a workload
+		// still has the dev build in its pod template.
+		f, c := newDashboardDevFixture(t)
+		f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = "{"
+		delete(f.renders, "notebooks-ui")
+		d := f.workloads["notebooks-ui"]
+		d.Spec.Template.Spec.Containers[0].Image = "quay.io/opendatahub/odh-mod-arch-notebooks:odh-pr-5@sha256:" + strings.Repeat("e", 64)
+		f.workloads["notebooks-ui"] = d
+		if err := dashdev.RevertForOperation(c); err == nil || !strings.Contains(err.Error(), "notebooks-ui/notebooks-ui does not run the release image yet") {
+			t.Fatalf("RevertForOperation: %v", err)
+		}
+	})
+	for _, paused := range []string{"notebooks-ui", fixtureOperatorName} {
+		t.Run("a paused Deployment: "+paused, func(t *testing.T) {
+			f, c := session(t)
+			if paused == fixtureOperatorName {
+				f.operator.Spec.Paused = true
+				f.noRollout = true // its pods keep the dev build
+				f.operator.Status.UpdatedReplicas = 0
+			} else {
+				d := f.workloads[paused]
+				d.Spec.Paused = true
+				d.Status.UpdatedReplicas = 0
+				f.workloads[paused] = d
+			}
+			want := "Deployment " + paused + " is paused (spec.paused), so its pods do not roll out to the release; resume it with oc rollout resume deployment/" + paused + " -n " + fixtureAppsNS
+			if err := dashdev.RevertForOperation(c); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("RevertForOperation: %v", err)
+			}
+			if result, err := RevertDashboardImage(c); err != nil || result.Success || !strings.Contains(result.Message, want) {
+				t.Fatalf("revert: %+v %v", result, err)
+			}
+		})
+	}
 	t.Run("Revert to default still waits for Ready", func(t *testing.T) {
 		f, c := session(t)
 		neverReady(f, "notebooks-ui")

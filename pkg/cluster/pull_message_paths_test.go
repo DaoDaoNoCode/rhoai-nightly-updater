@@ -305,6 +305,36 @@ func TestPullFailure_ARejectedImageReferenceNeverSurfaces(t *testing.T) {
 			t.Fatalf("problem %q", got.Problem)
 		}
 	})
+	// The kubelet's event of the same failure (reason InspectFailed,
+	// pkg/kubelet/images/image_manager.go) quotes it too.
+	t.Run("an InspectFailed event", func(t *testing.T) {
+		if got := rhoai.EventDetail("InspectFailed", invalid, "p", "ns"); got != "the image reference is not valid; the full answer: oc describe pod p -n ns" {
+			t.Fatalf("detail %q", got)
+		}
+		inspect := "Failed to inspect image \"" + rejected + "\": rpc error"
+		if got := rhoai.EventDetail("InspectFailed", inspect, "p", "ns"); got != "the image cannot be inspected; the full answer: oc describe pod p -n ns" {
+			t.Fatalf("detail %q", got)
+		}
+		event := &serving.ModelEvent{Reason: "InspectFailed", Message: invalid}
+		event.InvolvedObject.Kind, event.InvolvedObject.Name, event.InvolvedObject.Namespace = "Pod", "qwen-kserve-abc", "proj"
+		got := serving.DescribeModelPods(nil, event)
+		noCredential(t, "the model's progress", got.Message, got.Problem, got.PullFailure)
+		f, c := newFakeAPI(t)
+		pod := makePod(rhoai.SubNS, "rhods-operator", "75bd6cd964", "abcde", time.Hour, phase("Pending"), waiting("manager", "ContainerCreating", "", 0))
+		pod["metadata"].(map[string]any)["creationTimestamp"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		f.obj("/api/v1/namespaces/"+rhoai.SubNS+"/pods", map[string]any{"items": []any{pod}})
+		events := map[string]any{"items": []any{map[string]any{"type": "Warning", "reason": "InspectFailed", "lastTimestamp": "2026-11-27T10:00:00Z", "message": invalid}}}
+		f.handle("GET", "/api/v1/namespaces/"+rhoai.SubNS+"/events", func(*http.Request, []byte) (int, string) {
+			raw, _ := json.Marshal(events)
+			return http.StatusOK, string(raw)
+		})
+		out := diagnostics.CheckOperatorPods(c)
+		raw, _ := json.Marshal(out)
+		noCredential(t, "Diagnostics", string(raw))
+		if !strings.Contains(string(raw), "InspectFailed: the image reference is not valid") {
+			t.Fatalf("out %s", raw)
+		}
+	})
 	t.Run("Diagnostics", func(t *testing.T) {
 		f, c := newFakeAPI(t)
 		withImage := func(p map[string]any) {

@@ -162,6 +162,14 @@ var sandboxPullWording = regexp.MustCompile(`(?i)pull|manifest|unauthori[sz]ed|a
 func EventDetail(reason, message, pod, namespace string) string {
 	var kind string
 	switch {
+	// The kubelet's InspectFailed event quotes the image reference: one it
+	// rejected (pkg/kubelet/images/image_manager.go, "Failed to apply
+	// default image tag %q: %v") can hold anything, and an inspect error
+	// quotes the runtime's answer. A fixed text for both.
+	case strings.HasPrefix(message, "Failed to apply default image tag"):
+		kind = PullDetail("InvalidImageName", message)
+	case reason == "InspectFailed":
+		kind = "the image cannot be inspected"
 	case strings.Contains(strings.ToLower(message), "pull") && (reason == "Failed" || IsImagePullReason(reason)):
 		kind = PullErrorKind(message)
 	case reason == "FailedCreatePodSandBox" && sandboxPullWording.MatchString(message):

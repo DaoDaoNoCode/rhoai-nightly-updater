@@ -96,6 +96,9 @@ type Deployment struct {
 	} `json:"metadata"`
 	Spec struct {
 		Replicas *int `json:"replicas"`
+		// Paused: the Deployment controller does not roll out its pod
+		// template (spec.paused).
+		Paused   bool `json:"paused,omitempty"`
 		Selector struct {
 			MatchLabels map[string]string `json:"matchLabels"`
 		} `json:"selector"`
@@ -1027,13 +1030,22 @@ func dashboardFlavorLabel(flavor string) string {
 // kept names the Dashboard-owned workloads that stay opted out (a value the
 // tool did not set), pending those that still carry a record (keepRecord
 // only), failures the patches that failed.
-func restoreWorkloadManagedAnnotations(c *kube.Client, ns, operatorName string, keepRecord bool) (done, kept, pending, failures []string) {
+func restoreWorkloadManagedAnnotations(c *kube.Client, ns string, operator *Deployment, keepRecord bool) (done, kept, pending, failures []string) {
 	items, err := listDashboardNamespaceDeployments(c, ns)
 	if err != nil {
 		return nil, nil, nil, []string{"list dashboard workloads: " + err.Error()}
 	}
 	for _, d := range items {
-		if d.Metadata.Name == operatorName || dashboardOwner(d) == "" {
+		if d.Metadata.Name == operator.Metadata.Name {
+			continue
+		}
+		if dashboardOwner(d) == "" {
+			// The dashboard Deployment awaiting adoption, opted out on a
+			// Dashboard Dev build, is kept too, so Revert checks it
+			// (optedOutDevBuilds); records are only the owned workloads'.
+			if d.Metadata.Name == DeploymentName && len(optedOutDevBuilds([]Deployment{d}, operator)) > 0 {
+				kept = append(kept, d.Metadata.Name)
+			}
 			continue
 		}
 		if value, set := managedAfterRestore(d.Metadata.Annotations); set && value == "false" {
@@ -1104,6 +1116,49 @@ func restoreWorkloadManaged(c *kube.Client, ns string, d Deployment, keepRecord 
 	}
 }
 
+// dropSeenLegacyRecords drops the legacy record of each pending workload
+// that a done restoredCheck of this revert saw on the release images
+// (released, by UID): bound to the UID and resourceVersion it was seen
+// with, so a workload changed since keeps it, and only when
+// opendatahub.io/managed already has the recorded value then (an
+// unreadable record, which holds no value, goes too). It writes nothing
+// else. left says, per workload, why its record stays.
+func dropSeenLegacyRecords(c *kube.Client, ns string, pending []string, released map[string]Deployment) (done, left []string) {
+	byName := map[string]Deployment{}
+	for _, d := range released {
+		byName[d.Metadata.Name] = d
+	}
+	stays := func(name, why string) {
+		left = append(left, name+": "+why+", so its record "+LegacyOriginalManagedAnnotation+" stays; Revert to default again checks once more")
+	}
+	for _, name := range pending {
+		d, ok := byName[name]
+		if !ok {
+			stays(name, "this revert did not see it on the release images the operator names (its containers do not match the operator's image variables, or the "+DeploymentName+" Deployment was missing)")
+			continue
+		}
+		if _, saved := d.Metadata.Annotations[LegacyOriginalManagedAnnotation]; !saved {
+			continue
+		}
+		record, readable := readLegacyManagedRecord(d.Metadata.Annotations)
+		value, set := d.Metadata.Annotations[ManagedAnnotation]
+		if readable && (set != record.Present || (set && value != record.Value)) {
+			stays(name, "opendatahub.io/managed does not have the recorded value")
+			continue
+		}
+		patch := map[string]any{"metadata": map[string]any{"uid": d.Metadata.UID, "resourceVersion": d.Metadata.ResourceVersion, "annotations": map[string]any{LegacyOriginalManagedAnnotation: nil}}}
+		switch err := c.PatchJSON(rhoai.NamespacedPath("apps/v1", "deployments", ns, name), patch); {
+		case err == nil:
+			done = append(done, name+": dropped the record "+LegacyOriginalManagedAnnotation+" of this tool's PR flow, now that it runs the release")
+		case kube.IsK8sConflict(err), kube.IsK8sNotFound(err):
+			stays(name, "it changed after this revert saw it on the release")
+		default:
+			stays(name, "dropping its record failed ("+err.Error()+")")
+		}
+	}
+	return done, left
+}
+
 // workloadsDecidedOn is what a deploy decides on per dashboard container:
 // the workload, its image and its opt-out (opendatahub.io/managed and the
 // legacy record), as a comparable text.
@@ -1147,7 +1202,8 @@ func runsDevBuild(image types.DashboardDevImage, session *dashboardDevSession) b
 }
 
 // optedOutDevBuilds are the containers of the Dashboard-owned workloads in
-// items (the operator's namespace; not the operator) that stay opted out
+// items (the operator's namespace; not the operator), and of the dashboard
+// Deployment (DeploymentName) even before a Dashboard owns it, that stay opted out
 // once the legacy record is applied (managedAfterRestore) and run a
 // Dashboard Dev build of one of the operator's build repositories
 // (ParseBuild), whatever the containers are named: the operator never
@@ -1166,7 +1222,7 @@ func optedOutDevBuilds(items []Deployment, operator *Deployment) []types.Dashboa
 	}
 	var out []types.DashboardDevImage
 	for _, d := range items {
-		if d.Metadata.UID == operator.Metadata.UID || dashboardOwner(d) == "" {
+		if d.Metadata.UID == operator.Metadata.UID || (dashboardOwner(d) == "" && d.Metadata.Name != DeploymentName) {
 			continue
 		}
 		if value, set := managedAfterRestore(d.Metadata.Annotations); !set || value != "false" {

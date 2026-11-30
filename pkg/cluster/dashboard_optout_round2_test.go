@@ -527,6 +527,96 @@ func TestDashboardRevertKeepsTheLegacyRecordUntilTheRelease(t *testing.T) {
 	}
 }
 
+// Revert drops a legacy record only for a workload it saw on the release
+// images in this revert, as it saw it then (UID and resourceVersion), with
+// opendatahub.io/managed already at the recorded value. Otherwise the
+// record stays, Revert does not report success, and Active still sees it.
+func TestDashboardRevertDropsOnlyRecordsItSawOnTheRelease(t *testing.T) {
+	recorded := func(f *dashboardDevFixture, annotations map[string]string, image string) {
+		d := f.workloads["notebooks-ui"]
+		d.Metadata.Annotations = annotations
+		d.Spec.Template.Spec.Containers[0].Image = image
+		f.workloads["notebooks-ui"] = d
+	}
+	const record = `{"present":false}`
+	devImage := "quay.io/opendatahub/odh-mod-arch-notebooks:odh-pr-5@sha256:" + strings.Repeat("e", 64)
+	for _, tc := range []struct {
+		name  string
+		setup func(f *dashboardDevFixture)
+	}{
+		{"the dashboard Deployment is missing", func(f *dashboardDevFixture) {
+			delete(f.workloads, dashdev.DeploymentName)
+			recorded(f, map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: record}, devImage)
+		}},
+		{"its container cannot be matched to the operator's env", func(f *dashboardDevFixture) {
+			delete(f.renders, "notebooks-ui")
+			recorded(f, map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: record}, "old-notebooks")
+			d := f.workloads["notebooks-ui"]
+			d.Spec.Template.Spec.Containers[0].Name = "renamed"
+			f.workloads["notebooks-ui"] = d
+		}},
+		{"it changed after the check", func(f *dashboardDevFixture) {
+			// opendatahub.io/managed is restored already: the only write is
+			// the drop, bound to what the check saw, and it conflicts.
+			recorded(f, map[string]string{dashdev.LegacyOriginalManagedAnnotation: record}, "release-notebooks")
+			f.workloadConflicts = 1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newDashboardDevFixture(t)
+			tc.setup(f)
+			result, err := RevertDashboardImage(c)
+			if err != nil || result.Success || !strings.Contains(result.Message, "notebooks-ui: ") || !strings.Contains(result.Message, dashdev.LegacyOriginalManagedAnnotation+" stays") {
+				t.Fatalf("revert: %+v %v", result, err)
+			}
+			if got := f.workloads["notebooks-ui"].Metadata.Annotations[dashdev.LegacyOriginalManagedAnnotation]; got != record {
+				t.Fatalf("the record is %q", got)
+			}
+			if active, err := dashdev.Active(c); err != nil || !active {
+				t.Fatalf("active=%v err=%v", active, err)
+			}
+		})
+	}
+}
+
+// A dashboard Deployment no Dashboard owns yet (awaiting adoption) that is
+// opted out and runs a Dashboard Dev build is an override: Active reports
+// it and Revert stops on it, naming it. Without the dev build it stops
+// nothing.
+func TestDashboardOwnerlessHostOnADevBuildIsAnOverride(t *testing.T) {
+	host := func(f *dashboardDevFixture, image string) {
+		d := f.workloads[dashdev.DeploymentName]
+		d.Metadata.OwnerReferences = nil
+		d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
+		d.Spec.Template.Spec.Containers[0].Image = image
+		f.workloads[dashdev.DeploymentName] = d
+	}
+	t.Run("on a dev build", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		host(f, "quay.io/opendatahub/odh-dashboard:odh-pr-5@sha256:"+strings.Repeat("e", 64))
+		if active, _, err := dashdev.ActiveOperator(c); err != nil || !active {
+			t.Fatalf("active=%v err=%v", active, err)
+		}
+		want := "Deployment " + dashdev.DeploymentName + " is opted out of management"
+		if err := dashdev.RevertForOperation(c); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("RevertForOperation: %v", err)
+		}
+		if result, err := RevertDashboardImage(c); err != nil || result.Success || !strings.Contains(result.Message, want) {
+			t.Fatalf("revert: %+v %v", result, err)
+		}
+	})
+	t.Run("on the release image", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		host(f, "release-host")
+		if active, _, err := dashdev.ActiveOperator(c); err != nil || active {
+			t.Fatalf("active=%v err=%v", active, err)
+		}
+		if err := dashdev.RevertForOperation(c); err != nil || len(f.writes) != 0 {
+			t.Fatalf("RevertForOperation: %v, writes %v", err, f.writes)
+		}
+	})
+}
+
 // The check before an RHOAI operation reads the dashboard workloads once and
 // decides only on the opted-out ones: workloads it cannot match to the
 // operator's env, or that no Dashboard owns yet, never stop the operation

@@ -235,6 +235,41 @@ func TestHardResetRechecksHoldersRightBeforeTheDelete(t *testing.T) {
 	}
 }
 
+// Every refusal the run can decide before ending a Dashboard Dev session
+// comes before it, so its "Nothing was changed" holds: a model made after
+// the plan (here at the new spec's dry run) refuses the reset without
+// reverting the dashboard.
+func TestHardResetRefusesBeforeItEndsTheDashboardDevSession(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	modelAtDryRun(f)
+	reverted := false
+	t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) (string, error) {
+		reverted = true
+		return "", nil
+	}))
+	res, _ := runHardReset(t, c, nil)
+	if res.Success || res.ErrorCode != "prerequisites" || !strings.Contains(res.Message, kserveHangText) || !strings.Contains(res.Message, "Nothing was changed.") {
+		t.Fatalf("result = %+v", res)
+	}
+	if reverted {
+		t.Fatal("the Dashboard Dev session was ended before the refusal")
+	}
+}
+
+// When the session was ended and the check right before the delete then
+// refuses, the message says what was changed.
+func TestHardResetRefusalAfterTheRevertSaysTheSessionEnded(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) (string, error) {
+		putLLMISvc(f, false)
+		return "The Dashboard Dev session ended in the specs: test.", nil
+	}))
+	res, _ := runHardReset(t, c, nil)
+	if res.Success || !strings.Contains(res.Message, kserveHangText) || !strings.HasSuffix(res.Message, " Only the Dashboard Dev session was ended; the DataScienceCluster was not changed.") {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
 // The delete is bound to the DSC as reviewed: a spec change since the
 // plan refuses it (conflict), nothing is deleted.
 func TestHardResetRefusesASpecChangedSinceTheReview(t *testing.T) {

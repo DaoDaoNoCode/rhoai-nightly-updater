@@ -412,11 +412,14 @@ func detachedFromPlatform(c *kube.Client, operator *Deployment) error {
 // (session may be nil), it is Ready, and every dashboard workload's pod
 // template has the image the operator's env names and is Ready.
 //
-// needReady false is the check before an RHOAI operation, which rolls the
-// pods out anyway: everything but the Ready tests, and the operator must
-// have replicas (spec.replicas > 0). When it is done, waiting names the
-// Deployments that are not Ready yet ("" when all are).
-func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSession, needReady bool) (bool, string, error) {
+// needReady false is the check before an RHOAI operation: everything but
+// the Ready tests (the Deployment controller rolls the pods out to the
+// release specs by itself), and the operator must have replicas
+// (spec.replicas > 0). A paused Deployment (spec.paused) whose rollout is
+// not done stops the check in both modes: it would never roll out. When it
+// is done, it records in seen (when not nil) the Deployments not Ready yet
+// and the dashboard workloads it saw on the release images.
+func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSession, needReady bool, seen *restoreSeen) (bool, string, error) {
 	current, err := readDashboardOperatorAt(c, ns, name)
 	switch {
 	case err != nil:
@@ -441,6 +444,8 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 	}
 	var notReady []string
 	switch {
+	case current.Spec.Paused && !DeploymentReady(*current):
+		return false, "", fmt.Errorf("%w: %s", errObserveFailed, pausedText(ns, name))
 	case !needReady && dashboardOperatorReplicas(current) == 0:
 		return false, name + " is scaled to 0 replicas", nil
 	case DeploymentReady(*current):
@@ -461,7 +466,9 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 	}
 	images, workloads, err := dashboardWorkloadsIn(items, current, session)
 	if errors.Is(err, errNoDashboard) {
-		return true, strings.Join(notReady, ", "), nil
+		// Done, but no workload was seen on the release.
+		seen.set(notReady, nil)
+		return true, "", nil
 	}
 	if err != nil {
 		return false, "", err
@@ -481,6 +488,9 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 		if image.CurrentImage != env[image.EnvVar] {
 			return false, image.Deployment + "/" + image.Container + " does not run the release image yet", nil
 		}
+		if d := workloads[image.Deployment]; d.Spec.Paused && !DeploymentReady(d) {
+			return false, "", fmt.Errorf("%w: %s", errObserveFailed, pausedText(ns, image.Deployment))
+		}
 		if !DeploymentReady(workloads[image.Deployment]) {
 			if needReady {
 				return false, image.Deployment + " is not ready yet", nil
@@ -490,7 +500,39 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 			}
 		}
 	}
-	return true, strings.Join(notReady, ", "), nil
+	// Seen on the release: every container matched to the operator's env
+	// has the image it names (an opted-out workload's too).
+	released := map[string]Deployment{}
+	for _, d := range workloads {
+		released[d.Metadata.UID] = d
+	}
+	for _, image := range images {
+		if image.CurrentImage != env[image.EnvVar] {
+			delete(released, image.WorkloadUID)
+		}
+	}
+	seen.set(notReady, released)
+	return true, "", nil
+}
+
+// restoreSeen is what a done restoredCheck saw: the Deployments not Ready
+// yet (needReady false), and the dashboard workloads on the release images,
+// by UID, as listed then.
+type restoreSeen struct {
+	notReady string
+	released map[string]Deployment
+}
+
+func (s *restoreSeen) set(notReady []string, released map[string]Deployment) {
+	if s != nil {
+		s.notReady, s.released = strings.Join(notReady, ", "), released
+	}
+}
+
+// pausedText names a paused Deployment that blocks a revert and says how
+// to proceed.
+func pausedText(ns, name string) string {
+	return fmt.Sprintf("Deployment %s is paused (spec.paused), so its pods do not roll out to the release; resume it with %s, then retry", name, kube.ShellCommand("oc", "rollout", "resume", "deployment/"+name, "-n", ns))
 }
 
 // DeployMain deploys the latest main build of the given flavor ("" means
@@ -774,7 +816,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	// Dashboard-owned workload (it carries the flow's record): the operator
 	// skips such a workload, so it would never run the build. Revert
 	// restores it too.
-	restored, _, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, opName, false)
+	restored, _, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, operator, false)
 	if len(failures) > 0 {
 		return fail("Cannot restore the opendatahub.io/managed value that this tool's PR flow set on "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+".", "prerequisites")
 	}

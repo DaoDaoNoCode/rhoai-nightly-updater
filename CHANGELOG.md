@@ -714,7 +714,9 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   They now say "the image reference is not valid" and
   `oc describe pod <pod> -n <namespace>`; ErrImageNeverPull, whose message
   quotes the image too, says "the image is not on the node and its pull
-  policy is Never".
+  policy is Never". The kubelet's InspectFailed event of the same failure
+  says "the image reference is not valid" (and any other InspectFailed
+  event "the image cannot be inspected") with the describe command.
 - **An RHOAI operation no longer waits for the dashboard pods to become
   Ready before it starts.** Update, Install a different build, Refresh and
   the hard reset end a Dashboard Dev session first, and that revert waited
@@ -729,7 +731,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   activity entry now say the session ended in the specs and name the
   Deployments not Ready yet, whose old pods may still serve the Dashboard
   Dev build until the release rolls out. Revert to default on the Dashboard
-  Dev page still waits for Ready.
+  Dev page still waits for Ready. Both refuse a paused Deployment whose
+  rollout is not done (`spec.paused`), naming it and `oc rollout resume`.
+  The hard reset ends the session only after its refusal checks, so a
+  refusal still means nothing was changed; the check right before its
+  delete runs again after the revert and, when it refuses then, says that
+  only the session was ended.
 - **Revert to default keeps its record of a legacy opt-out until the
   release is back.** A Revert that restored `opendatahub.io/managed` on a
   workload of this tool's legacy PR flow removed the record at once; when
@@ -738,7 +745,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   Dev build still ran, and an RHOAI operation no longer saw the override.
   The record (`rhoai-nightly-updater.opendatahub.io/original-managed`) now
   stays until Revert sees the release images, so a retry waits again and
-  Update, Reinstall, Refresh and the hard reset still revert first.
+  Update, Reinstall, Refresh and the hard reset still revert first. It is
+  dropped only for a workload Revert saw on the release images, bound to
+  the UID and resourceVersion it saw and only when `opendatahub.io/managed`
+  has the recorded value; a workload it could not match to the operator's
+  image variables, or a missing `rhods-dashboard` Deployment, keeps the
+  record and Revert says so.
 - **An idle dashboard no longer stops an Update.** The check for a
   Dashboard Dev session before an RHOAI operation failed, with no way to
   confirm past it, when the `rhods-dashboard` Deployment had no Dashboard
@@ -746,7 +758,9 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   operator's image variables. It now reads the dashboard Deployments once
   and decides only on the opted-out ones: an opt-out on a Dashboard Dev
   build reads as an override whatever its container is named, and Revert
-  stops on it and names it as before; nothing else stops the operation.
+  stops on it and names it as before; so does a `rhods-dashboard` that no
+  Dashboard owns yet when it is opted out on a Dashboard Dev build. Nothing
+  else stops the operation.
 
 - **A hard reset no longer hangs on KServe while LLMInferenceServices
   exist.** Live on RHOAI 3.7.0-ea.1, a hard reset that brings `kserve` back
