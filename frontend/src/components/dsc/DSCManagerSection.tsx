@@ -13,7 +13,7 @@ import {
   StackItem,
   Title,
 } from "@patternfly/react-core";
-import type { DSCManager, DSCNode, DSCPlan, OperationResponse } from "../../types";
+import type { DSCManager, DSCNode, DSCPendingHardReset, DSCPlan, OperationResponse } from "../../types";
 import { getDSCManager, getDSCPlan, runDSCPlan, setDSCManagementState, toApiError } from "../../services/api";
 import { ConfirmActionModal } from "../ConfirmActionModal";
 import { TooltipButton } from "../TooltipButton";
@@ -47,7 +47,9 @@ export const DSCManagerSection: React.FC<{
   mutateReason: string | null;
   onResult: (res: OperationResponse) => void;
   onChanged: () => void;
-}> = ({ refreshKey, mutateReason, onResult, onChanged }) => {
+  /** Called with the hard reset to finish (or none) on each load, so the page can hold its own create while one may still be stored. */
+  onPendingHardReset?: (pending: DSCPendingHardReset | undefined) => void;
+}> = ({ refreshKey, mutateReason, onResult, onChanged, onPendingHardReset }) => {
   const [manager, setManager] = useState<DSCManager | null>(null);
   const [loadError, setLoadError] = useState("");
   const [pending, setPending] = useState<PendingChange | null>(null);
@@ -58,10 +60,10 @@ export const DSCManagerSection: React.FC<{
 
   useEffect(() => {
     let active = true;
-    getDSCManager().then((m) => { if (active) { setManager(m); setLoadError(""); } })
+    getDSCManager().then((m) => { if (active) { setManager(m); setLoadError(""); onPendingHardReset?.(m.pendingHardReset); } })
       .catch((e) => { if (active) setLoadError(toApiError(e).message); });
     return () => { active = false; };
-  }, [refreshKey, reload]);
+  }, [refreshKey, reload, onPendingHardReset]);
 
   const changed = useCallback((res: OperationResponse) => {
     setResult(res);

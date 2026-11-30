@@ -728,17 +728,22 @@ it is redeployed.
   between left a record **Finish the hard reset** refused (the
   DataScienceCluster exists), and the kept fields' owners and marks never
   came back. Each create of the new DataScienceCluster (the reset's and
-  Finish's) now records a random create id and its start first (nothing is
-  created when that write fails) and sends the id as annotation
-  `rhoai-nightly-updater/create-id`, with `timeout=30s`. The Components
-  page offers Finish for a DataScienceCluster that carries the record's id
-  and was made during that create (from one minute before it to 90 seconds
-  after), and Finish takes it as the reset's: it records its UID and phase,
-  then puts back only the marks; it creates nothing. A DataScienceCluster
-  without that id, made outside that window, or a record of 5.0.0-alpha.4
-  or earlier (no id) is refused as before. While an earlier create of the
-  reset may still be stored, Finish creates nothing. The id is not logged
-  or returned by an API. No new permission.
+  Finish's) now records a random create id and its start right before it
+  is sent (after the list and the dry run; nothing is created when that
+  write fails or takes too long for the create's window) and sends the id
+  as annotation `rhoai-nightly-updater/create-id`, with `timeout=30s`. The
+  Components page offers Finish for a DataScienceCluster that carries the
+  record's id and was made during that create (from one minute before it
+  to 90 seconds after), and Finish takes it as the reset's: it records its
+  UID and phase, then puts back only the marks; it creates nothing. A
+  DataScienceCluster without that id, made outside that window, being
+  deleted, or a record of 5.0.0-alpha.4 or earlier (no id) is refused. The
+  review binds the action (create, marks, or taking the DataScienceCluster)
+  and the DataScienceCluster's UID, so a confirmed "creates nothing" never
+  creates one and a confirmed create never takes one. While an earlier
+  create of the reset may still be stored, the Components page says so and
+  Finish creates nothing; a create refused outright (4xx) does not hold it.
+  The id is not logged or returned by an API. No new permission.
 - **Finish the hard reset, marks only, runs the operation guards.** With
   the DataScienceCluster the reset created present, Finish put back the
   marks without the create path's checks. It now runs the same ones first
@@ -2135,6 +2140,16 @@ it is redeployed.
   removed with **Remove leftover keys** after a confirmation that lists
   them. The first Set up or Repair with this version restarts SeaweedFS once
   (its pod template gets a checksum of the admin keys). No RBAC change.
+
+### Known issues
+
+- **Some stopped hard resets can only be cleared by another hard reset.**
+  A reset of 5.0.0-alpha.4 or earlier that stopped after its create has no
+  create id, so **Finish the hard reset** refuses its DataScienceCluster;
+  and Finish refuses for good once the installed CSV or the CRD's storage
+  version changed since the reset. The record stays and the kept fields
+  keep no mark of this tool (Clean up treats them as set by someone else)
+  until another hard reset replaces the record.
 
 ## [4.0.1] - 2026-11-25
 

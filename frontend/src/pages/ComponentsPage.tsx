@@ -35,7 +35,7 @@ import {
 import { Table, Tbody, Td, Th, Thead, Tr } from "@patternfly/react-table";
 import ExternalLinkAltIcon from "@patternfly/react-icons/dist/esm/icons/external-link-alt-icon";
 import { Link } from "react-router-dom";
-import type { OperationResponse } from "../types";
+import type { DSCPendingHardReset, OperationResponse } from "../types";
 import { fixProblem, repairDSC, getDSCPreview, toApiError } from "../services/api";
 import { repairPreview, type DSCRepairMode } from "../components/dscRepair";
 import { PageHeader } from "../components/PageHeader";
@@ -125,6 +125,9 @@ export const ComponentsPage: React.FC = () => {
   const [repairResult, setRepairResult] = useState<OperationResponse | null>(null);
   // The create's result: the empty state that shows it is gone once the DSC exists.
   const [createResult, setCreateResult] = useState<OperationResponse | null>(null);
+  // A hard reset's create that may still be stored: no other create until then.
+  const [earlierCreatePending, setEarlierCreatePending] = useState(false);
+  const onPendingHardReset = useCallback((p: DSCPendingHardReset | undefined) => setEarlierCreatePending(!!p?.earlierCreatePending), []);
   const [defaultsPreview, setDefaultsPreview] = useState("");
   const [previewVersion, setPreviewVersion] = useState("");
   const [previewAPIVersion, setPreviewAPIVersion] = useState("");
@@ -232,7 +235,7 @@ export const ComponentsPage: React.FC = () => {
 
       {/* A hard reset that deleted the DSC and did not create its replacement: "Finish the hard reset". */}
       {data && dscState === "no-dsc" && !gitOpsProfile && (
-        <DSCManagerSection refreshKey={lastRefreshed} mutateReason={mutateReason ?? dscGitOpsReason} onResult={onResult} onChanged={handleRefresh} />
+        <DSCManagerSection refreshKey={lastRefreshed} mutateReason={mutateReason ?? dscGitOpsReason} onResult={onResult} onChanged={handleRefresh} onPendingHardReset={onPendingHardReset} />
       )}
 
       {data && noDSC && dscState && (
@@ -240,7 +243,7 @@ export const ComponentsPage: React.FC = () => {
           dscState={dscState}
           operatorVersion={data.operatorVersion}
           operatorPhase={data.operatorPhase}
-          mutateBlocker={mutateReason ?? gitOpsCreateDSCReason(status)}
+          mutateBlocker={mutateReason ?? (earlierCreatePending ? "A hard reset's create of the DataScienceCluster may still be stored. Check again in about 90 seconds." : null) ?? gitOpsCreateDSCReason(status)}
           onResult={(res) => { onResult(res); setCreateResult(res); }}
           onCreated={handleRefresh}
         />

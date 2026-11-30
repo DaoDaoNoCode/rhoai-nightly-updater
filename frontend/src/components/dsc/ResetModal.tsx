@@ -235,6 +235,7 @@ export const FinishHardReset: React.FC<{
   const [yamlOpen, setYamlOpen] = useState(false);
   const adopt = !!pending?.adopt;
   const marksOnly = pending?.phase === RESTORING_MARKS || adopt;
+  const waiting = !marksOnly && !!pending?.earlierCreatePending;
   const finish = async () => {
     if (!pending) return;
     setBusy(true);
@@ -251,7 +252,7 @@ export const FinishHardReset: React.FC<{
   return (
     <PageSection>
       <Card>
-        <CardHeader actions={pending ? {
+        <CardHeader actions={pending && !waiting ? {
           actions: (
             <TooltipButton variant="primary" onClick={() => setConfirming(true)} isDisabled={!!disabledReason || busy} disabledReason={disabledReason}>
               Finish the hard reset
@@ -282,15 +283,23 @@ export const FinishHardReset: React.FC<{
                 </Content>
               </StackItem>
             )}
+            {pending && waiting && (
+              <StackItem>
+                <Alert component="p" variant="info" isInline title="An earlier create may still be stored">
+                  The hard reset&apos;s last create of DataScienceCluster <code>{pending.name}</code> got no clear answer, and the API server may
+                  still store it. Check again in about 90 seconds: reload this page. Until then, do not create a DataScienceCluster yourself.
+                </Alert>
+              </StackItem>
+            )}
             {pending && !marksOnly && (
               <>
-                <StackItem>
+                {!waiting && <StackItem>
                   <Content component="p">
                     A hard reset{pending.user ? <> by {pending.user}</> : null} at {pending.startedAt} deleted DataScienceCluster <code>{pending.name}</code> and did not create its replacement.
                     Finish it to create exactly the object it planned: the release default of operator {pending.operatorVersion || "(unknown)"}, with the old name and namespaces.
                     Create DataScienceCluster would create the release default without the old name and namespaces instead.
                   </Content>
-                </StackItem>
+                </StackItem>}
                 <StackItem>
                   <ExpandableSection toggleText="The DataScienceCluster it creates" isExpanded={yamlOpen} onToggle={(_e, v) => setYamlOpen(v)}>
                     <CodeBlock><CodeBlockCode>{pending.newObject}</CodeBlockCode></CodeBlock>

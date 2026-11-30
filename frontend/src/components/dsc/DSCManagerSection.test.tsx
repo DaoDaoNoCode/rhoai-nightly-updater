@@ -475,6 +475,15 @@ describe("DSCManagerSection", () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
+  it("waits while an earlier create of the hard reset may still be stored", async () => {
+    const pending = { name: "my-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", operatorVersion: "3.6.0", user: "admin", startedAt: "2026-11-30T10:00:00Z", token: "dddddddddddddddddddddddd", earlierCreatePending: true };
+    stubApi({ "GET /api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [], pendingHardReset: pending } });
+    renderSection();
+    expect(await screen.findByText("An earlier create may still be stored")).toBeInTheDocument();
+    expect(screen.getByText(/Check again in about 90 seconds/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Finish the hard reset" })).not.toBeInTheDocument();
+  });
+
   it("offers to take the DataScienceCluster a hard reset created before it recorded the create", async () => {
     const pending = { name: "default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", operatorVersion: "3.6.0", user: "admin", startedAt: "2026-11-30T10:00:00Z", token: "cccccccccccccccccccccccc", adopt: true };
     const api = stubApi({

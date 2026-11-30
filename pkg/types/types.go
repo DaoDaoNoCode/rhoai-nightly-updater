@@ -727,6 +727,11 @@ type DSCPendingHardReset struct {
 	// Finish takes it as the reset's and puts back only this tool's marks;
 	// it creates nothing.
 	Adopt bool `json:"adopt,omitempty"`
+	// EarlierCreatePending: no DataScienceCluster exists, but the reset's
+	// last create of it got an answer that does not say whether it was
+	// stored, and the API server may still store it (up to 90 seconds after
+	// it started). Finish creates nothing until then.
+	EarlierCreatePending bool `json:"earlierCreatePending,omitempty"`
 }
 
 // DSCFinishRequest is the body of POST /api/components/dsc/hard-reset/finish.

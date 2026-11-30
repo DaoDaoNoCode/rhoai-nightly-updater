@@ -1021,6 +1021,11 @@ export interface DSCPendingHardReset {
    * that. Finish takes it as the reset's and puts back only this tool's marks; it creates nothing.
    */
   adopt?: boolean;
+  /**
+   * No DataScienceCluster exists, but the reset's last create got no clear answer and the API server may still store it
+   * (up to 90 seconds after it started): Finish creates nothing until then.
+   */
+  earlierCreatePending?: boolean;
 }
 
 /** One change of a plan (pkg/types DSCChange). */

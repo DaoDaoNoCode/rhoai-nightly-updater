@@ -1200,10 +1200,10 @@ If it stops after the delete, every message prints the object it planned, and no
 - In each case **Finish the hard reset** checks the same (no module CR owned by the old DSC, the recorded operators gone, the Platform settled) and refuses, saying what is still there, until it is done; once it is, use it.
 - **"could not be read for the last poll"**: reads of the DSC kept failing until the deadline (they are retried while waiting). Check it with `oc get datasciencecluster`, then finish as above.
 - **"The reset was stopped"**: the tool lost its lock or was stopping while the DSC was deleted. Finish as above once it is gone.
-- **"creating the release default failed"** or **"refused the release default in its dry run"**: the old DSC is gone. Fix what the message quotes, then use **Finish the hard reset**, or create the printed object yourself:
+- **"creating the release default failed"** or **"refused the release default in its dry run"**: the old DSC is gone. Fix what the message quotes, then use **Finish the hard reset**, or create the printed object yourself. After a timeout or a server error (5xx) the API server may still store the create for up to 90 seconds: the Components page then says **An earlier create may still be stored** and offers no Finish. Wait that long, then list the DataScienceClusters again right before any `oc create`; if one is there now, it is the reset's (the page offers **Finish the hard reset** to put back the marks on it), so do not create another:
 
   ```bash
-  oc get datasciencecluster                 # expect: No resources found
+  oc get datasciencecluster                 # expect: No resources found (check again right before the create)
   oc create -f dsc.yaml                     # the object from the message
   ```
 

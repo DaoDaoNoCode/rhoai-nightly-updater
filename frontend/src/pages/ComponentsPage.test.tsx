@@ -65,6 +65,20 @@ describe("ComponentsPage DSC states", () => {
     await settleApps();
   });
 
+  it("holds Create while a hard reset's earlier create may still be stored", async () => {
+    const pending = { name: "default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", operatorVersion: "3.6.0", startedAt: "2026-11-30T10:00:00Z", token: "dddddddddddddddddddddddd", earlierCreatePending: true };
+    stubApi({
+      "/api/components": { components: [], deployments: [], dscName: "", dscPhase: "", changedCount: 0, dscExists: false, dscState: "no-dsc", operatorVersion: "3.6.0", operatorPhase: "Succeeded" },
+      "/api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [], pendingHardReset: pending },
+    });
+    renderPage();
+    await settleApps();
+    expect(await screen.findByText("An earlier create may still be stored")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Finish the hard reset" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Preview and create DataScienceCluster" })).toHaveAttribute("aria-disabled", "true"));
+    await settleApps();
+  });
+
   it("keeps the create's result above the live rows once the DSC exists, and the preview says what a missing prerequisite does", async () => {
     let created = false;
     const after = present([dep("agent-ops-ui")]);

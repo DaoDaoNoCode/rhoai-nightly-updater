@@ -33,6 +33,12 @@ func writesTo(f *resourceFake) int {
 	return n
 }
 
+// liveDSCUIDOf is the UID of the DSC stored now.
+func liveDSCUIDOf(t *testing.T, f *resourceFake) string {
+	t.Helper()
+	return dscMeta(t, f.get(dscV3Path)).UID
+}
+
 // selfManagedDSCI makes the DSCInitialization report self-managed RHOAI
 // (the new DSC's status, as the fake's operator writes it, names none).
 func selfManagedDSCI(f *resourceFake, platform string) {
@@ -292,7 +298,7 @@ func TestFinishRefusesADSCWithoutTheResetsCreateID(t *testing.T) {
 			}
 			rec := readHardResetRecord(t, f)
 			before, recBefore := writesTo(f), hardResetRecordOf(t, f)
-			fin, _ := FinishDSCHardReset(c, types.DSCFinishRequest{Name: "default-dsc", Token: dsc.PendingHardResetToken(&rec)})
+			fin, _ := FinishDSCHardReset(c, types.DSCFinishRequest{Name: "default-dsc", Token: dsc.PendingHardResetToken(&rec, dsc.FinishAdopt, liveDSCUIDOf(t, f))})
 			if fin.Success || fin.ErrorCode != "conflict" || !strings.Contains(fin.Message, "now exists, so there is nothing to finish") {
 				t.Fatalf("finish = %+v", fin)
 			}
@@ -311,7 +317,7 @@ func TestFinishRefusesWhenTheDSCCannotBeRead(t *testing.T) {
 	f.mu.Lock()
 	f.fail["GET "+dscV3List] = http.StatusInternalServerError
 	f.mu.Unlock()
-	fin, err := FinishDSCHardReset(c, types.DSCFinishRequest{Name: "default-dsc", Token: dsc.PendingHardResetToken(&rec)})
+	fin, err := FinishDSCHardReset(c, types.DSCFinishRequest{Name: "default-dsc", Token: dsc.PendingHardResetToken(&rec, dsc.FinishAdopt, liveDSCUIDOf(t, f))})
 	if err == nil && (fin == nil || fin.Success) {
 		t.Fatalf("finish = %+v", fin)
 	}
@@ -409,7 +415,8 @@ func TestNoCreateWithoutTheCreateIDRecorded(t *testing.T) {
 			!strings.Contains(res.Message, "Finish the hard reset") {
 			t.Fatalf("result = %+v", res)
 		}
-		if createdDSC(f) || len(f.callsTo(http.MethodPost, dscV3List)) != 0 {
+		// The dry run may go first (it stores nothing); the create may not.
+		if createdDSC(f) || realPosts(f) != 0 {
 			t.Fatal("created without the create id recorded")
 		}
 	})
@@ -422,7 +429,7 @@ func TestNoCreateWithoutTheCreateIDRecorded(t *testing.T) {
 		if res.Success || !strings.Contains(res.Message, "The hard reset is not finished: the create could not be recorded before it was sent (HTTP 500), so nothing was created.") {
 			t.Fatalf("finish = %+v", res)
 		}
-		if len(f.callsTo(http.MethodPost, dscV3List)) != 0 {
+		if realPosts(f) != 0 {
 			t.Fatal("created without the create id recorded")
 		}
 	})
@@ -445,6 +452,9 @@ func TestFinishWaitsOutAnEarlierCreatesBound(t *testing.T) {
 	first := readHardResetRecord(t, f)
 	delete(f.fail, "POST "+dscV3List)
 	selfManagedDSCI(f, dsc.SelfManagedPlatform)
+	if m, _ := GetDSCManager(c); m.PendingHardReset == nil || !m.PendingHardReset.EarlierCreatePending {
+		t.Fatalf("pending = %+v: the page must say the earlier create may still be stored", m.PendingHardReset)
+	}
 	before := writesTo(f)
 	early := finish(t, c)
 	if early.Success || early.ErrorCode != "conflict" || !strings.Contains(early.Message, "may still store it for up to "+record.PendingCreateBound.String()) {
@@ -454,6 +464,9 @@ func TestFinishWaitsOutAnEarlierCreatesBound(t *testing.T) {
 		t.Fatal("wrote before the bound passed")
 	}
 	clk.Advance(record.PendingCreateBound + time.Second)
+	if m, _ := GetDSCManager(c); m.PendingHardReset == nil || m.PendingHardReset.EarlierCreatePending {
+		t.Fatalf("pending after the bound = %+v", m.PendingHardReset)
+	}
 	if fin := finish(t, c); !fin.Success {
 		t.Fatalf("finish = %+v", fin)
 	}

@@ -285,7 +285,7 @@ func TestHardResetStoppedWhileRestoringIsFinishedByFinish(t *testing.T) {
 		if m, _ := GetDSCManager(c); m.PendingHardReset != nil {
 			t.Fatalf("offered for another DSC: %+v", m.PendingHardReset)
 		}
-		res, _ := FinishDSCHardReset(c, types.DSCFinishRequest{Name: "default-dsc", Token: dsc.PendingHardResetToken(&rec)})
+		res, _ := FinishDSCHardReset(c, types.DSCFinishRequest{Name: "default-dsc", Token: dsc.PendingHardResetToken(&rec, dsc.FinishMarks, liveDSCUIDOf(t, f))})
 		if res.Success || res.ErrorCode != "conflict" || len(appliesTo(f)) != 0 {
 			t.Fatalf("finish = %+v", res)
 		}
