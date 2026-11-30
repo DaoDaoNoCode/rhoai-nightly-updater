@@ -69,6 +69,11 @@ export function finishDSCHardReset(name: string, token: string): Promise<Operati
   return request('/api/components/dsc/hard-reset/finish', { method: 'POST', body: JSON.stringify({ name, token }), acceptStatuses: [422] });
 }
 
+/** Forgets the recorded hard reset as reviewed (its dismiss token): only the record; nothing on the cluster changes. */
+export function dismissDSCHardReset(name: string, token: string): Promise<OperationResponse> {
+  return request('/api/components/dsc/hard-reset/dismiss', { method: 'POST', body: JSON.stringify({ name, token }), acceptStatuses: [422] });
+}
+
 /** Runs the reviewed fix or soft reset (with the keepEnabled it was planned with); refused when the plan changed since. */
 export function runDSCPlan(action: 'fix' | 'soft-reset', plan: DSCPlan): Promise<OperationResponse> {
   const body = action === 'fix'

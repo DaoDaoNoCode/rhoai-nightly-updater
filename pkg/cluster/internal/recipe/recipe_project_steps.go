@@ -140,11 +140,22 @@ func ProjectStepCatalog() []types.ProjectRecipeStep {
 
 // ValidateProjectRecipe checks a project recipe's request strictly: at
 // least one step, each a project step named once (a cluster step is
-// refused, saying what it is), and the model a catalog model when the
-// model step is chosen ("" is the catalog's default), none otherwise. It
-// returns the recipe with its steps in run order and the model's catalog
-// name. The project's name is the caller's to check.
+// refused, saying what it is), and the model a catalog model that is not
+// retired when the model step is chosen ("" is the catalog's default),
+// none otherwise. It returns the recipe with its steps in run order and
+// the model's catalog name. The project's name is the caller's to check.
 func ValidateProjectRecipe(req types.ProjectRecipeRequest) (types.ProjectRecipe, []types.RecipeProblem) {
+	return validateProjectRecipe(req, false)
+}
+
+// ValidateRecordedProjectRecipe is ValidateProjectRecipe for the recipe of
+// a recorded run (its Resume, its Clean up), which may name a model
+// retired since the run started.
+func ValidateRecordedProjectRecipe(req types.ProjectRecipeRequest) (types.ProjectRecipe, []types.RecipeProblem) {
+	return validateProjectRecipe(req, true)
+}
+
+func validateProjectRecipe(req types.ProjectRecipeRequest, retiredOK bool) (types.ProjectRecipe, []types.RecipeProblem) {
 	spec := types.ProjectRecipe{Project: req.Project}
 	var problems []types.RecipeProblem
 	add := func(field, msg string) { problems = append(problems, types.RecipeProblem{Field: field, Message: msg}) }
@@ -171,8 +182,11 @@ func ValidateProjectRecipe(req types.ProjectRecipeRequest) (types.ProjectRecipe,
 	}
 	if seen[StepModel] {
 		entry, ok := serving.CatalogEntry(req.Model)
-		if !ok {
+		switch {
+		case !ok:
 			add("model", fmt.Sprintf("%q is not a model of this tool's catalog.", kube.TruncateText(req.Model, 64)))
+		case entry.Retired && !retiredOK:
+			add("model", serving.RetiredModelRefusal(entry.Name))
 		}
 		spec.Model = entry.Name
 	} else if req.Model != "" {
@@ -900,6 +914,31 @@ func checkProjectModel(project, name string) checkFunc {
 		}
 		return Check{Done: true, Reason: fmt.Sprintf("Model %s is set up in %s.", name, project)}, nil
 	}
+}
+
+// RetiredModelProblem is why the resume of a project recipe run cannot
+// finish, or "": its model step would set up a model retired from the
+// catalog (the run started before), which only a model of it this tool
+// already has in the project satisfies (checkProjectModel). It is checked
+// before any step runs, failing closed when the model cannot be read.
+func RetiredModelProblem(c *kube.Client, spec types.ProjectRecipe) string {
+	if spec.Cleanup || !slices.Contains(spec.Steps, StepModel) || !serving.RetiredModelName(spec.Model) {
+		return ""
+	}
+	uid, err := projectModelUID(c, spec.Project, spec.Model)
+	if err != nil {
+		return fmt.Sprintf("Cannot read model %s in %s, which this run sets up: %v.", spec.Model, spec.Project, err)
+	}
+	if uid == "" {
+		return retiredRunProblem(spec.Model, spec.Project)
+	}
+	return ""
+}
+
+// retiredRunProblem: a recorded run would set up retired model name in
+// project, where this tool has no model of it.
+func retiredRunProblem(name, project string) string {
+	return fmt.Sprintf("%s Project %s has no model of it from this tool, so this run cannot finish; nothing has run. Clean up the run, or run the recipe again with another model.", serving.RetiredModelRefusal(name), project)
 }
 
 func projectModelUID(c *kube.Client, project, name string) (string, error) {

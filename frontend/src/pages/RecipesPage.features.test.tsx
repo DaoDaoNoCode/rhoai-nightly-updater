@@ -27,9 +27,9 @@ const NO_RUN: RecipeRunStatus = { run: null, running: false };
 const CATALOG = {
   models: {
     catalog: [
-      { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct", type: "chat", default: true, uri: "", cpu: "2", memoryRequest: "4Gi", memory: "6Gi", useCase: "Chat", description: "", args: "", downloadSize: "1 GB" },
-      { name: "qwen3-1-7b", displayName: "Qwen3 1.7B", type: "chat", uri: "", cpu: "4", memoryRequest: "8Gi", memory: "10Gi", useCase: "Chat", description: "", args: "", downloadSize: "4 GB" },
-      { name: "granite-embedding-125m-english", displayName: "Granite Embedding", type: "embedding", uri: "", cpu: "1", memoryRequest: "2Gi", memory: "2Gi", useCase: "Embedding", description: "", args: "", downloadSize: "500 MB" },
+      { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B", type: "chat", default: true, uri: "", cpu: "2", memoryRequest: "4Gi", memory: "6Gi", useCase: "Chat", description: "", args: "", downloadSize: "1 GB" },
+      { name: "qwen35-2b", displayName: "Qwen3.5 2B", type: "chat", uri: "", cpu: "4", memoryRequest: "8Gi", memory: "10Gi", useCase: "Chat", description: "", args: "", downloadSize: "4 GB" },
+      { name: "granite-embedding-english-r2", displayName: "Granite Embedding", type: "embedding", uri: "", cpu: "1", memoryRequest: "2Gi", memory: "2Gi", useCase: "Embedding", description: "", args: "", downloadSize: "500 MB" },
     ],
   },
 } as unknown as ResourcesStatus;
@@ -68,11 +68,11 @@ describe("Recipes page: models, MaaS, the playground, the model registry, the wo
     fireEvent.click(switchNamed("Models"));
     await settle();
     // Picker lists catalog chat models with the default entry at the top.
-    expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Qwen2.5 0.5B Instruct (the default)");
+    expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Qwen3.5 0.8B (the default)");
     fireEvent.click(screen.getByRole("button", { name: "Model" }));
     await settle();
-    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Qwen2.5 0.5B Instruct", "Qwen3 1.7B"]);
-    fireEvent.click(screen.getByRole("option", { name: "Qwen3 1.7B" }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Qwen3.5 0.8B", "Qwen3.5 2B"]);
+    fireEvent.click(screen.getByRole("option", { name: "Qwen3.5 2B" }));
     fireEvent.click(screen.getByRole("button", { name: "How it is reached" }));
     await settle();
     fireEvent.click(screen.getByRole("option", { name: "Through the cluster's default gateway" }));
@@ -114,7 +114,7 @@ describe("Recipes page: models, MaaS, the playground, the model registry, the wo
         project: { mode: "create", name: "recipe-dev", displayName: "Recipe dev" },
         features: {
           pipelines: { enabled: true }, mlflow: { enabled: true, samples: true },
-          models: { enabled: true, model: "qwen3-1-7b", exposure: "default-gateway" }, playground: { enabled: true },
+          models: { enabled: true, model: "qwen35-2b", exposure: "default-gateway" }, playground: { enabled: true },
           maas: { enabled: true, database: "cnpg", publish: true }, modelRegistry: { enabled: true, sample: true }, workbench: { enabled: true },
           kueue: { enabled: true, rayCluster: true, rayImage: "quay.io/x/ray:2", dashboardOptIn: true },
         },
@@ -128,7 +128,7 @@ describe("Recipes page: models, MaaS, the playground, the model registry, the wo
     expect(titles[3]).toContain("What the features need");
     expect(titles[4]).toContain("What distributed workloads need");
     expect(titles[5]).toContain("Distributed workloads");
-    for (const [i, title] of ["MLflow samples", "Models as a Service", "What the model's access needs", "Model Qwen3 1.7B (CPU, tool calling)", "Publish the model through MaaS",
+    for (const [i, title] of ["MLflow samples", "Models as a Service", "What the model's access needs", "Model Qwen3.5 2B (CPU, tool calling)", "Publish the model through MaaS",
       "Playground", "Model registry", "Workbench", "Dashboard Dev (PR #4321)"].entries()) {
       expect(titles[9 + i]).toContain(title);
     }
@@ -137,7 +137,7 @@ describe("Recipes page: models, MaaS, the playground, the model registry, the wo
     const review = screen.getByRole("dialog", { name: "Run recipe dev?" });
     expect(within(review).getByText("Before you run").closest(".pf-v6-c-alert")).toHaveTextContent("Kueue manages only what is sent to a queue");
     expect(within(review).getByText("This run changes the shared cluster").closest(".pf-v6-c-alert")).toHaveTextContent("in every new project on this cluster");
-    expect(plan).toHaveTextContent("Model Qwen3 1.7B (CPU, tool calling)Later: usually 5 minutes, up to 15 minutes.");
+    expect(plan).toHaveTextContent("Model Qwen3.5 2B (CPU, tool calling)Later: usually 5 minutes, up to 15 minutes.");
   });
 
   it("dependencies: the playground needs a model, publishing is part of a MaaS exposure, and a project is kept while features live in it", async () => {
@@ -181,7 +181,7 @@ describe("Recipes page: models, MaaS, the playground, the model registry, the wo
       "GET /api/recipes/run": ended,
       // The run's model, deployed in its project.
       "GET /api/resources/status": { minio: { deployed: true, ready: true }, mlflow: { deployed: true, ready: true },
-        models: { catalog: null, items: [{ name: "qwen3-1-7b", namespace: "recipe-full", deployed: true, ready: true }] } } as unknown as ResourcesStatus,
+        models: { catalog: null, items: [{ name: "qwen35-2b", namespace: "recipe-full", deployed: true, ready: true }] } } as unknown as ResourcesStatus,
       "POST /api/resources/cleanup/stream": () => { const s = sseResponse(); streams.push(s); return s.response; },
       "POST /api/recipes/plan": () => jsonResponse(featuresPlan()),
     });
@@ -191,7 +191,7 @@ describe("Recipes page: models, MaaS, the playground, the model registry, the wo
     expect(screen.getByText("Every step of full is set up.")).toBeInTheDocument();
     expect(screen.getByText(/Project recipe-full is set up\. Its workbench may still be starting: the Workbench tab shows when it runs\. The dashboard runs a Dashboard Dev build: its operator stays out of Platform management, and RHOAI updates wait, until you revert it on the Dashboard Dev page\./)).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Last run of recipe full" })).toBeInTheDocument();
-    for (const title of ["Models as a Service", "Model Qwen3 1.7B (CPU, tool calling)", "Publish the model through MaaS", "Playground", "Model registry", "Workbench", "Dashboard Dev (PR #4321)"]) {
+    for (const title of ["Models as a Service", "Model Qwen3.5 2B (CPU, tool calling)", "Publish the model through MaaS", "Playground", "Model registry", "Workbench", "Dashboard Dev (PR #4321)"]) {
       expect(screen.getAllByText(title).length).toBeGreaterThan(0);
     }
     // Controls load state from the recipe attached to the completed run.

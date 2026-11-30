@@ -20,10 +20,10 @@ own. See [CONTRIBUTING.md](CONTRIBUTING.md#releases).
 
 ## [5.0.0] - unreleased
 
-Template revision 9: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-to-v500)). Revision 9
-(from 8, which the 5.0.0 pre-releases up to alpha.3 have) adds the ServiceAccount
-rule for APIServices; an alpha install shows "deployment is out of date" until
-it is redeployed.
+Template revision 10: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-to-v500)). Revision 10
+(from 9, which 5.0.0-alpha.4 has; 8 up to alpha.3) adds the new chat models'
+names to the ServiceAccount's HTTPRoute and MaaSModelRef rules; a pre-release
+install shows "deployment is out of date" until it is redeployed.
 
 ### Added
 
@@ -384,7 +384,58 @@ it is redeployed.
   (create, get, delete and, for that check, list ModelRegistries; get the
   registry's Service); the ServiceAccount's RBAC is unchanged.
 
+- **Dismiss this hard reset.** The Components page's card of a stopped
+  hard reset has a second action that forgets the recorded hard reset
+  (`POST /api/components/dsc/hard-reset/dismiss`, cluster-admins, under
+  the operation lock): it clears only the record in ConfigMap
+  `rhoai-nightly-updater-operation` (key `dscHardReset`), and nothing on
+  the cluster changes. Its confirmation says what that gives up: the tool
+  stops putting back the marks the reset had not put back yet, so those
+  fields count as set by someone else; marks already back stay and still
+  apply. Its review token covers the record exactly as stored and is its
+  own (a token reviewed for Finish never dismisses, and the other way
+  round), and the clear is a JSON Patch that tests that stored value, so a
+  record edited or replaced since the review is kept. The page offers it
+  only when the server would allow it: not while an earlier create of the
+  reset may still be stored, nor while an operation runs. A record Finish
+  cannot act on (a DataScienceCluster that is not the reset's, or one being
+  deleted) and one of a reset stopped before its delete are now shown with
+  only this action. No new permission: the record write is the existing
+  `patch` on that ConfigMap.
+
 ### Changed
+
+- **The CPU model catalog moves to Qwen3.5 and Granite Embedding R2.** New:
+  `qwen35-0-8b` (Qwen3.5 0.8B, the new default chat model; it can call
+  tools, but not reliably), `qwen35-2b` (Qwen3.5 2B, the model for tool
+  calling and MCP, thinking off by default), `qwen35-4b` (Qwen3.5 4B, more
+  reliable tool calling for larger workers) and
+  `granite-embedding-english-r2` (768 dimensions, texts up to 8192 tokens).
+  Retired: `qwen25-05b-instruct`, `qwen3-1-7b` and
+  `granite-embedding-125m-english` are no longer offered on the Models tab,
+  in new recipe runs or for a project's models (a new run naming one is
+  refused, never switched to another model), but models of them this tool
+  set up stay manageable: listed with a "retired from the catalog" note,
+  checked, published, unpublished, deleted, cleaned up, and set up again in
+  place exactly as their entry says (which gives a model set up by 4.0.1 or
+  earlier `--enable-force-include-usage` and its token, so it can be
+  published). A recorded recipe run that sets one up resumes only where
+  this tool already has it in the project, checked before any step. A
+  recipe with no model now sets up Qwen3.5 0.8B; runs and MaaS records
+  written by 5.0.0-alpha.4 or earlier that name no model keep meaning
+  Qwen2.5. API requests that delete, unpublish or check a model must name
+  it. To use Granite R2 for data embedded with Granite 125M, embed it again
+  (the same 768 dimensions, other vectors); the dashboard playground's own
+  built-in embedding model does not change, and R2's 8192 tokens take the
+  playground's 800-token chunks, which 125M's 512 refused. The new models
+  need a vLLM CPU image of Red Hat AI Inference 3.5.0 or later (RHOAI 3.6
+  GA and 3.7 presets); their memory sizes are provisional until measured
+  again. The Kueue setup's quota grows with the largest model to 14 CPUs,
+  60Gi and 27Gi of ephemeral storage; a ClusterQueue or hardware profile an
+  earlier version made reads outdated only when it is too small for a model
+  offered, naming them. A registry with the sample of before 5.0.0
+  (Qwen2.5) shows it as the sample; a new registry's sample is Qwen3.5
+  0.8B.
 
 - **User Environment: the project recipe card is easier to use.** It sits at
   the top of the project, right under the project picker, and has two
@@ -673,6 +724,54 @@ it is redeployed.
 
 ### Fixed
 
+- **A model's failing container is named by its role in plain words.** The
+  setup, a project's model action and the Models tab said "container main
+  (the model's runtime)" and "container storage-initializer (KServe's
+  storage-initializer, which downloads the model)"; they now say "the model
+  server (container main)" and "the model download step (container
+  storage-initializer)". No kubelet or registry text is shown, as before.
+
+- **No blank band above Run recipe.** On a user's project page the recipe
+  card's Run recipe button sat in a form action group, whose extra top
+  margin left an empty band under the parts; the form's own spacing now
+  sets the gap.
+
+- **Clean up dialogs say "volume", not "PersistentVolumeClaim".** Clean up
+  everything and a recipe project's Clean up listed what a project holds as
+  "PersistentVolumeClaim <name>", and a workbench's storage as
+  "PersistentVolumeClaim nightly-workbench-storage". They now read "Volume
+  <name>" and "Storage nightly-workbench-storage", as the rest of the app
+  does, with the names in code style; the refusal's message says the same.
+  What a confirmation sends back is unchanged. The S3 namespace's other
+  objects no longer quote the API server's error when a list fails (only
+  its HTTP status).
+
+- **Diagnostics, Aggregated APIs: a Service that no longer exists is not
+  called "down".** For an APIService whose Service is gone and that has no
+  `olm.owner`, Observed ended with "the backing service is down: check its
+  pods", though there is no Service whose pods could be checked. With
+  nothing on the APIService saying who made it, it now asks to find the
+  operator or install that created it before removing anything, with the
+  command that shows its uid, Service reference, owner references and
+  olm.owner labels; with a label, Helm release or owner reference, it asks
+  to check that first. Both rest on the Service read again now: one that
+  exists again reads as possibly recovering, and one that cannot be read
+  says so. Neither suggests a removal.
+
+- **Test sign-in (Keycloak): a Clean up that leaves the keys to you says so
+  first.** When Clean up could not verify that the test users' MaaS API keys
+  are revoked, its final message began with "The test sign-in is cleaned up"
+  and what it kept, and the dialog read "stopped" in red. The message now
+  starts with the step left (confirm that the keys are revoked, with the
+  commands on the MaaS tab), then what this Clean up revoked, then what was
+  deleted and what stays; the dialog and its notification show a warning,
+  "Check the test users' MaaS API keys", and the keys step shows a warning
+  icon instead of a failure. When the commands that list the keys cannot be
+  given, the message starts with that and asks to run Clean up again, as the
+  MaaS tab offers. What it says was deleted lists only the objects this run
+  deleted (a same-name replacement it kept is not among them). The error
+  code (`keys_unverified`) and what Clean up does are unchanged.
+
 - **Release notes stay within what a GitHub release allows.** The GitHub
   Release of v5.0.0-alpha.4 failed with HTTP 422 "body is too long (maximum
   is 125000 characters)": the notes carry the whole [5.0.0] section, about
@@ -722,6 +821,38 @@ it is redeployed.
   turned back" now also name a hard reset of this tool as a cause, with the
   same manual steps. No new permission: the apply is the existing `patch` on
   DataScienceClusters with the signed-in user's token.
+- **Finish the hard reset finds the DataScienceCluster a reset created
+  before it recorded that.** The record got phase `restoring-marks` and the
+  new DataScienceCluster's UID only after the create, so a run stopped in
+  between left a record **Finish the hard reset** refused (the
+  DataScienceCluster exists), and the kept fields' owners and marks never
+  came back. Each create of the new DataScienceCluster (the reset's and
+  Finish's) now records a random create id and its start right before it
+  is sent (after the list and the dry run; nothing is created when that
+  write fails or takes too long for the create's window) and sends the id
+  as annotation `rhoai-nightly-updater/create-id`, with `timeout=30s`. The
+  Components page offers Finish for a DataScienceCluster that carries the
+  record's id and was made during that create (from one minute before it
+  to 90 seconds after), and Finish takes it as the reset's: it records its
+  UID and phase, then puts back only the marks; it creates nothing. A
+  DataScienceCluster without that id, made outside that window, being
+  deleted, or a record of 5.0.0-alpha.4 or earlier (no id) is refused. The
+  review binds the action (create, marks, or taking the DataScienceCluster)
+  and the DataScienceCluster's UID, so a confirmed "creates nothing" never
+  creates one and a confirmed create never takes one. While an earlier
+  create of the reset may still be stored, the Components page says so,
+  and neither Finish nor Create DataScienceCluster creates anything (both
+  refuse on the server; the page also holds Create while it cannot tell);
+  a create refused outright (4xx) does not hold them. The Finish dialog
+  sends the token of what it showed, and closes when a refresh changes it.
+  The id is not logged or returned by an API. No new permission.
+- **Finish the hard reset, marks only, runs the operation guards.** With
+  the DataScienceCluster the reset created present, Finish put back the
+  marks without the create path's checks. It now runs the same ones first
+  (the CRD's storage version, the marks the record names, the installed
+  CSV, self-managed RHOAI, the running operator), and a failed one refuses
+  with nothing written, in words about the marks rather than "Create the
+  DataScienceCluster again".
 - **No status or error quotes a kubelet's pull message any more.** A
   registry's answer can quote a redirect's signed URL, and since Kubernetes
   1.32 the kubelet's back-off message carries it too. Six more places
@@ -2114,16 +2245,18 @@ it is redeployed.
 
 ### Known issues
 
-- **A hard reset stopped between its create and its record update.** The
-  record gets phase `restoring-marks` and the new DataScienceCluster's UID
-  only after the create; a run stopped between the two leaves the record
-  without them, so **Finish the hard reset** refuses (the DataScienceCluster
-  exists) and the kept fields' owners and marks are not put back. A
-  follow-up marks the created DataScienceCluster with the reset's id.
-- **Finish the hard reset, marks only, skips the operation guards.** With a
-  record in phase `restoring-marks` and its DataScienceCluster present,
-  Finish puts back the marks without the storage-version, installed-CSV,
-  Managed RHOAI and running-operator checks the create path runs.
+- **Qwen3.5 on an older CPU preset image.** Qwen3.5 needs a vLLM CPU image of
+  Red Hat AI Inference 3.5.0 or later. Choosing an older CPU preset image (or
+  a `VLLM_CPU_IMAGE` that old) makes the model restart over and over; use the
+  newest released Red Hat image instead (**Use the newest released Red Hat
+  image** when setting it up again).
+- **Some stopped hard resets cannot be finished, only dismissed.** A reset
+  of 5.0.0-alpha.4 or earlier that stopped after its create has no create
+  id, so **Finish the hard reset** refuses its DataScienceCluster; and
+  Finish refuses for good once the installed CSV or the CRD's storage
+  version changed since the reset. **Dismiss this hard reset** forgets the
+  record; the marks it had not put back stay missing (Clean up treats those
+  fields as set by someone else).
 
 ## [4.0.1] - 2026-11-25
 

@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeycloakStatus } from "../../types";
 import * as api from "../../services/api";
 import { KEYCLOAK_LABEL, KeycloakSection, keycloakConfirm, keycloakSteps, keycloakVisible } from "./KeycloakSection";
+import { runOutcome } from "./SetupRun";
+import { StepProgress } from "./StepProgress";
 
 const users: KeycloakStatus["users"] = [
   { username: "rnu-kc:org-admin", kind: "org-admin", description: "In the test organization, with the role admins", passwordCommand: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-admin}' | base64 -d; echo" },
@@ -198,6 +200,33 @@ describe("MaaS test sign-in (Keycloak)", () => {
     expect(forget?.title).toBe("Finish the clean-up without checking the keys?");
     // Not "try again to revoke": this dialog forgets them.
     expect(forget?.changes).toHaveLength(1);
+  });
+
+  it("a Clean up that leaves the keys to confirm asks for that check, not as stopped", () => {
+    const run = { title: "Clean up the test sign-in", kind: "delete" as const, startedAt: 0, steps: [], states: {}, running: false };
+    expect(runOutcome({ ...run, result: { success: false, errorCode: "keys_unverified", message: "One step left: confirm that the MaaS API keys of rnu-kc:org-admin are revoked" } }))
+      .toEqual({ variant: "warning", title: "Check the test users' MaaS API keys" });
+    expect(runOutcome({ ...run, result: { success: false, errorCode: "timeout", message: "x" } })).toEqual({ variant: "danger", title: "Clean up the test sign-in: stopped" });
+  });
+
+  it("a Clean up whose key commands cannot be given leads with that, offers only Run Clean up again, and still reads as a warning", () => {
+    const run = { title: "Clean up the test sign-in", kind: "delete" as const, startedAt: 0, steps: [], states: {}, running: false };
+    const message = "Not finished: the MaaS API keys of rnu-kc:org-admin may still work (keys outlive the realm), and the commands that list them cannot be given: maas-api's namespace cannot be read (HTTP 403). Run Clean up again once that is fixed: it gives the commands, and you then confirm that the keys are revoked.";
+    expect(runOutcome({ ...run, result: { success: false, errorCode: "keys_unverified", message } })?.variant).toBe("warning");
+    renderSection({ ...fresh, recorded: true, connected: false, keysUnverified: ["rnu-kc:org-admin"], keysCommands: "", setupPlan: [], setupWaits: true, cleanupPlan: ["The commands that list the MaaS API keys of rnu-kc:org-admin cannot be shown: maas-api's namespace cannot be read (HTTP 403)"] });
+    expect(screen.getByRole("button", { name: "I revoked them, finish clean-up" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Run Clean up again" })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("the keys step of a Clean up that leaves them to the admin is a warning in the run dialog; a real failure stays danger", () => {
+    const steps = keycloakSteps({ kind: "teardown-keycloak" });
+    const { container } = render(<StepProgress idPrefix="kc" aria-label="progress" running={false} steps={steps} states={{
+      "keycloak-keys": { status: "failed", message: "Not verified", errorCode: "keys_unverified" },
+      "keycloak-tenant": { status: "failed", message: "Cannot read the tenant", errorCode: "internal" },
+    }} />);
+    expect(container.querySelector("#kc-keycloak-keys")).toHaveClass("pf-m-warning");
+    expect(container.querySelector("#kc-keycloak-keys")).not.toHaveClass("pf-m-danger");
+    expect(container.querySelector("#kc-keycloak-tenant")).toHaveClass("pf-m-danger");
   });
 
   it("gives the key commands and the confirmation only once the gateway was seen to drop the realm", () => {

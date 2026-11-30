@@ -33,6 +33,8 @@ export function runOutcome(run: GoalRun): { variant: "success" | "info" | "warni
   if (r.errorCode === "detached") return { variant: "info", title: "Still running" };
   // pkg/api: the tool's own one-change-per-30-seconds limit; nothing ran.
   if (r.errorCode === "user_rate_limited") return { variant: "warning", title: "Not started: wait before repeating this change" };
+  // pkg/cluster serving keycloakTeardown: the test users' keys wait for the admin's check (no failure of the run itself).
+  if (r.errorCode === "keys_unverified") return { variant: "warning", title: "Check the test users' MaaS API keys" };
   return { variant: "danger", title: `${run.title}: stopped` };
 }
 

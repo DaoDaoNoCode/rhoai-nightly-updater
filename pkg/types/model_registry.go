@@ -59,6 +59,10 @@ type ModelRegistrySample struct {
 	ID string `json:"id,omitempty"`
 	// URI points to storage for the sample's model weights.
 	URI string `json:"uri"`
+	// Legacy: the registry has only the sample of before 5.0.0, registered
+	// under the default model of then (Model names it); the registry
+	// cannot delete it, so it is shown as the sample.
+	Legacy bool `json:"legacy,omitempty"`
 	// Problem describes why the sample could not be fetched ("" on success).
 	Problem string `json:"problem,omitempty"`
 }

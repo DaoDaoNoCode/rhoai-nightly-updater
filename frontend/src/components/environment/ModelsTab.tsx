@@ -85,7 +85,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = (props) => {
   // the gateways change; the recommended one is chosen until the user
   // chooses.
   const gw = status.inferenceGateway;
-  const choosing = !!project && !model?.deployed && next?.kind === "set-up";
+  const choosing = !!project && !model?.deployed && next?.kind === "set-up" && !c?.retired;
   const exposuresRead = useModelExposures(project, name, `${gw?.deployed}|${gw?.ready}|${(gw?.allowedProjects ?? []).join(",")}`, choosing);
   // Another project or model starts from the recommended way again, in the
   // same render: an effect would reset it one render later, after a choice

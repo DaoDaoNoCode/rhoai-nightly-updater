@@ -201,7 +201,7 @@ describe("a project recipe", () => {
 
   it("defaults the model to one the user may deploy, and keeps the choice of model when the default is denied", async () => {
     const catalog = [
-      { name: "qwen3-1-7b", displayName: "Qwen3 1.7B", default: true },
+      { name: "qwen35-2b", displayName: "Qwen3.5 2B", default: true },
       { name: "smollm2-135m-instruct", displayName: "SmolLM2 135M" },
     ] as CatalogModel[];
     const api = stubUserApi({
@@ -211,7 +211,7 @@ describe("a project recipe", () => {
         caps.actions["models.setup"] = {
           ...caps.actions["models.setup"], allowed: true,
           targets: {
-            "qwen3-1-7b": { allowed: false, missing: [], reason: "Ask for room for this model.", code: "missing_permissions" },
+            "qwen35-2b": { allowed: false, missing: [], reason: "Ask for room for this model.", code: "missing_permissions" },
             "smollm2-135m-instruct": { allowed: true, missing: [] },
           },
         };
@@ -226,7 +226,7 @@ describe("a project recipe", () => {
     fireEvent.click(model);
     const select = await within(region).findByRole("combobox", { name: "Model" });
     await waitFor(() => expect(select).toHaveValue("smollm2-135m-instruct"));
-    expect(within(select).getByRole("option", { name: /Qwen3 1.7B/ })).toBeDisabled();
+    expect(within(select).getByRole("option", { name: /Qwen3.5 2B/ })).toBeDisabled();
     const run = within(region).getByRole("button", { name: "Run recipe" });
     await waitFor(() => expect(run).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(run);

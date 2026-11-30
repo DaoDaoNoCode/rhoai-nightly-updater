@@ -129,10 +129,11 @@ func featureSteps(r types.EnvironmentRecipe) []Step {
 	return steps
 }
 
-// modelName is the catalog name of the recipe's model ("" is the catalog's
-// default).
+// modelName is the catalog name of the recipe's model. A new run's recipe
+// names it (Validate); "" is in the recipe of a run recorded by 5.0.0-alpha.4 or earlier,
+// and meant the default of then (serving.LegacyEntry).
 func modelName(r types.EnvironmentRecipe) string {
-	if entry, ok := serving.CatalogEntry(r.Spec.Features.Models.Model); ok {
+	if entry, ok := serving.LegacyEntry(r.Spec.Features.Models.Model); ok {
 		return entry.Name
 	}
 	return r.Spec.Features.Models.Model
@@ -141,7 +142,7 @@ func modelName(r types.EnvironmentRecipe) string {
 // modelTitle is the model step's title: the model's display name, as the
 // Models tab shows it.
 func modelTitle(r types.EnvironmentRecipe) string {
-	if entry, ok := serving.CatalogEntry(r.Spec.Features.Models.Model); ok && entry.DisplayName != "" {
+	if entry, ok := serving.LegacyEntry(r.Spec.Features.Models.Model); ok && entry.DisplayName != "" {
 		return "Model " + entry.DisplayName
 	}
 	return "Model " + modelName(r)

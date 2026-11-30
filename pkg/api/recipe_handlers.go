@@ -117,7 +117,7 @@ var HandleRecipeResume = withMutationAuth(func(c *cluster.Client, w http.Respons
 		writeError(w, "The recorded recipe cannot be read. Nothing was changed.", http.StatusInternalServerError, "internal")
 		return
 	}
-	rcp, problems := cluster.ValidateRecipe(source)
+	rcp, problems := cluster.ValidateRecordedRecipe(source)
 	if len(problems) > 0 {
 		start.abandon()
 		writeRecipeRefusal(w, http.StatusUnprocessableEntity, "validation", "The recorded recipe is not valid for this updater. Nothing was changed.", problems, nil)

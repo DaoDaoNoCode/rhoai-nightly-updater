@@ -20,7 +20,7 @@ import { Link } from "react-router-dom";
 import { getResourcesStatus, streamCleanup, type CleanupRequest } from "../../services/api";
 import type { RecipeRun, ResourcesStatus } from "../../types";
 import { StepProgress, type StepState } from "../environment/StepProgress";
-import { cleanupSteps } from "../environment/CleanupModal";
+import { cleanupSteps, objectLabel } from "../environment/CleanupModal";
 import { TooltipButton } from "../TooltipButton";
 import { cleanupParts, cleanupRequest, componentName, componentsSplit, dashboardDevLeft, leftInPlace, listText, sharedLeft, withComponentsBack } from "./recipeForm";
 
@@ -241,9 +241,9 @@ export const RecipeCleanupModal: React.FC<{
                     <Stack hasGutter>
                       <StackItem>Nothing was deleted yet. Deleting the project deletes these too:</StackItem>
                       <StackItem>
-                        <List>{contents[project].map((c) => <ListItem key={c}>{c}</ListItem>)}</List>
+                        <List>{contents[project].map((c) => <ListItem key={c}>{objectLabel(c)}</ListItem>)}</List>
                       </StackItem>
-                      <StackItem>Only Notebooks (workbenches), InferenceServices and LLMInferenceServices (models), PersistentVolumeClaims (volumes) and Pods are listed; anything else in the project is deleted with it.</StackItem>
+                      <StackItem>Only Notebooks (workbenches), InferenceServices and LLMInferenceServices (models), volumes and Pods are listed; anything else in the project is deleted with it.</StackItem>
                       <StackItem>
                         <Checkbox id={`recipe-cleanup-confirm-${project}`} label={`Delete ${contents[project].length === 1 ? "it" : "them"} with the project`}
                           isChecked={confirmed.has(project)} onChange={(_e, v) => toggleConfirmed(project, v)} />

@@ -36,7 +36,7 @@ func putMainPullFailure(mc *modelsCluster, reason, msg string) {
 // putMainPullFailureSince is putMainPullFailure for the pod at path, whose
 // storage-initializer finished at since (the pull's start).
 func putMainPullFailureSince(mc *modelsCluster, path, reason, msg string, since time.Time) {
-	mc.f.putJSON(path, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON(path, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"nodeName":"node-a","containers":[{"name":"main","image":"`+testPresetImage+`"}]},
 		"status":{"startTime":"`+since.Add(-time.Minute).UTC().Format(time.RFC3339)+`","initContainerStatuses":[{"name":"storage-initializer","image":"`+testInitImage+`","state":{"terminated":{"reason":"Completed","finishedAt":"`+since.UTC().Format(time.RFC3339)+`"}}}],
 		"containerStatuses":[{"name":"main","image":"`+testPresetImage+`","state":{"waiting":{"reason":"`+reason+`","message":"`+msg+`"}}}]}}`)
@@ -87,7 +87,7 @@ func TestModelsSetup_AMissingStorageInitializerImageIsNotThePresets(t *testing.T
 		t.Fatalf("got %+v", res)
 	}
 	for _, want := range []string{
-		"container storage-initializer (KServe's storage-initializer, which downloads the model) does not exist in the registry",
+		"the model download step (container storage-initializer) does not exist in the registry",
 		"The model's image choice sets only the runtime's image (container main), not this one",
 		"manifest unknown",
 	} {
@@ -105,7 +105,7 @@ func TestModelsSetup_AMissingStorageInitializerImageIsNotThePresets(t *testing.T
 	if m.PresetImageMissing || m.PresetImageUncertain {
 		t.Errorf("the tab offers the released image: %+v", m)
 	}
-	if !strings.HasPrefix(m.Message, "The image of container storage-initializer (KServe's storage-initializer, which downloads the model) cannot be pulled: ErrImagePull: ") {
+	if !strings.HasPrefix(m.Message, "The image of the model download step (container storage-initializer) cannot be pulled: ErrImagePull: ") {
 		t.Errorf("the tab's message: %q", m.Message)
 	}
 }
@@ -115,8 +115,8 @@ func TestProjectModel_AMissingStorageInitializerImageIsNotThePresets(t *testing.
 	mc := newModelsCluster(t)
 	mc.readyAfter = 0
 	putInitPullFailure(mc, testSourceOnly)
-	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
-	if res.Success || res.ErrorCode == "image_unavailable" || !strings.Contains(res.Message, "container storage-initializer (KServe's storage-initializer") || strings.Contains(res.Message, "newest released") {
+	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
+	if res.Success || res.ErrorCode == "image_unavailable" || !strings.Contains(res.Message, "the model download step (container storage-initializer)") || strings.Contains(res.Message, "newest released") {
 		t.Fatalf("got %+v", res)
 	}
 }
@@ -129,20 +129,20 @@ func TestModelsSetup_AMissingRuntimeImageOfThePresetOffersTheReleasedImage(t *te
 	mc.readyAfter = 0
 	putMainPullFailure(mc, "ErrImagePull", testPresetMissing)
 	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
-	if res.Success || res.ErrorCode != "image_unavailable" || !strings.Contains(res.Message, "the runtime image that the cluster preset names (container main) is not in the registry") || !strings.Contains(res.Message, "the image of container main (the model's runtime) does not exist in the registry") {
+	if res.Success || res.ErrorCode != "image_unavailable" || !strings.Contains(res.Message, "the runtime image that the cluster preset names (container main) is not in the registry") || !strings.Contains(res.Message, "the image of the model server (container main) does not exist in the registry") {
 		t.Fatalf("got %+v", res)
 	}
 	if strings.Contains(res.Message, "sets only the runtime's image") {
 		t.Errorf("says the runtime's image is another container's: %s", res.Message)
 	}
-	if m := modelStatusItem(t, mc); !m.PresetImageMissing || m.PresetImageUncertain || !m.TerminalError || !strings.HasPrefix(m.Message, "The image of container main (the model's runtime) cannot be pulled: ") {
+	if m := modelStatusItem(t, mc); !m.PresetImageMissing || m.PresetImageUncertain || !m.TerminalError || !strings.HasPrefix(m.Message, "The image of the model server (container main) cannot be pulled: ") {
 		t.Errorf("status: %+v", m)
 	}
 
 	pc := newModelsCluster(t)
 	pc.readyAfter = 0
 	putMainPullFailure(pc, "ErrImagePull", testPresetMissing)
-	res, _ = runProjectModelForTest(t, projectModelUser(pc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, _ = runProjectModelForTest(t, projectModelUser(pc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "image_unavailable" || !strings.Contains(res.Message, "set it up again with the newest released Red Hat image") && !strings.Contains(res.Message, "Set it up again with the newest released Red Hat image") {
 		t.Fatalf("project action: %+v", res)
 	}
@@ -157,7 +157,7 @@ func TestModelsSetup_AStorageInitializerMaybeMissingIsNotThePresets(t *testing.T
 	mixed := `(Mirrors also failed: [quay.io/rhoai/odh-kserve-storage-initializer-rhel9@sha256:a214f46c: reading manifest sha256:a214f46c in quay.io/rhoai/odh-kserve-storage-initializer-rhel9: unauthorized: access to the requested resource is not authorized]): ` + testInitImage + `: reading manifest sha256:a214f46c in registry.redhat.io/rhoai/odh-kserve-storage-initializer-rhel9: manifest unknown`
 	putInitPullFailure(mc, mixed)
 	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
-	if res.Success || res.ErrorCode != "not_ready" || !strings.Contains(res.Message, "the image of container storage-initializer (KServe's storage-initializer, which downloads the model) cannot be pulled") || !strings.Contains(res.Message, "for 2:00.") {
+	if res.Success || res.ErrorCode != "not_ready" || !strings.Contains(res.Message, "the image of the model download step (container storage-initializer) cannot be pulled") || !strings.Contains(res.Message, "for 2:00.") {
 		t.Fatalf("got %+v", res)
 	}
 	if strings.Contains(res.Message, "newest released") {
@@ -187,7 +187,7 @@ func TestModelsStatus_ManifestUnknownWithAnUntriedMirrorIsPulling(t *testing.T) 
 		t.Fatalf("taken as missing or failed: %+v", m)
 	}
 	for _, want := range []string{
-		"Pulling the image of container main (the model's runtime): the registry answered that it does not exist, and a cluster mirror covers it that may not have reached the node yet.",
+		"Pulling the image of the model server (container main): the registry answered that it does not exist, and a cluster mirror covers it that may not have reached the node yet.",
 		"ImageDigestMirrorSet rhaii-stage-mirror, created 3 minutes ago, mirrors registry.redhat.io/rhaii to registry.stage.redhat.io/rhaii, and the node has not tried that mirror yet",
 		"Check that the mirror configuration has reached the nodes and that the mirror has the image.",
 	} {
@@ -227,7 +227,7 @@ func TestModelsStatus_AStorageInitializerPullWithAnUntriedMirrorIsPulling(t *tes
 	}
 	putQuayMirror(mc, time.Hour)
 	m := modelStatusItem(t, mc)
-	if m.PresetImageMissing || m.TerminalError || !strings.HasPrefix(m.Message, "Pulling the image of container storage-initializer (KServe's storage-initializer, which downloads the model): ") || !strings.Contains(m.Message, "ImageDigestMirrorSet rhoai-quay-mirror mirrors registry.redhat.io/rhoai to quay.io/rhoai") {
+	if m.PresetImageMissing || m.TerminalError || !strings.HasPrefix(m.Message, "Pulling the image of the model download step (container storage-initializer): ") || !strings.Contains(m.Message, "ImageDigestMirrorSet rhoai-quay-mirror mirrors registry.redhat.io/rhoai to quay.io/rhoai") {
 		t.Errorf("status: %+v", m)
 	}
 }
@@ -274,8 +274,8 @@ func TestModelsStatus_AMirrorWaitDoesNotHideAnotherReplicasCrash(t *testing.T) {
 	mc := newModelsCluster(t)
 	setUpFailingModel(t, mc)
 	putStageMirror(mc, 3*time.Minute)
-	const second = "/api/v1/namespaces/proj/pods/qwen25-05b-instruct-kserve-b"
-	crash := `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	const second = "/api/v1/namespaces/proj/pods/qwen35-0-8b-kserve-b"
+	crash := `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"containers":[{"name":"main","image":"` + testPresetImage + `"}]},
 		"status":{"containerStatuses":[{"name":"main","image":"` + testPresetImage + `","state":{"waiting":{"reason":"CrashLoopBackOff","message":"back-off restarting"}}}]}}`
 	for _, swap := range []bool{false, true} {
@@ -312,7 +312,7 @@ func TestModelsSetupAndStatus_AMirrorWaitPastItsWindowOffersTheReleasedImage(t *
 	if !m.PresetImageMissing || !m.PresetImageUncertain || !m.TerminalError {
 		t.Fatalf("the tab does not offer the released image: %+v", m)
 	}
-	for _, want := range []string{"The image of container main (the model's runtime) cannot be pulled, for 2:00: ImagePullBackOff: ", "ImageDigestMirrorSet rhaii-stage-mirror mirrors registry.redhat.io/rhaii", "Check that the mirror configuration has reached the nodes"} {
+	for _, want := range []string{"The image of the model server (container main) cannot be pulled, for 2:00: ImagePullBackOff: ", "ImageDigestMirrorSet rhaii-stage-mirror mirrors registry.redhat.io/rhaii", "Check that the mirror configuration has reached the nodes"} {
 		if !strings.Contains(m.Message, want) {
 			t.Errorf("missing %q: %s", want, m.Message)
 		}
@@ -322,7 +322,7 @@ func TestModelsSetupAndStatus_AMirrorWaitPastItsWindowOffersTheReleasedImage(t *
 	// the pull's start.
 	putStageMirror(mc, 3*time.Minute)
 	putMainPullFailureSince(mc, testModelPodsPath, "ImagePullBackOff", testPresetMissing, kube.Clock().Now().Add(-7*time.Minute))
-	if m := modelStatusItem(t, mc); m.PresetImageMissing || m.TerminalError || !strings.HasPrefix(m.Message, "Pulling the image of container main") {
+	if m := modelStatusItem(t, mc); m.PresetImageMissing || m.TerminalError || !strings.HasPrefix(m.Message, "Pulling the image of the model server (container main)") {
 		t.Errorf("inside the window: %+v", m)
 	}
 	putMainPullFailureSince(mc, testModelPodsPath, "ImagePullBackOff", testPresetMissing, kube.Clock().Now().Add(-9*time.Minute))
@@ -340,7 +340,7 @@ func TestProjectModelAndStatus_AMirrorWaitPastItsWindowOffersTheReleasedImage(t 
 	putStageMirror(mc, 3*time.Hour)
 	putMainPullFailure(mc, "ImagePullBackOff", testPresetMissing)
 	u := projectModelUser(mc)
-	res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "image_unavailable" || !strings.Contains(res.Message, "for 2:00.") {
 		t.Fatalf("action: %+v", res)
 	}
@@ -388,12 +388,12 @@ func TestModelsStatus_ReadsTheMirrorRulesOncePerStatus(t *testing.T) {
 	// A second catalog model in the project, its pull failing too.
 	other := mc.f.get(testModelPath)
 	meta := ensureMap(other, "metadata")
-	meta["name"], meta["uid"] = "qwen3-1-7b", "uid-qwen3"
-	mc.f.put("/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/qwen3-1-7b", other)
-	mc.f.putJSON("/apis/apps/v1/namespaces/proj/deployments/qwen3-1-7b-kserve", `{"metadata":{"name":"qwen3-1-7b-kserve","generation":1,
-		"labels":{"app.kubernetes.io/name":"qwen3-1-7b","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	meta["name"], meta["uid"] = "qwen35-2b", "uid-qwen3"
+	mc.f.put("/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/qwen35-2b", other)
+	mc.f.putJSON("/apis/apps/v1/namespaces/proj/deployments/qwen35-2b-kserve", `{"metadata":{"name":"qwen35-2b-kserve","generation":1,
+		"labels":{"app.kubernetes.io/name":"qwen35-2b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1}}`)
-	mc.f.putJSON("/api/v1/namespaces/proj/pods/qwen3-1-7b-kserve-a", `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen3-1-7b","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON("/api/v1/namespaces/proj/pods/qwen35-2b-kserve-a", `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-2b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"containers":[{"name":"main","image":"`+testPresetImage+`"}]},
 		"status":{"startTime":"`+kube.Clock().Now().UTC().Format(time.RFC3339)+`","containerStatuses":[{"name":"main","image":"`+testPresetImage+`","state":{"waiting":{"reason":"ImagePullBackOff","message":"`+testPresetMissing+`"}}}]}}`)
 	const idms = "/apis/config.openshift.io/v1/imagedigestmirrorsets"
@@ -404,7 +404,7 @@ func TestModelsStatus_ReadsTheMirrorRulesOncePerStatus(t *testing.T) {
 	}
 	pulling := 0
 	for _, m := range st.Models.Items {
-		if strings.HasPrefix(m.Message, "Pulling the image of container main") {
+		if strings.HasPrefix(m.Message, "Pulling the image of the model server (container main)") {
 			pulling++
 		}
 	}
@@ -423,7 +423,7 @@ func TestModelsSetup_PullProgressNamesTheContainersRole(t *testing.T) {
 	putQuayMirror(mc, time.Hour)
 	putInitPullFailure(mc, testSourceOnly)
 	_, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
-	if got := strings.Join(eventMessages(events, "model-ready"), "\n"); !strings.Contains(got, "Pulling the image of container storage-initializer (KServe's storage-initializer, which downloads the model) failed (ErrImagePull: ") {
+	if got := strings.Join(eventMessages(events, "model-ready"), "\n"); !strings.Contains(got, "Pulling the image of the model download step (container storage-initializer) failed (ErrImagePull: ") {
 		t.Errorf("progress: %s", got)
 	}
 }

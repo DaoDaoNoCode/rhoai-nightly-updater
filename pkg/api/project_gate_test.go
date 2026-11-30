@@ -129,8 +129,8 @@ var projectActionRequests = map[string][2]string{
 	"project-s3.delete":                {"/api/resources/project-s3/stream", `{"action":"delete","project":"team-a","deleteData":"nightly-s3-data","deleteDataUid":"uid-pvc"}`},
 	"project-pipeline-server.setup":    {"/api/resources/project-pipeline-server/stream", `{"action":"setup","project":"team-a"}`},
 	"project-pipeline-server.teardown": {"/api/resources/project-pipeline-server/stream", `{"action":"teardown","project":"team-a","confirmWorkbenches":{"wb":"uid-1"}}`},
-	"models.setup":                     {"/api/resources/models/project/stream", `{"action":"setup","project":"team-a","model":"qwen25-05b-instruct"}`},
-	"models.teardown":                  {"/api/resources/models/project/stream", `{"action":"teardown","project":"team-a","model":"qwen25-05b-instruct"}`},
+	"models.setup":                     {"/api/resources/models/project/stream", `{"action":"setup","project":"team-a","model":"qwen35-0-8b"}`},
+	"models.teardown":                  {"/api/resources/models/project/stream", `{"action":"teardown","project":"team-a","model":"qwen35-0-8b"}`},
 }
 
 // needsProjectAdmin reports whether a is for admins of the project only
@@ -560,9 +560,9 @@ func TestProjectModelGatewayAndTokenAreAClusterAdmins(t *testing.T) {
 	for _, role := range []string{roleClusterAdmin, roleEditor} {
 		env := newProjectGateEnv(t, role)
 		for _, body := range []string{
-			`{"action":"setup","project":"team-a","model":"qwen25-05b-instruct","tokenAuth":true}`,
-			`{"action":"setup","project":"team-a","model":"qwen25-05b-instruct","exposure":"default-gateway"}`,
-			`{"action":"setup","project":"team-a","model":"qwen25-05b-instruct","exposure":"maas"}`,
+			`{"action":"setup","project":"team-a","model":"qwen35-0-8b","tokenAuth":true}`,
+			`{"action":"setup","project":"team-a","model":"qwen35-0-8b","exposure":"default-gateway"}`,
+			`{"action":"setup","project":"team-a","model":"qwen35-0-8b","exposure":"maas"}`,
 		} {
 			w := serveProjectAction(t, "/api/resources/models/project/stream", body)
 			if w.Code != http.StatusBadRequest || !strings.Contains(decodeError(t, w)["error"].(string), "A cluster-admin deploys models reached through the inference gateway or with token authentication") {

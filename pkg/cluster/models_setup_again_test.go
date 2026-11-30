@@ -17,7 +17,7 @@ func TestModelsSetupAgain_UpdatesInPlaceAndStatusShowsLiveOptions(t *testing.T) 
 	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"}); !res.Success {
 		t.Fatalf("setup: %+v", res)
 	}
-	entry, _ := serving.CatalogEntry("qwen25-05b-instruct")
+	entry, _ := serving.CatalogEntry("qwen35-0-8b")
 	liveArgs := func() *string {
 		t.Helper()
 		st, err := GetResourcesStatus(mc.c)
@@ -43,7 +43,7 @@ func TestModelsSetupAgain_UpdatesInPlaceAndStatusShowsLiveOptions(t *testing.T) 
 		t.Fatalf("live options of the older model = %v", a)
 	}
 	mc.f.requests = nil
-	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"}); !res.Success {
+	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("set up again: %+v", res)
 	}
 	// Only patches of the model itself (server-side apply): no delete, no create.

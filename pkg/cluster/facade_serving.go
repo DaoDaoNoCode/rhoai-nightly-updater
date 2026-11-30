@@ -43,9 +43,9 @@ func ProjectModelExposures(u *Client, project, model string) (*types.ModelExposu
 	return serving.ProjectModelExposures(u, project, model)
 }
 
-// ValidModelName is serving.ValidModelName.
-func ValidModelName(name string) bool {
-	return serving.ValidModelName(name)
+// KnownModelName is serving.KnownModelName.
+func KnownModelName(name string) bool {
+	return serving.KnownModelName(name)
 }
 
 // ValidExposure is serving.ValidExposure.

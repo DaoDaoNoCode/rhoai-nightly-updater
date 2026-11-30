@@ -1,0 +1,198 @@
+package cluster
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
+)
+
+// setUpBeforeRetirement sets up a retired catalog model as a build from
+// before its retirement did: its entry is offered for this setup only, so
+// the model is the tool's (recorded) with exactly the entry's spec.
+func setUpBeforeRetirement(t *testing.T, mc *modelsCluster, req types.ModelsRequest) {
+	t.Helper()
+	i := slices.IndexFunc(serving.ModelCatalog, func(m serving.CatalogModel) bool { return m.Name == req.Model })
+	if i < 0 || !serving.ModelCatalog[i].Retired {
+		t.Fatalf("%s is not a retired catalog model", req.Model)
+	}
+	serving.ModelCatalog[i].Retired = false
+	defer func() { serving.ModelCatalog[i].Retired = true }()
+	putModelDeploymentFor(mc, req.Model)
+	if res, _ := runModels(t, mc.c, req); !res.Success {
+		t.Fatalf("setup %s before its retirement: %+v", req.Model, res)
+	}
+}
+
+// A model of a retired entry set up before its retirement is still the
+// tool's: the status lists it, Check again calls it, publish and unpublish
+// work, and teardown deletes it with its token objects. Setting it up
+// again is refused (it is not offered any more).
+func TestRetiredModel_StaysManageable(t *testing.T) {
+	mc := newMaaSCluster(t)
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG}); !res.Success {
+		t.Fatalf("maas setup: %+v", res)
+	}
+	const name = "qwen3-1-7b"
+	setUpBeforeRetirement(t, mc, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj", Model: name})
+	st, err := GetResourcesStatus(mc.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(st.Models.Items, func(m types.ModelState) bool { return m.Name == name })
+	if i < 0 || !st.Models.Items[i].ManagedByTool {
+		t.Fatalf("status items %+v", st.Models.Items)
+	}
+	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "check", Project: "proj", Model: name}); res.ErrorCode == "validation" {
+		t.Fatalf("check: %+v", res)
+	}
+	// Set up again in place: the tool's own model of it, as its entry says.
+	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("setup again: %+v", res)
+	}
+	// A project without a model of it gets none (a new setup).
+	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Model: "granite-embedding-125m-english"}); res.Success || !strings.Contains(res.Message, "was retired") {
+		t.Fatalf("new setup of a retired model: %+v", res)
+	}
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("publish: %+v", res)
+	}
+	if !mc.f.has(tMaaSRefs + name) {
+		t.Fatal("no MaaSModelRef for the retired model")
+	}
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("unpublish: %+v", res)
+	}
+	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("teardown: %+v", res)
+	}
+	if mc.f.has(testModelsBase+name) || mc.f.has("/api/v1/namespaces/proj/serviceaccounts/"+name+"-sa") {
+		t.Fatal("teardown left the retired model or its token")
+	}
+}
+
+// The MaaS prune job still removes a publication of a retired model whose
+// project is gone.
+func TestRetiredModel_PruneRemovesItsPublication(t *testing.T) {
+	mc := newMaaSCluster(t)
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG}); !res.Success {
+		t.Fatalf("maas setup: %+v", res)
+	}
+	const name = "qwen25-05b-instruct"
+	setUpBeforeRetirement(t, mc, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj", Model: name})
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("publish: %+v", res)
+	}
+	mc.f.mu.Lock()
+	k, _ := parseFakePath(testModelsBase + name)
+	ensureMap(mc.f.objects[k], "metadata")["uid"] = "someone-elses-uid"
+	mc.f.mu.Unlock()
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "authorino-tls"})
+	if !strings.Contains(strings.Join(res.Logs, "\n"), "is not the one this tool published") {
+		t.Fatalf("logs: %v", res.Logs)
+	}
+	if mc.f.has(tMaaSRefs + name) {
+		t.Fatal("the retired model's MaaSModelRef is left")
+	}
+}
+
+// A user's project model action deploys only the models offered; it
+// still deletes a retired one.
+func TestValidateProjectModelRequest_RetiredModels(t *testing.T) {
+	if got := serving.ValidateProjectModelRequest(types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "team-a", Model: "qwen25-05b-instruct"}); !strings.Contains(got, "was retired") {
+		t.Errorf("setup: %q", got)
+	}
+	if got := serving.ValidateProjectModelRequest(types.ProjectModelRequest{Action: serving.ProjectModelTeardown, Project: "team-a", Model: "qwen25-05b-instruct"}); got != "" {
+		t.Errorf("teardown: %q", got)
+	}
+}
+
+// stripUsageFlag makes model name in proj look as v4.0.1 and earlier set it
+// up: VLLM_ADDITIONAL_ARGS without --enable-force-include-usage.
+func stripUsageFlag(mc *modelsCluster, name string) {
+	mc.f.mu.Lock()
+	defer mc.f.mu.Unlock()
+	k, _ := parseFakePath(testModelsBase + name)
+	main := mc.f.objects[k]["spec"].(map[string]any)["template"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	for _, e := range main["env"].([]any) {
+		if env := e.(map[string]any); env["name"] == "VLLM_ADDITIONAL_ARGS" {
+			env["value"] = strings.TrimSuffix(env["value"].(string), " --enable-force-include-usage")
+		}
+	}
+}
+
+// A Qwen2.5 model set up by v4.0.1 lacks the usage flag, so publish refuses
+// it until it is set up again; Set up again (in place, the retired entry
+// exactly) adds the flag, and then it publishes.
+func TestRetiredModel_SetUpAgainInPlaceRepairsAnOldModel(t *testing.T) {
+	mc := newMaaSCluster(t)
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG}); !res.Success {
+		t.Fatalf("maas setup: %+v", res)
+	}
+	const name = "qwen25-05b-instruct"
+	setUpBeforeRetirement(t, mc, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj", Model: name})
+	stripUsageFlag(mc, name)
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: name}); res.Success {
+		t.Fatalf("publish without the usage flag: %+v", res)
+	}
+	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("set up again: %+v", res)
+	}
+	main := mc.f.get(testModelsBase + name)["spec"].(map[string]any)["template"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	if got := envOf(main)["VLLM_ADDITIONAL_ARGS"]; got != "--max-model-len 4096 --enable-force-include-usage" {
+		t.Fatalf("args after set up again: %q", got)
+	}
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("publish after set up again: %+v", res)
+	}
+}
+
+// After the upgrade a project holds Qwen2.5 (the old default) and Qwen3.5
+// 0.8B (the new one): a delete, check or unpublish that names no model is
+// refused, where it meant Qwen2.5 before, and nothing changes; so is a
+// publish that names no model.
+func TestUpgrade_RequestsWithoutAModelAreRefused(t *testing.T) {
+	mc := newMaaSCluster(t)
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG}); !res.Success {
+		t.Fatalf("maas setup: %+v", res)
+	}
+	setUpBeforeRetirement(t, mc, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj", Model: "qwen25-05b-instruct"})
+	putModelDeploymentFor(mc, "qwen35-0-8b")
+	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj"}); !res.Success {
+		t.Fatalf("setup the new default: %+v", res)
+	}
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen25-05b-instruct"}); !res.Success {
+		t.Fatalf("publish qwen25: %+v", res)
+	}
+	for _, req := range []types.ModelsRequest{{Action: "teardown", Project: "proj"}, {Action: "check", Project: "proj"}} {
+		if res, _ := runModels(t, mc.c, req); res.Success || res.Message != serving.ModelRequiredRefusal {
+			t.Fatalf("%s without a model: %+v", req.Action, res)
+		}
+	}
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); res.Success || res.Message != serving.ModelRequiredRefusal {
+		t.Fatalf("unpublish without a model: %+v", res)
+	}
+	// A publish without a model, which meant Qwen2.5 before, would publish
+	// the new default to the audience given: refused, with the new
+	// default's routing, the subscription and the access policy unchanged.
+	snap := func() string {
+		raw, _ := json.Marshal([]any{mc.f.get(testModelsBase + "qwen35-0-8b")["spec"], mc.f.get(tMaaSSub), mc.f.get(tMaaSAuth), mc.f.has(tMaaSRefs + "qwen35-0-8b")})
+		return string(raw)
+	}
+	before := snap()
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Access: &types.MaaSAudience{Everyone: true}}); res.Success || res.Message != serving.ModelRequiredRefusal {
+		t.Fatalf("publish without a model: %+v", res)
+	}
+	if after := snap(); after != before {
+		t.Fatalf("a publish without a model changed\n%s\nto\n%s", before, after)
+	}
+	if got := serving.ValidateProjectModelRequest(types.ProjectModelRequest{Action: serving.ProjectModelTeardown, Project: "proj"}); got != serving.ModelRequiredRefusal {
+		t.Fatalf("project model delete without a model: %q", got)
+	}
+	if !mc.f.has(testModelsBase+"qwen25-05b-instruct") || !mc.f.has(testModelsBase+"qwen35-0-8b") || !mc.f.has(tMaaSRefs+"qwen25-05b-instruct") {
+		t.Fatal("a request without a model changed something")
+	}
+}

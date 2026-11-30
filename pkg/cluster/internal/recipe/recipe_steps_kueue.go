@@ -501,7 +501,7 @@ func workloadKueueBlocks(c *kube.Client, s *State, settingOn, projectStepRuns bo
 		}
 	}
 	if model {
-		entry, _ := serving.CatalogEntry(f.Models.Model)
+		entry, _ := serving.LegacyEntry(f.Models.Model)
 		items, err := serving.ListHardwareProfiles(c, apps)
 		if err != nil {
 			return nil, fmt.Errorf("list the hardware profiles: %w", err)

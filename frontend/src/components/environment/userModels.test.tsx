@@ -16,12 +16,12 @@ import type { CatalogModel, ModelExposures, PlaygroundStatus, ProjectCapabilitie
 
 const CATALOG: CatalogModel[] = [
   { name: "smollm2-135m-instruct", displayName: "SmolLM2 135M Instruct (CPU)", uri: "hf://x", cpu: "2", memoryRequest: "4Gi", memory: "5Gi", type: "chat", useCase: "Chat (smoke test)", description: "", args: "", downloadSize: "270 MB" },
-  { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", uri: "hf://y", cpu: "4", memoryRequest: "6Gi", memory: "8Gi", type: "chat", useCase: "Chat", description: "", args: "", downloadSize: "1.0 GB", default: true },
+  { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", uri: "hf://y", cpu: "4", memoryRequest: "6Gi", memory: "8Gi", type: "chat", useCase: "Chat", description: "", args: "", downloadSize: "1.0 GB", default: true },
 ];
 
 function exposures(capacity: "fits" | "may-not-fit" = "fits"): ModelExposures {
   return {
-    project: "team-a", model: "qwen25-05b-instruct", default: "internal", authReady: false, capacity,
+    project: "team-a", model: "qwen35-0-8b", default: "internal", authReady: false, capacity,
     options: [
       { key: "internal", exposure: "internal", title: "Only inside the cluster", description: "No outside address.", available: true, warning: "Calls to the in-cluster address are not authenticated." },
     ],
@@ -53,7 +53,7 @@ describe("a user's models", () => {
     expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("checkbox", { name: "Require token authentication" })).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
-    await waitFor(() => expect(api.bodies["POST /api/resources/models/project/stream"]).toEqual([{ action: "setup", project: "team-a", model: "qwen25-05b-instruct", exposure: "internal" }]));
+    await waitFor(() => expect(api.bodies["POST /api/resources/models/project/stream"]).toEqual([{ action: "setup", project: "team-a", model: "qwen35-0-8b", exposure: "internal" }]));
   });
 
   it("warns when the cluster may not have room for the model", async () => {
@@ -70,9 +70,9 @@ describe("a user's models", () => {
     const del = await within(models).findByRole("button", { name: "Delete" });
     await waitFor(() => expect(del).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(del);
-    const dialog = await screen.findByRole("dialog", { name: /Delete Qwen2.5 0.5B Instruct \(CPU\) in team-a/ });
+    const dialog = await screen.findByRole("dialog", { name: /Delete Qwen3.5 0.8B \(CPU\) in team-a/ });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(api.bodies["POST /api/resources/models/project/stream"]).toEqual([{ action: "teardown", project: "team-a", model: "qwen25-05b-instruct" }]));
+    await waitFor(() => expect(api.bodies["POST /api/resources/models/project/stream"]).toEqual([{ action: "teardown", project: "team-a", model: "qwen35-0-8b" }]));
   });
 
   it("reads the Playground part again when the action ends, so it offers the model just deployed", async () => {
@@ -80,7 +80,7 @@ describe("a user's models", () => {
     let deployed = false;
     const playground = (): PlaygroundStatus => ({
       project: "team-a", operatorReady: "True", genAiUi: "available", items: [],
-      models: deployed ? [{ name: "qwen25-05b-instruct", source: "namespace", status: "Running", ready: true, chat: true }] : [],
+      models: deployed ? [{ name: "qwen35-0-8b", source: "namespace", status: "Running", ready: true, chat: true }] : [],
     });
     const api = stubUserApi({
       "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: CATALOG }),
@@ -105,15 +105,15 @@ describe("a user's models", () => {
   });
 
   // The capabilities answer per model (B6 follow-up): a Role that grants one model only.
-  const QWEN_DENIED = "Deploy a model in team-a needs permissions your OpenShift account does not have there: patch llminferenceservices.serving.kserve.io qwen25-05b-instruct. Ask an admin of project team-a to give you the edit role there.";
-  const QWEN_DELETE_DENIED = "Delete a model in team-a needs permissions your OpenShift account does not have there: delete llminferenceservices.serving.kserve.io qwen25-05b-instruct. Ask an admin of project team-a to give you the edit role there.";
+  const QWEN_DENIED = "Deploy a model in team-a needs permissions your OpenShift account does not have there: patch llminferenceservices.serving.kserve.io qwen35-0-8b. Ask an admin of project team-a to give you the edit role there.";
+  const QWEN_DELETE_DENIED = "Delete a model in team-a needs permissions your OpenShift account does not have there: delete llminferenceservices.serving.kserve.io qwen35-0-8b. Ask an admin of project team-a to give you the edit role there.";
   function perModelCaps(): ProjectCapabilities {
     const caps = contract.capabilitiesUser("team-a");
     const refused = (reason: string) => ({ allowed: false, missing: [reason], reason, code: "missing_permissions" });
     caps.actions["models.setup"] = { ...caps.actions["models.setup"], allowed: false, reason: "Deploy a model in team-a needs permissions.", code: "missing_permissions",
-      targets: { "smollm2-135m-instruct": { allowed: true, missing: [] }, "qwen25-05b-instruct": refused(QWEN_DENIED) } };
+      targets: { "smollm2-135m-instruct": { allowed: true, missing: [] }, "qwen35-0-8b": refused(QWEN_DENIED) } };
     caps.actions["models.teardown"] = { ...caps.actions["models.teardown"], allowed: false, reason: "Delete a model in team-a needs permissions.", code: "missing_permissions",
-      targets: { "smollm2-135m-instruct": { allowed: true, missing: [] }, "qwen25-05b-instruct": refused(QWEN_DELETE_DENIED) } };
+      targets: { "smollm2-135m-instruct": { allowed: true, missing: [] }, "qwen35-0-8b": refused(QWEN_DELETE_DENIED) } };
     return caps;
   }
 
@@ -129,7 +129,7 @@ describe("a user's models", () => {
     expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("smollm2-135m-instruct");
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled());
     // Choosing the refused model disables Deploy, with the gate's reason.
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "qwen25-05b-instruct" } });
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "qwen35-0-8b" } });
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled());
     expect(await within(dialog).findByText(QWEN_DENIED)).toBeInTheDocument();
     fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "smollm2-135m-instruct" } });
@@ -138,7 +138,7 @@ describe("a user's models", () => {
   });
 
   it("opens on the catalog's default when it is allowed, or when no model is", async () => {
-    for (const allowed of [["qwen25-05b-instruct", "smollm2-135m-instruct"], []]) {
+    for (const allowed of [["qwen35-0-8b", "smollm2-135m-instruct"], []]) {
       const caps = perModelCaps();
       caps.actions["models.setup"] = { ...caps.actions["models.setup"], allowed: allowed.length > 0,
         targets: Object.fromEntries(CATALOG.map((m) => [m.name, allowed.includes(m.name) ? { allowed: true, missing: [] } : { allowed: false, missing: ["x"], reason: QWEN_DENIED, code: "missing_permissions" }])) };
@@ -157,7 +157,7 @@ describe("a user's models", () => {
         continue;
       }
       const dialog = await openDeploy();
-      expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("qwen25-05b-instruct");
+      expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("qwen35-0-8b");
       unmount();
     }
   });
@@ -173,7 +173,7 @@ describe("a user's models", () => {
     const models = await screen.findByRole("region", { name: "Models" });
     const row = async (name: string) => (await within(models).findByText(name)).closest("tr") as HTMLElement;
     const smol = within(await row("SmolLM2 135M Instruct (CPU)")).getByRole("button", { name: "Delete" });
-    const qwenDelete = within(await row("Qwen2.5 0.5B Instruct (CPU)")).getByRole("button", { name: "Delete" });
+    const qwenDelete = within(await row("Qwen3.5 0.8B (CPU)")).getByRole("button", { name: "Delete" });
     await waitFor(() => expect(smol).not.toHaveAttribute("aria-disabled", "true"));
     expect(qwenDelete).toHaveAttribute("aria-disabled", "true");
   });

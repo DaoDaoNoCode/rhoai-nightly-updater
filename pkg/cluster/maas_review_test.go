@@ -21,7 +21,7 @@ func publishedMaaSCluster(t *testing.T) *modelsCluster {
 	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"}); !res.Success {
 		t.Fatalf("model: %+v", res)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	return mc
@@ -80,7 +80,7 @@ func TestMaaSUnpublish_ModelRefsWriteHasAResourceVersionPrecondition(t *testing.
 			mc.f.mu.Unlock()
 		}
 	}
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if sent == "" || res.Success || res.ErrorCode != "conflict" {
 		t.Fatalf("unpublish over a concurrent change = %+v (patched: %v)", res, sent != "")
 	}
@@ -102,7 +102,7 @@ func TestMaaSUnpublish_RemovesALeftOverGatewayRef(t *testing.T) {
 	if err != nil || len(st.Items) != 1 || !st.Items[0].RoutingPending {
 		t.Fatalf("status = %+v, %v", st.Items, err)
 	}
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -115,7 +115,7 @@ func TestMaaSUnpublish_RemovesALeftOverGatewayRef(t *testing.T) {
 func TestMaaSUnpublish_SaysWhenTheGatewayWasNotUpdated(t *testing.T) {
 	mc := publishedMaaSCluster(t)
 	mc.f.fail["GET "+tMaaSClass] = 500
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	all := res.Message + " " + strings.Join(res.Logs, " ")
 	if strings.Contains(all, "no longer admits") || !strings.Contains(all, "not updated") {
 		t.Fatalf("unpublish = %+v", res)
@@ -137,7 +137,7 @@ func TestMaaSPublish_LeavesStaleRecordsOutOfTheSubscription(t *testing.T) {
 	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"}); !res.Success {
 		t.Fatalf("model: %+v", res)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	for _, path := range []string{tMaaSSub, tMaaSAuth} {
@@ -165,7 +165,7 @@ func TestMaaSStatus_ARecordedPublicationWithoutItsProjectHasNoRow(t *testing.T) 
 	if err != nil || len(st.Items) != 0 || len(st.Removing) != 1 || st.Removing[0].Namespace != "gone" {
 		t.Fatalf("status items = %+v, removing %+v, %v", st.Items, st.Removing, err)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "gone"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "gone", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	if st, _ := GetMaaSStatus(mc.c); len(st.Items) != 0 || len(st.Removing) != 0 {
@@ -289,7 +289,7 @@ func TestMaaSUnpublish_FinishesWhenMaaSControllerIsGone(t *testing.T) {
 	dk, _ := parseFakePath(tMaaSDSC)
 	ensureMap(ensureMap(ensureMap(mc.f.objects[dk], "spec"), "components"), "aigateway")["modelsAsAService"] = map[string]any{"managementState": "Removed"}
 	mc.f.mu.Unlock()
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success || mc.f.has(tMaaSRef) || !strings.Contains(strings.Join(res.Logs, " "), "maas-controller") {
 		t.Fatalf("unpublish = %+v (ref left: %v)", res, mc.f.has(tMaaSRef))
 	}

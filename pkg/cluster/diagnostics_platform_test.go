@@ -101,7 +101,7 @@ func TestPlatformModules_StuckDashboardWithPausedOperator(t *testing.T) {
 // reason names a deletion, else a False Ready condition with a message.
 func TestPlatformModules_StuckModuleShowsWhyItsDeletionIsBlocked(t *testing.T) {
 	old := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
-	blocked := "deletion blocked: rel-kserve-config-llm-template (referenced by recipe-dev/qwen25-05b-instruct); rel-kserve-config-llm-scheduler (referenced by recipe-dev/qwen25-05b-instruct)"
+	blocked := "deletion blocked: rel-kserve-config-llm-template (referenced by recipe-dev/qwen35-0-8b); rel-kserve-config-llm-scheduler (referenced by recipe-dev/qwen35-0-8b)"
 	for _, tc := range []struct {
 		name, conditions, want, reason string
 	}{

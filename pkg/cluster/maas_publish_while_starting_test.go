@@ -71,7 +71,7 @@ func TestMaaSOnlySetup_StillStartingIsPublished(t *testing.T) {
 // that may never run.
 func TestMaaSOnlySetup_FailedStartIsNotPublished(t *testing.T) {
 	mc := startingMaaSModel(t)
-	mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"status":{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"ErrImagePull","message":"reading manifest sha256:978a in registry.redhat.io/rhaii/vllm-cpu-rhel9: manifest unknown"}}}]}}`)
 	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Exposure: serving.ExposureMaaS})
 	if res.Success || res.ErrorCode != "image_unavailable" {
@@ -89,7 +89,7 @@ func TestMaaSOnlySetup_FailingPullIsNotPublished(t *testing.T) {
 	defer serving.SetModelReadyTimeoutForTest(serving.ModelImagePullGraceYoungNode / 2)()
 	mc := startingMaaSModel(t)
 	mc.f.putJSON("/api/v1/nodes/node-a", `{"metadata":{"creationTimestamp":"`+kube.Clock().Now().Add(-3*time.Minute).UTC().Format(time.RFC3339)+`"}}`)
-	mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"nodeName":"node-a"},
 		"status":{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"ImagePullBackOff","message":"unauthorized: authentication required"}}}]}}`)
 	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Exposure: serving.ExposureMaaS})
@@ -189,7 +189,7 @@ func TestMaaSPublish_NoTimeLeftForTheAcceptWait(t *testing.T) {
 	mc := modelReadyForMaaS(t)
 	ctx, cancel := kube.Clock().WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	res, events := runMaaSOp(t, mc.c.WithContext(ctx), types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c.WithContext(ctx), types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success || !strings.Contains(res.Message, "is published and still being accepted") {
 		t.Fatalf("publish: %+v\n%s", res, finalSteps(events))
 	}
@@ -215,17 +215,17 @@ func TestRecipeModelStep_PublishedWhileStartingThenServes(t *testing.T) {
 		switch {
 		case k.plural == "llminferenceservices":
 			obj["status"] = map[string]any{
-				"url":                "https://maas.apps.example.com/proj/qwen25-05b-instruct",
+				"url":                "https://maas.apps.example.com/proj/qwen35-0-8b",
 				"observedGeneration": ensureMap(obj, "metadata")["generation"],
 				"conditions":         []any{map[string]any{"type": "Ready", "status": "True"}},
 			}
-		case k.plural == "deployments" && k.name == "qwen25-05b-instruct-kserve":
+		case k.plural == "deployments" && k.name == "qwen35-0-8b-kserve":
 			obj["status"] = map[string]any{"observedGeneration": 2, "replicas": 1, "updatedReplicas": 1, "availableReplicas": 1}
 		}
 	}
 	r, problems := recipe.Validate([]byte(`{"apiVersion":"rhoai-nightly-updater/v1alpha1","kind":"EnvironmentRecipe","metadata":{"name":"dev"},
 "spec":{"rhoai":{"build":"latest"},"project":{"mode":"existing","name":"proj"},
-"features":{"models":{"enabled":true,"model":"qwen25-05b-instruct","exposure":"maas"},"maas":{"enabled":true}}}}`))
+"features":{"models":{"enabled":true,"model":"qwen35-0-8b","exposure":"maas"},"maas":{"enabled":true}}}}`))
 	if len(problems) > 0 {
 		t.Fatalf("recipe: %v", problems)
 	}

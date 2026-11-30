@@ -221,7 +221,7 @@ func TestUserRecordsFillTheBudgetUnder1MiB(t *testing.T) {
 	for i := range 50 {
 		admin("workbenches", fmt.Sprintf("admin-%d/nightly-workbench", i), 150)
 		admin("playgrounds", fmt.Sprintf("admin-%d", i), 300)
-		admin("models", fmt.Sprintf("admin-%d/qwen3-1-7b", i), 150)
+		admin("models", fmt.Sprintf("admin-%d/qwen35-2b", i), 150)
 		admin("pipelineServers", fmt.Sprintf("admin-%d/dspa", i), 200)
 	}
 	extra := map[string]string{"components": pad(120 << 10), "maas": pad(40 << 10), "subscription": pad(4 << 10)}
@@ -238,7 +238,7 @@ func TestUserRecordsFillTheBudgetUnder1MiB(t *testing.T) {
 		f.putJSON(path, string(cm))
 	}
 	store()
-	keys := map[string]string{"workbenches": "/nightly-workbench", "playgrounds": "", "projectStorages": "/nightly-s3", "models": "/qwen3-1-7b"}
+	keys := map[string]string{"workbenches": "/nightly-workbench", "playgrounds": "", "projectStorages": "/nightly-s3", "models": "/qwen35-2b"}
 	full := map[string]bool{}
 	for i := 0; len(full) < len(keys); i++ {
 		for key, suffix := range keys {

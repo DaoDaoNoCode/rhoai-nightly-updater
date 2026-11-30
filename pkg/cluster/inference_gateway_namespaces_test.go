@@ -361,7 +361,7 @@ func TestModelsTeardown_TakesARecordedProjectOffTheGateway(t *testing.T) {
 	if rec, _ := serving.ReadGatewayProjects(mc.c); strings.Join(rec, ",") != "proj" {
 		t.Fatalf("record: %v", rec)
 	}
-	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj"})
+	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success || !strings.Contains(res.Message, "proj was taken off the projects the inference gateway allows") {
 		t.Fatalf("teardown: %+v", res)
 	}
@@ -383,7 +383,7 @@ func TestModelsTeardown_KeepsAProjectStillUsedOrNotAdded(t *testing.T) {
 		t.Fatalf("setup: %+v", res)
 	}
 	mc.f.putJSON("/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/granite", `{"spec":{"router":{"route":{},"gateway":{}}}}`)
-	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj"}); !res.Success || strings.Contains(res.Message, "taken off") {
+	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"}); !res.Success || strings.Contains(res.Message, "taken off") {
 		t.Fatalf("teardown: %+v", res)
 	}
 	wantAllowed(t, mc, "openshift-ingress", "proj")
@@ -396,7 +396,7 @@ func TestModelsTeardown_KeepsAProjectStillUsedOrNotAdded(t *testing.T) {
 	if err := serving.WriteGatewayProjects(mc2.c, nil); err != nil {
 		t.Fatal(err)
 	}
-	if res, _ := runModels(t, mc2.c, types.ModelsRequest{Action: "teardown", Project: "proj"}); !res.Success || strings.Contains(res.Message, "taken off") {
+	if res, _ := runModels(t, mc2.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"}); !res.Success || strings.Contains(res.Message, "taken off") {
 		t.Fatalf("teardown: %+v", res)
 	}
 	wantAllowed(t, mc2, "openshift-ingress", "proj")
@@ -410,7 +410,7 @@ func TestModelsTeardown_ProjectStaysWhenModelsCannotBeListed(t *testing.T) {
 		t.Fatalf("setup: %+v", res)
 	}
 	mc.f.fail["GET /apis/serving.kserve.io/v1alpha2/llminferenceservices"] = 500
-	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj"})
+	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success || !strings.Contains(res.Message, "stays on its list") {
 		t.Fatalf("teardown: %+v", res)
 	}
@@ -474,7 +474,7 @@ func TestGatewayProjects_AreBoundToTheNamespaceUID(t *testing.T) {
 	if st, _ := GetResourcesStatus(mc.c); len(st.InferenceGateway.AddedProjects) != 0 {
 		t.Fatalf("added after the project was made again = %v", st.InferenceGateway.AddedProjects)
 	}
-	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj"})
+	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success || strings.Contains(res.Message, "taken off the projects") {
 		t.Fatalf("teardown: %+v", res)
 	}

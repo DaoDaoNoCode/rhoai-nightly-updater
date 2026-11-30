@@ -92,7 +92,7 @@ func TestProjectRecipe_Validation(t *testing.T) {
 		{types.ProjectRecipeRequest{Project: "p", Steps: []string{"s3"}}, "shared S3 storage"},
 		{types.ProjectRecipeRequest{Project: "p", Steps: []string{"gateway"}}, "not a step of a project recipe"},
 		{types.ProjectRecipeRequest{Project: "p", Steps: []string{"model"}, Model: "gpt-9"}, "not a model"},
-		{types.ProjectRecipeRequest{Project: "p", Steps: []string{"workbench"}, Model: "qwen3-1-7b"}, "model step is not chosen"},
+		{types.ProjectRecipeRequest{Project: "p", Steps: []string{"workbench"}, Model: "qwen35-2b"}, "model step is not chosen"},
 	} {
 		_, problems := ValidateProjectRecipe(c.req)
 		if len(problems) == 0 || !strings.Contains(problems[0].Message, c.want) {
@@ -112,7 +112,7 @@ func TestProjectRecipe_Validation(t *testing.T) {
 // model step, and a Clean up that did not end is run again for what is
 // left.
 func TestProjectRecipe_Cleanup(t *testing.T) {
-	run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", ProjectUID: "u", Steps: []string{"project-s3", "workbench", "model", "mlflow-samples"}, Model: "qwen3-1-7b"},
+	run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", ProjectUID: "u", Steps: []string{"project-s3", "workbench", "model", "mlflow-samples"}, Model: "qwen35-2b"},
 		CreatedParts: []types.RecipeCreatedPart{{Part: "workbench", UID: "wb-uid"}, {Part: "mlflow-samples:training"}, {Part: "maas-platform"}}}
 	spec, ok := ProjectCleanup(run)
 	if !ok || !spec.Cleanup || spec.CleanupOf != "r1" || !slices.Equal(spec.Steps, []string{"workbench", "mlflow-samples"}) || !slices.Equal(spec.Samples, []string{"training"}) {
@@ -134,8 +134,8 @@ func TestProjectRecipe_Cleanup(t *testing.T) {
 	if _, ok := ProjectCleanup(&types.RecipeRun{ProjectRecipe: &types.ProjectRecipe{Steps: []string{"workbench"}}}); ok {
 		t.Fatal("a run that created nothing offers a clean up")
 	}
-	withModel, _ := ProjectCleanup(&types.RecipeRun{ProjectRecipe: &types.ProjectRecipe{Steps: []string{"model"}, Model: "qwen3-1-7b"}, CreatedParts: []types.RecipeCreatedPart{{Part: "model", UID: "m"}}})
-	if withModel.Model != "qwen3-1-7b" {
+	withModel, _ := ProjectCleanup(&types.RecipeRun{ProjectRecipe: &types.ProjectRecipe{Steps: []string{"model"}, Model: "qwen35-2b"}, CreatedParts: []types.RecipeCreatedPart{{Part: "model", UID: "m"}}})
+	if withModel.Model != "qwen35-2b" {
 		t.Fatalf("the model step's clean up lost its model: %+v", withModel)
 	}
 }
@@ -229,7 +229,7 @@ func installProjectSeams(t *testing.T) *projectSeams {
 	}
 	modelsRecord = func(*kube.Client) (serving.ModelsRecord, error) {
 		if uid := f.uid[StepModel]; uid != "foreign" {
-			return serving.ModelsRecord{"p/qwen3-1-7b": {UID: uid}}, nil
+			return serving.ModelsRecord{"p/qwen35-2b": {UID: uid}}, nil
 		}
 		return serving.ModelsRecord{}, nil
 	}
@@ -296,16 +296,16 @@ func TestProjectRecipe_RequestBodies(t *testing.T) {
 	f := installProjectSeams(t)
 	c := testClient()
 	all := []string{"project-s3", "project-pipeline-server", "workbench", "model", "playground", "mlflow-samples"}
-	setup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen3-1-7b"})
+	setup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen35-2b"})
 	if _, err := projectStepOf(t, setup, StepModel).Run(c, &State{}, func(types.UpdateStepEvent) {}); err != nil {
 		t.Fatal(err)
 	}
-	if m := f.requests[0].(types.ProjectModelRequest); m.Exposure != serving.ExposureInternal || m.TokenAuth || m.Action != serving.ProjectModelSetup || m.Model != "qwen3-1-7b" {
+	if m := f.requests[0].(types.ProjectModelRequest); m.Exposure != serving.ExposureInternal || m.TokenAuth || m.Action != serving.ProjectModelSetup || m.Model != "qwen35-2b" {
 		t.Fatalf("model setup %+v", m)
 	}
 	f.requests = nil
 	f.samplesIn = map[string]bool{"training": true}
-	cleanup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen3-1-7b", Cleanup: true, Samples: []string{"training"}, SampleIdentities: map[string]string{"training": "experiment=7,model=1700000000000"}, ConfirmWorkbenches: map[string]string{"wb": "wb-uid"}})
+	cleanup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen35-2b", Cleanup: true, Samples: []string{"training"}, SampleIdentities: map[string]string{"training": "experiment=7,model=1700000000000"}, ConfirmWorkbenches: map[string]string{"wb": "wb-uid"}})
 	for _, s := range cleanup {
 		if _, err := s.Run(c, &State{}, func(types.UpdateStepEvent) {}); err != nil {
 			t.Fatal(err)
@@ -322,7 +322,7 @@ func TestProjectRecipe_RequestBodies(t *testing.T) {
 				t.Errorf("workbench removal %+v", r)
 			}
 		case types.ProjectModelRequest:
-			if r.Action != serving.ProjectModelTeardown || r.Model != "qwen3-1-7b" || !f.skipped {
+			if r.Action != serving.ProjectModelTeardown || r.Model != "qwen35-2b" || !f.skipped {
 				t.Errorf("model removal %+v", r)
 			}
 		case types.MLflowSamplesRequest:
@@ -351,7 +351,7 @@ func TestProjectRecipe_UnownedAndRemadeParts(t *testing.T) {
 	f := installProjectSeams(t)
 	c := testClient()
 	all := []string{"project-s3", "project-pipeline-server", "workbench", "model", "playground"}
-	setup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen3-1-7b"})
+	setup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen35-2b"})
 	for _, id := range []string{"project-s3", "workbench", "model"} {
 		f.uid = map[string]string{id: "foreign"}
 		chk, err := projectStepOf(t, setup, id).Check(c, &State{})
@@ -369,7 +369,7 @@ func TestProjectRecipe_UnownedAndRemadeParts(t *testing.T) {
 	for _, id := range all {
 		parts = append(parts, types.RecipeCreatedPart{Part: id, UID: "made-" + id})
 	}
-	cleanup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen3-1-7b", Cleanup: true, Parts: parts})
+	cleanup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen35-2b", Cleanup: true, Parts: parts})
 	for _, id := range all {
 		step := projectStepOf(t, cleanup, id)
 		for _, tc := range []struct {
@@ -392,7 +392,7 @@ func TestProjectRecipe_UnownedAndRemadeParts(t *testing.T) {
 func TestProjectRecipe_RecordsWhatTheActionMade(t *testing.T) {
 	f := installProjectSeams(t)
 	c := testClient()
-	setup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{"model", "mlflow-samples"}, Model: "qwen3-1-7b"})
+	setup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{"model", "mlflow-samples"}, Model: "qwen35-2b"})
 	f.result = &types.OperationResponse{Success: false, Message: "The model did not become ready.", ErrorCode: "timeout"}
 	f.afterRun = func() { f.uid[StepModel] = "model-uid" }
 	st := &State{}

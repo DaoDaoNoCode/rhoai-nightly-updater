@@ -266,7 +266,7 @@ func TestModelExposuresPerRole(t *testing.T) {
 		mux := http.NewServeMux()
 		Register(mux)
 		w := httptest.NewRecorder()
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/resources/models/exposures?project="+project+"&model=qwen25-05b-instruct", nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/resources/models/exposures?project="+project+"&model=qwen35-0-8b", nil)
 		r.Header.Set("X-Forwarded-Access-Token", "user:alice")
 		mux.ServeHTTP(w, r)
 		return w

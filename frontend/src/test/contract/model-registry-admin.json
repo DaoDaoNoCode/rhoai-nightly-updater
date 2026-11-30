@@ -8,10 +8,10 @@
   "sample": {
     "complete": true,
     "id": "1",
-    "model": "qwen25-05b-instruct",
+    "model": "qwen35-0-8b",
     "registered": true,
     "state": "LIVE",
-    "uri": "hf://Qwen/Qwen2.5-0.5B-Instruct:7ae557604adf67be50417f59c2c2f167def9a775",
+    "uri": "hf://Qwen/Qwen3.5-0.8B:2fc06364715b967f1860aea9cf38778875588b17",
     "version": "v1"
   },
   "state": "ready"

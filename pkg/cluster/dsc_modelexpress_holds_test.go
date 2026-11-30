@@ -99,7 +99,7 @@ func TestKServeHoldHintNamesModelsAndModelExpressServers(t *testing.T) {
 	putMES(f, false, true)
 	putLLMISvc(f, false)
 	plan := mustPlan(t, c, "hard-reset", "", "", true)
-	want := []string{"in use by LLMInferenceService recipe-dev/qwen25-05b-instruct, ModelExpressServer team/mx, so its removal would hang; delete those models and ModelExpressServers first"}
+	want := []string{"in use by LLMInferenceService recipe-dev/qwen35-0-8b, ModelExpressServer team/mx, so its removal would hang; delete those models and ModelExpressServers first"}
 	if got := blockOf(plan, "kserve"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("kserve blocked for %q", got)
 	}

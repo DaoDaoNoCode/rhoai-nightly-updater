@@ -98,7 +98,7 @@ var getProjectModelExposures = cluster.ProjectModelExposures
 // no for that project only (cluster.ProjectModelExposures).
 var HandleModelExposures = withAuth(func(c *cluster.Client, w http.ResponseWriter, r *http.Request) {
 	project, model := r.URL.Query().Get("project"), r.URL.Query().Get("model")
-	if !namespaceRegex.MatchString(project) || !cluster.ValidModelName(model) {
+	if !namespaceRegex.MatchString(project) || !cluster.KnownModelName(model) {
 		writeError(w, "a valid project and a model of the catalog are required", http.StatusBadRequest, "validation")
 		return
 	}

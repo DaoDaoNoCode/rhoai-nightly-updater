@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	tTokenSA      = "/api/v1/namespaces/proj/serviceaccounts/qwen25-05b-instruct-sa"
-	tTokenRole    = "/apis/rbac.authorization.k8s.io/v1/namespaces/proj/roles/qwen25-05b-instruct-view-role"
-	tTokenBinding = "/apis/rbac.authorization.k8s.io/v1/namespaces/proj/rolebindings/qwen25-05b-instruct-view"
-	tTokenSecret  = "/api/v1/namespaces/proj/secrets/default-name-qwen25-05b-instruct-sa"
+	tTokenSA      = "/api/v1/namespaces/proj/serviceaccounts/qwen35-0-8b-sa"
+	tTokenRole    = "/apis/rbac.authorization.k8s.io/v1/namespaces/proj/roles/qwen35-0-8b-view-role"
+	tTokenBinding = "/apis/rbac.authorization.k8s.io/v1/namespaces/proj/rolebindings/qwen35-0-8b-view"
+	tTokenSecret  = "/api/v1/namespaces/proj/secrets/default-name-qwen35-0-8b-sa"
 )
 
 func jsonOf(v any) string {
@@ -31,15 +31,15 @@ func TestModelsSetup_MakesTheDashboardsTokenAuthentication(t *testing.T) {
 		t.Fatalf("setup: %+v", res)
 	}
 	modelUID := mc.f.get(testModelPath)["metadata"].(map[string]any)["uid"].(string)
-	owner := `"ownerReferences":[{"apiVersion":"serving.kserve.io/v1alpha2","blockOwnerDeletion":false,"kind":"LLMInferenceService","name":"qwen25-05b-instruct","uid":"` + modelUID + `"}]`
+	owner := `"ownerReferences":[{"apiVersion":"serving.kserve.io/v1alpha2","blockOwnerDeletion":false,"kind":"LLMInferenceService","name":"qwen35-0-8b","uid":"` + modelUID + `"}]`
 	for path, want := range map[string][]string{
 		tTokenSA:   {`"kind":"ServiceAccount"`, owner},
-		tTokenRole: {`"kind":"Role"`, owner, `"opendatahub.io/dashboard":"true"`, `"rules":[{"apiGroups":["serving.kserve.io"],"resourceNames":["qwen25-05b-instruct"],"resources":["llminferenceservices"],"verbs":["get"]}]`},
+		tTokenRole: {`"kind":"Role"`, owner, `"opendatahub.io/dashboard":"true"`, `"rules":[{"apiGroups":["serving.kserve.io"],"resourceNames":["qwen35-0-8b"],"resources":["llminferenceservices"],"verbs":["get"]}]`},
 		tTokenBinding: {`"kind":"RoleBinding"`, owner, `"opendatahub.io/dashboard":"true"`,
-			`"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"qwen25-05b-instruct-view-role"}`,
-			`"subjects":[{"kind":"ServiceAccount","name":"qwen25-05b-instruct-sa"}]`},
+			`"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"qwen35-0-8b-view-role"}`,
+			`"subjects":[{"kind":"ServiceAccount","name":"qwen35-0-8b-sa"}]`},
 		tTokenSecret: {`"type":"kubernetes.io/service-account-token"`, owner, `"opendatahub.io/dashboard":"true"`,
-			`"kubernetes.io/service-account.name":"qwen25-05b-instruct-sa"`, `"openshift.io/display-name":"default-name"`},
+			`"kubernetes.io/service-account.name":"qwen35-0-8b-sa"`, `"openshift.io/display-name":"default-name"`},
 	} {
 		obj := jsonOf(mc.f.get(path))
 		for _, w := range want {
@@ -55,12 +55,12 @@ func TestModelsSetup_MakesTheDashboardsTokenAuthentication(t *testing.T) {
 		t.Errorf("enable-auth set: %s", ann)
 	}
 	secretUID := mc.f.get(tTokenSecret)["metadata"].(map[string]any)["uid"].(string)
-	if rec := mustReadModelsRecord(t, mc); rec["proj/qwen25-05b-instruct"].TokenSecretUID != secretUID {
+	if rec := mustReadModelsRecord(t, mc); rec["proj/qwen35-0-8b"].TokenSecretUID != secretUID {
 		t.Errorf("secret UID not recorded: %+v", rec)
 	}
 	// The status names the token for the Models tab.
 	st, _ := GetResourcesStatus(mc.c)
-	if len(st.Models.Items) != 1 || st.Models.Items[0].TokenSecret != "default-name-qwen25-05b-instruct-sa" || st.Models.Items[0].TokenServiceAccount != "qwen25-05b-instruct-sa" {
+	if len(st.Models.Items) != 1 || st.Models.Items[0].TokenSecret != "default-name-qwen35-0-8b-sa" || st.Models.Items[0].TokenServiceAccount != "qwen35-0-8b-sa" {
 		t.Errorf("status %+v", st.Models.Items)
 	}
 	// The setup checks the Secret with a dry-run delete carrying its UID;
@@ -71,7 +71,7 @@ func TestModelsSetup_MakesTheDashboardsTokenAuthentication(t *testing.T) {
 		t.Fatalf("setup again: %+v", res)
 	}
 	for _, r := range mc.f.requests {
-		if strings.HasPrefix(r, "GET ") && strings.Contains(r, "/secrets/") && r != "GET /api/v1/namespaces/proj/secrets/default-name-qwen25-05b-instruct-sa" {
+		if strings.HasPrefix(r, "GET ") && strings.Contains(r, "/secrets/") && r != "GET /api/v1/namespaces/proj/secrets/default-name-qwen35-0-8b-sa" {
 			t.Errorf("a Secret was read: %s", r)
 		}
 		if strings.HasPrefix(r, "POST ") && strings.Contains(r, "/proj/") && !strings.Contains(r, "llminferenceservices") {
@@ -94,9 +94,9 @@ func TestModelsSetup_AddsTheTokenToAnEarlierModel(t *testing.T) {
 		deleteFakeObject(mc, p)
 	}
 	rec := mustReadModelsRecord(t, mc)
-	e := rec["proj/qwen25-05b-instruct"]
+	e := rec["proj/qwen35-0-8b"]
 	e.TokenSecretUID = ""
-	rec["proj/qwen25-05b-instruct"] = e
+	rec["proj/qwen35-0-8b"] = e
 	if err := serving.WriteModelsRecord(mc.c, rec); err != nil {
 		t.Fatal(err)
 	}

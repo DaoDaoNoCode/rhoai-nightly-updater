@@ -1020,7 +1020,7 @@ func (r *run) optIn() (*types.OperationResponse, error) {
 	if !found {
 		return r.fail("check", fmt.Sprintf("OdhDashboardConfig %s/%s does not exist, so there is no dashboard switch to turn on. Nothing was changed.", apps, dashboardConfig), "prerequisites", "no config")
 	}
-	meta, pFound, err := readProfile(c, apps)
+	meta, pFound, err := readProfileMeta(c, apps)
 	if err != nil {
 		return r.fail("check", fmt.Sprintf("Cannot read hardware profile %s: %v. Nothing was changed.", ProfileName, err), codeOf(err), "profile read failed")
 	}
@@ -1178,7 +1178,7 @@ func (r *run) restoreOptIn() (string, string) {
 	}
 	var kept, done []string
 	if o.ProfileUID != "" {
-		meta, found, err := readProfile(c, o.ProfileNamespace)
+		meta, found, err := readProfileMeta(c, o.ProfileNamespace)
 		switch {
 		case err != nil:
 			return fmt.Sprintf("Cannot read hardware profile %s: %v.", ProfileName, err), codeOf(err)
@@ -1308,7 +1308,7 @@ func ReadClusterQueueMeta(u *kube.Client) (kube.ObjectMeta, bool, error) {
 // ReadProfileMeta reads the metadata of this tool's Queue hardware profile
 // in ns with u, the signed-in user's own client.
 func ReadProfileMeta(u *kube.Client, ns string) (kube.ObjectMeta, bool, error) {
-	return readProfile(u, ns)
+	return readProfileMeta(u, ns)
 }
 
 // Owns reports whether meta is the object of uid this tool created (its

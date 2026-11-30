@@ -475,6 +475,36 @@ describe("DSCManagerSection", () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
+  it("waits while an earlier create of the hard reset may still be stored", async () => {
+    const pending = { name: "my-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", operatorVersion: "3.6.0", user: "admin", startedAt: "2026-11-30T10:00:00Z", token: "dddddddddddddddddddddddd", earlierCreatePending: true };
+    stubApi({ "GET /api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [], pendingHardReset: pending } });
+    renderSection();
+    expect(await screen.findByText("An earlier create may still be stored")).toBeInTheDocument();
+    expect(screen.getByText(/Check again in about 90 seconds/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Finish the hard reset" })).not.toBeInTheDocument();
+  });
+
+  it("offers to take the DataScienceCluster a hard reset created before it recorded the create", async () => {
+    const pending = { name: "default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", operatorVersion: "3.6.0", user: "admin", startedAt: "2026-11-30T10:00:00Z", token: "cccccccccccccccccccccccc", adopt: true };
+    const api = stubApi({
+      "GET /api/components/dsc": { ...manager, pendingHardReset: pending },
+      "POST /api/components/dsc/hard-reset/finish": { success: true, message: "Put back this tool's marks on the fields DataScienceCluster default-dsc kept: the hard reset is finished.", logs: [] },
+    });
+    const onChanged = renderSection();
+    expect(await screen.findByText("A hard reset did not put back this tool's marks")).toBeInTheDocument();
+    expect(screen.getByText(/stopped before it recorded that/)).toBeInTheDocument();
+    expect(screen.getByText(/It creates nothing, and no value changes/)).toBeInTheDocument();
+    expect(await screen.findByRole("treegrid")).toBeInTheDocument();
+    expect(screen.queryByText("The DataScienceCluster it creates")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Finish the hard reset" }));
+    const dialog = await screen.findByRole("dialog", { name: "Finish the hard reset?" });
+    expect(within(dialog).getByText(/as the one the hard reset created/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Creates nothing; no value changes/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Put the marks back" }));
+    await waitFor(() => expect(api.bodies["POST /api/components/dsc/hard-reset/finish"]).toEqual([{ name: "default-dsc", token: pending.token }]));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
+
   it("shows nothing without a DataScienceCluster or a hard reset to finish", async () => {
     const api = stubApi({ "GET /api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [] } });
     const { container } = render(<DSCManagerSection refreshKey={1} mutateReason={null} onResult={() => {}} onChanged={() => {}} />);
@@ -486,7 +516,7 @@ describe("DSCManagerSection", () => {
   // aigateway and MaaS by default, and the plan without them is blocked.
   describe("keep the components you turned on", () => {
     const turnedOn = ["aigateway", "aigateway.modelsAsAService"];
-    const maasReason = "MaaS is in use (published model proj/qwen25-05b-instruct; subscription models-as-a-service/rhoai-nightly-updater-subscription). Removing aigateway takes MaaS away: maas-api and the gateway's policies go, so every published model and every API key stops working. Remove MaaS on the MaaS tab first (Clean up MaaS unpublishes and removes it in order), or keep aigateway Managed";
+    const maasReason = "MaaS is in use (published model proj/qwen35-0-8b; subscription models-as-a-service/rhoai-nightly-updater-subscription). Removing aigateway takes MaaS away: maas-api and the gateway's policies go, so every published model and every API key stops working. Remove MaaS on the MaaS tab first (Clean up MaaS unpublishes and removes it in order), or keep aigateway Managed";
     const keepPlan = plan({ action: "soft-reset", keepEnabled: true, turnedOn, kept: turnedOn, token: "aaaaaaaaaaaaaaaaaaaaaaaa",
       changes: [{ path: "kserve.rawDeploymentServiceConfig", from: "Headed", fromSet: true, toSet: false, toggle: false }] });
     const pureDefault = plan({ action: "soft-reset", turnedOn, token: "bbbbbbbbbbbbbbbbbbbbbbbb",
@@ -540,7 +570,7 @@ describe("DSCManagerSection", () => {
 
     it("hard reset keeps them too and says so", async () => {
       const hardKeep = plan({ action: "hard-reset", keepEnabled: true, turnedOn, kept: turnedOn, tornDown: ["aigateway", "ray"], newObject: "kind: DataScienceCluster\n", changes: [],
-        stopsWorking: [{ resource: "published model proj/qwen25-05b-instruct", components: ["aigateway"] }, { resource: "every MaaS API key", components: ["aigateway"] }] });
+        stopsWorking: [{ resource: "published model proj/qwen35-0-8b", components: ["aigateway"] }, { resource: "every MaaS API key", components: ["aigateway"] }] });
       const hardPure = plan({ action: "hard-reset", turnedOn, tornDown: ["aigateway", "ray"], stayRemoved: turnedOn, newObject: "kind: DataScienceCluster\n", changes: [], blocked: [{ component: "aigateway", reasons: [maasReason] }] });
       const api = stubApi({
         "GET /api/components/dsc": manager,
@@ -552,7 +582,7 @@ describe("DSCManagerSection", () => {
       fireEvent.click(within(dialog).getByLabelText("Hard reset"));
       expect(await within(dialog).findByText(/They come back as they are now/)).toBeInTheDocument();
       fireEvent.click(within(dialog).getByRole("button", { name: "Stops working until its component is back (2)" }));
-      expect(within(dialog).getByText(/published model proj\/qwen25-05b-instruct/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/published model proj\/qwen35-0-8b/)).toBeInTheDocument();
       expect(api.calls).toContain("GET /api/components/dsc/plan?action=hard-reset&keepEnabled=true");
       fireEvent.click(within(dialog).getByRole("checkbox", { name: /Keep the components you turned on/ }));
       expect(await within(dialog).findByText(/MaaS is in use/)).toBeInTheDocument();
@@ -575,14 +605,14 @@ describe("DSCManagerSection", () => {
       "GET /api/components/dsc": manager,
       "GET /api/components/dsc/plan": plan({
         changes: [{ path: "aigateway", from: "Managed", fromSet: true, to: "Removed", toSet: true, toggle: true, effect: "removes" }],
-        blocked: [{ component: "aigateway", reasons: ["MaaS is in use (published model proj/qwen25-05b-instruct). Removing aigateway takes MaaS away: maas-api and the gateway's policies go, so every published model and every API key stops working. Remove MaaS on the MaaS tab first (Clean up MaaS unpublishes and removes it in order), or keep aigateway Managed"] }],
+        blocked: [{ component: "aigateway", reasons: ["MaaS is in use (published model proj/qwen35-0-8b). Removing aigateway takes MaaS away: maas-api and the gateway's policies go, so every published model and every API key stops working. Remove MaaS on the MaaS tab first (Clean up MaaS unpublishes and removes it in order), or keep aigateway Managed"] }],
       }),
     });
     renderSection();
     await screen.findByRole("treegrid");
     await choose("Set aigateway", "Removed");
     const dialog = await screen.findByRole("dialog", { name: "Set aigateway to Removed?" });
-    expect(await within(dialog).findByText(/published model proj\/qwen25-05b-instruct/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/published model proj\/qwen35-0-8b/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Remove MaaS on the MaaS tab first/)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Set to Removed" })).toBeDisabled();
   });

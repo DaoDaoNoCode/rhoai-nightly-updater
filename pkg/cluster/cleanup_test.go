@@ -86,7 +86,7 @@ func TestCleanUp_DeletesThePlaygroundsBeforeTheModels(t *testing.T) {
 // When model deletion fails, the sequence halts and never reaches the gateway step.
 func TestCleanUp_KeepsTheGatewayWhenAModelStays(t *testing.T) {
 	ran := fakeTeardowns(t, map[string]*types.OperationResponse{
-		"model:a": {Success: false, Message: "The model a/qwen25-05b-instruct is still being deleted after 2:00.", ErrorCode: "in_progress"},
+		"model:a": {Success: false, Message: "The model a/qwen35-0-8b is still being deleted after 2:00.", ErrorCode: "in_progress"},
 	})
 	_, c := newResourceFake(t)
 	res, _ := CleanUp(c, types.CleanupRequest{Models: []string{"a"}, InferenceGateway: true}, nil)

@@ -83,13 +83,42 @@ var fbcImage = regexp.MustCompile(`^` + regexp.QuoteMeta(registry.FBCImage) + `(
 // Validate reads nothing from the cluster; what depends on it (the build
 // resolves, the one-time setup is done, the project name is free) is
 // checked when a recipe is planned.
+//
+// Validate is for a new run (and its plan): a retired model is refused,
+// never replaced by another, and a recipe that sets up a model without
+// naming one comes back naming the catalog's default, so its run's record
+// keeps the model it set up when the default changes (ValidateRecorded).
 func Validate(source []byte) (types.EnvironmentRecipe, []types.RecipeProblem) {
 	r, err := decode(source)
 	if err != nil {
 		return types.EnvironmentRecipe{}, []types.RecipeProblem{{Message: err.Error()}}
 	}
 	defaults(&r)
-	return r, check(r)
+	problems := check(r, false)
+	if m := &r.Spec.Features.Models; m.Enabled && m.Model == "" {
+		if entry, ok := serving.CatalogEntry(""); ok {
+			m.Model = entry.Name
+		}
+	}
+	return r, problems
+}
+
+// ValidateRecorded is Validate for the recipe of a recorded run, which
+// Resume runs again: the run started before its model may have been
+// retired, so a retired model is taken, and a model step without a model
+// is the default when the run was recorded. Runs recorded since 5.0.0 name
+// their model (Validate); one recorded before means the default of then
+// (serving.LegacyDefaultModel), not today's.
+func ValidateRecorded(source []byte) (types.EnvironmentRecipe, []types.RecipeProblem) {
+	r, err := decode(source)
+	if err != nil {
+		return types.EnvironmentRecipe{}, []types.RecipeProblem{{Message: err.Error()}}
+	}
+	defaults(&r)
+	if m := &r.Spec.Features.Models; m.Enabled && m.Model == "" {
+		m.Model = serving.LegacyDefaultModel
+	}
+	return r, check(r, true)
 }
 
 // decode reads source strictly into a recipe (see Validate).
@@ -180,8 +209,9 @@ func (p *problems) addFix(fix *types.RecipeFix, field, format string, args ...an
 	*p = append(*p, types.RecipeProblem{Field: field, Message: fmt.Sprintf(format, args...), Fix: fix})
 }
 
-// check reports every rule a decoded recipe (with its defaults) breaks.
-func check(r types.EnvironmentRecipe) []types.RecipeProblem {
+// check reports every rule a decoded recipe (with its defaults) breaks;
+// a retired model only with retiredOK (a recorded run's recipe).
+func check(r types.EnvironmentRecipe, retiredOK bool) []types.RecipeProblem {
 	var p problems
 	if r.APIVersion != APIVersion {
 		p.add("apiVersion", "apiVersion %q is not one this updater reads; it reads %s. A recipe of a newer schema needs a newer updater.", r.APIVersion, APIVersion)
@@ -223,8 +253,12 @@ func check(r types.EnvironmentRecipe) []types.RecipeProblem {
 	if f.Models.Enabled {
 		needsProject("spec.features.models.enabled", "Models")
 	}
-	if !serving.ValidModelName(f.Models.Model) {
+	switch {
+	case !serving.KnownModelName(f.Models.Model):
 		p.add("spec.features.models.model", "Model %q is not in this updater's model catalog.", f.Models.Model)
+	case !retiredOK && serving.RetiredModelName(f.Models.Model):
+		def, _ := serving.CatalogEntry("")
+		p.add("spec.features.models.model", "%s In the recipe, name another model, or leave the model out for the default (%s).", serving.RetiredModelRefusal(f.Models.Model), def.Name)
 	}
 	switch f.Models.Exposure {
 	case "", serving.ExposureDefault, serving.ExposureInternal:

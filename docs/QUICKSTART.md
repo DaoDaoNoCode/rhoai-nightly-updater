@@ -263,9 +263,10 @@ Open the **Models** tab and pick a data science project.
    | Model | For | Reserves (CPUs, memory) |
    |---|---|---|
    | SmolLM2 135M Instruct | chat, a quick smoke test | 2, 4 GiB |
-   | Qwen2.5 0.5B Instruct (the default) | chat | 4, 6 GiB |
-   | Qwen3 1.7B | chat, tool calling, reasoning | 4, 12 GiB |
-   | Granite Embedding 125M English | embeddings (768 dimensions) | 2, 3 GiB |
+   | Qwen3.5 0.8B (the default) | chat, basic tool calling | 4, 8 GiB |
+   | Qwen3.5 2B | chat, tool calling and MCP, reasoning | 4, 14 GiB |
+   | Qwen3.5 4B | chat, more reliable tool calling, reasoning | 4, 20 GiB |
+   | Granite Embedding English R2 | embeddings (768 dimensions) | 2, 3 GiB |
 
 2. Under **Model access**, keep the recommended choice or pick another: the cluster's default inference gateway, MaaS only, another gateway that admits the project, or only inside the cluster. When no gateway fits, the tab offers **Set up the inference gateway** (once per cluster; it runs a cloud load balancer, which costs money while it exists).
 3. If **Needed on the cluster first** lists missing parts (KServe, cert-manager, and Connectivity Link when the model goes through a gateway), click **Set up what Models needs** and confirm with **Install and turn on**.

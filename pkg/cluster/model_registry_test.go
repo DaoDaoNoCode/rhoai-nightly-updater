@@ -383,7 +383,7 @@ func TestModelRegistrySetup_CreatesItAsTheDashboardAndRegistersTheSample(t *test
 		}
 	}
 	model := e.reg.body(http.MethodPost, "/registered_models")
-	if model["name"] != "qwen25-05b-instruct" || model["owner"] != "alice" || model["state"] != "LIVE" ||
+	if model["name"] != "qwen35-0-8b" || model["owner"] != "alice" || model["state"] != "LIVE" ||
 		!reflect.DeepEqual(model["customProperties"], map[string]any{"model_type": map[string]any{"metadataType": "MetadataStringValue", "string_value": "generative"}}) {
 		t.Fatalf("model body %v", model)
 	}
@@ -495,7 +495,7 @@ func TestModelRegistrySetup_AgainRestoresTheArchivedSample(t *testing.T) {
 		t.Fatal(res.Message)
 	}
 	e.reg.mu.Lock()
-	e.reg.models["qwen25-05b-instruct"]["state"] = "ARCHIVED"
+	e.reg.models["qwen35-0-8b"]["state"] = "ARCHIVED"
 	e.reg.versions["1"][0]["state"] = "ARCHIVED"
 	e.reg.calls = nil
 	e.reg.mu.Unlock()
@@ -754,7 +754,7 @@ func TestModelRegistrySample_IncompleteUntilVersionAndArtifactAreThere(t *testin
 		t.Fatal(res.Message)
 	}
 	e.reg.mu.Lock()
-	e.reg.models["qwen25-05b-instruct"] = map[string]any{"id": "7", "name": "qwen25-05b-instruct", "state": "LIVE"}
+	e.reg.models["qwen35-0-8b"] = map[string]any{"id": "7", "name": "qwen35-0-8b", "state": "LIVE"}
 	e.reg.next = 7
 	e.reg.mu.Unlock()
 	st, _ := GetModelRegistryStatus(e.sa, e.u)
@@ -770,6 +770,64 @@ func TestModelRegistrySample_IncompleteUntilVersionAndArtifactAreThere(t *testin
 	st, _ = GetModelRegistryStatus(e.sa, e.u)
 	if !st.Sample.Complete || st.Sample.State != "LIVE" {
 		t.Fatalf("sample %+v", st.Sample)
+	}
+}
+
+// A registry set up before 5.0.0 has the sample of then (Qwen2.5, the
+// default of then), which the registry cannot delete: it is the sample,
+// marked as from before 5.0.0, not "Not added" (which would offer a second
+// one that can never be removed).
+func TestModelRegistrySample_FromBefore500IsTheSample(t *testing.T) {
+	e := newMREnv(t)
+	if res, _ := runMR(t, e.u, types.ModelRegistryRequest{Action: "setup"}); !res.Success {
+		t.Fatal(res.Message)
+	}
+	e.reg.mu.Lock()
+	e.reg.models["qwen25-05b-instruct"] = map[string]any{"id": "7", "name": "qwen25-05b-instruct", "state": "LIVE"}
+	e.reg.mu.Unlock()
+	st, _ := GetModelRegistryStatus(e.sa, e.u)
+	if st.Sample == nil || !st.Sample.Registered || !st.Sample.Legacy || st.Sample.Model != "qwen25-05b-instruct" || !strings.Contains(st.Sample.URI, "Qwen2.5-0.5B-Instruct") {
+		t.Fatalf("sample %+v", st.Sample)
+	}
+	// Once the current sample is there too, it is the one shown.
+	e.reg.mu.Lock()
+	e.reg.models["qwen35-0-8b"] = map[string]any{"id": "9", "name": "qwen35-0-8b", "state": "LIVE"}
+	e.reg.mu.Unlock()
+	if st, _ = GetModelRegistryStatus(e.sa, e.u); st.Sample.Legacy || st.Sample.Model != "qwen35-0-8b" {
+		t.Fatalf("sample %+v", st.Sample)
+	}
+}
+
+// Registering the sample in a registry that has only the sample of before
+// 5.0.0, archived and without its version and artifact (as the Model
+// registry tab's Add and a recipe's sample both do): that sample is
+// restored and completed with its own weights; no second model is
+// registered.
+func TestModelRegistrySample_CompletesTheSampleFromBefore500(t *testing.T) {
+	e := newMREnv(t)
+	if res, _ := runMR(t, e.u, types.ModelRegistryRequest{Action: "setup"}); !res.Success {
+		t.Fatal(res.Message)
+	}
+	e.reg.mu.Lock()
+	e.reg.models["qwen25-05b-instruct"] = map[string]any{"id": "7", "name": "qwen25-05b-instruct", "state": "ARCHIVED"}
+	e.reg.next = 7
+	e.reg.mu.Unlock()
+	before := len(e.reg.writes())
+	if res, _ := runMR(t, e.u, types.ModelRegistryRequest{Action: "setup", Samples: true}); !res.Success {
+		t.Fatal(res.Message)
+	}
+	if got := e.reg.writes()[before:]; !reflect.DeepEqual(got, []string{"PATCH /registered_models/7", "POST /registered_models/7/versions", "POST /model_versions/8/artifacts"}) {
+		t.Fatalf("writes %v", got)
+	}
+	if uri := e.reg.body(http.MethodPost, "/model_versions/8/artifacts")["uri"]; uri != "hf://Qwen/Qwen2.5-0.5B-Instruct:7ae557604adf67be50417f59c2c2f167def9a775" {
+		t.Fatalf("artifact uri %v", uri)
+	}
+	e.reg.mu.Lock()
+	_, second := e.reg.models["qwen35-0-8b"]
+	e.reg.mu.Unlock()
+	st, _ := GetModelRegistryStatus(e.sa, e.u)
+	if second || !st.Sample.Legacy || !st.Sample.Complete {
+		t.Fatalf("second %v, sample %+v", second, st.Sample)
 	}
 }
 

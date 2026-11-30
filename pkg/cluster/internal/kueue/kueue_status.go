@@ -12,6 +12,7 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
@@ -257,22 +258,46 @@ func sampleState(u *kube.Client, kind, project string, rec Record, workloads []W
 	return s, nil
 }
 
-// quotaDiffers says whether a live nominal quota is known to differ from
-// the one this version sets, as amounts ("20480Mi" is "20Gi"); a quota
-// that cannot be read is not called different, but one without ephemeral
-// storage is (an earlier version covered CPU and memory only, so a model
-// that requests it is never admitted).
-func quotaDiffers(cpu, memory, ephemeral string) bool {
-	wantCPU, wantMemory, wantEphemeral := Quota()
+// quotaTooSmall names the catalog models offered that a live nominal
+// quota cannot admit with everything else the setup sizes it for (Quota:
+// both samples, the workbench, and the model twice for its rolling
+// update), in catalog order. A larger quota, or another one that still
+// holds them, is not outdated; a value that cannot be read is not called
+// too small, but a quota without ephemeral storage is (an earlier version
+// covered CPU and memory only, so a model, which requests it, is never
+// admitted).
+func quotaTooSmall(cpu, memory, ephemeral string) []string {
+	liveCPU, cpuKnown := serving.ParseQuantity(cpu)
+	liveMem, memKnown := serving.ParseQuantity(memory)
+	liveEph, ephKnown := serving.ParseQuantity(ephemeral)
 	if ephemeral == "" {
-		return true
+		liveEph, ephKnown = 0, true
 	}
-	differs := false
-	for _, q := range [][2]string{{cpu, wantCPU}, {memory, wantMemory}, {ephemeral, wantEphemeral}} {
-		same, known := kube.SameQuantity(q[0], q[1])
-		differs = differs || (known && !same)
+	var out []string
+	for _, e := range serving.ModelCatalog {
+		if e.Retired {
+			continue
+		}
+		milli, mi, ephMi := quotaWith(sizeOf(e))
+		if (cpuKnown && liveCPU*1000 < float64(milli)) || (memKnown && liveMem < float64(mi)*(1<<20)) || (ephKnown && liveEph < float64(ephMi)*(1<<20)) {
+			out = append(out, e.Name)
+		}
 	}
-	return differs
+	return out
+}
+
+// profileTooSmall names the catalog models offered that the tool's
+// HardwareProfile does not hold (serving Fits): the dashboard deploys a
+// model in a Kueue project only with such a profile, so they cannot be set
+// up there.
+func profileTooSmall(p serving.HardwareProfileObject) []string {
+	var out []string
+	for _, e := range serving.ModelCatalog {
+		if !e.Retired && p.Fits(e) != "" {
+			out = append(out, e.Name)
+		}
+	}
+	return out
 }
 
 // GetStatus powers the Distributed workloads tab: DataScienceCluster data via
@@ -352,8 +377,8 @@ func GetStatus(sa, u *kube.Client, project string) (*types.KueueStatus, error) {
 			// a ClusterQueue that is there.
 			if cpu, memory, ephemeral := cq.nominalQuota(); cpu != "" || memory != "" || ephemeral != "" {
 				st.Quota = quotaText(cpu, memory, ephemeral)
-				if cqState.ManagedByTool && quotaDiffers(cpu, memory, ephemeral) {
-					cqState.Outdated = fmt.Sprintf("its quota is %s; this version sets %s", st.Quota, describeQuota())
+				if blocked := quotaTooSmall(cpu, memory, ephemeral); cqState.ManagedByTool && len(blocked) > 0 {
+					cqState.Outdated = fmt.Sprintf("its quota is %s, too small for %s with the samples and a workbench; this version sets %s", st.Quota, strings.Join(blocked, ", "), describeQuota())
 				}
 			}
 		}
@@ -437,14 +462,19 @@ func optInState(u *kube.Client, apps string, rec Record, note func(string, error
 		out.Previous = o.Previous
 		out.SetByTool = o.DisableKueueSet && found && configOwned(cfg)
 	}
-	meta, pFound, err := readProfile(u, apps)
+	prof, pFound, err := readProfile(u, apps)
 	if err != nil {
 		note("hardware profile "+ProfileName, err)
 	} else if pFound {
 		out.Profile.Present = true
-		out.Profile.ManagedByTool = o != nil && owns(meta, o.ProfileUID)
+		out.Profile.ManagedByTool = o != nil && owns(prof.Metadata, o.ProfileUID)
 		out.Profile.Foreign = !out.Profile.ManagedByTool
 		out.Profile.Active = true
+		// Set up keeps a profile that is there: one an earlier version made
+		// may be too small for a model of this catalog.
+		if blocked := profileTooSmall(prof); out.Profile.ManagedByTool && len(blocked) > 0 {
+			out.Profile.Outdated = fmt.Sprintf("its ranges do not hold %s, so a Kueue project cannot get %s from the dashboard; Clean up, then Set up again makes it with the ranges this version sets", strings.Join(blocked, ", "), map[bool]string{true: "that model", false: "those models"}[len(blocked) == 1])
+		}
 	}
 	return out
 }

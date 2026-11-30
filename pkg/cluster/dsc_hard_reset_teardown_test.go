@@ -133,11 +133,11 @@ func TestHardResetTimeoutNamesWhyAModuleCRSaysItIsBlocked(t *testing.T) {
 	ensureMap(obj, "metadata")["deletionTimestamp"] = "2026-11-19T00:00:00Z"
 	obj["status"] = map[string]any{"conditions": []any{
 		map[string]any{"type": "Ready", "status": "True", "reason": "Ready", "message": "ready"},
-		map[string]any{"type": "Degraded", "status": "True", "reason": "DeletionBlocked", "message": "deletion blocked: rel-config-llm-template (referenced by recipe-dev/qwen25-05b-instruct)"},
+		map[string]any{"type": "Degraded", "status": "True", "reason": "DeletionBlocked", "message": "deletion blocked: rel-config-llm-template (referenced by recipe-dev/qwen35-0-8b)"},
 	}}
 	f.put(kueueCRPath, obj)
 	res, steps := runHardReset(t, c, nil)
-	want := "Kueue default-kueue (deleting since 2026-11-19T00:00:00Z, finalizers platform.opendatahub.io/finalizer; its status: Degraded=True (DeletionBlocked): deletion blocked: rel-config-llm-template (referenced by recipe-dev/qwen25-05b-instruct))"
+	want := "Kueue default-kueue (deleting since 2026-11-19T00:00:00Z, finalizers platform.opendatahub.io/finalizer; its status: Degraded=True (DeletionBlocked): deletion blocked: rel-config-llm-template (referenced by recipe-dev/qwen35-0-8b))"
 	if res.Success || res.ErrorCode != "timeout" || !strings.Contains(res.Message, want) || !strings.Contains(res.Message, "remove what it names") {
 		t.Fatalf("result = %+v", res)
 	}
@@ -185,7 +185,7 @@ func TestHardResetTimesOutOnAModuleCRAndFinishWaits(t *testing.T) {
 	if posts := f.callsTo(http.MethodPost, dscV3List); len(posts) != 0 {
 		t.Fatalf("created: %+v", posts)
 	}
-	pending, err := dsc.PendingHardReset(c, "")
+	pending, err := dsc.PendingHardReset(c, nil)
 	if err != nil || pending == nil {
 		t.Fatalf("pending %+v %v", pending, err)
 	}

@@ -83,7 +83,7 @@ func samplePending(kind string) record.PendingKind {
 func profilePending() record.PendingKind {
 	return record.PendingKind{Part: PendingPart, Kind: "HardwareProfile", RecordKey: RecordKey,
 		Read: func(c *kube.Client, apps, _ string) (kube.ObjectMeta, bool, error) {
-			return readProfile(c, apps)
+			return readProfileMeta(c, apps)
 		},
 		Record: func(tc *kube.Client, p record.PendingCreate, meta kube.ObjectMeta) error {
 			baseline := meta.ResourceVersion

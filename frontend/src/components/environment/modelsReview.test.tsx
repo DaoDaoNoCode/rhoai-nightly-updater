@@ -10,13 +10,13 @@ import { gatewayListRelease, modelsConfirm } from "./modelsConfirm";
 
 const gw: InferenceGatewayState = {
   deployed: true, ready: true, managedByTool: true, namespace: "openshift-ingress", name: "openshift-ai-inference", message: "Running",
-  allowedProjects: ["openshift-ingress", "dev"], addedProjects: ["dev"], usedBy: ["dev/qwen25-05b-instruct"],
+  allowedProjects: ["openshift-ingress", "dev"], addedProjects: ["dev"], usedBy: ["dev/qwen35-0-8b"],
 };
-const qwen: CatalogModel = { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", uri: "hf://Qwen/Qwen2.5-0.5B-Instruct:7ae5576", cpu: "4", memoryRequest: "6Gi", memory: "8Gi",
+const qwen: CatalogModel = { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", uri: "hf://Qwen/Qwen3.5-0.8B:7ae5576", cpu: "4", memoryRequest: "6Gi", memory: "8Gi",
   type: "chat", useCase: "Chat", description: "A small chat model.", args: "--max-model-len 4096", downloadSize: "1.0 GB", default: true };
 const model = (over: Partial<ModelState> = {}): ModelState => ({
-  deployed: true, ready: true, managedByTool: true, namespace: "dev", name: "qwen25-05b-instruct", message: "Running",
-  displayName: "Qwen2.5 0.5B Instruct (CPU)", url: "https://inference.apps.example.com/dev/qwen25-05b-instruct", ...over,
+  deployed: true, ready: true, managedByTool: true, namespace: "dev", name: "qwen35-0-8b", message: "Running",
+  displayName: "Qwen3.5 0.8B (CPU)", url: "https://inference.apps.example.com/dev/qwen35-0-8b", ...over,
 });
 const status = (gateway: InferenceGatewayState, items: ModelState[] = [model()]): ResourcesStatus =>
   ({ pipelineServers: [], inferenceGateway: gateway, models: { catalog: [qwen], items } }) as unknown as ResourcesStatus;
@@ -24,32 +24,32 @@ const status = (gateway: InferenceGatewayState, items: ModelState[] = [model()])
 describe("Models review fixes", () => {
   it("deleting a project's last model on the gateway says the project goes off its list", () => {
     const st = status(gw);
-    expect(gatewayListRelease(st, "dev", ["qwen25-05b-instruct"])).toBe(true);
-    const spec = modelsConfirm({ kind: "teardown-model", project: "dev", model: "qwen25-05b-instruct" }, st)!;
+    expect(gatewayListRelease(st, "dev", ["qwen35-0-8b"])).toBe(true);
+    const spec = modelsConfirm({ kind: "teardown-model", project: "dev", model: "qwen35-0-8b" }, st)!;
     render(<>{spec.changes.map((c, i) => <div key={i}>{c}</div>)}</>);
     expect(screen.getByText(/is taken off the gateway's projects; routes made by hand there stop attaching\./)).toBeInTheDocument();
     // Another model there keeps it; a project the tool did not add is never taken off.
-    expect(gatewayListRelease(status({ ...gw, usedBy: ["dev/qwen25-05b-instruct", "dev/granite"] }), "dev", ["qwen25-05b-instruct"])).toBe(false);
-    expect(gatewayListRelease(status({ ...gw, addedProjects: [] }), "dev", ["qwen25-05b-instruct"])).toBe(false);
+    expect(gatewayListRelease(status({ ...gw, usedBy: ["dev/qwen35-0-8b", "dev/granite"] }), "dev", ["qwen35-0-8b"])).toBe(false);
+    expect(gatewayListRelease(status({ ...gw, addedProjects: [] }), "dev", ["qwen35-0-8b"])).toBe(false);
   });
 
   it("deleting a model set up through MaaS only says it is unpublished first", () => {
     const st = status(gw, [model({ exposure: "maas", maasPublished: true, maasOnlySetup: true })]);
-    const spec = modelsConfirm({ kind: "teardown-model", project: "dev", model: "qwen25-05b-instruct", unpublish: true }, st)!;
+    const spec = modelsConfirm({ kind: "teardown-model", project: "dev", model: "qwen35-0-8b", unpublish: true }, st)!;
     render(<>{spec.summary}{spec.changes.map((c, i) => <div key={i}>{c}</div>)}</>);
     expect(screen.getByText(/Unpublishes it from Models as a Service first \(its subscription entry and model reference go\)\./)).toBeInTheDocument();
     expect(screen.getByText(/which is reached through MaaS only, so it is unpublished first/)).toBeInTheDocument();
   });
 
   it("deleting any other model says nothing about MaaS", () => {
-    const spec = modelsConfirm({ kind: "teardown-model", project: "dev", model: "qwen25-05b-instruct" }, status(gw))!;
+    const spec = modelsConfirm({ kind: "teardown-model", project: "dev", model: "qwen35-0-8b" }, status(gw))!;
     render(<>{spec.summary}{spec.changes.map((c, i) => <div key={i}>{c}</div>)}</>);
     expect(screen.queryByText(/Models as a Service/)).not.toBeInTheDocument();
     expect(screen.queryByText(/unpublished first/)).not.toBeInTheDocument();
   });
 
   it("a model set up through MaaS only has no direct address to get back", () => {
-    const m = model({ exposure: "maas", maasPublished: true, maasOnlySetup: true, servedName: "qwen25-05b-instruct" });
+    const m = model({ exposure: "maas", maasPublished: true, maasOnlySetup: true, servedName: "qwen35-0-8b" });
     render(<MemoryRouter><UseModel model={m} catalog={qwen} project="dev" onMaaS={() => {}} readOnly={false} baseReason={null} onSetUpAgain={() => {}} /></MemoryRouter>);
     expect(screen.getByText(/it has no direct address\./)).toBeInTheDocument();
     expect(screen.getByText(/leaves it with no outside route, as before it was published/)).toBeInTheDocument();
@@ -63,7 +63,7 @@ describe("Models review fixes", () => {
   });
 
   it("a model reached only inside the cluster has its own next steps", () => {
-    const m = model({ exposure: "internal", internalUrl: "https://qwen25-05b-instruct-kserve-workload-svc.dev.svc.cluster.local", servedName: "qwen25-05b-instruct" });
+    const m = model({ exposure: "internal", internalUrl: "https://qwen35-0-8b-kserve-workload-svc.dev.svc.cluster.local", servedName: "qwen35-0-8b" });
     render(<MemoryRouter><UseModel model={m} catalog={qwen} project="dev" onMaaS={() => {}} readOnly={false} baseReason={null} onSetUpAgain={() => {}} /></MemoryRouter>);
     expect(screen.getByText(/Run the command above from a pod on the cluster \(for example a workbench in dev\)/)).toBeInTheDocument();
     expect(screen.getByText(/No token is needed\./)).toBeInTheDocument();
@@ -80,6 +80,6 @@ describe("Models review fixes", () => {
 
   it("a model that answers without a token needs attention", () => {
     const st = status(gw, [model({ callCheck: { result: "unauthenticated", ok: false, message: "Answers without a token.", at: "2026-11-18T18:00:00Z" } })]);
-    expect(modelsState(st, "dev", [], IDLE, "qwen25-05b-instruct").status).toBe("needs-attention");
+    expect(modelsState(st, "dev", [], IDLE, "qwen35-0-8b").status).toBe("needs-attention");
   });
 });

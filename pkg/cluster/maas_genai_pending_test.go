@@ -36,7 +36,7 @@ func TestMaaS_AnUnpublishThatFailedOnGenAIKeepsWhatItMustPutBack(t *testing.T) {
 	mc := publishedMaaSCluster(t)
 	on := true
 	failGenAIRestore(mc, &on)
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || !strings.Contains(res.Message, "Gen AI studio") {
 		t.Fatalf("unpublish = %+v", res)
 	}
@@ -66,11 +66,11 @@ func TestMaaS_AnUnpublishThatFailedOnGenAIKeepsWhatItMustPutBack(t *testing.T) {
 	}
 
 	on = false
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish again: %+v", res)
 	}
 	labels, ann := modelMetaOf(mc)
-	if labels["opendatahub.io/genai-asset"] != "true" || ann["opendatahub.io/genai-use-case"] != "Chat" {
+	if labels["opendatahub.io/genai-asset"] != "true" || ann["opendatahub.io/genai-use-case"] != "Chat, Basic tool calling" {
 		t.Fatalf("not restored: %v %v", labels, ann)
 	}
 	if rec, _ := serving.ReadMaaSRecord(mc.c); len(rec.Published) != 0 || len(rec.GenAI) != 0 {
@@ -88,7 +88,7 @@ func TestMaaS_PendingGenAIValuesOfAModelTheToolDoesNotOwnArePruned(t *testing.T)
 	mc := publishedMaaSCluster(t)
 	on := true
 	failGenAIRestore(mc, &on)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); res.Success {
 		t.Fatalf("unpublish = %+v", res)
 	}
 	models, err := serving.ReadModelsRecord(mc.c)

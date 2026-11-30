@@ -82,7 +82,7 @@ func TestValidate_AcceptsAndFillsDefaults(t *testing.T) {
 			Features: types.RecipeFeatures{
 				Pipelines:  types.RecipeFeature{Enabled: true},
 				MLflow:     types.RecipeMLflow{Enabled: true, Samples: true},
-				Models:     types.RecipeModels{Enabled: true, Exposure: "maas", ReleasedImage: true},
+				Models:     types.RecipeModels{Enabled: true, Model: "qwen35-0-8b", Exposure: "maas", ReleasedImage: true},
 				Playground: types.RecipeFeature{Enabled: true},
 				MaaS:       types.RecipeMaaS{Enabled: true, Database: MaaSDatabaseCNPG, Publish: true},
 				// Recipes phase 2: optional, so recipes without them read as before.

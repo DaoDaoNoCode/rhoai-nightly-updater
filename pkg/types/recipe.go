@@ -554,6 +554,9 @@ type RecipeRunStatus struct {
 	// setup also turns the dashboard's Kueue setting back, which the run
 	// turned on (the Clean up dialog says so).
 	CleanupKueueSetting bool `json:"cleanupKueueSetting,omitempty"`
+	// RetiredModel is the model the run sets up when the catalog retired it
+	// since the run started (its display name): Resume says so.
+	RetiredModel string `json:"retiredModel,omitempty"`
 	// Projects are the projects recipes created (this run's and earlier
 	// runs') that the cluster has now, as Clean up may delete them, when no
 	// run is running; ProjectsError says why they could not be read.

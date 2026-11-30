@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActionGroup,
   ActionList,
   ActionListItem,
   Alert,
@@ -312,7 +311,9 @@ export const ProjectRecipeCard: React.FC<{
   // target defaults to a permitted one, the catalog's default first.
   const targets = useCapabilityTargets(project, "models.setup");
   const permitted = (name: string) => !targets || !!targets[name]?.allowed;
-  const orderedCatalog = [...catalog.filter((m) => m.default), ...catalog.filter((m) => !m.default)];
+  // New runs take the models offered; a recorded run may name a retired one.
+  const offered = catalog.filter((m) => !m.retired);
+  const orderedCatalog = [...offered.filter((m) => m.default), ...offered.filter((m) => !m.default)];
   const defaultModel = orderedCatalog.find((m) => permitted(m.name) && !deployedModels.includes(m.name))?.name ?? orderedCatalog.find((m) => permitted(m.name))?.name ?? orderedCatalog[0]?.name ?? "";
   const chosenModel = model || defaultModel;
   const modelName = (name: string) => catalog.find((m) => m.name === name)?.displayName ?? name;
@@ -477,6 +478,11 @@ export const ProjectRecipeCard: React.FC<{
                       </Stack>
                     </StackItem>
                   )}
+                  {canResume && run.projectRecipe?.model && catalog.some((m) => m.name === run.projectRecipe?.model && m.retired) && (
+                    <StackItem>
+                      <Content component="p">This run sets up {modelName(run.projectRecipe.model)}, which is retired from the catalog: Resume finishes only where this tool already has that model in {project}.</Content>
+                    </StackItem>
+                  )}
                   {(canResume || canCleanup) && (
                     <StackItem>
                       <ActionList>
@@ -538,20 +544,19 @@ export const ProjectRecipeCard: React.FC<{
                   )}
                 </FormGroup>
                 {actionError && !running && <Alert variant="danger" isInline title={actionError.title}><Content component="p">{actionError.message}</Content></Alert>}
-                <ActionGroup>
-                  <Flex gap={{ default: "gapMd" }} alignItems={{ default: "alignItemsCenter" }}>
+                {/* Not an ActionGroup: its extra top margin left a blank band under the parts; the form's gap spaces the button. */}
+                <Flex gap={{ default: "gapMd" }} alignItems={{ default: "alignItemsCenter" }}>
+                  <FlexItem>
+                    <Button variant="primary" type="submit" isLoading={acting === "run"} isAriaDisabled={!!lockedWhy || blockedByOther || !!acting}>
+                      Run recipe
+                    </Button>
+                  </FlexItem>
+                  {(lockedWhy || (takes && !blockedByOther)) && (
                     <FlexItem>
-                      <Button variant="primary" type="submit" isLoading={acting === "run"} isAriaDisabled={!!lockedWhy || blockedByOther || !!acting}>
-                        Run recipe
-                      </Button>
+                      <HelperText><HelperTextItem>{lockedWhy ?? takes}</HelperTextItem></HelperText>
                     </FlexItem>
-                    {(lockedWhy || (takes && !blockedByOther)) && (
-                      <FlexItem>
-                        <HelperText><HelperTextItem>{lockedWhy ?? takes}</HelperTextItem></HelperText>
-                      </FlexItem>
-                    )}
-                  </Flex>
-                </ActionGroup>
+                  )}
+                </Flex>
               </Form>
             </StackItem>
           )}

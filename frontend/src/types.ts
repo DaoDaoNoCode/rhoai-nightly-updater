@@ -1016,6 +1016,25 @@ export interface DSCPendingHardReset {
   token: string;
   /** "restoring-marks": the DataScienceCluster exists; only this tool's marks on the fields it kept are left to put back. */
   phase?: string;
+  /**
+   * The DataScienceCluster exists and carries the reset's create id: the reset created it and stopped before it recorded
+   * that. Finish takes it as the reset's and puts back only this tool's marks; it creates nothing.
+   */
+  adopt?: boolean;
+  /**
+   * No DataScienceCluster exists, but the reset's last create got no clear answer and the API server may still store it
+   * (up to 90 seconds after it started): Finish creates nothing until then.
+   */
+  earlierCreatePending?: boolean;
+  /** Why Finish cannot act on the DataScienceCluster that exists: only Dismiss is offered, and token is "". */
+  blocked?: string;
+  /** Binds "Dismiss this hard reset" to this record; never the Finish token. */
+  dismissToken: string;
+  /** How many of this tool's marks on kept fields the record names (those not back yet are what dismissing gives up). */
+  fieldMarks: number;
+  /** Whether Dismiss is allowed now (the server's own checks), and why not. */
+  canDismiss: boolean;
+  dismissBlocked?: string;
 }
 
 /** One change of a plan (pkg/types DSCChange). */
@@ -1406,6 +1425,8 @@ export interface CatalogModel {
   downloadSize: string;
   /** The model a request that names none sets up. */
   default?: boolean;
+  /** No longer offered for a new setup; models of it already set up are still shown, used and deleted. */
+  retired?: boolean;
   /** No worker seems to have room for it now. */
   capacityWarning?: string;
 }
@@ -2143,6 +2164,8 @@ export interface ModelRegistrySample {
   state?: string;
   id?: string;
   uri: string;
+  /** Only the sample of before 5.0.0 is registered (model names it); the registry cannot delete it. */
+  legacy?: boolean;
   problem?: string;
 }
 
@@ -2477,6 +2500,8 @@ export interface RecipeRunStatus {
   cleanup?: CleanupRequest;
   /** Removing the offered distributed workloads setup also turns the dashboard's Kueue setting back, which the run turned on. */
   cleanupKueueSetting?: boolean;
+  /** The model the run sets up when the catalog retired it since the run started (Resume says so). */
+  retiredModel?: string;
   /** The projects recipes created (this run's and earlier ones') that the cluster has now, once no run runs. */
   projects?: RecipeOwnedProject[];
   /** Why those could not be read (none is offered then). */

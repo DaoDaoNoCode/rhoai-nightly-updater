@@ -83,6 +83,14 @@ func tokenSAPath(project, model string) (string, bool) {
 	switch model {
 	case "smollm2-135m-instruct":
 		return rhoai.NamespacedPath("v1", "serviceaccounts", project, "smollm2-135m-instruct-sa"), true
+	case "qwen35-0-8b":
+		return rhoai.NamespacedPath("v1", "serviceaccounts", project, "qwen35-0-8b-sa"), true
+	case "qwen35-2b":
+		return rhoai.NamespacedPath("v1", "serviceaccounts", project, "qwen35-2b-sa"), true
+	case "qwen35-4b":
+		return rhoai.NamespacedPath("v1", "serviceaccounts", project, "qwen35-4b-sa"), true
+	case "granite-embedding-english-r2":
+		return rhoai.NamespacedPath("v1", "serviceaccounts", project, "granite-embedding-english-r2-sa"), true
 	case "qwen25-05b-instruct":
 		return rhoai.NamespacedPath("v1", "serviceaccounts", project, "qwen25-05b-instruct-sa"), true
 	case "qwen3-1-7b":
@@ -97,6 +105,14 @@ func tokenRolePath(project, model string) (string, bool) {
 	switch model {
 	case "smollm2-135m-instruct":
 		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "roles", project, "smollm2-135m-instruct-view-role"), true
+	case "qwen35-0-8b":
+		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "roles", project, "qwen35-0-8b-view-role"), true
+	case "qwen35-2b":
+		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "roles", project, "qwen35-2b-view-role"), true
+	case "qwen35-4b":
+		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "roles", project, "qwen35-4b-view-role"), true
+	case "granite-embedding-english-r2":
+		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "roles", project, "granite-embedding-english-r2-view-role"), true
 	case "qwen25-05b-instruct":
 		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "roles", project, "qwen25-05b-instruct-view-role"), true
 	case "qwen3-1-7b":
@@ -111,6 +127,14 @@ func tokenBindingPath(project, model string) (string, bool) {
 	switch model {
 	case "smollm2-135m-instruct":
 		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "rolebindings", project, "smollm2-135m-instruct-view"), true
+	case "qwen35-0-8b":
+		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "rolebindings", project, "qwen35-0-8b-view"), true
+	case "qwen35-2b":
+		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "rolebindings", project, "qwen35-2b-view"), true
+	case "qwen35-4b":
+		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "rolebindings", project, "qwen35-4b-view"), true
+	case "granite-embedding-english-r2":
+		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "rolebindings", project, "granite-embedding-english-r2-view"), true
 	case "qwen25-05b-instruct":
 		return rhoai.NamespacedPath("rbac.authorization.k8s.io/v1", "rolebindings", project, "qwen25-05b-instruct-view"), true
 	case "qwen3-1-7b":
@@ -125,6 +149,14 @@ func tokenSecretPath(project, model string) (string, bool) {
 	switch model {
 	case "smollm2-135m-instruct":
 		return rhoai.NamespacedPath("v1", "secrets", project, "default-name-smollm2-135m-instruct-sa"), true
+	case "qwen35-0-8b":
+		return rhoai.NamespacedPath("v1", "secrets", project, "default-name-qwen35-0-8b-sa"), true
+	case "qwen35-2b":
+		return rhoai.NamespacedPath("v1", "secrets", project, "default-name-qwen35-2b-sa"), true
+	case "qwen35-4b":
+		return rhoai.NamespacedPath("v1", "secrets", project, "default-name-qwen35-4b-sa"), true
+	case "granite-embedding-english-r2":
+		return rhoai.NamespacedPath("v1", "secrets", project, "default-name-granite-embedding-english-r2-sa"), true
 	case "qwen25-05b-instruct":
 		return rhoai.NamespacedPath("v1", "secrets", project, "default-name-qwen25-05b-instruct-sa"), true
 	case "qwen3-1-7b":

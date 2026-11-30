@@ -674,6 +674,15 @@ type DSCHardResetRecord struct {
 	// back what is left on that DSC. The record is cleared once that is done.
 	Phase  string `json:"phase,omitempty"`
 	NewUID string `json:"newUID,omitempty"`
+	// CreateID is the create id (a random nonce) the create of the new DSC
+	// sends as its annotation rhoai-nightly-updater/create-id, and
+	// CreateStartedAt when that create started: both are recorded before
+	// the create, so Finish the hard reset can tell the DSC this reset
+	// created (its create id, made within the create's time window) when
+	// the run stopped before the phase above was recorded. Never logged or
+	// returned by an API. A record from before they were kept has neither.
+	CreateID        string `json:"createID,omitempty"`
+	CreateStartedAt string `json:"createStartedAt,omitempty"`
 }
 
 // DSCHardResetRestoring is DSCHardResetRecord.Phase once the new DSC exists
@@ -713,6 +722,29 @@ type DSCPendingHardReset struct {
 	// Phase is DSCHardResetRestoring when the DataScienceCluster exists (the
 	// one the reset created) and only this tool's marks are left to put back.
 	Phase string `json:"phase,omitempty"`
+	// Adopt: the DataScienceCluster exists and carries this reset's create
+	// id, so the reset created it and stopped before it recorded that.
+	// Finish takes it as the reset's and puts back only this tool's marks;
+	// it creates nothing.
+	Adopt bool `json:"adopt,omitempty"`
+	// EarlierCreatePending: no DataScienceCluster exists, but the reset's
+	// last create of it got an answer that does not say whether it was
+	// stored, and the API server may still store it (up to 90 seconds after
+	// it started). Finish creates nothing until then.
+	EarlierCreatePending bool `json:"earlierCreatePending,omitempty"`
+	// Blocked says why Finish does nothing on the DataScienceCluster that
+	// exists (not the one the reset created, or being deleted): the record
+	// can only be dismissed then, and Token is "".
+	Blocked string `json:"blocked,omitempty"`
+	// DismissToken binds "Dismiss this hard reset" to this record exactly
+	// as stored; it is never Token. FieldMarks is how many marks of this
+	// tool the record names (those not back yet are what dismissing it
+	// gives up). CanDismiss says whether Dismiss is allowed now, with the
+	// same checks as its endpoint; DismissBlocked why not.
+	DismissToken   string `json:"dismissToken"`
+	FieldMarks     int    `json:"fieldMarks"`
+	CanDismiss     bool   `json:"canDismiss"`
+	DismissBlocked string `json:"dismissBlocked,omitempty"`
 }
 
 // DSCFinishRequest is the body of POST /api/components/dsc/hard-reset/finish.
@@ -1400,6 +1432,9 @@ type CatalogModel struct {
 	DownloadSize string `json:"downloadSize"`
 	// Default: the model a request that names none sets up.
 	Default bool `json:"default,omitempty"`
+	// Retired: no longer offered for a new setup; models of it already set
+	// up are still shown, used and deleted.
+	Retired bool `json:"retired,omitempty"`
 	// CapacityWarning says that no worker seems to have room for this model
 	// now, or is "" (room found, or unknown).
 	CapacityWarning string `json:"capacityWarning,omitempty"`
@@ -1495,7 +1530,7 @@ type ModelsRequest struct {
 	// or the project Allow adds.
 	Project string `json:"project,omitempty"`
 	// Model is the catalog name; "" means the catalog's default
-	// (qwen25-05b-instruct). Setup and teardown act on that model only.
+	// (qwen35-0-8b). Setup and teardown act on that model only.
 	Model string `json:"model,omitempty"`
 	// ReleasedImage (setup only): run the newest released Red Hat vLLM CPU
 	// image instead of the preset's.
@@ -1962,7 +1997,7 @@ type MaaSRequest struct {
 	Action  string `json:"action"`
 	Project string `json:"project,omitempty"`
 	// Model is the catalog name of a chat model (publish and unpublish
-	// only); "" means the catalog's default (qwen25-05b-instruct).
+	// only); "" means the catalog's default (qwen35-0-8b).
 	Model string `json:"model,omitempty"`
 	// Database, Access, Limit and ConfirmKeysLost: MaaSDatabaseRequest and
 	// MaaSAudience below (the database choice and the subscription's

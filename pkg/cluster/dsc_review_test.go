@@ -377,7 +377,7 @@ func TestFinishHardResetGuards(t *testing.T) {
 	if err := record.SaveDSCHardResetRecord(c, rec); err != nil {
 		t.Fatal(err)
 	}
-	token := dsc.PendingHardResetToken(rec)
+	token := dsc.PendingHardResetToken(rec, dsc.FinishCreate, "")
 	if res, _ := FinishDSCHardReset(c, types.DSCFinishRequest{Name: "default-dsc", Token: token}); res.Success || !strings.Contains(res.Message, "default-dsc now exists") {
 		t.Fatalf("with a DSC = %+v", res)
 	}

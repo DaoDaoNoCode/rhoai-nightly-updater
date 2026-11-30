@@ -59,16 +59,16 @@ describe("maasState", () => {
 
   it("publications that are gone are removed automatically: the tab polls until they settle, unless the removal failed", () => {
     const ready = { platform: { deployed: true, ready: true, managedByTool: true } };
-    const removing = [{ namespace: "old", name: "qwen3-1-7b", reason: "project old no longer exists" }];
+    const removing = [{ namespace: "old", name: "qwen35-2b", reason: "project old no longer exists" }];
     expect(maasSettling(base([{ id: "dsc", title: "DSC", state: "ready" }], { ...ready, removing }))).toBe(true);
     expect(maasSettling(base([{ id: "dsc", title: "DSC", state: "ready" }], { ...ready, removing, removalProblem: "delete MaaSSubscription: forbidden" }))).toBe(false);
   });
 
   it("withholds the Unpublish dialog for a model with no row or one being removed", () => {
-    const removingRow = { namespace: "p", name: "qwen3-1-7b", deployed: false, ready: false, managedByTool: true, modelReady: false, published: false, removing: true, message: "Being removed automatically: project p is being deleted." };
+    const removingRow = { namespace: "p", name: "qwen35-2b", deployed: false, ready: false, managedByTool: true, modelReady: false, published: false, removing: true, message: "Being removed automatically: project p is being deleted." };
     const m = base([{ id: "dsc", title: "DSC", state: "ready" }], { platform: { deployed: true, ready: true, managedByTool: true }, items: [removingRow] });
-    expect(maasConfirm({ kind: "unpublish-maas", project: "p", model: "qwen3-1-7b" }, m)).toBeNull();
-    expect(maasConfirm({ kind: "unpublish-maas", project: "gone", model: "qwen3-1-7b" }, m)).toBeNull();
+    expect(maasConfirm({ kind: "unpublish-maas", project: "p", model: "qwen35-2b" }, m)).toBeNull();
+    expect(maasConfirm({ kind: "unpublish-maas", project: "gone", model: "qwen35-2b" }, m)).toBeNull();
   });
 
   it("someone else's MaaS is labelled not managed", () => {
@@ -96,16 +96,16 @@ describe("MaaS use and steps", () => {
     expect(maasSteps({ kind: "maas-action", action: "rhcl-deny-on-failure" }).map((s) => s.id)).toEqual(["check", "env", "ready"]);
     expect(maasSteps({ kind: "maas-action", action: "remove-tier-policies" }).map((s) => s.id)).toEqual(["check", "delete"]);
     expect(maasSteps({ kind: "teardown-maas" }).map((s) => s.id)).toEqual(["check", "unpublish", "dsc", "gateway", "database"]);
-    expect(maasSteps({ kind: "publish-maas", project: "p", model: "qwen3-1-7b" }).map((s) => s.id)).toEqual(["check", "gateway", "model", "maas", "ready"]);
-    expect(maasSteps({ kind: "unpublish-maas", project: "p", model: "qwen3-1-7b" }).map((s) => s.title)).toContain("Remove the model from MaaS");
+    expect(maasSteps({ kind: "publish-maas", project: "p", model: "qwen35-2b" }).map((s) => s.id)).toEqual(["check", "gateway", "model", "maas", "ready"]);
+    expect(maasSteps({ kind: "unpublish-maas", project: "p", model: "qwen35-2b" }).map((s) => s.title)).toContain("Remove the model from MaaS");
   });
 });
 
 describe("Unpublish of a model set up through MaaS only", () => {
-  const item = { namespace: "p", name: "qwen3-1-7b", deployed: true, ready: true, managedByTool: true, modelReady: true, published: true };
+  const item = { namespace: "p", name: "qwen35-2b", deployed: true, ready: true, managedByTool: true, modelReady: true, published: true };
   const confirmOf = (maasOnlySetup: boolean) => {
     const m = base([{ id: "dsc", title: "DSC", state: "ready" }], { platform: { deployed: true, ready: true, managedByTool: true }, items: [{ ...item, maasOnlySetup }] });
-    return maasConfirm({ kind: "unpublish-maas", project: "p", model: "qwen3-1-7b" }, m)!;
+    return maasConfirm({ kind: "unpublish-maas", project: "p", model: "qwen35-2b" }, m)!;
   };
 
   it("says the model is left with no route, not that its direct address answers again", () => {
@@ -161,14 +161,14 @@ describe("MaaS run dialog", () => {
       "/api/resources/projects": { projects: ["dev"] },
       "/api/resources/maas": base([{ id: "dsc", title: "MaaS in the DataScienceCluster", state: "ready" }], {
         platform: { deployed: true, ready: true, managedByTool: true },
-        items: [{ namespace: "dev", name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", deployed: true, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not published" }],
+        items: [{ namespace: "dev", name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", deployed: true, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not published" }],
       }),
     });
     render(<MemoryRouter initialEntries={["/test-resources?tab=maas"]}><QuickResourceCreator mutateBlocker={null} /></MemoryRouter>);
     expect(await screen.findByText(/While published, the model.s direct address answers 404/)).toBeInTheDocument();
     expect(screen.queryByText(/keep working/)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Publish" }));
-    const confirm = await screen.findByRole("dialog", { name: /Publish Qwen2.5 0.5B Instruct in dev to MaaS\?/ });
+    const confirm = await screen.findByRole("dialog", { name: /Publish Qwen3.5 0.8B in dev to MaaS\?/ });
     expect(within(confirm).getByText(/its direct address \(the Models tab's commands\) answers 404 until it is unpublished/)).toBeInTheDocument();
     expect(within(confirm).getByText(/routes through the MaaS gateway only/)).toBeInTheDocument();
     expect(within(confirm).queryByText(/keep working/)).toBeNull();
@@ -200,7 +200,7 @@ describe("MaaS run dialog", () => {
       "/api/resources/projects": { projects: ["dev"] },
       "/api/resources/maas": base([{ id: "dsc", title: "MaaS in the DataScienceCluster", state: "ready" }], {
         platform: { deployed: true, ready: true, managedByTool: true }, url: "https://maas.apps.example.com", dashboardUrl: "https://rh-ai.apps.example.com",
-        items: [{ namespace: "dev", name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", deployed: true, ready: true, managedByTool: true, modelReady: true, published: true }],
+        items: [{ namespace: "dev", name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", deployed: true, ready: true, managedByTool: true, modelReady: true, published: true }],
       }),
     });
     render(<MemoryRouter initialEntries={["/test-resources?tab=maas"]}><QuickResourceCreator mutateBlocker={null} /></MemoryRouter>);
@@ -272,14 +272,14 @@ describe("MaaS run dialog", () => {
       "/api/resources/maas": base([{ id: "dsc", title: "MaaS in the DataScienceCluster", state: "ready" }], {
         platform: { deployed: true, ready: true, managedByTool: true },
         items: [
-          { namespace: "dev", name: "granite-embedding-125m-english", displayName: "Granite Embedding 125M English (CPU)", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not offered for MaaS", setupBlockedReason: reason },
-          { namespace: "dev", name: "qwen3-1-7b", displayName: "Qwen3 1.7B (CPU, tool calling)", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not published" },
+          { namespace: "dev", name: "granite-embedding-english-r2", displayName: "Granite Embedding English R2 (CPU)", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not offered for MaaS", setupBlockedReason: reason },
+          { namespace: "dev", name: "qwen35-2b", displayName: "Qwen3.5 2B (CPU, tool calling)", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not published" },
         ],
       }),
       "POST /api/resources/maas/stream": sse({ step: "operation_complete", status: "success", message: "done" }),
     });
     render(<MemoryRouter initialEntries={["/test-resources?tab=maas"]}><QuickResourceCreator mutateBlocker={null} /></MemoryRouter>);
-    const granite = (await screen.findByText("Granite Embedding 125M English (CPU)")).closest("tr")!;
+    const granite = (await screen.findByText("Granite Embedding English R2 (CPU)")).closest("tr")!;
     // The row says it in short ("Chat models only"); the full reason is the button's tooltip.
     expect(within(granite).queryByText(reason)).toBeNull();
     expect(within(granite).getByText("Not offered")).toBeInTheDocument();
@@ -287,12 +287,12 @@ describe("MaaS run dialog", () => {
     fireEvent.focus(within(granite).getByRole("button", { name: "Publish" }));
     expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
     expect(within(granite).getByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
-    const qwen3 = screen.getByText("Qwen3 1.7B (CPU, tool calling)").closest("tr")!;
+    const qwen3 = screen.getByText("Qwen3.5 2B (CPU, tool calling)").closest("tr")!;
     fireEvent.click(within(qwen3).getByRole("button", { name: "Publish" }));
-    const confirm = await screen.findByRole("dialog", { name: /Publish Qwen3 1.7B in dev to MaaS\?/ });
+    const confirm = await screen.findByRole("dialog", { name: /Publish Qwen3.5 2B in dev to MaaS\?/ });
     fireEvent.click(within(confirm).getByRole("button", { name: "Publish" }));
-    await screen.findByRole("dialog", { name: "Publish Qwen3 1.7B in dev" });
-    expect(api.bodies["POST /api/resources/maas/stream"]).toEqual([{ action: "publish", project: "dev", model: "qwen3-1-7b", limit: { preset: "premium" }, access: { everyone: true } }]);
+    await screen.findByRole("dialog", { name: "Publish Qwen3.5 2B in dev" });
+    expect(api.bodies["POST /api/resources/maas/stream"]).toEqual([{ action: "publish", project: "dev", model: "qwen35-2b", limit: { preset: "premium" }, access: { everyone: true } }]);
   });
 
   it("several models of a project: each row has its own state, and Unpublish names its model", async () => {
@@ -303,20 +303,20 @@ describe("MaaS run dialog", () => {
       "/api/resources/maas": base([{ id: "dsc", title: "MaaS in the DataScienceCluster", state: "ready" }], {
         platform: { deployed: true, ready: true, managedByTool: true },
         items: [
-          { namespace: "dev", name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", deployed: true, ready: true, managedByTool: true, modelReady: true, published: true, message: "Published" },
-          { namespace: "dev", name: "qwen3-1-7b", displayName: "Qwen3 1.7B (CPU, tool calling)", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not published" },
+          { namespace: "dev", name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", deployed: true, ready: true, managedByTool: true, modelReady: true, published: true, message: "Published" },
+          { namespace: "dev", name: "qwen35-2b", displayName: "Qwen3.5 2B (CPU, tool calling)", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not published" },
           { namespace: "dev", name: "smollm2-135m-instruct", displayName: "SmolLM2 135M Instruct (CPU)", deployed: true, ready: false, managedByTool: true, modelReady: true, published: true, partly: true, message: added },
         ],
       }),
       "POST /api/resources/maas/stream": sse({ step: "operation_complete", status: "success", message: "done" }),
     });
     render(<MemoryRouter initialEntries={["/test-resources?tab=maas"]}><QuickResourceCreator mutateBlocker={null} /></MemoryRouter>);
-    const qwen25 = (await screen.findByText("Qwen2.5 0.5B Instruct (CPU)")).closest("tr")!;
+    const qwen25 = (await screen.findByText("Qwen3.5 0.8B (CPU)")).closest("tr")!;
     expect(within(qwen25).getByRole("button", { name: "Unpublish" })).toBeInTheDocument();
     // One green Published, not Ready above Published.
     expect(within(qwen25).getByText("Published")).toBeInTheDocument();
     expect(within(qwen25).queryByText("Ready")).toBeNull();
-    const qwen3 = screen.getByText("Qwen3 1.7B (CPU, tool calling)").closest("tr")!;
+    const qwen3 = screen.getByText("Qwen3.5 2B (CPU, tool calling)").closest("tr")!;
     expect(within(qwen3).getByRole("button", { name: "Publish" })).toBeInTheDocument();
     const smollm2 = screen.getByText("SmolLM2 135M Instruct (CPU)").closest("tr")!;
     expect(within(smollm2).getByText(added)).toBeInTheDocument();
@@ -332,8 +332,8 @@ describe("MaaS run dialog", () => {
 
 describe("Publications that are gone", () => {
   const status = { minio: { deployed: false, ready: false, managedByTool: false }, mlflow: { deployed: false, ready: false, managedByTool: false }, pipelineServers: [] };
-  const removingRow = { namespace: "dev", name: "qwen3-1-7b", displayName: "Qwen3 1.7B (CPU, tool calling)", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, removing: true, message: "Being removed automatically: project dev is being deleted." };
-  const removing = [{ namespace: "old", name: "qwen25-05b-instruct", reason: "project old no longer exists" }];
+  const removingRow = { namespace: "dev", name: "qwen35-2b", displayName: "Qwen3.5 2B (CPU, tool calling)", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, removing: true, message: "Being removed automatically: project dev is being deleted." };
+  const removing = [{ namespace: "old", name: "qwen35-0-8b", reason: "project old no longer exists" }];
 
   it("have no Unpublish, and are named as being removed automatically", async () => {
     stubApi({
@@ -344,11 +344,11 @@ describe("Publications that are gone", () => {
       }),
     });
     render(<MemoryRouter initialEntries={["/test-resources?tab=maas"]}><QuickResourceCreator mutateBlocker={null} /></MemoryRouter>);
-    const row = (await screen.findByText("Qwen3 1.7B (CPU, tool calling)")).closest("tr")!;
+    const row = (await screen.findByText("Qwen3.5 2B (CPU, tool calling)")).closest("tr")!;
     expect(within(row).getByText("Being removed automatically: project dev is being deleted.")).toBeInTheDocument();
     expect(within(row).queryByRole("button")).toBeNull();
     expect(within(row).queryByText("Needs attention")).toBeNull();
-    expect(screen.getByText("Being removed automatically: qwen25-05b-instruct in old (project old no longer exists).")).toBeInTheDocument();
+    expect(screen.getByText("Being removed automatically: qwen35-0-8b in old (project old no longer exists).")).toBeInTheDocument();
     expect(screen.queryByText(/Could not remove/)).toBeNull();
   });
 
@@ -362,6 +362,6 @@ describe("Publications that are gone", () => {
     });
     render(<MemoryRouter initialEntries={["/test-resources?tab=maas"]}><QuickResourceCreator mutateBlocker={null} /></MemoryRouter>);
     expect(await screen.findByText("Could not remove publications that are gone")).toBeInTheDocument();
-    expect(screen.getByText(/qwen25-05b-instruct in old \(project old no longer exists\)\. The last try failed: delete MaaSSubscription: forbidden\. The updater tries again every few minutes\./)).toBeInTheDocument();
+    expect(screen.getByText(/qwen35-0-8b in old \(project old no longer exists\)\. The last try failed: delete MaaSSubscription: forbidden\. The updater tries again every few minutes\./)).toBeInTheDocument();
   });
 });

@@ -10,6 +10,7 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/authz"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 )
 
 // Reads in this file run with the caller's user token and include status;
@@ -443,15 +444,21 @@ func profilePath(apps string) string {
 	return rhoai.NamespacedPath(profileAPI, "hardwareprofiles", apps, ProfileName)
 }
 
-func readProfile(c *kube.Client, apps string) (kube.ObjectMeta, bool, error) {
+// readProfileMeta is the metadata of readProfile.
+func readProfileMeta(c *kube.Client, apps string) (kube.ObjectMeta, bool, error) {
+	p, found, err := readProfile(c, apps)
+	return p.Metadata, found, err
+}
+
+// readProfile reads the tool's hardware profile with its ranges (what the
+// status checks the catalog models against).
+func readProfile(c *kube.Client, apps string) (serving.HardwareProfileObject, bool, error) {
+	var p serving.HardwareProfileObject
 	if err := userOnly(c); err != nil {
-		return kube.ObjectMeta{}, false, err
-	}
-	var p struct {
-		Metadata kube.ObjectMeta `json:"metadata"`
+		return p, false, err
 	}
 	found, err := c.GetIntoOptional(profilePath(apps), &p)
-	return p.Metadata, found, err
+	return p, found, err
 }
 
 // crdName is the Kueue CRD whose OLM ownership tells who installed Kueue.

@@ -96,7 +96,7 @@ describe("Clean up everything with recipe projects", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     // A claim appeared meanwhile: the notebook, confirmed, is listed again with it.
     dialog = await screen.findByRole("dialog", { name: /Clean up everything\?/ });
-    await waitFor(() => expect(listed(asked(dialog, "recipe-old"))).toEqual(["Notebook wb", "PersistentVolumeClaim data"]));
+    await waitFor(() => expect(listed(asked(dialog, "recipe-old"))).toEqual(["Notebook wb", "Volume data"]));
     expect(within(dialog).getByRole("button", { name: "Delete" })).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(within(asked(dialog, "recipe-old")).getByRole("checkbox", { name: "Delete them with project recipe-old" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));

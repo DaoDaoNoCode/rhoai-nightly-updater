@@ -39,8 +39,10 @@ const ComponentsManager = "rhoai-nightly-updater-components"
 // SelfManagedPlatform is the DataScienceCluster's status.release.name on
 // self-managed RHOAI (rhods-operator pkg/cluster/const.go SelfManagedRhoai,
 // "OpenShift AI Self-Managed"). Managed RHOAI ("OpenShift AI Cloud
-// Service") creates default-dsc itself (pkg/bootstrap
-// leader_election_init.go: only when cfg.Platform == ManagedRhoai).
+// Service") created default-dsc itself up to 3.6 (rhoai-3.6 pkg/bootstrap
+// leader_election_init.go: only when cfg.Platform == ManagedRhoai); from
+// 3.7 the operator creates only the default DSCInitialization (rhoai-3.7
+// pkg/bootstrap/leader_election_init.go, pkg/initialinstall/creation.go).
 const SelfManagedPlatform = "OpenShift AI Self-Managed"
 
 // dscView is one read of everything the DSC manager needs.
@@ -325,13 +327,13 @@ func Manager(c *kube.Client) (*types.DSCManager, error) {
 	// that DSC exists.
 	switch v.state {
 	case rhoai.DSCStateNoDSC:
-		pending, err := PendingHardReset(c, "")
+		pending, err := PendingHardReset(c, nil)
 		if err != nil {
 			m.PendingHardResetError = "Cannot read the recorded hard reset: " + err.Error()
 		}
 		m.PendingHardReset = pending
 	case rhoai.DSCStatePresent:
-		if pending, err := PendingHardReset(c, v.uid); err == nil {
+		if pending, err := PendingHardReset(c, &v.meta); err == nil {
 			m.PendingHardReset = pending
 		}
 	}

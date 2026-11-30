@@ -649,6 +649,11 @@ func TestKeycloakCleanupOrder(t *testing.T) {
 	if !strings.Contains(res.Message, "oc delete namespace "+serving.KeycloakNamespace) || !strings.Contains(strings.Join(res.Logs, "\n"), "X-MaaS-Username: rnu-kc:org-admin") {
 		t.Fatalf("message: %s", res.Message)
 	}
+	// What is left to do comes first, then what was revoked, then what stays.
+	revoked, stays := strings.Index(res.Message, "rnu-kc:org-admin: 2 revoked"), strings.Index(res.Message, "Kept: namespace")
+	if !strings.HasPrefix(res.Message, "One step left: confirm that the MaaS API keys of ") || strings.Contains(res.Message, "is cleaned up") || revoked < 0 || stays < revoked {
+		t.Fatalf("message order: %s", res.Message)
+	}
 	k.finish(t)
 	if rec := k.record(t); !rec.Empty() || rec.Issuer != "" {
 		t.Fatalf("record: %+v", rec)
@@ -703,6 +708,12 @@ func TestKeycloakCleanupDeletesOnlyByRecordedUID(t *testing.T) {
 	res, _ := k.run(t, "teardown")
 	if res.ErrorCode != "keys_unverified" || !strings.Contains(res.Message, "Service keycloak-db in "+serving.KeycloakNamespace+" (another object of that name now)") {
 		t.Fatalf("teardown: %+v", res)
+	}
+	// The summary of what was deleted names only what this run deleted: not the Service of the same name it kept.
+	_, deletedText, _ := strings.Cut(res.Message, " Deleted: ")
+	deletedText, _, _ = strings.Cut(deletedText, ". Kept:")
+	if !strings.Contains(deletedText, "StatefulSet keycloak-db") || strings.Contains(deletedText, "Service keycloak-db") {
+		t.Fatalf("deleted summary %q in %s", deletedText, res.Message)
 	}
 	k.finish(t)
 	if obj := k.f.get(kcDBSvc); obj == nil || ensureMap(obj, "metadata")["uid"] != "someone-elses" {
@@ -1920,7 +1931,10 @@ func TestKeycloakKeyCommandsNeedAUsableInfraNamespace(t *testing.T) {
 		setBad(k)
 		res, _ := k.run(t, "teardown")
 		out, _ := json.Marshal(res)
-		if res.ErrorCode != "keys_unverified" || strings.Contains(string(out), "pwned") || strings.Contains(string(out), "port-forward") || !strings.Contains(res.Message, "The commands that list their keys cannot be given") {
+		// Without the commands no confirmation is offered: the blocker and Clean up again lead, not "One step left".
+		if res.ErrorCode != "keys_unverified" || strings.Contains(string(out), "pwned") || strings.Contains(string(out), "port-forward") ||
+			!strings.HasPrefix(res.Message, "Not finished: ") || !strings.Contains(res.Message, "the commands that list them cannot be given") ||
+			!strings.Contains(res.Message, "Run Clean up again once that is fixed") || strings.Contains(res.Message, "One step left") {
 			t.Fatalf("%s result: %+v", name, res)
 		}
 		st, _ := GetKeycloakStatus(k.u)

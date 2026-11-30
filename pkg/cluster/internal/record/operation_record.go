@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -72,34 +73,87 @@ func ClearDSCHardResetRecord(c *kube.Client) {
 	}
 }
 
+// ErrDSCHardResetChanged refuses ForgetDSCHardResetRecordIf: the record
+// stored now is not the one reviewed (edited, replaced or cleared).
+var ErrDSCHardResetChanged = errors.New("the recorded hard reset changed")
+
+// ForgetDSCHardResetRecordIf removes the recorded hard reset only while its
+// stored value is still raw, exactly (a JSON Patch on the operation
+// ConfigMap: test, then remove, one atomic write). The API server answers a
+// failed test with a bare 422 (see RenewOperationLocks): after a 422, 409
+// or 404 the record is read again, and one that is no longer raw gives
+// ErrDSCHardResetChanged; otherwise the write's own error is returned.
+func ForgetDSCHardResetRecordIf(c *kube.Client, raw string) error {
+	value, err := json.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	path := kube.PointerOf([]string{"data", DSCHardResetKey})
+	body, err := json.Marshal([]kube.JSONPatchOp{{Op: "test", Path: path, Value: value}, {Op: "remove", Path: path}})
+	if err != nil {
+		return err
+	}
+	err = operationWriter.do(c.Context(), func() error {
+		_, _, perr := c.Bookkeeping().Do(http.MethodPatch, rhoai.NamespacedPath("v1", "configmaps", GetActivityNamespace(), OperationConfigMapName), "application/json-patch+json", body, nil)
+		return perr
+	})
+	if err == nil {
+		return nil
+	}
+	if kube.IsK8sError(err, http.StatusUnprocessableEntity) || kube.IsK8sConflict(err) || kube.IsK8sNotFound(err) {
+		if st, rerr := ReadDSCHardResetState(c); rerr == nil && st.Raw != raw {
+			return ErrDSCHardResetChanged
+		}
+	}
+	return fmt.Errorf("clear the hard reset record: %w", err)
+}
+
 // ReadDSCHardResetRecord returns the recorded hard reset, nil when there is
 // none. A record that cannot be parsed is an error: it is never guessed at.
 func ReadDSCHardResetRecord(c *kube.Client) (*types.DSCHardResetRecord, error) {
+	st, err := ReadDSCHardResetState(c)
+	return st.Record, err
+}
+
+// DSCHardResetState is one read of the operation ConfigMap for the
+// recorded hard reset: the record (nil when there is none), its value as
+// stored (Raw, what Dismiss reviews and tests), and whether a cluster
+// operation holds the lock now (Locked: a live lease).
+type DSCHardResetState struct {
+	Record *types.DSCHardResetRecord
+	Raw    string
+	Locked bool
+}
+
+// ReadDSCHardResetState reads the recorded hard reset as
+// ReadDSCHardResetRecord does, with its stored value and the lock.
+func ReadDSCHardResetState(c *kube.Client) (DSCHardResetState, error) {
 	var cm struct {
 		Data map[string]string `json:"data"`
 	}
 	found, err := c.Bookkeeping().GetIntoOptional(rhoai.NamespacedPath("v1", "configmaps", GetActivityNamespace(), OperationConfigMapName), &cm)
 	if err != nil {
 		if kube.IsDecodeError(err) {
-			return nil, fmt.Errorf("parse operation record: %w", err)
+			return DSCHardResetState{}, fmt.Errorf("parse operation record: %w", err)
 		}
-		return nil, fmt.Errorf("get operation record: %w", err)
+		return DSCHardResetState{}, fmt.Errorf("get operation record: %w", err)
 	}
 	if !found {
-		return nil, nil
+		return DSCHardResetState{}, nil
 	}
-	raw := cm.Data[DSCHardResetKey]
-	if raw == "" {
-		return nil, nil
+	st := DSCHardResetState{Raw: cm.Data[DSCHardResetKey], Locked: LeaseLive(DecodeValue[types.OperationLease](cm.Data, LeaseKey), kube.Clock().Now(), LockTTL)}
+	if st.Raw == "" {
+		return st, nil
 	}
 	var rec types.DSCHardResetRecord
-	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
-		return nil, fmt.Errorf("parse the hard reset record: %w", err)
+	if err := json.Unmarshal([]byte(st.Raw), &rec); err != nil {
+		return st, fmt.Errorf("parse the hard reset record: %w", err)
 	}
 	if rec.Name == "" || rec.Object == "" || rec.APIVersion == "" || rec.OperatorCSV == "" {
-		return nil, fmt.Errorf("the hard reset record lacks its name, object, apiVersion or operator")
+		return st, fmt.Errorf("the hard reset record lacks its name, object, apiVersion or operator")
 	}
-	return &rec, nil
+	st.Record = &rec
+	return st, nil
 }
 
 // OperationRecord is what the operation ConfigMap records. A value that is

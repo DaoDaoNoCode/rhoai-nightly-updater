@@ -384,7 +384,7 @@ func TestPullFailure_SignedURLNeverSurfacesInOtherPaths(t *testing.T) {
 		}
 		got := serving.DescribeModelPods([]serving.ModelPod{p}, &serving.ModelEvent{Reason: "Failed", Message: "Failed to pull image \"quay.io/rhoai/odh-rhel9\": " + message})
 		assertClean(t, "the model's progress", got.Message, got.Problem, got.PullFailure)
-		if got.PullFailure != "the image of container main (the model's runtime) cannot be pulled (ErrImagePull: unauthorized; the full answer: oc describe pod qwen-kserve-abc -n proj)" {
+		if got.PullFailure != "the image of the model server (container main) cannot be pulled (ErrImagePull: unauthorized; the full answer: oc describe pod qwen-kserve-abc -n proj)" {
 			t.Fatalf("got %+v", got.PullFailure)
 		}
 		// The newest event, a kubelet's Failed pull, gives its kind only.
@@ -466,7 +466,7 @@ func TestPullFailure_SignedURLNeverSurfacesInTheBackOff(t *testing.T) {
 		}
 		got := serving.DescribeModelPods([]serving.ModelPod{p}, nil)
 		assertClean(t, "the model's progress", got.Message, got.Problem, got.PullFailure)
-		if got.PullFailure != "the image of container main (the model's runtime) cannot be pulled (ImagePullBackOff: "+backOff+": unauthorized; the full answer: oc describe pod qwen-kserve-abc -n proj)" {
+		if got.PullFailure != "the image of the model server (container main) cannot be pulled (ImagePullBackOff: "+backOff+": unauthorized; the full answer: oc describe pod qwen-kserve-abc -n proj)" {
 			t.Fatalf("got %+v", got.PullFailure)
 		}
 	})

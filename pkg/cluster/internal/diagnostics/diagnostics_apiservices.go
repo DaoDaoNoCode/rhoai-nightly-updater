@@ -294,7 +294,7 @@ func CheckAPIServices(c *kube.Client) CheckOutput {
 	// Service made again since.
 	var fresh []string
 	for _, a := range down {
-		if a.removalCandidate(csvs) && !slices.Contains(fresh, a.service) {
+		if (a.removalCandidate(csvs) || a.goneUnowned()) && !slices.Contains(fresh, a.service) {
 			fresh = append(fresh, a.service)
 		}
 	}
@@ -396,12 +396,41 @@ func (a unavailableAPI) removalCandidate(csvs map[csvRef]csvState) bool {
 		len(a.owners) == 0 && !a.platformManaged() && a.nameOK() && a.serviceOK()
 }
 
+// goneUnowned: the aggregator says the Service is gone and no olm.owner
+// names who made the APIService, outside what OpenShift manages. Its
+// Service is read again before the text says it is gone.
+func (a unavailableAPI) goneUnowned() bool {
+	_, owned := olmOwnerRef(a.labels)
+	return a.reason == "ServiceNotFound" && !owned && !a.platformManaged() && a.serviceOK()
+}
+
 // apiServiceRemedy is what to do about an unavailable APIService.
 // Deleting it is suggested only when the Service is NotFound now too
 // (removalCandidate and services); otherwise the text investigates.
 func (a unavailableAPI) apiServiceRemedy(csvs map[csvRef]csvState, services map[string]serviceNow) string {
 	ref, owned := olmOwnerRef(a.labels)
 	pods := "; the backing service is down: check its pods in " + a.shownNS()
+	if a.reason == "ServiceNotFound" && !owned {
+		// Only a Service read again as gone counts as gone: the condition
+		// can be older than a Service made again since.
+		now, read := services[a.service]
+		switch {
+		case !read || now.err != nil:
+			return "; its Service could not be read just now, so this check cannot tell whether it is still gone: run Diagnostics again, and check its pods in " + a.shownNS()
+		case now.exists:
+			return "; its Service exists again, so the API server has not checked it since and it may be recovering: run Diagnostics again in a minute"
+		}
+		// The Service does not exist, so its pods say nothing; without
+		// olm.owner no CSV can be checked either.
+		if len(a.ownerHints()) > 0 {
+			return "; that may still manage it, so check it before removing anything"
+		}
+		find := "; find out which operator or install created it before removing anything"
+		if a.nameOK() {
+			find += " (" + apiServiceRecheckCmd(a.name) + " shows its uid, Service reference, owner references and olm.owner labels)"
+		}
+		return find
+	}
 	if a.reason != "ServiceNotFound" || !owned || csvs[ref].presence != csvAbsent {
 		return pods
 	}
@@ -425,7 +454,7 @@ func (a unavailableAPI) apiServiceRemedy(csvs map[csvRef]csvState, services map[
 }
 
 // apiServiceRecheckCmd shows an APIService's spec.service and owner
-// references (name already validated: removalCandidate).
+// references (name already validated by the caller).
 func apiServiceRecheckCmd(name string) string {
 	return "oc get apiservice " + name + ` -o jsonpath='{.metadata.uid}{"\n"}{.spec.service}{"\n"}{.metadata.ownerReferences}{"\n"}` +
 		`{.metadata.labels.olm\.owner}{"\n"}{.metadata.labels.olm\.owner\.namespace}{"\n"}'`

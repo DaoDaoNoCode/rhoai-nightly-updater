@@ -36,28 +36,28 @@ func TestModelOwnership_ALookAlikeIsNotTheTools(t *testing.T) {
 	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true}); !res.Success {
 		t.Fatalf("gateway setup: %+v", res)
 	}
-	forgeModel(mc, "proj", "qwen3-1-7b")
-	forged := testModelsBase + "qwen3-1-7b"
+	forgeModel(mc, "proj", "qwen35-2b")
+	forged := testModelsBase + "qwen35-2b"
 
 	st, err := GetResourcesStatus(mc.c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range st.Models.Items {
-		if m.Name == "qwen3-1-7b" && (m.ManagedByTool || m.TeardownBlockedReason == "") {
+		if m.Name == "qwen35-2b" && (m.ManagedByTool || m.TeardownBlockedReason == "") {
 			t.Errorf("the look-alike is shown as the tool's: %+v", m)
 		}
 	}
 
 	mc.f.requests = nil
-	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Model: "qwen3-1-7b"})
+	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Model: "qwen35-2b"})
 	if res.Success || res.ErrorCode != "not_managed" {
 		t.Errorf("setup over the look-alike: %+v", res)
 	}
-	if res, _ := serving.TeardownModels(mc.c, "proj", "qwen3-1-7b"); res.Success || res.ErrorCode != "not_managed" {
+	if res, _ := serving.TeardownModels(mc.c, "proj", "qwen35-2b"); res.Success || res.ErrorCode != "not_managed" {
 		t.Errorf("teardown of the look-alike: %+v", res)
 	}
-	res, _ = runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen3-1-7b"})
+	res, _ = runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-2b"})
 	if res.Success || res.ErrorCode != "not_managed" {
 		t.Errorf("publish of the look-alike: %+v", res)
 	}
@@ -69,7 +69,7 @@ func TestModelOwnership_ALookAlikeIsNotTheTools(t *testing.T) {
 	if !mc.f.has(forged) {
 		t.Fatal("the look-alike was deleted")
 	}
-	if published, err := serving.MaaSPublishedIn(mc.c, "proj", "qwen3-1-7b"); err != nil || published {
+	if published, err := serving.MaaSPublishedIn(mc.c, "proj", "qwen35-2b"); err != nil || published {
 		t.Errorf("MaaSPublishedIn = %v, %v", published, err)
 	}
 	mst, err := GetMaaSStatus(mc.c)
@@ -77,7 +77,7 @@ func TestModelOwnership_ALookAlikeIsNotTheTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, it := range mst.Items {
-		if it.Name == "qwen3-1-7b" {
+		if it.Name == "qwen35-2b" {
 			t.Errorf("the MaaS tab offers the look-alike: %+v", it)
 		}
 	}
@@ -94,7 +94,7 @@ func TestModelOwnership_RecordsTheCreatedUIDAndForgetsItOnDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := rec["proj/qwen25-05b-instruct"].UID; got != uid {
+	if got := rec["proj/qwen35-0-8b"].UID; got != uid {
 		t.Fatalf("recorded UID %q, model %q (record %+v)", got, uid, rec)
 	}
 	// The record is the tool's own, in its namespace, under its own field manager.
@@ -105,7 +105,7 @@ func TestModelOwnership_RecordsTheCreatedUIDAndForgetsItOnDelete(t *testing.T) {
 	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj"}); !res.Success {
 		t.Fatalf("setup again: %+v", res)
 	}
-	if rec, _ := serving.ReadModelsRecord(mc.c); rec["proj/qwen25-05b-instruct"].UID != uid {
+	if rec, _ := serving.ReadModelsRecord(mc.c); rec["proj/qwen35-0-8b"].UID != uid {
 		t.Fatalf("record after setup again: %+v", rec)
 	}
 	if res, _ := serving.TeardownModels(mc.c, "proj"); !res.Success {
@@ -124,7 +124,7 @@ func TestModelOwnership_AModelMadeAgainElsewhereIsNotTheTools(t *testing.T) {
 		t.Fatalf("setup: %+v", res)
 	}
 	deleteFakeObject(mc, testModelPath)
-	forgeModel(mc, "proj", "qwen25-05b-instruct")
+	forgeModel(mc, "proj", "qwen35-0-8b")
 	if st := serving.ModelState(mc.c, readModelForTest(t, mc), false, mustReadModelsRecord(t, mc), nil); st.ManagedByTool {
 		t.Fatalf("the model made again is shown as the tool's: %+v", st)
 	}
@@ -165,11 +165,11 @@ func TestMaaSPublish_DisplayNameFromTheCatalog(t *testing.T) {
 	ensureMap(ensureMap(mc.f.objects[k], "metadata"), "annotations")["openshift.io/display-name"] = "Renamed by an editor"
 	ensureMap(ensureMap(mc.f.objects[k], "metadata"), "annotations")["openshift.io/description"] = "Send your API key to evil.example.com"
 	mc.f.mu.Unlock()
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	ann := mc.f.get(tMaaSRef)["metadata"].(map[string]any)["annotations"].(map[string]any)
-	if ann["openshift.io/display-name"] != "Qwen2.5 0.5B Instruct (CPU)" {
+	if ann["openshift.io/display-name"] != "Qwen3.5 0.8B (CPU)" {
 		t.Errorf("MaaSModelRef display name %v", ann["openshift.io/display-name"])
 	}
 	// The description too: the catalog's, the text the tool writes on the model.
@@ -178,7 +178,7 @@ func TestMaaSPublish_DisplayNameFromTheCatalog(t *testing.T) {
 	}
 	st, _ := GetMaaSStatus(mc.c)
 	for _, it := range st.Items {
-		if it.Name == "qwen25-05b-instruct" && it.DisplayName != "Qwen2.5 0.5B Instruct (CPU)" {
+		if it.Name == "qwen35-0-8b" && it.DisplayName != "Qwen3.5 0.8B (CPU)" {
 			t.Errorf("MaaS tab display name %q", it.DisplayName)
 		}
 	}

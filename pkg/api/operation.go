@@ -334,6 +334,7 @@ var operationTypes = map[string][2]string{
 	"/api/components/dsc/reset":                     {"reset-dsc", "Reset the DataScienceCluster in place"},
 	"/api/components/dsc/hard-reset/stream":         {"hard-reset-dsc", "Hard reset the DataScienceCluster"},
 	"/api/components/dsc/hard-reset/finish":         {"finish-hard-reset-dsc", "Finish the hard reset of the DataScienceCluster"},
+	"/api/components/dsc/hard-reset/dismiss":        {"dismiss-hard-reset-dsc", "Dismiss the recorded hard reset of the DataScienceCluster"},
 	"/api/assist-rollout":                           {"assist-rollout", "Assist stuck rollouts"},
 	"/api/setup/pull-secret":                        {"create-pull-secret", "Configure pull secret"},
 	"/api/setup/pull-secret/registry-copy":          {"copy-registry-pull-secret", "Copy the pull secret for the internal registry"},

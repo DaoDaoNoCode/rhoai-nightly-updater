@@ -20,12 +20,16 @@ func TestDSCChangeRoutesValidateTheirRequest(t *testing.T) {
 	Register(mux)
 	var toggled []types.DSCToggleRequest
 	var reset []types.DSCPlanRequest
-	var finished []types.DSCFinishRequest
+	var finished, dismissed []types.DSCFinishRequest
 	var soft []types.DSCPlanRequest
-	prevSet, prevHard, prevFinish, prevSoft := setDSCManagementState, hardResetDSC, finishDSCHardReset, softResetDSC
+	prevSet, prevHard, prevFinish, prevSoft, prevDismiss := setDSCManagementState, hardResetDSC, finishDSCHardReset, softResetDSC, dismissDSCHardReset
 	t.Cleanup(func() {
-		setDSCManagementState, hardResetDSC, finishDSCHardReset, softResetDSC = prevSet, prevHard, prevFinish, prevSoft
+		setDSCManagementState, hardResetDSC, finishDSCHardReset, softResetDSC, dismissDSCHardReset = prevSet, prevHard, prevFinish, prevSoft, prevDismiss
 	})
+	dismissDSCHardReset = func(_ *cluster.Client, req types.DSCFinishRequest) (*types.OperationResponse, error) {
+		dismissed = append(dismissed, req)
+		return &types.OperationResponse{Success: true, Message: "ok"}, nil
+	}
 	softResetDSC = func(_ *cluster.Client, req types.DSCPlanRequest) (*types.OperationResponse, error) {
 		soft = append(soft, req)
 		return &types.OperationResponse{Success: true, Message: "ok"}, nil
@@ -62,6 +66,9 @@ func TestDSCChangeRoutesValidateTheirRequest(t *testing.T) {
 		{"/api/components/dsc/fix", `{"name":"default-dsc","uid":"u-1"}`, http.StatusBadRequest},
 		{"/api/components/dsc/hard-reset/finish", `{"name":"default-dsc"}`, http.StatusBadRequest},
 		{"/api/components/dsc/hard-reset/finish", `{"name":"default-dsc","token":"` + token + `"}`, http.StatusOK},
+		{"/api/components/dsc/hard-reset/dismiss", `{"name":"default-dsc"}`, http.StatusBadRequest},
+		{"/api/components/dsc/hard-reset/dismiss", `{"name":"default-dsc","token":"short"}`, http.StatusBadRequest},
+		{"/api/components/dsc/hard-reset/dismiss", `{"name":"default-dsc","token":"` + token + `"}`, http.StatusOK},
 	} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, postJSON(t, tc.path, "user:admin", tc.body))
@@ -81,6 +88,9 @@ func TestDSCChangeRoutesValidateTheirRequest(t *testing.T) {
 	}
 	if len(finished) != 1 || finished[0].Name != "default-dsc" || finished[0].Token != token {
 		t.Fatalf("finished = %+v", finished)
+	}
+	if len(dismissed) != 1 || dismissed[0].Name != "default-dsc" || dismissed[0].Token != token {
+		t.Fatalf("dismissed = %+v", dismissed)
 	}
 }
 

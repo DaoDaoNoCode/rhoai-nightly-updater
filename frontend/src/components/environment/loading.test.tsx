@@ -38,7 +38,7 @@ const maas: MaaSStatus = {
 const kueueNone = { instance: { found: true, available: true, v1beta2: true, ready: true, kueueReady: "True" }, objects: [], quota: "14 CPUs, 44Gi of memory and 12Gi of ephemeral storage", samples: [], optIn: { profile: { kind: "HardwareProfile", name: "nightly-kueue-cpu", present: false } }, defaultRayImage: "quay.io/modh/ray:2.47.1-py311-cu121" };
 const observabilityNone = { configured: false, managedByTool: false, ready: false, namespace: "redhat-ods-monitoring", parts: [{ id: "monitoring-settings", title: "Monitoring settings (DSCInitialization)", state: "missing" }], setupPlan: ["DSCInitialization default-dsci: add spec.monitoring.usageLogs"] };
 const registryAbsent: ModelRegistryStatus = { name: "nightly-registry", namespace: "rhoai-model-registries", component: "aiHub", state: "absent" };
-const qwen: PlaygroundModel = { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", source: "namespace", status: "Running", ready: true, chat: true };
+const qwen: PlaygroundModel = { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", source: "namespace", status: "Running", ready: true, chat: true };
 
 /** Every read the page makes, held; the pipeline sample's spec never answers (it is not what these tests look at). */
 function stubHeld() {
@@ -218,10 +218,10 @@ describe("Environment loading: the feature tabs", () => {
     expect(within(panel()).getByText("Loading what MaaS needs")).toBeInTheDocument();
     expect(within(screen.getByRole("grid", { name: "This tool's models in MaaS" })).getByText("Loading this tool's models in MaaS")).toBeInTheDocument();
     expect(panel()).not.toHaveTextContent(NEGATIVE);
-    await g.maas.send({ ...maas, items: [{ namespace: "dev", name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not published" }] });
+    await g.maas.send({ ...maas, items: [{ namespace: "dev", name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not published" }] });
     expect(within(panel()).queryByText(/^Loading /)).toBeNull();
     expect(screen.getByRole("listitem", { name: /^MaaS in the DataScienceCluster/ })).toBeInTheDocument();
-    expect(screen.getByText("Qwen2.5 0.5B Instruct (CPU)").closest("tr")).toHaveTextContent("Not published");
+    expect(screen.getByText("Qwen3.5 0.8B (CPU)").closest("tr")).toHaveTextContent("Not published");
   });
 
   it("maas: a status that cannot be read says so with Try again instead of empty lists", async () => {
@@ -318,7 +318,7 @@ describe("Environment loading: another project", () => {
     await g.status.send(status);
     await g.playground.send({ ...playground, project: "dev", models: [qwen] });
     const models = () => screen.getByRole("listitem", { name: /^Models/ });
-    expect(within(models()).getByText("Qwen2.5 0.5B Instruct (CPU)")).toBeInTheDocument();
+    expect(within(models()).getByText("Qwen3.5 0.8B (CPU)")).toBeInTheDocument();
 
     await chooseProject("team");
     expect(g.playground.pending()).toEqual(["/api/resources/playground?project=team"]);

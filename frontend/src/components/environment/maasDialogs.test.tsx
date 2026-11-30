@@ -57,30 +57,30 @@ describe("MaaS dialogs", () => {
   it("Publish sends the chosen preset and audience; the published table shows the limit; Change limit edits it", async () => {
     const api = stubApi({ "/api/resources/status": status, "/api/resources/projects": { projects: ["dev"] },
       "/api/resources/maas": maas({ parts: [{ id: "dsc", title: "MaaS in the DataScienceCluster", state: "ready" }], platform: { deployed: true, ready: true, managedByTool: true },
-        items: [{ namespace: "dev", name: "qwen3-1-7b", displayName: "Qwen3 1.7B", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not published" }] }),
+        items: [{ namespace: "dev", name: "qwen35-2b", displayName: "Qwen3.5 2B", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false, message: "Not published" }] }),
       "POST /api/resources/maas/stream": done });
     open();
     fireEvent.click(await screen.findByRole("button", { name: "Publish" }));
-    const dialog = await screen.findByRole("dialog", { name: /Publish Qwen3 1.7B in dev to MaaS\?/ });
+    const dialog = await screen.findByRole("dialog", { name: /Publish Qwen3.5 2B in dev to MaaS\?/ });
     fireEvent.click(within(dialog).getByRole("radio", { name: /Premium example: 100,000 tokens a day/ }));
     fireEvent.click(within(dialog).getByRole("radio", { name: /Specific groups and users/ }));
     const publish = within(dialog).getByRole("button", { name: "Publish" });
     expect(publish).toBeDisabled();
     fireEvent.change(within(dialog).getByLabelText("Groups"), { target: { value: "ml-team\ndata" } });
     fireEvent.click(publish);
-    await screen.findByRole("dialog", { name: "Publish Qwen3 1.7B in dev" });
-    expect(api.bodies["POST /api/resources/maas/stream"]).toEqual([{ action: "publish", project: "dev", model: "qwen3-1-7b", limit: { preset: "premium" }, access: { everyone: false, groups: ["ml-team", "data"], users: [] } }]);
+    await screen.findByRole("dialog", { name: "Publish Qwen3.5 2B in dev" });
+    expect(api.bodies["POST /api/resources/maas/stream"]).toEqual([{ action: "publish", project: "dev", model: "qwen35-2b", limit: { preset: "premium" }, access: { everyone: false, groups: ["ml-team", "data"], users: [] } }]);
   });
 
   it("Publish warns about groups with no OpenShift Group while they are typed", async () => {
     const api = stubApi({ "/api/resources/status": status, "/api/resources/projects": { projects: ["dev"] },
       "/api/resources/maas": maas({ parts: [{ id: "dsc", title: "MaaS in the DataScienceCluster", state: "ready" }], platform: { deployed: true, ready: true, managedByTool: true },
-        items: [{ namespace: "dev", name: "qwen3-1-7b", displayName: "Qwen3 1.7B", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false }] }),
+        items: [{ namespace: "dev", name: "qwen35-2b", displayName: "Qwen3.5 2B", deployed: false, ready: false, managedByTool: true, modelReady: true, published: false }] }),
       "/api/resources/maas/groups": [{ name: "nobody-yet", missing: true, message: "x", commands: "oc adm groups new nobody-yet" }],
       "POST /api/resources/maas/stream": done });
     open();
     fireEvent.click(await screen.findByRole("button", { name: "Publish" }));
-    const dialog = await screen.findByRole("dialog", { name: /Publish Qwen3 1.7B in dev to MaaS\?/ });
+    const dialog = await screen.findByRole("dialog", { name: /Publish Qwen3.5 2B in dev to MaaS\?/ });
     fireEvent.click(within(dialog).getByRole("radio", { name: /Specific groups and users/ }));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -103,16 +103,16 @@ describe("MaaS dialogs", () => {
     const api = stubApi({ "/api/resources/status": status, "/api/resources/projects": { projects: ["dev"] },
       "/api/resources/maas": maas({ parts: [{ id: "dsc", title: "MaaS in the DataScienceCluster", state: "ready" }], platform: { deployed: true, ready: true, managedByTool: true },
         access: { everyone: false, groups: ["ml-team"], groupProblems: [{ name: "ml-team", missing: true, message: "ml-team is not a group on this cluster.", commands: "oc adm groups new ml-team" }] },
-        items: [{ namespace: "dev", name: "qwen3-1-7b", displayName: "Qwen3 1.7B", deployed: true, ready: true, managedByTool: true, modelReady: true, published: true, limit: { preset: "free", rates: [{ limit: 100, window: "1m" }] } }] }),
+        items: [{ namespace: "dev", name: "qwen35-2b", displayName: "Qwen3.5 2B", deployed: true, ready: true, managedByTool: true, modelReady: true, published: true, limit: { preset: "free", rates: [{ limit: 100, window: "1m" }] } }] }),
       "POST /api/resources/maas/stream": done });
     open();
-    const row = (await screen.findByText("Qwen3 1.7B")).closest("tr")!;
+    const row = (await screen.findByText("Qwen3.5 2B")).closest("tr")!;
     expect(within(row).getByText("100 tokens a minute")).toBeInTheDocument();
     expect(screen.getAllByText("Only group ml-team").length).toBeGreaterThan(0);
     expect(screen.getByText("Group ml-team does not exist")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy the commands that create group ml-team" })).toBeInTheDocument();
     fireEvent.click(within(row).getByRole("button", { name: "Change limit" }));
-    const dialog = await screen.findByRole("dialog", { name: /Change the limit of Qwen3 1.7B in dev\?/ });
+    const dialog = await screen.findByRole("dialog", { name: /Change the limit of Qwen3.5 2B in dev\?/ });
     fireEvent.click(within(dialog).getByRole("radio", { name: /Custom/ }));
     fireEvent.change(within(dialog).getByLabelText("Limit 1: tokens"), { target: { value: "0" } });
     expect(within(dialog).getByLabelText("Limit 1: tokens")).toHaveAttribute("aria-invalid", "true");
@@ -137,8 +137,8 @@ describe("MaaS dialogs", () => {
     expect(unit).toHaveAccessibleDescription("hours");
     expect(unit).toHaveFocus();
     fireEvent.click(within(dialog).getByRole("button", { name: "Change limit" }));
-    await screen.findByRole("dialog", { name: "Change the limit of Qwen3 1.7B in dev" });
-    expect(api.bodies["POST /api/resources/maas/stream"]).toEqual([{ action: "change-limit", project: "dev", model: "qwen3-1-7b", limit: { preset: "custom", rates: [{ limit: 500, window: "1h" }] } }]);
+    await screen.findByRole("dialog", { name: "Change the limit of Qwen3.5 2B in dev" });
+    expect(api.bodies["POST /api/resources/maas/stream"]).toEqual([{ action: "change-limit", project: "dev", model: "qwen35-2b", limit: { preset: "custom", rates: [{ limit: 500, window: "1h" }] } }]);
   });
 
   it("Change database from your PostgreSQL says it is not changed or deleted, and warns only for another database", async () => {
