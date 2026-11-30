@@ -204,6 +204,9 @@ type mlflowSample struct {
 	add        func(t *Target, log func(string)) (string, error)
 	remove     func(t *Target, log func(string)) (string, error)
 	regenerate func(t *Target, log func(string)) (string, error)
+	// removeAs is remove of only the objects that are still the ones of
+	// identity want (parseIdentity of a recorded Identity).
+	removeAs func(t *Target, log func(string), want map[string]string) (string, error)
 }
 
 // mlflowSamples returns the samples by ID. It is a function, not a
@@ -212,9 +215,9 @@ type mlflowSample struct {
 func mlflowSamples() map[string]mlflowSample {
 	return map[string]mlflowSample{
 		SampleGenAIDemo: {status: demoStatus, add: addGenAIDemo, regenerate: regenerateGenAIDemo},
-		SampleTraining:  {status: trainingStatus, add: addTraining, remove: removeTraining},
-		SampleMCPServer: {status: mcpStatus, add: addMCP, remove: removeMCP},
-		SampleSkill:     {status: skillStatus, add: addSkill, remove: removeSkill},
+		SampleTraining:  {status: trainingStatus, add: addTraining, remove: removeTraining, removeAs: removeTrainingAs},
+		SampleMCPServer: {status: mcpStatus, add: addMCP, remove: removeMCP, removeAs: removeMCPAs},
+		SampleSkill:     {status: skillStatus, add: addSkill, remove: removeSkill, removeAs: removeSkillAs},
 	}
 }
 
@@ -437,6 +440,14 @@ func RunSamples(c *kube.Client, req types.MLflowSamplesRequest, onStep func(type
 		}
 		s := samples[id]
 		fn := map[string]func(*Target, func(string)) (string, error){"add": s.add, "remove": s.remove, "regenerate": s.regenerate}[req.Action]
+		if want, ok := req.Expect[id]; ok && req.Action == "remove" {
+			// Only what is still the recorded sample (a project recipe's
+			// Clean up); no recorded identity, or no way to check: nothing.
+			fn = nil
+			if s.removeAs != nil && want != "" {
+				fn = func(t *Target, log func(string)) (string, error) { return s.removeAs(t, log, parseIdentity(want)) }
+			}
+		}
 		name := mlflowSampleNames[id]
 		if fn == nil {
 			failed = append(failed, name)

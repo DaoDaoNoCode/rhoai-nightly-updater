@@ -2,9 +2,6 @@ package mlflow
 
 import (
 	"net/url"
-	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
@@ -67,29 +64,6 @@ func (t *Target) registeredModel(name string) (*mlflowRegisteredModel, error) {
 	return &out.RegisteredModel, nil
 }
 
-// mlflowMillis is an MLflow timestamp in milliseconds, sent as a JSON
-// number or string; "" when absent or of another shape.
-type mlflowMillis string
-
-func (m *mlflowMillis) UnmarshalJSON(b []byte) error {
-	s := strings.Trim(string(b), `"`)
-	if n, err := strconv.ParseInt(s, 10, 64); err != nil || n <= 0 {
-		*m = ""
-		return nil
-	}
-	*m = mlflowMillis(s)
-	return nil
-}
-
-// sampleIdentity is a SampleStatus Identity: its parts ("key=value"), ""
-// when a value is unknown.
-func sampleIdentity(parts ...string) string {
-	if slices.ContainsFunc(parts, func(p string) bool { return p == "" || strings.HasSuffix(p, "=") }) {
-		return ""
-	}
-	return strings.Join(parts, ",")
-}
-
 func experimentMarked(e *mlflowExperiment, sample string) bool {
 	v, ok := e.tag(SampleMarkerKey)
 	return ok && v == sample
@@ -115,12 +89,20 @@ func trainingStatus(t *Target) types.SampleStatus {
 	}
 	if exp != nil && exp.active() {
 		s.Link = t.ExperimentLink(exp.ExperimentID)
-		if model != nil && exp.ExperimentID != "" && model.CreationTimestamp != "" {
-			// A restored experiment keeps its ID; the registered model is
-			// made again by an Add after a remove (a hard delete).
-			s.Identity = sampleIdentity("experiment="+exp.ExperimentID, "model="+string(model.CreationTimestamp))
-		}
 	}
+	// Each object on its own (a Clean up that removed one and stopped
+	// removes the other on its retry). A restored experiment keeps its ID;
+	// the registered model is made again by an Add after a remove (a hard
+	// delete), so a model of another creation time means the sample was
+	// added again.
+	parts := map[string]string{}
+	if exp != nil && exp.active() {
+		parts["experiment"] = exp.ExperimentID
+	}
+	if model != nil {
+		parts["model"] = string(model.CreationTimestamp)
+	}
+	setParts(&s, parts)
 	switch {
 	case exp == nil && model == nil:
 		s.State, s.Actions = "absent", []string{"add"}

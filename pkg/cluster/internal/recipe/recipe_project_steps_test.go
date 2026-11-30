@@ -239,7 +239,7 @@ func installProjectSeams(t *testing.T) *projectSeams {
 		st := &types.MLflowSamplesStatus{Available: true}
 		for _, id := range []string{"training", "mcp-server"} {
 			if f.samplesIn[id] {
-				st.Samples = append(st.Samples, types.SampleStatus{ID: id, Name: "Sample " + id, State: "present", Actions: []string{"remove"}, Identity: f.identity[id]})
+				st.Samples = append(st.Samples, types.SampleStatus{ID: id, Name: "Sample " + id, State: "present", Actions: []string{"remove"}, Identity: f.identity[id], Parts: partsOf(f.identity[id])})
 			} else {
 				st.Samples = append(st.Samples, types.SampleStatus{ID: id, State: "absent", Actions: []string{"add"}})
 			}
@@ -478,4 +478,17 @@ func TestProjectRecipe_CleanupRemovesOnlyTheSamplesTheRunAdded(t *testing.T) {
 	if res, _ := step.Run(c, &State{}, func(types.UpdateStepEvent) {}); len(removed()) != 0 || !res.Success {
 		t.Fatalf("legacy removal %+v", res)
 	}
+}
+
+// partsOf is a SampleStatus's Parts as an Identity says them (nil for "").
+func partsOf(identity string) map[string]string {
+	if identity == "" {
+		return nil
+	}
+	out := map[string]string{}
+	for p := range strings.SplitSeq(identity, ",") {
+		k, v, _ := strings.Cut(p, "=")
+		out[k] = v
+	}
+	return out
 }

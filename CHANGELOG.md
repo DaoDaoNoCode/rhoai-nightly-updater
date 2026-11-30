@@ -963,6 +963,10 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   one MLflow does not report creation times for, and those of runs recorded
   before this change are left unchanged; the Clean up preview and the step's
   result say which and why (remove them on the MLflow tab if not needed).
+  Each object is checked on its own (a Clean up that removed the registered
+  model and failed on the experiment removes the experiment on its retry,
+  and is not done while it is there), is read again right before its delete,
+  and the experiment is deleted by its recorded ID.
 - **A failed access review refuses only what needs it.** On a project's
   page (users who are not cluster-admins), one SelfSubjectAccessReview
   that fails no longer makes every action unknown: only the actions, and

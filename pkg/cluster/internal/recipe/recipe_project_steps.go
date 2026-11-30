@@ -962,41 +962,48 @@ func recordAddedSamples(c *kube.Client, s *State, project string, ids []string) 
 		return
 	}
 	for _, sm := range st.Samples {
-		if slices.Contains(removableSamples(st, ids), sm.ID) {
+		if removable(sm, ids) {
 			s.AddCreated(types.RecipeCreatedPart{Part: sampleCreatedPrefix + sm.ID, UID: sm.Identity})
 		}
 	}
+}
+
+// removable: s is one of ids and its state allows Remove.
+func removable(s types.SampleStatus, ids []string) bool {
+	return slices.Contains(ids, s.ID) && slices.Contains(s.Actions, "remove")
 }
 
 // removableSamples are the samples of ids whose state allows Remove.
 func removableSamples(st *types.MLflowSamplesStatus, ids []string) []string {
 	var out []string
 	for _, s := range st.Samples {
-		if slices.Contains(ids, s.ID) && slices.Contains(s.Actions, "remove") {
+		if removable(s, ids) {
 			out = append(out, s.ID)
 		}
 	}
 	return out
 }
 
-// verifiedSamples splits the removable samples of ids into those that are
-// still the very ones the run added (their identity now is the one the run
-// recorded, identities) and the others, which are left unchanged: note
-// says why, in plain words ("" when none is left). A sample whose identity
-// is unknown, then or now (a run recorded before identities, an MLflow
-// that does not report creation times), cannot be told from one removed
-// and added again since, so it is never removed automatically.
+// verifiedSamples splits the removable samples of ids into those whose
+// objects there now are still the ones the run added (mlflow.AsAdded
+// against the identity the run recorded, identities; each object on its
+// own, so what a Clean up that stopped left is removed by its retry) and
+// the others, which are left unchanged: note says why, in plain words (""
+// when none is left). A sample whose identity is unknown, then or now (a
+// run recorded before identities, an MLflow that does not report creation
+// times), cannot be told from one removed and added again since, so it is
+// never removed automatically.
 func verifiedSamples(st *types.MLflowSamplesStatus, ids []string, identities map[string]string) (remove []string, note string) {
 	var changed, unknown []string
 	for _, s := range st.Samples {
-		if !slices.Contains(removableSamples(st, ids), s.ID) {
+		if !removable(s, ids) {
 			continue
 		}
-		recorded := identities[s.ID]
+		same, other := mlflow.AsAdded(s, identities[s.ID])
 		switch {
-		case recorded != "" && s.Identity == recorded:
+		case same:
 			remove = append(remove, s.ID)
-		case recorded != "" && s.Identity != "":
+		case other:
 			changed = append(changed, kube.FirstNonEmpty(s.Name, s.ID))
 		default:
 			unknown = append(unknown, kube.FirstNonEmpty(s.Name, s.ID))
@@ -1054,7 +1061,13 @@ func runRemoveSamples(project string, ids []string, identities map[string]string
 			}
 			return &types.OperationResponse{Success: true, Message: "No sample the run added is left to remove." + note}, nil
 		}
-		res, err := runSamples(c, types.MLflowSamplesRequest{Project: project, Action: "remove", Samples: present}, emit)
+		// Each object is read again right before its delete and left
+		// unchanged when it is not the recorded one any more (Expect).
+		expect := map[string]string{}
+		for _, id := range present {
+			expect[id] = identities[id]
+		}
+		res, err := runSamples(c, types.MLflowSamplesRequest{Project: project, Action: "remove", Samples: present, Expect: expect}, emit)
 		if res != nil && note != "" {
 			out := *res
 			out.Message += note

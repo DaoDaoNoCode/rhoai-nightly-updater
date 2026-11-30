@@ -102,7 +102,7 @@ func mcpStatus(t *Target) types.SampleStatus {
 		s.Message = foreignMessage("MCP server '" + MCPSampleName + "'")
 		return s
 	}
-	s.Identity = registryIdentity(srv.CreationTimestamp)
+	setParts(&s, map[string]string{"created": string(srv.CreationTimestamp)})
 	if srv.Status != "active" {
 		s.Missing = append(s.Missing, "active version")
 	}
@@ -116,15 +116,6 @@ func mcpStatus(t *Target) types.SampleStatus {
 	s.State, s.Actions = "present", []string{"remove"}
 	s.Message = "Points at " + mcpSampleURL + "; the playground needs internet access to call it."
 	return s
-}
-
-// registryIdentity is the Identity of a registry entry: its creation time
-// ("" when MLflow does not report it).
-func registryIdentity(created mlflowMillis) string {
-	if created == "" {
-		return ""
-	}
-	return "created=" + string(created)
 }
 
 // skill is SkillResponse (skill_registry_api.py:141-155).
@@ -155,9 +146,9 @@ func skillStatus(t *Target) types.SampleStatus {
 		s.Message = foreignMessage("Skill '" + SkillSampleName + "'")
 	case sk.LatestVersion == nil:
 		s.State, s.Actions, s.Missing = "partial", []string{"add", "remove"}, []string{"version"}
-		s.Identity = registryIdentity(sk.CreationTimestamp)
+		setParts(&s, map[string]string{"created": string(sk.CreationTimestamp)})
 	default:
-		s.Identity = registryIdentity(sk.CreationTimestamp)
+		setParts(&s, map[string]string{"created": string(sk.CreationTimestamp)})
 		s.State, s.Actions = "present", []string{"remove"}
 		s.Message = "Registers " + skillSampleSource + " (" + SkillSampleSubpath + " at " + SkillSampleRef[:12] + "); the dashboard's Skills page needs the skillRegistry feature flag."
 	}
