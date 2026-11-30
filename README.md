@@ -74,12 +74,13 @@ Every nightly tag on Quay: filter, see the contents of a build, compare it with 
 
 ### Dashboard Dev: try an odh-dashboard PR
 
-![Dashboard Dev with an active session for PR #5123, the deploy form and the Dashboard containers card](docs/images/page-dashboard-dev.png)
+![Dashboard Dev with an active session for PR #5123 and its newer-build notice, the deploy form (What to deploy, Build, Operator build) and the Dashboard containers card](docs/images/page-dashboard-dev.png)
 
 - **Dashboard Dev session active: PR #5123**: who deployed which build, and when. Everyone on the cluster sees this dashboard until someone reverts.
 - **Revert to default** restores the release images.
+- **Deploy a dashboard build**: choose **What to deploy** (a pull request by its number, or the latest main build), the **Build** (RHOAI Konflux or ODH OpenShift CI) and the **Operator build** (the installed operator, or `quay.io/opendatahub/odh-dashboard-operator` of the same PR or main build, which runs with the installed release's CRDs and RBAC), then **Deploy PR** or **Deploy latest main**.
 - **Dashboard containers**: the commit each container runs, when it was built, and how far it is behind upstream `main` (or the PR's latest commit, "PR #5123 has 2 newer commits"), with **Compare** on GitHub.
-- **Newer build available**: the tag has moved on to a newer build. **Deploy PR** or **Deploy latest main** again switches to it.
+- **Newer build available**: the tag has moved on to a newer build. The session card says for how many containers ("PR #5123 has a newer build for 1 container."), and **Deploy PR #5123 again** (or **Deploy latest main again**) switches to it.
 
 It deploys RHOAI Konflux builds (`odh-pr-<N>`, `odh-stable`) or ODH OpenShift CI builds (`pr-<N>`, `main`). **Deploy latest main** pins the build under its commit tag (`:<commit>@sha256:...`), so the cluster names the commit it runs even after the `main` or `odh-stable` tag has moved on.
 
@@ -87,9 +88,9 @@ It deploys RHOAI Konflux builds (`odh-pr-<N>`, `odh-stable`) or ODH OpenShift CI
 
 One tab per feature after an **Overview**, kept in the address so a link opens the same view (`?tab=storage`, `?tab=pipelines&project=<name>`, `?tab=mlflow`, `?tab=models&project=<name>`).
 
-![Environment Overview: 3 of 9 ready; S3 storage Ready with Open admin UI; Pipelines Ready in dev-project with Open pipelines and Run a sample pipeline; MLflow Ready, Not managed by this tool, with Open MLflow experiments and Add sample data; the other features Not set up, each with its next step; Clean up everything](docs/images/page-test-resources.png)
+![Environment Overview: 3 of 10 ready; S3 storage Ready with Open admin UI; Pipelines Ready in dev-project with Open pipelines and Run a sample pipeline; MLflow Ready, Not managed by this tool, with Open MLflow experiments and Add sample data; the other features Not set up, each with its next step; Clean up everything](docs/images/page-test-resources.png)
 
-- How many features are ready ("3 of 9 ready").
+- How many features are ready ("3 of 10 ready").
 - Each feature links to its tab (a project-scoped one with its project).
 - Its state, from the same function as the tab: **Ready**, **Not set up**, **Needs attention**, **Error**, ... Something this tool did not create reads **Ready**, with **Not managed by this tool** under the label: ownership never counts as not ready. A project-scoped feature summarises the projects that have it ("Ready in juntao-test", "Ready in 3 projects", "Error in 1 of 3 projects", "Not set up in any project"); with several, **Show projects** lists each one with its state and a link to the tab there.
 - The next step, a link in the row: **Open pipelines** in its one ready project (with several ready projects, **Choose a project**: the tab's picker decides; with a problem in one of several, **Open** that project), **Open MLflow experiments** (MLflow's experiments in the dashboard), **Open admin UI** (the S3 storage's), **Set up** (confirm, then a check that every part can be set up, then the missing parts in order, each counted only once it works), **Migrate storage**, **Show issue** (opens the tab at that part; a problem with the S3 storage opens the S3 storage tab, from its row or from Pipelines) or **Choose a project**. A step that cannot run says why under it.
@@ -278,7 +279,7 @@ The MLflow tab's **Sample data**:
 
 The other samples are a training experiment with three runs and a registered model (`champion` alias), an MCP server entry (DeepWiki's public server; the Gen AI playground needs internet access to call it) and an agent skill. Everything the tool adds is tagged `rhoai-nightly-updater.sample`, and Remove deletes only that. Readers see every action disabled with the reason; without a working MLflow the section links to Set up.
 
-The Pipelines tab's **Run a sample pipeline** (also on a user's Environment page, [screenshot](docs/images/page-user-environment.png)):
+The Pipelines tab's **Run a sample pipeline** (also on a user's Environment page, under **How to run a sample pipeline, to check that runs work**, [screenshot](docs/images/page-user-environment.png)):
 
 - **Download rhoai-nightly-sample.yaml**: a two-step pipeline (write a small file to the S3 storage, read it back). The image is UBI 9 minimal, pinned by digest; on a disconnected cluster, mirror it or set `SAMPLE_PIPELINE_IMAGE`. **Show the pipeline YAML** shows it with a copy button.
 - **Open pipelines in dev-project**: choose Import pipeline and the file, then Create run.

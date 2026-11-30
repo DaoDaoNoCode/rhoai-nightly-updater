@@ -574,7 +574,7 @@ What users notice:
   [SECURITY.md, Per-user views](../SECURITY.md#per-user-views-500); the
   pages: [README, Not a cluster-admin?](../README.md#not-a-cluster-admin-what-you-see).
 
-![Environment for a user who is not a cluster-admin: A cluster-admin sets up the shared parts; the project dev-project with its pipeline server dspa Ready, a model, Set up workbench, the Gen AI playground with Delete, the MLflow sample data with Add and Remove, and the sample pipeline](images/page-user-environment.png)
+![Environment for a user who is not a cluster-admin: the project dev-project; A cluster-admin sets up the shared parts, collapsed; Run a recipe in this project, with Already set up on the parts the project has; the project's S3 storage and its pipeline server dspa Ready; a model; Set up workbench; the Gen AI playground with Delete; the MLflow sample data with Add and Remove](images/page-user-environment.png)
 
 
 **MaaS subscription priority.** Earlier versions gave this tool's

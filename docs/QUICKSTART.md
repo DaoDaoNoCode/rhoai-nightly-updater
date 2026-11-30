@@ -234,7 +234,7 @@ Open **Components**, then **Diagnostics**.
 
 ## 7. Environment: pipelines and S3 storage
 
-Steps 7 to 11 are optional: each sets up one feature to develop against or reproduce an issue with. Open **Environment**. The **Overview** has one row per feature (S3 storage, Pipelines, MLflow, Models, Playground, MaaS) with its state and next step; each feature has its own tab.
+Steps 7 to 11 are optional: each sets up one feature to develop against or reproduce an issue with. Open **Environment**. The **Overview** has one row per feature (S3 storage, Pipelines, Workbench, MLflow, Model registry, Models, Playground, Distributed workloads, MaaS, Observability) with its state and next step; each feature has its own tab.
 
 ![Environment Overview: each feature with its state and next step, and Clean up everything](images/page-test-resources.png)
 
@@ -313,7 +313,7 @@ The **Observability** tab sets up RHOAI's monitoring for the MaaS usage logs and
 | Update to a new nightly | Status → **Update to latest**, or **Update to a specific build** |
 | Re-deploy the installed version (same version, fresh pods) | Status → Recovery → **Re-deploy operator** |
 | Switch to stable, another nightly, or an exact older build | Status → Recovery → **Choose a build** (downgrades need a confirmation checkbox) |
-| Test an odh-dashboard PR or main | Dashboard Dev → choose the RHOAI (Konflux) or ODH (OpenShift CI) build → **Deploy PR** or **Deploy latest main**; **Revert to default** when done. The containers card shows each container's commit, how far behind `main` (or the PR) it is, and when a newer build exists |
+| Test an odh-dashboard PR or main | Dashboard Dev → choose a pull request or the latest main build, the RHOAI (Konflux) or ODH (OpenShift CI) build and the operator build → **Deploy PR** or **Deploy latest main**; **Revert to default** when done. The containers card shows each container's commit, how far behind `main` (or the PR) it is, and when a newer build exists |
 | S3 storage (SeaweedFS), pipeline servers, MLflow, models, the playground, MaaS | Environment |
 | Which nightly contains PR #N? | Build Explorer → search `#123` ([Build Explorer search](../README.md#build-explorer-search)) |
 | Something looks wrong | Diagnostics → open the problem; automatic fixes ask for confirmation. [RUNBOOK](../RUNBOOK.md) |
