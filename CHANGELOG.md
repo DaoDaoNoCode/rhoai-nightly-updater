@@ -39,7 +39,9 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   Preview), labelled "Test identity provider, not a supported production
   setup". **Check** shows a test user's token claims next to MaaS's
   requirements and calls `/maas-api/v1/models` with it; **Show password**
-  reads a password on request. Set up refuses a `spec.oidc` someone else
+  reads a password on request. Set up needs a model published through MaaS first (maas-controller
+  writes `spec.oidc` into its gateway only when it reconciles an access
+  policy), refuses a `spec.oidc` someone else
   set, and points MaaS only at a host whose Route the default router
   admitted for it (the host is predictable). Clean up revokes the test
   users' API keys with their own tokens first (never the admin's OpenShift

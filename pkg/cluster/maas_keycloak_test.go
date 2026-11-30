@@ -33,6 +33,7 @@ const (
 	kcAuth      = "/apis/kuadrant.io/v1/namespaces/openshift-ingress/authpolicies/maas-gateway-auth"
 	kcGateway   = "/apis/gateway.networking.k8s.io/v1/namespaces/openshift-ingress/gateways/maas-default-gateway"
 	kcRoute     = "/apis/route.openshift.io/v1/namespaces/" + serving.KeycloakNamespace + "/routes/keycloak-ingress-x7k2p"
+	kcAccess    = "/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maasauthpolicies/rhoai-nightly-updater-access"
 )
 
 // kcIdP fakes Keycloak's token endpoint and the MaaS gateway on one https
@@ -279,6 +280,9 @@ type kcCluster struct {
 	authNotEnforced bool
 	// authStale: Kuadrant's Enforced is for an older generation.
 	authStale bool
+	// authFrozen: maas-controller does not rewrite the AuthPolicy (it has
+	// no access policy to reconcile): it stays as it is.
+	authFrozen bool
 	// subStatus, when set, is the Subscription's status at its n-th read.
 	subStatus func(n int) map[string]any
 }
@@ -293,6 +297,9 @@ func newKCCluster(t *testing.T) *kcCluster {
 	k.u.SetUsername("kube:admin")
 	f.groups = map[string]string{"/apis/k8s.keycloak.org": `{"name":"k8s.keycloak.org","versions":[{"version":"v2beta1"},{"version":"v2alpha1"}],"preferredVersion":{"version":"v2beta1"}}`}
 	f.putJSON(kcTenant, `{"metadata":{"name":"models-as-a-service","resourceVersion":"7"},"spec":{},"status":{"tenantNamespace":"models-as-a-service","conditions":[{"type":"Ready","status":"True"}]}}`)
+	// An access policy (a model published through MaaS): maas-controller
+	// writes spec.oidc into the gateway's AuthPolicy when it reconciles one.
+	f.putJSON(kcAccess, `{"metadata":{"name":"rhoai-nightly-updater-access","namespace":"models-as-a-service"}}`)
 	// maas-api's namespace for the manual key commands, as RHOAI 3.7 reports it.
 	f.putJSON("/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maastenantconfigs/default-tenant", `{"status":{"infraNamespace":"redhat-ai-gateway-infra"}}`)
 	f.putJSON(kcGateway, `{"spec":{"listeners":[{"name":"https","hostname":"`+k.idp.host+`"}]},"status":{"conditions":[{"type":"Programmed","status":"True"}]}}`)
@@ -351,6 +358,9 @@ func newKCCluster(t *testing.T) *kcCluster {
 				k.idp.mu.Unlock()
 			}
 		case kcAuth:
+			if k.authFrozen {
+				break
+			}
 			ten := f.objects[fakeKey{gv: "maas.opendatahub.io/v1alpha1", ns: "ai-tenants", plural: "aitenants", name: "models-as-a-service"}]
 			oidc, _ := ensureMap(ten, "spec")["oidc"].(map[string]any)
 			auth := ensureMap(ensureMap(ensureMap(ensureMap(obj, "spec"), "defaults"), "rules"), "authentication")
@@ -1780,4 +1790,93 @@ func TestKeycloakCleanupRecordsTheIssuerFromTheMark(t *testing.T) {
 		t.Fatalf("status: %+v", st)
 	}
 	k.finish(t)
+}
+
+// MaaS writes a tenant's spec.oidc into its gateway only when it reconciles
+// an access policy: with none, Set up refuses before it writes anything, and
+// a failed read of them refuses too.
+func TestKeycloakSetupNeedsAnAccessPolicy(t *testing.T) {
+	k := newKCCluster(t)
+	k.f.mu.Lock()
+	ak, _ := parseFakePath(kcAccess)
+	delete(k.f.objects, ak)
+	k.f.mu.Unlock()
+	// Writes apart from this tool's activity and records (ConfigMaps).
+	kcWrites := func(writes []string) []string {
+		return slices.DeleteFunc(writes, func(w string) bool { return strings.HasSuffix(w, "/configmaps") })
+	}
+	res, writes := k.setupWrites(t)
+	if res.Success || res.ErrorCode != "prerequisites" || !strings.Contains(res.Message, "MaaS adds a sign-in to its gateway only once it has an access policy: publish a model through MaaS first") || len(kcWrites(writes)) != 0 {
+		t.Fatalf("%+v %v", res, writes)
+	}
+	k.f.fail["GET /apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maasauthpolicies"] = http.StatusForbidden
+	if res, writes := k.setupWrites(t); res.Success || !strings.Contains(res.Message, "Cannot read MaaS's access policies") || len(kcWrites(writes)) != 0 {
+		t.Fatalf("%+v %v", res, writes)
+	}
+}
+
+// The access policy goes while Set up runs and maas-controller leaves the
+// AuthPolicy as it is: the wait for the realm says why.
+func TestKeycloakSetupTimeoutSaysWhyWithoutAnAccessPolicy(t *testing.T) {
+	k := newKCCluster(t)
+	k.authFrozen = true
+	prev := k.f.beforeServe
+	k.f.beforeServe = func(method, path string) {
+		prev(method, path)
+		if method == http.MethodPatch && path == kcTenant {
+			ak, _ := parseFakePath(kcAccess)
+			delete(k.f.objects, ak)
+		}
+	}
+	res, _ := k.run(t, "setup")
+	if res.ErrorCode != "timeout" || !strings.Contains(res.Message, "did not take the realm") || !strings.Contains(res.Message, "publish a model through MaaS first") || strings.Contains(res.Message, "Check the tenant's conditions") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// All access policies gone when Clean up removes the realm: maas-controller
+// leaves the AuthPolicy with the realm, so Clean up never claims the drop,
+// keeps Keycloak and says what makes MaaS re-apply its gateway policy.
+func TestKeycloakCleanupWithoutAnAccessPolicy(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.authFrozen = true
+	// The AuthPolicy as maas-controller last wrote it, with the realm.
+	k.f.putJSON(kcAuth, `{"metadata":{"labels":{"app.kubernetes.io/managed-by":"maas-controller"}},"spec":{"targetRef":{"kind":"Gateway","name":"maas-default-gateway"},`+
+		`"defaults":{"rules":{"authentication":{"oidc-identities":{"jwt":{"issuerUrl":"https://`+k.idp.host+`/realms/rnu-maas-test"}}}}}},"status":{"conditions":[{"type":"Enforced","status":"True"}]}}`)
+	k.f.mu.Lock()
+	ak, _ := parseFakePath(kcAccess)
+	delete(k.f.objects, ak)
+	k.f.mu.Unlock()
+	res, _ := k.run(t, "teardown")
+	if res.ErrorCode != "timeout" || !strings.Contains(res.Message, "MaaS has not re-applied its gateway policy") || !strings.Contains(res.Message, "Publishing or unpublishing a model through MaaS makes it do so") {
+		t.Fatalf("%+v", res)
+	}
+	if rec := k.record(t); !k.f.has(kcCR) || rec.DropVerified != "" || len(rec.KeysUnverified) != 3 || rec.AuthIssuerPending == "" {
+		t.Fatalf("record: %+v", rec)
+	}
+}
+
+// The issuer counts in each place an AuthPolicy holds its rules: spec.rules,
+// spec.defaults.rules (where maas-controller writes it on RHOAI 3.7) and
+// spec.overrides.rules.
+func TestKeycloakGatewayAuthRuleShapes(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	issuer := "https://" + k.idp.host + "/realms/rnu-maas-test"
+	k.f.putJSON(kcTenant, `{"metadata":{"name":"models-as-a-service","resourceVersion":"9"},"spec":{},"status":{"tenantNamespace":"models-as-a-service","conditions":[{"type":"Ready","status":"True"}]}}`)
+	k.authFrozen = true
+	jwt := `{"authentication":{"oidc-identities":{"jwt":{"issuerUrl":"` + issuer + `"}}}}`
+	for shape, spec := range map[string]string{
+		"rules":     `"rules":` + jwt,
+		"defaults":  `"defaults":{"rules":` + jwt + `}`,
+		"overrides": `"overrides":{"rules":` + jwt + `}`,
+		"none":      `"defaults":{"rules":{"authentication":{"api-keys":{}}}}`,
+	} {
+		k.f.putJSON(kcAuth, `{"metadata":{"labels":{"app.kubernetes.io/managed-by":"maas-controller"}},"spec":{"targetRef":{"kind":"Gateway","name":"maas-default-gateway"},`+spec+`}}`)
+		st, err := GetKeycloakStatus(k.u)
+		if err != nil || st.GatewayNamesRealm != (shape != "none") {
+			t.Fatalf("%s: %v %v", shape, st.GatewayNamesRealm, err)
+		}
+	}
 }

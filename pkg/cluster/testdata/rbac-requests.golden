@@ -847,7 +847,7 @@ list /pods name= ns=project scan
 list kubeflow.org/notebooks name= ns=project scan
 ns from: project=table 6
 
-## excluded call sites (66)
+## excluded call sites (67)
 access_review.go:ProjectUID
 access_review.go:reviewOne
 authz.go:CheckUserPermissionWithToken
@@ -874,6 +874,7 @@ kueue_reads.go:readSample
 kueue_reads.go:v1beta2Served
 maas_keycloak_issuer.go:readKeycloakRoute
 maas_keycloak_reads.go:keycloakServedVersion
+maas_keycloak_reads.go:readKeycloakAccessPolicies
 maas_keycloak_reads.go:readKeycloakCR
 maas_keycloak_reads.go:readKeycloakCSVPhase
 maas_keycloak_reads.go:readKeycloakDB
