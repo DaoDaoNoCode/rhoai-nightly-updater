@@ -673,6 +673,11 @@ it is redeployed.
 
 ### Fixed
 
+- **No blank band above Run recipe.** On a user's project page the recipe
+  card's Run recipe button sat in a form action group, whose extra top
+  margin left an empty band under the parts; the form's own spacing now
+  sets the gap.
+
 - **Clean up dialogs say "volume", not "PersistentVolumeClaim".** Clean up
   everything and a recipe project's Clean up listed what a project holds as
   "PersistentVolumeClaim <name>", and a workbench's storage as
