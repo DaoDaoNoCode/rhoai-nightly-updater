@@ -140,11 +140,22 @@ func ProjectStepCatalog() []types.ProjectRecipeStep {
 
 // ValidateProjectRecipe checks a project recipe's request strictly: at
 // least one step, each a project step named once (a cluster step is
-// refused, saying what it is), and the model a catalog model when the
-// model step is chosen ("" is the catalog's default), none otherwise. It
-// returns the recipe with its steps in run order and the model's catalog
-// name. The project's name is the caller's to check.
+// refused, saying what it is), and the model a catalog model that is not
+// retired when the model step is chosen ("" is the catalog's default),
+// none otherwise. It returns the recipe with its steps in run order and
+// the model's catalog name. The project's name is the caller's to check.
 func ValidateProjectRecipe(req types.ProjectRecipeRequest) (types.ProjectRecipe, []types.RecipeProblem) {
+	return validateProjectRecipe(req, false)
+}
+
+// ValidateRecordedProjectRecipe is ValidateProjectRecipe for the recipe of
+// a recorded run (its Resume, its Clean up), which may name a model
+// retired since the run started.
+func ValidateRecordedProjectRecipe(req types.ProjectRecipeRequest) (types.ProjectRecipe, []types.RecipeProblem) {
+	return validateProjectRecipe(req, true)
+}
+
+func validateProjectRecipe(req types.ProjectRecipeRequest, retiredOK bool) (types.ProjectRecipe, []types.RecipeProblem) {
 	spec := types.ProjectRecipe{Project: req.Project}
 	var problems []types.RecipeProblem
 	add := func(field, msg string) { problems = append(problems, types.RecipeProblem{Field: field, Message: msg}) }
@@ -171,8 +182,11 @@ func ValidateProjectRecipe(req types.ProjectRecipeRequest) (types.ProjectRecipe,
 	}
 	if seen[StepModel] {
 		entry, ok := serving.CatalogEntry(req.Model)
-		if !ok {
+		switch {
+		case !ok:
 			add("model", fmt.Sprintf("%q is not a model of this tool's catalog.", kube.TruncateText(req.Model, 64)))
+		case entry.Retired && !retiredOK:
+			add("model", serving.RetiredModelRefusal(entry.Name))
 		}
 		spec.Model = entry.Name
 	} else if req.Model != "" {

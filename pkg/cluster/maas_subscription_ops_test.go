@@ -35,7 +35,7 @@ func TestMaaSPublish_PresetAndAudience(t *testing.T) {
 		t.Fatalf("publish: %+v", res)
 	}
 	spec, desc := subSpec(t, mc)
-	if got := asJSON(spec["modelRefs"]); got != `[{"name":"qwen25-05b-instruct","namespace":"proj","tokenRateLimits":[{"limit":100000,"window":"24h"}]}]` {
+	if got := asJSON(spec["modelRefs"]); got != `[{"name":"qwen35-0-8b","namespace":"proj","tokenRateLimits":[{"limit":100000,"window":"24h"}]}]` {
 		t.Errorf("modelRefs %s", got)
 	}
 	owner := `{"groups":[{"name":"ml-team"},{"name":"nobody-yet"}],"users":["system:serviceaccount:ci:runner"]}`
@@ -75,7 +75,7 @@ func TestMaaSPublish_Unlimited(t *testing.T) {
 		t.Fatalf("publish: %+v", res)
 	}
 	spec, desc := subSpec(t, mc)
-	if got := asJSON(spec["modelRefs"]); got != `[{"name":"qwen25-05b-instruct","namespace":"proj","unlimited":true}]` {
+	if got := asJSON(spec["modelRefs"]); got != `[{"name":"qwen35-0-8b","namespace":"proj","unlimited":true}]` {
 		t.Errorf("modelRefs %s: unlimited alone, no huge numbers", got)
 	}
 	if desc != "unlimited (usage still metered) for every signed-in user" {
@@ -125,7 +125,7 @@ func TestMaaSChangeLimit(t *testing.T) {
 		t.Fatalf("publish: %+v", res)
 	}
 	custom := &types.MaaSLimit{Preset: "custom", Rates: []types.MaaSTokenRate{{Limit: 500, Window: "1m"}, {Limit: 20000, Window: "1h"}}}
-	req := types.MaaSRequest{Action: "change-limit", Project: "proj", Model: "qwen25-05b-instruct", Limit: custom}
+	req := types.MaaSRequest{Action: "change-limit", Project: "proj", Model: "qwen35-0-8b", Limit: custom}
 
 	mc.f.failDryRun["PATCH "+tMaaSSub] = 422
 	before, _ := subSpec(t, mc)
@@ -171,7 +171,7 @@ func TestMaaSChangeLimit(t *testing.T) {
 		t.Errorf("description %q", desc)
 	}
 	// A model that is not published has no limit to change.
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "change-limit", Project: "other", Model: "qwen25-05b-instruct", Limit: custom}); res.Success || res.ErrorCode != "prerequisites" {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "change-limit", Project: "other", Model: "qwen35-0-8b", Limit: custom}); res.Success || res.ErrorCode != "prerequisites" {
 		t.Fatalf("change of an unpublished model: %+v", res)
 	}
 }

@@ -580,29 +580,29 @@ Old runs' artifacts resolve again, because KFP stores bucket and key only.
 
 ### 10.2 Models: the inference gateway and CPU models
 
-The **Models** tab has two kinds of parts: the cluster's **inference gateway** (Gateway `openshift-ingress/openshift-ai-inference`, with its own **Set up the inference gateway** and Delete; a model setup never creates it) and the models, each on CPU in the chosen project (an LLMInferenceService of the model's name: `smollm2-135m-instruct`, `qwen25-05b-instruct` (the default), `qwen3-1-7b` or `granite-embedding-125m-english`), reached the way you choose under **Model access** ([README](README.md#models-small-models-on-cpu)): the inference gateway, MaaS only, another gateway that admits the project, or only inside the cluster. A project can hold several; Set up and Delete act on the chosen one. Objects: [CLUSTER_CHANGES §8](docs/CLUSTER_CHANGES.md#models-inference-gateway-cluster-and-cpu-models-a-project-you-choose).
+The **Models** tab has two kinds of parts: the cluster's **inference gateway** (Gateway `openshift-ingress/openshift-ai-inference`, with its own **Set up the inference gateway** and Delete; a model setup never creates it) and the models, each on CPU in the chosen project (an LLMInferenceService of the model's name: `smollm2-135m-instruct`, `qwen35-0-8b` (the default), `qwen35-2b`, `qwen35-4b` or `granite-embedding-english-r2`; models of the retired `qwen25-05b-instruct`, `qwen3-1-7b` and `granite-embedding-125m-english` set up before 5.0.0 are still shown and deleted, not set up again), reached the way you choose under **Model access** ([README](README.md#models-small-models-on-cpu)): the inference gateway, MaaS only, another gateway that admits the project, or only inside the cluster. A project can hold several; Set up and Delete act on the chosen one. Objects: [CLUSTER_CHANGES §8](docs/CLUSTER_CHANGES.md#models-inference-gateway-cluster-and-cpu-models-a-project-you-choose).
 
-Before Set up the tab says what is missing: model serving turned off (DataScienceCluster `kserve` not Managed, or `KserveLLMInferenceServiceDependencies=False`), no CPU preset on this release, no data science project, or too little room on the workers: the picker disables a model no amd64 worker has room for now, and says what it needs (SmolLM2 2 CPUs / 4 GiB, Qwen2.5 4 / 6 GiB, Qwen3 4 / 12 GiB, Granite 2 / 3 GiB requested). The check is a snapshot: a cluster that adds nodes on demand may still fit it; the API's setup only warns. A gateway someone else made (RHOAI's install, an admin) reads **Not managed by this tool** and is used as it is.
+Before Set up the tab says what is missing: model serving turned off (DataScienceCluster `kserve` not Managed, or `KserveLLMInferenceServiceDependencies=False`), no CPU preset on this release, no data science project, or too little room on the workers: the picker disables a model no amd64 worker has room for now, and says what it needs (SmolLM2 2 CPUs / 4 GiB, Qwen3.5 0.8B 4 / 8 GiB, 2B 4 / 14 GiB, 4B 4 / 20 GiB, Granite R2 2 / 3 GiB requested). The check is a snapshot: a cluster that adds nodes on demand may still fit it; the API's setup only warns. A gateway someone else made (RHOAI's install, an admin) reads **Not managed by this tool** and is used as it is.
 
 Each model also gets the dashboard's token authentication (ServiceAccount `<model>-sa` that may only `get` the model, Role `<model>-view-role`, RoleBinding `<model>-view`, token Secret `default-name-<model>-sa`, all owned by the model): the dashboard lists that token for the model, and its **Edit** keeps authentication on. Call a ready model with that token. The Models tab shows these commands only for a model this tool set up with its token: send a model only its own token, never your OpenShift token, because whoever can edit the project controls what answers at the model's address (SECURITY.md, [Which token is used where](SECURITY.md#which-token-is-used-where)). For a model deployed in the dashboard, use the token its Token authentication shows.
 
 ```bash
-TOKEN=$(oc get secret default-name-qwen25-05b-instruct-sa -n <project> -o jsonpath='{.data.token}' | base64 -d)
-URL=$(oc get llminferenceservice qwen25-05b-instruct -n <project> -o jsonpath='{.status.url}')
+TOKEN=$(oc get secret default-name-qwen35-0-8b-sa -n <project> -o jsonpath='{.data.token}' | base64 -d)
+URL=$(oc get llminferenceservice qwen35-0-8b -n <project> -o jsonpath='{.status.url}')
 curl -s -H "Authorization: Bearer $TOKEN" $URL/v1/models
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' $URL/v1/chat/completions \
-  -d '{"model":"qwen25-05b-instruct","messages":[{"role":"user","content":"Say hello"}],"max_tokens":64}'
+  -d '{"model":"qwen35-0-8b","messages":[{"role":"user","content":"Say hello"}],"max_tokens":64}'
 # Qwen3: thinking is off by default; turn it on for one request (streamed: it can take over a minute)
-URL=$(oc get llminferenceservice qwen3-1-7b -n <project> -o jsonpath='{.status.url}')
+URL=$(oc get llminferenceservice qwen35-2b -n <project> -o jsonpath='{.status.url}')
 curl -N -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' $URL/v1/chat/completions \
-  -d '{"model":"qwen3-1-7b","messages":[{"role":"user","content":"Is 1001 prime?"}],"max_tokens":1024,"stream":true,"chat_template_kwargs":{"enable_thinking":true}}'
+  -d '{"model":"qwen35-2b","messages":[{"role":"user","content":"Is 1001 prime?"}],"max_tokens":1024,"stream":true,"chat_template_kwargs":{"enable_thinking":true}}'
 # The embedding model: one 768-number vector per input
-URL=$(oc get llminferenceservice granite-embedding-125m-english -n <project> -o jsonpath='{.status.url}')
+URL=$(oc get llminferenceservice granite-embedding-english-r2 -n <project> -o jsonpath='{.status.url}')
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' $URL/v1/embeddings \
-  -d '{"model":"granite-embedding-125m-english","input":["Red Hat OpenShift AI serves models."]}'
+  -d '{"model":"granite-embedding-english-r2","input":["Red Hat OpenShift AI serves models."]}'
 ```
 
-`401`: no or expired token. `403`: the token cannot `get` the model (each model's token is only for its own model). The `model` field is the resource name, as the dashboard's playground expects. The Qwen3 token above is in `default-name-qwen3-1-7b-sa`, the embedding model's in `default-name-granite-embedding-125m-english-sa`. Requests that take longer than about a minute must stream (`"stream": true`, and `curl -N`), because the cloud load balancer in front of the gateway closes a connection that sends nothing for 60 seconds (the AWS default): a non-streamed one gets no answer and ends after about 60 seconds (HTTP code `000` in curl).
+`401`: no or expired token. `403`: the token cannot `get` the model (each model's token is only for its own model). The `model` field is the resource name, as the dashboard's playground expects. The Qwen3.5 2B token above is in `default-name-qwen35-2b-sa`, the embedding model's in `default-name-granite-embedding-english-r2-sa`. Requests that take longer than about a minute must stream (`"stream": true`, and `curl -N`), because the cloud load balancer in front of the gateway closes a connection that sends nothing for 60 seconds (the AWS default): a non-streamed one gets no answer and ends after about 60 seconds (HTTP code `000` in curl).
 
 | Symptom | Cause and fix |
 |---|---|
@@ -625,7 +625,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' $U
 | No way to reach a model is recommended, though a gateway exists | The tool recommends only gateways whose token checks it can read: in `openshift-ingress` and not labelled `opendatahub.io/managed=false`. Choose another gateway explicitly if you trust it. When KServe's `inferenceservice-config` names no default gateway (or cannot be read), the default route is not offered: choose the inference gateway by name |
 | Model stays **Setting up**, "Waiting for a worker with room" | `FailedScheduling: Insufficient cpu/memory`. Free what the picker says the model reserves on one amd64 worker, or add a node; it starts by itself |
 | Model **Error**: "keeps crashing ... OOMKilled" | The memory limit was too small (each limit is the model's memory measured idle on RHOAI 3.6 with vLLM CPU 0.24, plus 1.7 to 2.7 GiB for load): `oc logs deploy/<model>-kserve -n <project> -c main --previous`, and report the model and its peak |
-| Qwen3 answers without `tool_calls`, or a tool request is refused | The model is served with `--enable-auto-tool-choice --tool-call-parser hermes`; check them in `oc get deploy qwen3-1-7b-kserve -n <project> -o yaml` (env `VLLM_ADDITIONAL_ARGS`) and the vLLM log for an unknown option |
+| Qwen3.5 answers without `tool_calls`, or a tool request is refused | The model is served with `--enable-auto-tool-choice --tool-call-parser qwen3_coder` (the retired Qwen3 1.7B with `hermes`); the 0.8B model often answers in text instead, so use `qwen35-2b` or `qwen35-4b` for tools. Check the options in `oc get deploy qwen35-2b-kserve -n <project> -o yaml` (env `VLLM_ADDITIONAL_ARGS`) and the vLLM log for an unknown option |
 | The embedding model refuses an input | Its context is 512 tokens; split longer text |
 | A model reads "not created by this tool" although this tool set it up | A model is the tool's only when its UID is in the tool's record (snapshot ConfigMap, key `models`). A model a pre-release 3.0.0 build set up has none, nor one made again elsewhere under the name. Delete it yourself (`oc delete llminferenceservice <model> -n <project>`, after unpublishing it on the MaaS tab), then set it up again |
 | Model details: "has no token of its own yet", and Use it shows no commands | Set up before the token objects existed: **Set up again to create its token** (only the missing objects are made); the commands appear once the token Secret is recorded. "Off: ... enable-auth is false": someone turned token authentication off in the dashboard; turn it back on there |
@@ -657,7 +657,7 @@ Chat with a ready playground from a terminal (the dashboard checks that your use
 TOKEN=$(oc whoami -t)
 curl -s -X POST "https://rh-ai.<apps domain>/gen-ai/api/v1/lsd/responses?namespace=<project>" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"model":"qwen25-05b-instruct","model_source_type":"namespace","input":"Say hello","stream":false}'
+  -d '{"model":"qwen35-0-8b","model_source_type":"namespace","input":"Say hello","stream":false}'
 ```
 
 For a Models as a Service model, the body names the source and a subscription to the model, `"model_source_type":"maas","subscription":"<name>"` (this tool's is `rhoai-nightly-updater-subscription`): the dashboard mints the MaaS key for that subscription, and without one the playground answers 500. The Playground tab's **Use it** builds the command for the chosen model.

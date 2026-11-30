@@ -17,7 +17,7 @@ const FIX: MaaSAction = {
 const published = (subscriptionPriority?: MaaSStatus["subscriptionPriority"]): MaaSStatus => ({
   platform: { deployed: true, ready: true, managedByTool: true }, subscription: "rhoai-nightly-updater-subscription",
   parts: [{ id: "dsc", title: "MaaS in the DataScienceCluster", state: "ready" }], url: "https://maas.apps.example.com", access: { everyone: true },
-  items: [{ namespace: "dev", name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", deployed: true, ready: true, managedByTool: true, modelReady: true, published: true }],
+  items: [{ namespace: "dev", name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", deployed: true, ready: true, managedByTool: true, modelReady: true, published: true }],
   ...(subscriptionPriority ? { subscriptionPriority } : {}),
 });
 

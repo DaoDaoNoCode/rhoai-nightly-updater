@@ -29,6 +29,11 @@ func ValidateRecipe(source []byte) (types.EnvironmentRecipe, []types.RecipeProbl
 	return recipe.Validate(source)
 }
 
+// ValidateRecordedRecipe is recipe.ValidateRecorded.
+func ValidateRecordedRecipe(source []byte) (types.EnvironmentRecipe, []types.RecipeProblem) {
+	return recipe.ValidateRecorded(source)
+}
+
 // PlanRecipe is recipe.Plan.
 func PlanRecipe(c *Client, r types.EnvironmentRecipe, pinned *types.RecipePinnedBuild) (*types.RecipePlan, RecipeState) {
 	return recipe.Plan(c, r, pinned)
@@ -71,6 +76,11 @@ const RecipeMaxRunningSteps = recipe.MaxRunningSteps
 // ValidateProjectRecipe is recipe.ValidateProjectRecipe.
 func ValidateProjectRecipe(req types.ProjectRecipeRequest) (types.ProjectRecipe, []types.RecipeProblem) {
 	return recipe.ValidateProjectRecipe(req)
+}
+
+// ValidateRecordedProjectRecipe is recipe.ValidateRecordedProjectRecipe.
+func ValidateRecordedProjectRecipe(req types.ProjectRecipeRequest) (types.ProjectRecipe, []types.RecipeProblem) {
+	return recipe.ValidateRecordedProjectRecipe(req)
 }
 
 // ProjectRecipeSteps is recipe.ProjectSteps.

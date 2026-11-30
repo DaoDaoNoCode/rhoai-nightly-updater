@@ -50,7 +50,7 @@ func TestModelsSetup_RequestsEphemeralStorageOnlyForTheDefaultVolume(t *testing.
 			t.Fatalf("%s: setup %+v", tc.name, res)
 		}
 		req := mainResources(t, mc)["requests"].(map[string]any)
-		if got, set := req["ephemeral-storage"]; set != tc.want || (set && got != "1.5G") {
+		if got, set := req["ephemeral-storage"]; set != tc.want || (set && got != "2.7G") {
 			t.Errorf("%s: requests %v", tc.name, req)
 		}
 	}
@@ -84,7 +84,7 @@ func TestModelsSetup_WarnsWhenTheProjectQuotaHasNoRoom(t *testing.T) {
 
 // A node without the ephemeral storage the model asks for has no room.
 func TestModelsRoom_CountsEphemeralStorage(t *testing.T) {
-	entry, _ := serving.CatalogEntry("qwen3-1-7b")
+	entry, _ := serving.CatalogEntry("qwen35-2b")
 	free := map[string]*serving.NodeRoom{"w1": {CPU: 8, Mem: 32 << 30, Eph: 5e9, EphKnown: true}}
 	if w := serving.RoomWarning(entry, free); !strings.Contains(w, "ephemeral storage") {
 		t.Errorf("warning %q", w)

@@ -17,6 +17,9 @@ import { CopyableCode } from "./UseIt";
 import { callCheckFailed, dashboardProjectHref } from "./featureState";
 import { embeddingCurl, internalCurl, modelCurl, modelTokenLine, thinkingCurl, tokenSA, toolCurl } from "./modelCommands";
 
+/** The longest input the model takes (its --max-model-len), or null when not known. */
+const maxTokens = (args: string | undefined): string | null => args?.match(/--max-model-len (\d+)/)?.[1] ?? null;
+
 /** The two 404s a caller can get, and what each means. */
 export const NotFoundNote: React.FC<{ name: string }> = ({ name }) => (
   <Content component="p">
@@ -127,7 +130,7 @@ export const UseModel: React.FC<{ model: ModelState; catalog?: CatalogModel; pro
                 </StackItem>
                 <StackItem><CopyableCode id="models-curl" label="the commands" code={embedding ? embeddingCurl(url, name, token) : modelCurl(url, name, token)} /></StackItem>
                 {!embedding && <StackItem><Content component="p">Requests that take longer than about a minute must stream (<code>{`"stream": true`}</code>), because the cloud load balancer closes a connection that sends nothing for 60 seconds (the AWS default).</Content></StackItem>}
-                {embedding && <StackItem><Content component="p">The answer holds one vector of {c?.embeddingDimension ?? "fixed"} numbers per input text, under <code>data[].embedding</code>. Inputs longer than 512 tokens are refused.</Content></StackItem>}
+                {embedding && <StackItem><Content component="p">The answer holds one vector of {c?.embeddingDimension ?? "fixed"} numbers per input text, under <code>data[].embedding</code>. Inputs longer than {maxTokens(c?.args) ? `${maxTokens(c?.args)} tokens` : "the model's limit"} are refused.</Content></StackItem>}
                 <StackItem><NotFoundNote name={name} /></StackItem>
               </Stack>
             )}

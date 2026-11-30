@@ -217,11 +217,11 @@ async (page) => {
 
     async "models-review"() {
       const shots = [
-        ["env-models-several", "qwen25-05b-instruct", "qwen25"], ["env-models-several", "qwen3-1-7b", "qwen3"],
-        ["env-models-several", "granite-embedding-125m-english", "granite"], ["env-models-several", "smollm2-135m-instruct", "smollm2-not-set-up"],
-        ["env-models-capacity", "qwen3-1-7b", "qwen3-no-room"], ["env-models-starting", "qwen25-05b-instruct", "starting"],
-        ["env-models-image-missing", "qwen25-05b-instruct", "image-missing"], ["env-maas-published", null, "maas"],
-        ["env-models-not-allowed", "qwen25-05b-instruct", "not-allowed"], ["env-models-foreign", "qwen25-05b-instruct", "foreign"],
+        ["env-models-several", "qwen35-0-8b", "qwen25"], ["env-models-several", "qwen35-2b", "qwen3"],
+        ["env-models-several", "granite-embedding-english-r2", "granite"], ["env-models-several", "smollm2-135m-instruct", "smollm2-not-set-up"],
+        ["env-models-capacity", "qwen35-2b", "qwen3-no-room"], ["env-models-starting", "qwen35-0-8b", "starting"],
+        ["env-models-image-missing", "qwen35-0-8b", "image-missing"], ["env-maas-published", null, "maas"],
+        ["env-models-not-allowed", "qwen35-0-8b", "not-allowed"], ["env-models-foreign", "qwen35-0-8b", "foreign"],
       ];
       for (const [sc, model, name] of shots) {
         for (const dark of [false, true]) {
@@ -404,10 +404,10 @@ async (page) => {
         await page.screenshot({ path: `${out}/themes/maas-publish-confirm-${theme}.png` });
         // The Models tab of a published model: Use it points at the MaaS
         // tab; the project's unpublished model keeps its own commands.
-        await open("/test-resources?tab=models&project=dev-project&model=qwen25-05b-instruct", "env-models-published", { dark, width: 1440 });
+        await open("/test-resources?tab=models&project=dev-project&model=qwen35-0-8b", "env-models-published", { dark, width: 1440 });
         await fit();
         await page.screenshot({ path: `${out}/themes/models-published-${theme}.png` });
-        await open("/test-resources?tab=models&project=dev-project&model=qwen3-1-7b", "env-models-published", { dark, width: 1440 });
+        await open("/test-resources?tab=models&project=dev-project&model=qwen35-2b", "env-models-published", { dark, width: 1440 });
         await fit();
         await page.screenshot({ path: `${out}/themes/models-unpublished-beside-published-${theme}.png` });
       }
@@ -571,8 +571,8 @@ async (page) => {
       await crop("environment-mlflow", [panel().getByRole("heading", { name: "MLflow", level: 2 }), inCard(part("MLflow server"))]);
 
       // Models: the chosen model (Qwen3, one of three in the project).
-      await open("/test-resources?tab=models&project=dev-project&model=qwen3-1-7b", "env-models-several");
-      await crop("environment-models", [panel().getByRole("heading", { name: "Models", level: 2 }), inCard(part("Qwen3 1.7B (CPU, tool calling)"))]);
+      await open("/test-resources?tab=models&project=dev-project&model=qwen35-2b", "env-models-several");
+      await crop("environment-models", [panel().getByRole("heading", { name: "Models", level: 2 }), inCard(part("Qwen3.5 2B (CPU, tool calling)"))]);
 
       // MaaS: the platform's parts, and this tool's model published.
       await open("/test-resources?tab=maas", "env-maas-published");

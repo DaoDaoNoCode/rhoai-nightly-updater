@@ -58,7 +58,7 @@ func TestModelPreflightIsScopedToTheRequestedModel(t *testing.T) {
 		t.Fatalf("no model named, the default denied: %d %q", w.Code, msg)
 	}
 
-	denyModelPatch("qwen3-1-7b", def)
+	denyModelPatch("qwen35-2b", def)
 	w = serveProjectAction(t, path, `{"action":"setup","project":"team-a","model":"smollm2-135m-instruct"}`)
 	if w.Code != http.StatusOK || env.runs != 1 {
 		t.Fatalf("denied on other models only: %d %s", w.Code, w.Body.String())
@@ -73,9 +73,12 @@ func TestModelPreflightIsScopedToTheRequestedModel(t *testing.T) {
 func TestCapabilityTargetsMatchTheGate(t *testing.T) {
 	env := newProjectGateEnv(t, roleEditor)
 	const allowed = "smollm2-135m-instruct"
-	targets := cluster.ProjectActionTargets("models.setup")
-	if !slices.Contains(targets, allowed) || len(targets) < 2 || !slices.Equal(targets, cluster.ProjectActionTargets("models.teardown")) {
-		t.Fatalf("targets %v", targets)
+	// Setup takes the models offered; teardown those and the retired ones,
+	// which may be set up already.
+	setupTargets, targets := cluster.ProjectActionTargets("models.setup"), cluster.ProjectActionTargets("models.teardown")
+	if !slices.Contains(setupTargets, allowed) || len(setupTargets) < 2 || slices.Contains(setupTargets, "qwen3-1-7b") || !slices.Contains(targets, "qwen3-1-7b") ||
+		slices.ContainsFunc(setupTargets, func(m string) bool { return !slices.Contains(targets, m) }) {
+		t.Fatalf("targets: setup %v, teardown %v", setupTargets, targets)
 	}
 	var denied []string
 	for _, m := range targets {
@@ -105,7 +108,11 @@ func TestCapabilityTargetsMatchTheGate(t *testing.T) {
 		t.Fatalf("capabilities: %d %s", w.Code, w.Body.String())
 	}
 	n := 0
-	for _, tc := range []struct{ id, action string }{{"models.setup", "setup"}, {"models.teardown", "teardown"}} {
+	for _, tc := range []struct {
+		id, action string
+		targets    []string
+	}{{"models.setup", "setup", setupTargets}, {"models.teardown", "teardown", targets}} {
+		targets := tc.targets
 		cp := caps.Actions[tc.id]
 		if cp.Allowed || cp.Code != missingPermissionsCode || len(cp.Targets) != len(targets) {
 			t.Fatalf("%s as a whole: %+v", tc.id, cp)

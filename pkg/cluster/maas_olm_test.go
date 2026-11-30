@@ -914,7 +914,7 @@ func TestMaaSPublish_ForeignGatewaySelectingByLabel(t *testing.T) {
 			if !stepSaid(events, "gateway", "The gateway someone else made admits the project.") {
 				t.Fatalf("events = %+v", events)
 			}
-			if !mc.f.has(tMaaSRef) || !readRecord(t, mc.c).IsPublished("proj", "qwen25-05b-instruct") {
+			if !mc.f.has(tMaaSRef) || !readRecord(t, mc.c).IsPublished("proj", "qwen35-0-8b") {
 				t.Fatalf("not published: record %+v", readRecord(t, mc.c))
 			}
 		})

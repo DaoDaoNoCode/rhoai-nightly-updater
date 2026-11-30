@@ -148,6 +148,9 @@ func catalogModelSize() modelSize {
 	var m modelSize
 	ceil := func(v, unit float64) int { return int((v + unit - 1) / unit) }
 	for _, e := range serving.ModelCatalog {
+		if e.Retired {
+			continue // not set up any more
+		}
 		cpu, _ := serving.ParseQuantity(e.CPU)
 		req, _ := serving.ParseQuantity(e.MemoryRequest)
 		limit, _ := serving.ParseQuantity(e.Memory)
@@ -164,8 +167,8 @@ func catalogModelSize() modelSize {
 // tool creates in the project can run at once: both samples (head plus
 // one worker each, and the RayJob's submitter), one workbench on the
 // opt-in profile (its container and the kube-rbac-proxy sidecar) and the
-// largest catalog model on that profile (catalogModelSize: 4 CPUs, 12Gi
-// requested, 6.2G of ephemeral storage) twice: the pod that serves and
+// largest catalog model on that profile (catalogModelSize: 4 CPUs, 20Gi
+// requested, 14G of ephemeral storage) twice: the pod that serves and
 // the one its rolling update adds. KServe sets the model Deployment's
 // strategy only from spec.rolloutStrategy, which neither this tool nor
 // the dashboard sets, or Recreate for confidential bare metal (kserve
@@ -184,9 +187,9 @@ func catalogModelSize() modelSize {
 // (live, RHOAI 3.7.0-ea.1). The workbench needs no such room: its
 // StatefulSet deletes the old pod before it makes the new one
 // (pkg/controller/statefulset/stateful_set_control.go L680-692). With
-// the catalog of this version that is 13.6 CPUs and 44096Mi requested,
-// rounded up to whole CPUs and GiB: 14 CPUs, 44Gi, and 12Gi of ephemeral
-// storage. The documented example ClusterQueue has 9 CPUs and 36Gi
+// the catalog of this version that is 13.6 CPUs and 60480Mi requested,
+// rounded up to whole CPUs and GiB: 14 CPUs, 60Gi, and 27Gi of ephemeral
+// storage (retired models are not set up, so they do not count). The documented example ClusterQueue has 9 CPUs and 36Gi
 // (opendatahub-documentation
 // modules/configuring-quota-management-for-distributed-workloads.adoc
 // L157-174). Ephemeral storage is a covered resource because the model
@@ -486,7 +489,7 @@ func describeQuota() string {
 	return quotaText(Quota())
 }
 
-// quotaText is "14 CPUs, 44Gi of memory and 12Gi of ephemeral storage";
+// quotaText is "14 CPUs, 60Gi of memory and 27Gi of ephemeral storage";
 // a quota not set reads "no" ("no ephemeral storage").
 func quotaText(cpu, memory, ephemeral string) string {
 	eph := "no ephemeral storage"

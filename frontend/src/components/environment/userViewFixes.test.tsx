@@ -91,12 +91,12 @@ describe("the project's own wording", () => {
 });
 
 const CATALOG: CatalogModel[] = [
-  { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", uri: "hf://y", cpu: "4", memoryRequest: "6Gi", memory: "8Gi", type: "chat", useCase: "Chat", description: "", args: "", downloadSize: "1.0 GB", default: true },
+  { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", uri: "hf://y", cpu: "4", memoryRequest: "6Gi", memory: "8Gi", type: "chat", useCase: "Chat", description: "", args: "", downloadSize: "1.0 GB", default: true },
 ];
 
 function exposures(over: Partial<ModelExposures>): ModelExposures {
   return {
-    project: "team-a", model: "qwen25-05b-instruct", default: "internal", authReady: false, capacity: "fits",
+    project: "team-a", model: "qwen35-0-8b", default: "internal", authReady: false, capacity: "fits",
     options: [{ key: "internal", exposure: "internal", title: "Only inside the cluster", description: "No outside address.", available: true }],
     ...over,
   };
@@ -124,7 +124,7 @@ describe("the deploy dialog's image", () => {
 
   it("shows no plan for a model already in the project: setting it up again keeps its image", async () => {
     const api = stubUserApi({
-      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: CATALOG, models: [{ ...smol, name: "qwen25-05b-instruct" }] }),
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: CATALOG, models: [{ ...smol, name: "qwen35-0-8b" }] }),
       "/api/resources/models/exposures": () => jsonResponse(exposures({ imagePlan: "released", imagePlanReason: "This cluster's preset image is not published yet." })),
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);

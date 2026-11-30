@@ -1406,6 +1406,8 @@ export interface CatalogModel {
   downloadSize: string;
   /** The model a request that names none sets up. */
   default?: boolean;
+  /** No longer offered for a new setup; models of it already set up are still shown, used and deleted. */
+  retired?: boolean;
   /** No worker seems to have room for it now. */
   capacityWarning?: string;
 }

@@ -542,8 +542,8 @@ namespace, which never deleted it; deploy and upgrade remove it.
 
 ## Upgrade to v5.0.0
 
-5.0.0 is a MAJOR release (template revision 9; its pre-releases up to
-alpha.3 have revision 8 and need the redeploy too): run its `install.sh` (or
+5.0.0 is a MAJOR release (template revision 10; its pre-releases have
+revision 8, alpha.4 revision 9, and need the redeploy too): run its `install.sh` (or
 `git checkout v5.0.0 && make upgrade`) as for 4.0.0. Sessions are kept;
 nobody signs in again. The template changes two things:
 
@@ -561,7 +561,10 @@ nobody signs in again. The template changes two things:
    InferenceServices. The Playground and MLflow samples status now read with
    the signed-in user's own token. It gains only `list` rules for reads:
    the Observability tab's status (LokiStacks, PersesDashboards,
-   StorageClasses) and Diagnostics' Aggregated APIs (APIServices).
+   StorageClasses) and Diagnostics' Aggregated APIs (APIServices). Its
+   `get` on HTTPRoutes and `get delete` on MaaSModelRefs name the new chat
+   models (`qwen35-0-8b`, `qwen35-2b`, `qwen35-4b`) besides the retired ones,
+   whose publications it still prunes; no new verb or resource.
 
 What users notice:
 

@@ -486,7 +486,7 @@ describe("DSCManagerSection", () => {
   // aigateway and MaaS by default, and the plan without them is blocked.
   describe("keep the components you turned on", () => {
     const turnedOn = ["aigateway", "aigateway.modelsAsAService"];
-    const maasReason = "MaaS is in use (published model proj/qwen25-05b-instruct; subscription models-as-a-service/rhoai-nightly-updater-subscription). Removing aigateway takes MaaS away: maas-api and the gateway's policies go, so every published model and every API key stops working. Remove MaaS on the MaaS tab first (Clean up MaaS unpublishes and removes it in order), or keep aigateway Managed";
+    const maasReason = "MaaS is in use (published model proj/qwen35-0-8b; subscription models-as-a-service/rhoai-nightly-updater-subscription). Removing aigateway takes MaaS away: maas-api and the gateway's policies go, so every published model and every API key stops working. Remove MaaS on the MaaS tab first (Clean up MaaS unpublishes and removes it in order), or keep aigateway Managed";
     const keepPlan = plan({ action: "soft-reset", keepEnabled: true, turnedOn, kept: turnedOn, token: "aaaaaaaaaaaaaaaaaaaaaaaa",
       changes: [{ path: "kserve.rawDeploymentServiceConfig", from: "Headed", fromSet: true, toSet: false, toggle: false }] });
     const pureDefault = plan({ action: "soft-reset", turnedOn, token: "bbbbbbbbbbbbbbbbbbbbbbbb",
@@ -540,7 +540,7 @@ describe("DSCManagerSection", () => {
 
     it("hard reset keeps them too and says so", async () => {
       const hardKeep = plan({ action: "hard-reset", keepEnabled: true, turnedOn, kept: turnedOn, tornDown: ["aigateway", "ray"], newObject: "kind: DataScienceCluster\n", changes: [],
-        stopsWorking: [{ resource: "published model proj/qwen25-05b-instruct", components: ["aigateway"] }, { resource: "every MaaS API key", components: ["aigateway"] }] });
+        stopsWorking: [{ resource: "published model proj/qwen35-0-8b", components: ["aigateway"] }, { resource: "every MaaS API key", components: ["aigateway"] }] });
       const hardPure = plan({ action: "hard-reset", turnedOn, tornDown: ["aigateway", "ray"], stayRemoved: turnedOn, newObject: "kind: DataScienceCluster\n", changes: [], blocked: [{ component: "aigateway", reasons: [maasReason] }] });
       const api = stubApi({
         "GET /api/components/dsc": manager,
@@ -552,7 +552,7 @@ describe("DSCManagerSection", () => {
       fireEvent.click(within(dialog).getByLabelText("Hard reset"));
       expect(await within(dialog).findByText(/They come back as they are now/)).toBeInTheDocument();
       fireEvent.click(within(dialog).getByRole("button", { name: "Stops working until its component is back (2)" }));
-      expect(within(dialog).getByText(/published model proj\/qwen25-05b-instruct/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/published model proj\/qwen35-0-8b/)).toBeInTheDocument();
       expect(api.calls).toContain("GET /api/components/dsc/plan?action=hard-reset&keepEnabled=true");
       fireEvent.click(within(dialog).getByRole("checkbox", { name: /Keep the components you turned on/ }));
       expect(await within(dialog).findByText(/MaaS is in use/)).toBeInTheDocument();
@@ -575,14 +575,14 @@ describe("DSCManagerSection", () => {
       "GET /api/components/dsc": manager,
       "GET /api/components/dsc/plan": plan({
         changes: [{ path: "aigateway", from: "Managed", fromSet: true, to: "Removed", toSet: true, toggle: true, effect: "removes" }],
-        blocked: [{ component: "aigateway", reasons: ["MaaS is in use (published model proj/qwen25-05b-instruct). Removing aigateway takes MaaS away: maas-api and the gateway's policies go, so every published model and every API key stops working. Remove MaaS on the MaaS tab first (Clean up MaaS unpublishes and removes it in order), or keep aigateway Managed"] }],
+        blocked: [{ component: "aigateway", reasons: ["MaaS is in use (published model proj/qwen35-0-8b). Removing aigateway takes MaaS away: maas-api and the gateway's policies go, so every published model and every API key stops working. Remove MaaS on the MaaS tab first (Clean up MaaS unpublishes and removes it in order), or keep aigateway Managed"] }],
       }),
     });
     renderSection();
     await screen.findByRole("treegrid");
     await choose("Set aigateway", "Removed");
     const dialog = await screen.findByRole("dialog", { name: "Set aigateway to Removed?" });
-    expect(await within(dialog).findByText(/published model proj\/qwen25-05b-instruct/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/published model proj\/qwen35-0-8b/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Remove MaaS on the MaaS tab first/)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Set to Removed" })).toBeDisabled();
   });

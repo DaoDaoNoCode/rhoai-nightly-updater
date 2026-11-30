@@ -66,7 +66,7 @@ func TestMissingSummaryNamesOnlyTheRequestedModel(t *testing.T) {
 		t.Errorf("capabilities: %q", caps)
 	}
 	// Only other models' permissions missing: nothing this request needs.
-	other := MissingFor([]MissingPermission{{Request: AccessRequest{Verb: "patch", Group: "serving.kserve.io", Resource: "llminferenceservices", Name: "qwen3-1-7b", Namespace: "team-a"}, Target: "qwen3-1-7b"}}, []string{"smollm2-135m-instruct"}, "team-a")
+	other := MissingFor([]MissingPermission{{Request: AccessRequest{Verb: "patch", Group: "serving.kserve.io", Resource: "llminferenceservices", Name: "qwen35-2b", Namespace: "team-a"}, Target: "qwen35-2b"}}, []string{"smollm2-135m-instruct"}, "team-a")
 	if len(other) != 0 {
 		t.Errorf("another model's permission counts: %+v", other)
 	}

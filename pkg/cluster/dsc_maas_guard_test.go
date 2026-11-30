@@ -23,7 +23,7 @@ import (
 // and MaaSAuthPolicy exist and the record lists the publication.
 const (
 	maasGroupDocV1alpha1 = `{"kind":"APIGroup","name":"maas.opendatahub.io","versions":[{"groupVersion":"maas.opendatahub.io/v1alpha1","version":"v1alpha1"}],"preferredVersion":{"groupVersion":"maas.opendatahub.io/v1alpha1","version":"v1alpha1"}}`
-	guardModelRef        = "/apis/maas.opendatahub.io/v1alpha1/namespaces/proj/maasmodelrefs/qwen25-05b-instruct"
+	guardModelRef        = "/apis/maas.opendatahub.io/v1alpha1/namespaces/proj/maasmodelrefs/qwen35-0-8b"
 	guardModelRefList    = "/apis/maas.opendatahub.io/v1alpha1/maasmodelrefs"
 	guardSubscription    = "/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions/rhoai-nightly-updater-subscription"
 	guardAuthPolicy      = "/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maasauthpolicies/rhoai-nightly-updater-access"
@@ -54,12 +54,12 @@ func maasInUseWorld(t *testing.T, edit func(dsc map[string]any)) (*resourceFake,
 	t.Helper()
 	f, c := managerWorld(t, edit)
 	maasServed(f)
-	f.put(guardModelRef, map[string]any{"metadata": map[string]any{"name": "qwen25-05b-instruct", "namespace": "proj", "labels": envkit.ToolLabels()},
-		"spec": map[string]any{"modelRef": map[string]any{"kind": "LLMInferenceService", "name": "qwen25-05b-instruct"}}})
+	f.put(guardModelRef, map[string]any{"metadata": map[string]any{"name": "qwen35-0-8b", "namespace": "proj", "labels": envkit.ToolLabels()},
+		"spec": map[string]any{"modelRef": map[string]any{"kind": "LLMInferenceService", "name": "qwen35-0-8b"}}})
 	f.put(guardSubscription, map[string]any{"metadata": map[string]any{"name": serving.MaaSSubscriptionName, "namespace": serving.MaaSTenantNamespace, "labels": envkit.ToolLabels()}})
 	f.put(guardAuthPolicy, map[string]any{"metadata": map[string]any{"name": serving.MaaSAuthPolicyName, "namespace": serving.MaaSTenantNamespace, "labels": envkit.ToolLabels()}})
 	putMaaSRecord(t, f, serving.MaaSRecord{DSCChanged: true, PreviousModelsAsAService: "Removed", AIGatewayChanged: true, PreviousAIGateway: "Removed",
-		Published: []string{"proj/qwen25-05b-instruct"}, DBNamespace: "redhat-ai-gateway-infra", Database: "cnpg"})
+		Published: []string{"proj/qwen35-0-8b"}, DBNamespace: "redhat-ai-gateway-infra", Database: "cnpg"})
 	return f, c
 }
 
@@ -90,7 +90,7 @@ func assertMaaSBlock(t *testing.T, plan *types.DSCPlan, component string) {
 		t.Fatalf("%s not blocked: %+v", component, plan)
 	}
 	why := strings.Join(b.Reasons, " ")
-	for _, want := range []string{"MaaS is in use", "published model proj/qwen25-05b-instruct", "subscription models-as-a-service/rhoai-nightly-updater-subscription",
+	for _, want := range []string{"MaaS is in use", "published model proj/qwen35-0-8b", "subscription models-as-a-service/rhoai-nightly-updater-subscription",
 		"access policy models-as-a-service/rhoai-nightly-updater-access", "set up by this tool on the MaaS tab", "every API key stops working",
 		"Remove MaaS on the MaaS tab first (Clean up MaaS unpublishes and removes it in order)", "or keep " + component + " Managed"} {
 		if !strings.Contains(why, want) {
@@ -299,7 +299,7 @@ func TestHardResetKeepsWhatTheUserTurnedOn(t *testing.T) {
 	}
 	// MaaS is down while the components are: it stops working, no block.
 	want := []types.DSCStopsWorking{
-		{Resource: "published model proj/qwen25-05b-instruct", Components: []string{"aigateway"}},
+		{Resource: "published model proj/qwen35-0-8b", Components: []string{"aigateway"}},
 		{Resource: "every MaaS API key", Components: []string{"aigateway"}},
 	}
 	if !reflect.DeepEqual(plan.StopsWorking, want) {
@@ -508,15 +508,15 @@ func TestMaaSGuardPaths(t *testing.T) {
 func TestMaaSGuardIgnoresAPublicationOnlyTheRecordLists(t *testing.T) {
 	f, c := managerWorld(t, nil)
 	maasServed(f)
-	putMaaSRecord(t, f, serving.MaaSRecord{Published: []string{"gone/qwen25-05b-instruct"}})
+	putMaaSRecord(t, f, serving.MaaSRecord{Published: []string{"gone/qwen35-0-8b"}})
 	if plan := mustPlan(t, c, "toggle", "aigateway.modelsAsAService", "Removed", false); len(plan.Blocked) != 0 {
 		t.Fatalf("blocked by the record alone: %+v", plan.Blocked)
 	}
 	// With the platform set up by this tool, the block names no
 	// publication that is gone.
-	putMaaSRecord(t, f, serving.MaaSRecord{DSCChanged: true, Published: []string{"gone/qwen25-05b-instruct"}})
+	putMaaSRecord(t, f, serving.MaaSRecord{DSCChanged: true, Published: []string{"gone/qwen35-0-8b"}})
 	b := maasBlock(mustPlan(t, c, "toggle", "aigateway.modelsAsAService", "Removed", false), "aigateway.modelsAsAService")
-	if b == nil || strings.Contains(strings.Join(b.Reasons, " "), "gone/qwen25-05b-instruct") {
+	if b == nil || strings.Contains(strings.Join(b.Reasons, " "), "gone/qwen35-0-8b") {
 		t.Fatalf("block = %+v", b)
 	}
 }

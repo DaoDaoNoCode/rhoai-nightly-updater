@@ -475,11 +475,19 @@ func TestSweepDropsWorkbenchEntriesOfGoneProjects(t *testing.T) {
 
 // Every target a request is made for is one the action's body can choose
 // (ProjectActionTargets): the capabilities answer it, and a run choosing it
-// needs the request.
+// needs the request. A retired model is no choice of a setup, which refuses
+// it before any request; its requests stay listed (the code still names it,
+// for the teardown).
 func TestProjectRequestTargetsAreTheActionsChoices(t *testing.T) {
 	for _, a := range ProjectActions() {
 		targets := ProjectActionTargets(a.ID)
 		for _, r := range a.Requests {
+			if a.ID == "models.setup" && serving.RetiredModelName(r.Target) {
+				if slices.Contains(targets, r.Target) {
+					t.Errorf("models.setup offers retired model %s", r.Target)
+				}
+				continue
+			}
 			if r.Target != "" && !slices.Contains(targets, r.Target) {
 				t.Errorf("%s: %s %s %s is made for %q, not one of its targets %v", a.ID, r.Verb, r.Resource, r.Name, r.Target, targets)
 			}

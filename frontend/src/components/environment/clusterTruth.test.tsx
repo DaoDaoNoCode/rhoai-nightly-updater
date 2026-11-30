@@ -119,7 +119,7 @@ describe("this tool's objects outside Data Science projects", () => {
   it("Clean up offers them and the storage blocker counts them as this tool's", () => {
     const status: ResourcesStatus = {
       minio: usedMinio, mlflow: noMlflow, pipelineServers: [], outsidePipelineServers: [outsideDspa],
-      models: { catalog: [], outside: [{ deployed: true, ready: true, namespace: "plain", name: "qwen3-1-7b", managedByTool: true, message: "Running" }] },
+      models: { catalog: [], outside: [{ deployed: true, ready: true, namespace: "plain", name: "qwen35-2b", managedByTool: true, message: "Running" }] },
     };
     const c = cleanupCandidates(status, "all", false);
     expect(c.servers).toEqual(["plain"]);

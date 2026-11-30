@@ -70,7 +70,7 @@ func TestMaaS_AnUnpublishThatFailedOnGenAIKeepsWhatItMustPutBack(t *testing.T) {
 		t.Fatalf("unpublish again: %+v", res)
 	}
 	labels, ann := modelMetaOf(mc)
-	if labels["opendatahub.io/genai-asset"] != "true" || ann["opendatahub.io/genai-use-case"] != "Chat" {
+	if labels["opendatahub.io/genai-asset"] != "true" || ann["opendatahub.io/genai-use-case"] != "Chat, Basic tool calling" {
 		t.Fatalf("not restored: %v %v", labels, ann)
 	}
 	if rec, _ := serving.ReadMaaSRecord(mc.c); len(rec.Published) != 0 || len(rec.GenAI) != 0 {

@@ -19,7 +19,7 @@ func stubMaaSStatusWithGone(t *testing.T, gone bool) {
 	getMaaSStatus = func(*cluster.Client) (*types.MaaSStatus, error) {
 		st := &types.MaaSStatus{}
 		if gone {
-			st.Removing = []types.MaaSRemoval{{Namespace: "old", Name: "qwen3-1-7b", Reason: "project old no longer exists"}}
+			st.Removing = []types.MaaSRemoval{{Namespace: "old", Name: "qwen35-2b", Reason: "project old no longer exists"}}
 		}
 		return st, nil
 	}

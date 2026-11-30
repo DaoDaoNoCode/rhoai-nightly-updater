@@ -20,7 +20,7 @@ const (
 	tMaaSClass    = "/apis/gateway.networking.k8s.io/v1/gatewayclasses/openshift-default"
 	tMaaSDB       = "/apis/postgresql.cnpg.io/v1/namespaces/redhat-ai-gateway-infra/clusters/maas-db"
 	tMaaSDBConfig = "/api/v1/namespaces/redhat-ai-gateway-infra/secrets/maas-db-config"
-	tMaaSRef      = "/apis/maas.opendatahub.io/v1alpha1/namespaces/proj/maasmodelrefs/qwen25-05b-instruct"
+	tMaaSRef      = "/apis/maas.opendatahub.io/v1alpha1/namespaces/proj/maasmodelrefs/qwen35-0-8b"
 	tMaaSSub      = "/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions/rhoai-nightly-updater-subscription"
 	tMaaSAuth     = "/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maasauthpolicies/rhoai-nightly-updater-access"
 	tMaaSPassword = "s3cr:t/p@ss"
@@ -75,7 +75,7 @@ func newMaaSCluster(t *testing.T) *modelsCluster {
 				}
 			}
 		case "maasmodelrefs":
-			obj["status"] = map[string]any{"phase": "Ready", "endpoint": "https://maas.apps.example.com/proj/qwen25-05b-instruct"}
+			obj["status"] = map[string]any{"phase": "Ready", "endpoint": "https://maas.apps.example.com/proj/qwen35-0-8b"}
 		case "maassubscriptions", "maasauthpolicies":
 			obj["status"] = map[string]any{"phase": "Active"}
 		case "llminferenceservices":
@@ -545,7 +545,7 @@ func TestMaaSUnpublish_FinishesAHalfUndonePublication(t *testing.T) {
 		t.Fatalf("publish: %+v", res)
 	}
 	mc.f.mu.Lock()
-	delete(mc.f.objects, fakeKey{gv: "maas.opendatahub.io/v1alpha1", ns: "proj", plural: "maasmodelrefs", name: "qwen25-05b-instruct"})
+	delete(mc.f.objects, fakeKey{gv: "maas.opendatahub.io/v1alpha1", ns: "proj", plural: "maasmodelrefs", name: "qwen35-0-8b"})
 	mc.f.mu.Unlock()
 	st, err := GetMaaSStatus(mc.c)
 	if err != nil || len(st.Items) != 1 || st.Items[0].Published || !st.Items[0].RoutingPending {

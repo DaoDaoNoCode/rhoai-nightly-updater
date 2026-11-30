@@ -14,17 +14,17 @@ import (
 // model ready, as the dashboard's BFF lists an LLMInferenceService whose
 // genai-use-case names embeddings.
 const testQwenAndGranite = `{"data":[
-	{"model_name":"qwen25-05b-instruct","model_id":"qwen25-05b-instruct","usecase":"Chat","status":"Running","display_name":"Qwen2.5 0.5B Instruct (CPU)","model_source_type":"namespace","capabilities":["text-generation"]},
-	{"model_name":"granite-embedding-125m-english","model_id":"granite-embedding-125m-english","usecase":"Embeddings, Semantic search","status":"Running","display_name":"Granite Embedding 125M English (CPU)","model_source_type":"namespace","capabilities":["text-generation"]}]}`
+	{"model_name":"qwen35-0-8b","model_id":"qwen35-0-8b","usecase":"Chat","status":"Running","display_name":"Qwen3.5 0.8B (CPU)","model_source_type":"namespace","capabilities":["text-generation"]},
+	{"model_name":"granite-embedding-english-r2","model_id":"granite-embedding-english-r2","usecase":"Embeddings, Semantic search","status":"Running","display_name":"Granite Embedding English R2 (CPU)","model_source_type":"namespace","capabilities":["text-generation"]}]}`
 
-const testGranitePath = "/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/granite-embedding-125m-english"
+const testGranitePath = "/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/granite-embedding-english-r2"
 
 // putGranite stores the Granite LLMInferenceService in proj: this tool's
 // (its label and a write by it), or someone else's.
 func (e *playgroundEnv) putGranite(ours bool) {
-	meta := `{"name":"granite-embedding-125m-english","namespace":"proj"}`
+	meta := `{"name":"granite-embedding-english-r2","namespace":"proj"}`
 	if ours {
-		meta = `{"name":"granite-embedding-125m-english","namespace":"proj","labels":{"` + kube.ManagedByLabelKey + `":"` + kube.ManagedByLabelValue + `"},
+		meta = `{"name":"granite-embedding-english-r2","namespace":"proj","labels":{"` + kube.ManagedByLabelKey + `":"` + kube.ManagedByLabelValue + `"},
 			"managedFields":[{"manager":"` + envkit.ToolFieldManager + `","operation":"Apply"}]}`
 	}
 	e.k8s.putJSON(testGranitePath, `{"metadata":`+meta+`}`)
@@ -53,13 +53,13 @@ func TestPlayground_SetupAddsTheToolsEmbeddingModel(t *testing.T) {
 	if !res.Success {
 		t.Fatalf("got %+v", res)
 	}
-	want := `[{"model_name":"qwen25-05b-instruct","model_source_type":"namespace","model_type":"llm"},{"embedding_dimension":768,"model_name":"granite-embedding-125m-english","model_source_type":"namespace","model_type":"embedding"}]`
+	want := `[{"model_name":"qwen35-0-8b","model_source_type":"namespace","model_type":"llm"},{"embedding_dimension":768,"model_name":"granite-embedding-english-r2","model_source_type":"namespace","model_type":"embedding"}]`
 	if got := installedModels(t, e); got != want {
 		t.Errorf("models\n got %s\nwant %s", got, want)
 	}
 	said := false
 	for _, s := range steps {
-		said = said || (s.Step == "check" && strings.Contains(s.Message, "granite-embedding-125m-english (embedding, 768 dimensions)"))
+		said = said || (s.Step == "check" && strings.Contains(s.Message, "granite-embedding-english-r2 (embedding, 768 dimensions)"))
 	}
 	if !said {
 		t.Errorf("the check does not name the embedding model: %v", steps)
@@ -94,11 +94,11 @@ func TestPlayground_StatusAndChoiceOfTheToolsEmbeddingModel(t *testing.T) {
 		t.Fatalf("models %+v", st.Models)
 	}
 	req := setup()
-	req.Models = []types.PlaygroundModelRef{{Name: "granite-embedding-125m-english", Source: "namespace"}}
+	req.Models = []types.PlaygroundModelRef{{Name: "granite-embedding-english-r2", Source: "namespace"}}
 	if res, _ := e.run(t, req); res.Success || res.ErrorCode != "no_model" {
 		t.Fatalf("an embedding model alone: %+v", res)
 	}
-	req.Models = append(req.Models, types.PlaygroundModelRef{Name: "qwen25-05b-instruct", Source: "namespace"})
+	req.Models = append(req.Models, types.PlaygroundModelRef{Name: "qwen35-0-8b", Source: "namespace"})
 	if res, _ := e.run(t, req); !res.Success {
 		t.Fatalf("chosen: %+v", res)
 	}

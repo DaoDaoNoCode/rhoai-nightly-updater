@@ -26,7 +26,7 @@ const (
 // putInitPullFailure stores the model's pod, started now, with its
 // storage-initializer failing to pull testInitImage with msg.
 func putInitPullFailure(mc *modelsCluster, msg string) {
-	mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"status":{"startTime":"`+kube.Clock().Now().UTC().Format(time.RFC3339)+`","initContainerStatuses":[{"name":"storage-initializer","image":"`+testInitImage+`","state":{"waiting":{"reason":"ErrImagePull","message":"`+msg+`"}}}]}}`)
 }
 
@@ -159,7 +159,7 @@ func TestProjectModel_ManifestUnknownWithAYoungMirrorWaits(t *testing.T) {
 	}
 	putQuayMirror(mc, 2*time.Minute)
 	putInitPullFailure(mc, testSourceOnly)
-	res, events := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, events := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || !strings.Contains(res.Message, "for 8:00.") || !strings.Contains(res.Message, "A cluster image mirror, set up a few minutes ago, covers this image, and the node has not tried it yet") {
 		t.Fatalf("got %+v", res)
 	}
@@ -187,7 +187,7 @@ func TestModelsSetup_AMirrorWaitDoesNotCarryOverToAnotherImage(t *testing.T) {
 	onModelRead(mc, func(n int) {
 		if n == 20 {
 			switchedAt = kube.Clock().Now()
-			mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+			mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 				"status":{"initContainerStatuses":[{"name":"storage-initializer","image":"`+testInitImage+`","state":{"terminated":{"reason":"Completed"}}}],
 				"containerStatuses":[{"name":"main","image":"`+testPresetImage+`","state":{"waiting":{"reason":"ErrImagePull","message":"initializing source docker://`+testPresetImage+`: reading manifest sha256:978a7c7b in registry.redhat.io/rhaii/vllm-cpu-rhel9: manifest unknown"}}}]}}`)
 		}
@@ -214,7 +214,7 @@ func TestModelsSetup_AMirrorWaitDoesNotHideAnotherPodsCrash(t *testing.T) {
 	mc.readyAfter = 0
 	putQuayMirror(mc, time.Minute)
 	putInitPullFailure(mc, testSourceOnly)
-	mc.f.putJSON("/api/v1/namespaces/proj/pods/qwen25-05b-instruct-kserve-b", `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON("/api/v1/namespaces/proj/pods/qwen35-0-8b-kserve-b", `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"status":{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}`)
 	start := kube.Clock().Now()
 	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})

@@ -103,7 +103,7 @@ func TestUserReadsRefuseTheServiceAccount(t *testing.T) {
 			t.Fatalf("connection state %s: %s %s", conn, state, msg)
 		}
 	}
-	if _, msg, _ := ProjectModelExposures(c, "p", "qwen25-05b-instruct"); msg != authz.ErrNotUserClient.Error() {
+	if _, msg, _ := ProjectModelExposures(c, "p", "qwen35-0-8b"); msg != authz.ErrNotUserClient.Error() {
 		t.Fatalf("model exposures: %q", msg)
 	}
 	if len(k8s.calls) != 0 {

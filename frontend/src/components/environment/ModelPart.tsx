@@ -20,7 +20,7 @@ import { ImageRef } from "../ImageRef";
 import { ExternalLink, ProblemAlerts, StartingNote, isTerminating, terminalReason } from "./resourceRow";
 import { PartItem, type PartMenuItem } from "./FeatureLayout";
 import { notManaged } from "./resourceStatus";
-import { callCheckFailed, catalogModel, dashboardProjectHref, modelIn, modelStatus, modelsBlockedReason, shortModelName } from "./featureState";
+import { RETIRED_NOTE, callCheckFailed, catalogModel, dashboardProjectHref, modelIn, modelStatus, modelsBlockedReason, retiredReason, shortModelName } from "./featureState";
 import type { ModelsTabProps } from "./ModelsTab";
 import { AUTH_WORDS } from "./GatewayPart";
 import { modelNeeds, modelUseWords } from "./ModelPicker";
@@ -95,7 +95,7 @@ export const ModelPart: React.FC<ModelsTabProps> = ({ status, project, model: na
   const menu: PartMenuItem[] = managed && !readOnly && !isTerminating(model)
     ? [
       // The same setup as a new model's, in place: same model, project and way it is reached.
-      { key: "setup-again", label: "Set up again", onClick: () => setPending({ kind: "setup-models", gateway: false, project, model: name, again: true }), disabledReason: baseReason ?? modelsBlockedReason(status) },
+      { key: "setup-again", label: "Set up again", onClick: () => setPending({ kind: "setup-models", gateway: false, project, model: name, again: true }), disabledReason: baseReason ?? retiredReason(c) ?? modelsBlockedReason(status) },
       { key: "delete", label: "Delete model", onClick: () => setPending({ kind: "teardown-model", project, model: name, ...(model?.maasOnlySetup ? { unpublish: true } : {}) }), disabledReason: baseReason ?? null, isDanger: true },
     ]
     : [];
@@ -117,6 +117,7 @@ export const ModelPart: React.FC<ModelsTabProps> = ({ status, project, model: na
           <Content component="p">{model.callCheck?.message}</Content>
         </Alert>
       )}
+      {c?.retired && <Content component="p">{model ? RETIRED_NOTE : retiredReason(c)}</Content>}
       {unmanaged
         ? <Content component="p">A model named <code>{model?.name}</code> was created outside this tool (for example in the dashboard); this tool leaves it alone.</Content>
         : model
@@ -124,7 +125,7 @@ export const ModelPart: React.FC<ModelsTabProps> = ({ status, project, model: na
           : <Content component="p">{modelPurpose(c)} Not set up in {project} yet: it needs {modelNeeds(c)} on one worker, downloads about {c?.downloadSize ?? "1 GB"}, and takes 3 to 5 minutes the first time.</Content>}
       {model?.presetImageMissing && managed && (
         <Alert variant="danger" isInline component="div" title={model.presetImageUncertain ? "The cluster preset's image may not be published" : "The cluster preset's image is not published yet"}
-          actionLinks={!readOnly && !baseReason ? <AlertActionLink onClick={useReleased}>Use the newest released Red Hat image</AlertActionLink> : undefined}>
+          actionLinks={!readOnly && !baseReason && !c?.retired ? <AlertActionLink onClick={useReleased}>Use the newest released Red Hat image</AlertActionLink> : undefined}>
           {model.presetImageUncertain && (
             <Content component="p">
               The image pull has failed for longer than a setup waits, and a registry answered that the image does not exist. Either the image is not published, or the node cannot use the source that has it yet: another registry refused the node&apos;s credentials, or a cluster mirror covers the image but the node has not tried it. Details: {model.message}

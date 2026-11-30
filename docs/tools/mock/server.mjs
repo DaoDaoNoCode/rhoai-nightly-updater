@@ -301,7 +301,7 @@ function removeModel(project, name) {
 
 /** POST /api/resources/models/stream (pkg/cluster RunModels). */
 async function modelsStream(req, res) {
-  const { action, gateway = false, project, releasedImage = false, model = "qwen25-05b-instruct", exposure = "default-gateway" } = await body(req);
+  const { action, gateway = false, project, releasedImage = false, model = "qwen35-0-8b", exposure = "default-gateway" } = await body(req);
   const display = F.MODEL_CATALOG.find((c) => c.name === model)?.displayName ?? model;
   beginOperation("models", "Models", action === "allow" ? `allow project ${project} on the inference gateway` : `${action} ${[gateway ? "inference gateway" : "", project ? `model ${model} in ${project}` : ""].filter(Boolean).join(", ")}`);
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
@@ -387,7 +387,7 @@ async function modelsStream(req, res) {
       await nextStep();
       send({ step: "model-ready", status: "running", message: "Starting vLLM and loading the model" });
       await nextStep();
-      m.items = [...m.items.filter(others), model !== "qwen25-05b-instruct" ? F.modelStates.readyAs(model, project) : releasedImage || m.imagePlan === "released" ? F.modelStates.released(project) : F.modelStates.ready(project)];
+      m.items = [...m.items.filter(others), model !== "qwen35-0-8b" ? F.modelStates.readyAs(model, project) : releasedImage || m.imagePlan === "released" ? F.modelStates.released(project) : F.modelStates.ready(project)];
       const users = m.items.filter((i) => i.managedByTool !== false).map((i) => `${i.namespace}/${i.name}`);
       if (world.resources.inferenceGateway?.managedByTool) world.resources.inferenceGateway = F.gatewayStates.ready(users);
       if (exposure === "maas") {
@@ -492,7 +492,7 @@ async function kueueStream(req, res) {
   const k = world.kueue;
   if (action === "setup") {
     const was = k.project ? k : F.kueueWorld("ready", { project });
-    send({ step: "check", status: "success", message: `Kueue is ready; queues for 14 CPUs, 44Gi of memory and 12Gi of ephemeral storage in ${project}.` });
+    send({ step: "check", status: "success", message: `Kueue is ready; queues for 14 CPUs, 60Gi of memory and 27Gi of ephemeral storage in ${project}.` });
     send({ step: "queues", status: "success", message: "ClusterQueue nightly-kueue and LocalQueue nightly-kueue are there." });
     send({ step: "project", status: "success", message: `Labelled ${project}: Kueue admits its workloads sent to a queue.` });
     await nextStep();
@@ -616,7 +616,7 @@ async function modelRegistryStream(req, res) {
     await nextStep();
     world.modelRegistry = samples ? F.modelRegistryStates.ready : F.modelRegistryStates.readyNoSample;
     send({ step: "ready", status: "success", message: "The registry is available; its REST address is https://rh-ai.apps.example-cluster.example.com/model-registry/nightly-registry." });
-    if (samples) send({ step: "samples", status: "success", message: "Sample model qwen25-05b-instruct (version v1) is registered." });
+    if (samples) send({ step: "samples", status: "success", message: "Sample model qwen35-0-8b (version v1) is registered." });
     message = "Model registry nightly-registry is ready in rhoai-model-registries.";
   }
   endOperation(true, message);
@@ -626,7 +626,7 @@ async function modelRegistryStream(req, res) {
 
 /** POST /api/resources/maas/stream (pkg/cluster RunMaaS), in the backend's steps. */
 async function maasStream(req, res) {
-  const { action, project, model = "qwen25-05b-instruct", limit, access } = await body(req);
+  const { action, project, model = "qwen35-0-8b", limit, access } = await body(req);
   beginOperation("maas", "Models as a Service", project ? `${action} model in ${project}` : `${action} MaaS platform`);
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
   let n = 0;
@@ -896,7 +896,7 @@ const routes = {
   // Made up, like every value here.
   "GET /api/resources/maas/keycloak/password": (u) => ({ user: u.searchParams.get("user") || "", password: "docs-mock-test-user-password", command: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-admin}' | base64 -d; echo" }),
   // Models routing and one-click prerequisites.
-  "GET /api/resources/models/exposures": (u) => F.modelExposures(u.searchParams.get("project") || "", u.searchParams.get("model") || "qwen25-05b-instruct", world.resources.inferenceGateway ?? F.gatewayStates.none, world.routing ?? {}),
+  "GET /api/resources/models/exposures": (u) => F.modelExposures(u.searchParams.get("project") || "", u.searchParams.get("model") || "qwen35-0-8b", world.resources.inferenceGateway ?? F.gatewayStates.none, world.routing ?? {}),
   "GET /api/resources/prerequisites": (u) => F.prerequisites({ ...(world.prereq ?? {}), exposure: u.searchParams.get("exposure") ?? "", ...(world.prereq?.models === "missing" && ["default-gateway", "gateway"].includes(u.searchParams.get("exposure") ?? "") ? { models: "missing-routing" } : {}) }),
   "GET /api/resources/samples/mlflow": (u) => mlflowSamplesOf(u.searchParams.get("project") || ""),
   "GET /api/resources/samples/pipeline/spec": () => F.pipelineSampleSpec,

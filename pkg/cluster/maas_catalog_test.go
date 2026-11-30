@@ -32,7 +32,7 @@ func maasWithModels(t *testing.T, names ...string) *modelsCluster {
 // project are published side by side, and unpublishing one keeps the
 // other's entries and the project on the gateway.
 func TestMaaSPublish_TheChosenModel(t *testing.T) {
-	mc := maasWithModels(t, "qwen25-05b-instruct", "smollm2-135m-instruct")
+	mc := maasWithModels(t, "qwen35-0-8b", "smollm2-135m-instruct")
 	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "smollm2-135m-instruct"})
 	if !res.Success {
 		t.Fatalf("publish smollm2: %+v", res)
@@ -51,11 +51,11 @@ func TestMaaSPublish_TheChosenModel(t *testing.T) {
 		t.Fatalf("publish the default: %+v", res)
 	}
 	sub, _ := json.Marshal(mc.f.get(tMaaSSub)["spec"])
-	if !strings.Contains(string(sub), `"name":"qwen25-05b-instruct"`) || !strings.Contains(string(sub), `"name":"smollm2-135m-instruct"`) {
+	if !strings.Contains(string(sub), `"name":"qwen35-0-8b"`) || !strings.Contains(string(sub), `"name":"smollm2-135m-instruct"`) {
 		t.Fatalf("subscription %s", sub)
 	}
 	rec, _ := serving.ReadMaaSRecord(mc.c)
-	if strings.Join(rec.Published, " ") != "proj/qwen25-05b-instruct proj/smollm2-135m-instruct" {
+	if strings.Join(rec.Published, " ") != "proj/qwen35-0-8b proj/smollm2-135m-instruct" {
 		t.Fatalf("record %v", rec.Published)
 	}
 	// Only the published model is routed through the MaaS gateway.
@@ -63,7 +63,7 @@ func TestMaaSPublish_TheChosenModel(t *testing.T) {
 		t.Error("smollm2 is not routed through the MaaS gateway")
 	}
 	st, _ := GetMaaSStatus(mc.c)
-	if len(st.Items) != 2 || !st.Items[0].Published || !st.Items[1].Published || st.Items[0].Name != "qwen25-05b-instruct" {
+	if len(st.Items) != 2 || !st.Items[0].Published || !st.Items[1].Published || st.Items[0].Name != "qwen35-0-8b" {
 		t.Fatalf("items %+v", st.Items)
 	}
 
@@ -78,7 +78,7 @@ func TestMaaSPublish_TheChosenModel(t *testing.T) {
 		t.Fatal("unpublish removed the wrong reference")
 	}
 	sub, _ = json.Marshal(mc.f.get(tMaaSSub)["spec"])
-	if strings.Contains(string(sub), "smollm2") || !strings.Contains(string(sub), "qwen25-05b-instruct") {
+	if strings.Contains(string(sub), "smollm2") || !strings.Contains(string(sub), "qwen35-0-8b") {
 		t.Fatalf("subscription after unpublish %s", sub)
 	}
 	gw, _ := json.Marshal(mc.f.get(tMaaSGateway))
@@ -92,13 +92,13 @@ func TestMaaSPublish_TheChosenModel(t *testing.T) {
 
 // The embedding model is listed with why it is not offered, and refused.
 func TestMaaS_OnlyChatModelsArePublishable(t *testing.T) {
-	mc := maasWithModels(t, "granite-embedding-125m-english")
+	mc := maasWithModels(t, "granite-embedding-english-r2")
 	st, _ := GetMaaSStatus(mc.c)
-	if len(st.Items) != 1 || st.Items[0].Name != "granite-embedding-125m-english" || !strings.Contains(st.Items[0].SetupBlockedReason, "chat models only") {
+	if len(st.Items) != 1 || st.Items[0].Name != "granite-embedding-english-r2" || !strings.Contains(st.Items[0].SetupBlockedReason, "chat models only") {
 		t.Fatalf("items %+v", st.Items)
 	}
 	before := len(mc.f.mutations())
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "granite-embedding-125m-english"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "granite-embedding-english-r2"})
 	if res.Success || res.ErrorCode != "validation" {
 		t.Fatalf("publish embedding: %+v", res)
 	}
@@ -107,19 +107,19 @@ func TestMaaS_OnlyChatModelsArePublishable(t *testing.T) {
 	}
 	// Its teardown does not look for a MaaS reference it can never have
 	// (the ServiceAccount may not read one of that name).
-	mc.f.fail["GET "+tMaaSRefs+"granite-embedding-125m-english"] = 403
-	if res, _ := serving.TeardownModels(mc.c, "proj", "granite-embedding-125m-english"); !res.Success {
+	mc.f.fail["GET "+tMaaSRefs+"granite-embedding-english-r2"] = 403
+	if res, _ := serving.TeardownModels(mc.c, "proj", "granite-embedding-english-r2"); !res.Success {
 		t.Fatalf("teardown: %+v", res)
 	}
 }
 
 func TestValidateMaaSRequest_Model(t *testing.T) {
 	for req, want := range map[types.MaaSRequest]string{
-		{Action: "publish", Project: "p", Model: "qwen3-1-7b"}:                     "",
-		{Action: "unpublish", Project: "p", Model: "smollm2-135m-instruct"}:        "",
-		{Action: "publish", Project: "p", Model: "llama"}:                          "unknown model",
-		{Action: "publish", Project: "p", Model: "granite-embedding-125m-english"}: "only chat models are published to MaaS",
-		{Action: "setup", Model: "qwen3-1-7b"}:                                     "the platform takes no model",
+		{Action: "publish", Project: "p", Model: "qwen35-2b"}:                    "",
+		{Action: "unpublish", Project: "p", Model: "smollm2-135m-instruct"}:      "",
+		{Action: "publish", Project: "p", Model: "llama"}:                        "unknown model",
+		{Action: "publish", Project: "p", Model: "granite-embedding-english-r2"}: "only chat models are published to MaaS",
+		{Action: "setup", Model: "qwen35-2b"}:                                    "the platform takes no model",
 	} {
 		if got := ValidateMaaSRequest(req); got != want {
 			t.Errorf("%+v: %q, want %q", req, got, want)
@@ -137,15 +137,17 @@ func TestMaaSRecord_ReadsAProjectOnlyEntryAsTheDefaultModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rec.IsPublished("proj", "qwen25-05b-instruct") || rec.IsPublished("proj", "smollm2-135m-instruct") || strings.Join(rec.Projects(), " ") != "proj" {
+	// Written before models were named, so the default of then (Qwen2.5),
+	// not today's.
+	if !rec.IsPublished("proj", "qwen25-05b-instruct") || rec.IsPublished("proj", "qwen35-0-8b") || strings.Join(rec.Projects(), " ") != "proj" {
 		t.Fatalf("record %+v", rec)
 	}
 }
 
 // The clean-up unpublishes every publication of a project.
 func TestUnpublishMaaSModel_UnpublishesEveryModelOfTheProject(t *testing.T) {
-	mc := maasWithModels(t, "qwen25-05b-instruct", "qwen3-1-7b")
-	for _, name := range []string{"qwen25-05b-instruct", "qwen3-1-7b"} {
+	mc := maasWithModels(t, "qwen35-0-8b", "qwen35-2b")
+	for _, name := range []string{"qwen35-0-8b", "qwen35-2b"} {
 		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: name}); !res.Success {
 			t.Fatalf("publish %s: %+v", name, res)
 		}
@@ -153,7 +155,7 @@ func TestUnpublishMaaSModel_UnpublishesEveryModelOfTheProject(t *testing.T) {
 	if res, _ := serving.UnpublishMaaSModel(mc.c, "proj"); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
-	if mc.f.has(tMaaSRef) || mc.f.has(tMaaSRefs+"qwen3-1-7b") || mc.f.has(tMaaSSub) {
+	if mc.f.has(tMaaSRef) || mc.f.has(tMaaSRefs+"qwen35-2b") || mc.f.has(tMaaSSub) {
 		t.Fatal("a publication is left")
 	}
 	if res, _ := serving.TeardownModels(mc.c, "proj"); !res.Success {

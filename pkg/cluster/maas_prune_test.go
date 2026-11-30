@@ -203,10 +203,10 @@ func TestMaaS_ALivePublicationIsKept(t *testing.T) {
 // the remaining model keeps its own token limit and the subscription keeps
 // who can use it, as publish and Change limit leave them.
 func TestMaaS_PruneKeepsTheOthersLimitsAndAudience(t *testing.T) {
-	mc := maasWithModels(t, "qwen25-05b-instruct", "smollm2-135m-instruct")
+	mc := maasWithModels(t, "qwen35-0-8b", "smollm2-135m-instruct")
 	mc.f.putJSON("/apis/user.openshift.io/v1/groups/ml-team", `{}`)
 	custom := &types.MaaSLimit{Preset: "custom", Rates: []types.MaaSTokenRate{{Limit: 7, Window: "1m"}}}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen25-05b-instruct", Limit: custom, Access: &types.MaaSAudience{Groups: []string{"ml-team"}}}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b", Limit: custom, Access: &types.MaaSAudience{Groups: []string{"ml-team"}}}); !res.Success {
 		t.Fatalf("publish qwen25: %+v", res)
 	}
 	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "smollm2-135m-instruct"}); !res.Success {
@@ -214,7 +214,7 @@ func TestMaaS_PruneKeepsTheOthersLimitsAndAudience(t *testing.T) {
 	}
 	// smollm2 is deleted and made again by someone else: its publication is gone.
 	mc.f.mu.Lock()
-	k, _ := parseFakePath(strings.Replace(testModelPath, "qwen25-05b-instruct", "smollm2-135m-instruct", 1))
+	k, _ := parseFakePath(strings.Replace(testModelPath, "qwen35-0-8b", "smollm2-135m-instruct", 1))
 	ensureMap(mc.f.objects[k], "metadata")["uid"] = "someone-elses-uid"
 	mc.f.mu.Unlock()
 	if changed, _, err := serving.PruneGoneMaaSPublications(mc.c); err != nil || !changed {
@@ -225,7 +225,7 @@ func TestMaaS_PruneKeepsTheOthersLimitsAndAudience(t *testing.T) {
 	if len(refs) != 1 {
 		t.Fatalf("modelRefs: %s", asJSON(refs))
 	}
-	if got := asJSON(refs[0]); !strings.Contains(got, `"name":"qwen25-05b-instruct"`) || !strings.Contains(got, `{"limit":7,"window":"1m"}`) {
+	if got := asJSON(refs[0]); !strings.Contains(got, `"name":"qwen35-0-8b"`) || !strings.Contains(got, `{"limit":7,"window":"1m"}`) {
 		t.Errorf("the remaining model lost its limit: %s", got)
 	}
 	if owner := asJSON(spec["owner"]); !strings.Contains(owner, `"ml-team"`) || strings.Contains(owner, "system:authenticated") {

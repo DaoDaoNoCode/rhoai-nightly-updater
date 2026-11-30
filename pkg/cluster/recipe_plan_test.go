@@ -140,7 +140,7 @@ func TestRecipePlan_HalfInstalledOperatorBlocks(t *testing.T) {
 
 // tRecipeAllFeatures is a recipe with every feature on.
 const tRecipeAllFeatures = `{"rhoai":{"build":{"image":"` + tRecipeFBC + `"}},"dataScienceCluster":{"create":true},"project":{"mode":"create","name":"recipe-dev"},
-"features":{"pipelines":{"enabled":true},"mlflow":{"enabled":true,"samples":true},"models":{"enabled":true,"model":"qwen3-1-7b","exposure":"default-gateway"},
+"features":{"pipelines":{"enabled":true},"mlflow":{"enabled":true,"samples":true},"models":{"enabled":true,"model":"qwen35-2b","exposure":"default-gateway"},
 "playground":{"enabled":true},"maas":{"enabled":true,"database":"cnpg","publish":true},"modelRegistry":{"enabled":true,"sample":true},"workbench":{"enabled":true}},
 "dashboardDev":{"deploy":"pr","pr":1234}}`
 
@@ -199,7 +199,7 @@ func TestRecipePlan_EveryFeatureInDependencyOrder(t *testing.T) {
 			typical, most = typical+s.TypicalSeconds, most+s.MaxSeconds
 		}
 	}
-	if titles["prerequisites"] != "What the features need" || titles["model"] != "Model Qwen3 1.7B (CPU, tool calling)" || titles["dashboard-dev"] != "Dashboard Dev (PR #1234)" || titles["maas"] != "Models as a Service" {
+	if titles["prerequisites"] != "What the features need" || titles["model"] != "Model Qwen3.5 2B (CPU, tool calling)" || titles["dashboard-dev"] != "Dashboard Dev (PR #1234)" || titles["maas"] != "Models as a Service" {
 		t.Errorf("titles %v", titles)
 	}
 	if plan.TypicalSeconds != typical || plan.MaxSeconds != most || plan.TypicalSeconds >= sumTypical {

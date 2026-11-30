@@ -427,7 +427,18 @@ const modelsBusy = (busy: Busy, part: "gateway" | "model", project?: string, mod
 };
 
 /** Fallback catalog name until status loads (pkg/cluster modelCatalog). */
-export const DEFAULT_MODEL = "qwen25-05b-instruct";
+export const DEFAULT_MODEL = "qwen35-0-8b";
+
+/** The note on a retired catalog model wherever it is listed. */
+export const RETIRED_NOTE = "Retired from the catalog: it can still be used and deleted, but not set up again.";
+
+/** Why a retired model is not set up, naming what to choose instead. */
+export function retiredReason(c: CatalogModel | undefined): string | null {
+  return c?.retired ? `${c.displayName} was retired from this tool's catalog, so it is not set up any more. Choose another model.` : null;
+}
+
+/** The catalog models a new setup may take (the retired ones left out). */
+export const offeredModels = (catalog: CatalogModel[]): CatalogModel[] => catalog.filter((m) => !m.retired);
 
 /** Catalog entry matching name, if any. */
 export function catalogModel(status: ResourcesStatus | null | undefined, name: string): CatalogModel | undefined {
@@ -597,7 +608,7 @@ function modelsIn(status: ResourcesStatus | null, project: string, busy: Busy, n
   const setup: Pending[] = [{ kind: "setup-models", gateway: false, project, model: name }];
   let reason: string | null = modelsBlockedReason(status);
   if (!reason && moving && (moving.id === "model" || gateway.status === "deleting")) reason = `The ${moving.id === "gateway" ? "inference gateway" : "model"} is still ${moving.status === "deleting" ? "being deleted" : "setting up"}. Wait until it is done.`;
-  if (!reason) reason = modelOptionReason(status, project, name);
+  if (!reason) reason = retiredReason(catalogModel(status, name)) ?? modelOptionReason(status, project, name);
   const modelMoving = model.status === "setting-up" || model.status === "deleting";
   return {
     status: modelMoving ? "setting-up" : "not-set-up",

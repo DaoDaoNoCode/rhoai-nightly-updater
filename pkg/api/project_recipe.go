@@ -747,7 +747,7 @@ func priorProjectRun(w http.ResponseWriter, st *projectRecipeStart, runID, what 
 // recordedSpec checks a recorded run's recipe again, as strictly as a
 // request's: the record is not trusted more than a client.
 func recordedSpec(rec types.ProjectRecipe) (types.ProjectRecipe, []types.RecipeProblem) {
-	spec, problems := cluster.ValidateProjectRecipe(types.ProjectRecipeRequest{Project: rec.Project, Steps: rec.Steps, Model: rec.Model})
+	spec, problems := cluster.ValidateRecordedProjectRecipe(types.ProjectRecipeRequest{Project: rec.Project, Steps: rec.Steps, Model: rec.Model})
 	if len(rec.ConfirmWorkbenches) > 0 {
 		if !validConfirmWorkbenches(rec.ConfirmWorkbenches) {
 			problems = append(problems, types.RecipeProblem{Field: "confirmWorkbenches", Message: "The recorded workbench confirmations are not valid."})

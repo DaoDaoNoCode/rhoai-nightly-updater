@@ -968,7 +968,7 @@ func TestProjectRecipePlaygroundNeedsAUsableModel(t *testing.T) {
 func TestProjectRecipeRecordKeepsNoServerText(t *testing.T) {
 	f := newProjectRecipeFake(t)
 	f.result["workbench"] = &types.OperationResponse{Success: false, ErrorCode: "forbidden",
-		Message: `Stopped waiting for the model: k8s API error 403 (Forbidden): llminferenceservices.serving.kserve.io "qwen3-1-7b" is forbidden: User "rhoai-user1" cannot get resource "llminferenceservices" in API group "serving.kserve.io" in the namespace "team-a"; your OpenShift account is not allowed to do this.`}
+		Message: `Stopped waiting for the model: k8s API error 403 (Forbidden): llminferenceservices.serving.kserve.io "qwen35-2b" is forbidden: User "rhoai-user1" cannot get resource "llminferenceservices" in API group "serving.kserve.io" in the namespace "team-a"; your OpenShift account is not allowed to do this.`}
 	startProjectRecipe(t, "workbench")
 	f.wait(t)
 	run := f.record(t)

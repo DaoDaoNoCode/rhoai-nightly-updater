@@ -187,7 +187,7 @@ func TestDashboardDevStep_LegacyFlowWaitsAndIsDone(t *testing.T) {
 // incomplete: the check blocks and reports it unchanged. The same model
 // published through MaaS under this recipe counts as MaaS exposure.
 func TestModelCheck_ExposureMismatchBlocks(t *testing.T) {
-	r := validRecipe(t, "  project: {mode: existing, name: proj}\n  features: {models: {enabled: true, model: qwen3-1-7b, exposure: default-gateway}}\n")
+	r := validRecipe(t, "  project: {mode: existing, name: proj}\n  features: {models: {enabled: true, model: qwen35-2b, exposure: default-gateway}}\n")
 	fc := readyCluster()
 	fc.model.Exposure = serving.ExposureInternal
 	fc.install(t)
@@ -195,7 +195,7 @@ func TestModelCheck_ExposureMismatchBlocks(t *testing.T) {
 	if err != nil || !strings.Contains(chk.Blocked, "already reached only inside the cluster, not through the cluster's default gateway") {
 		t.Fatalf("%+v %v", chk, err)
 	}
-	pub := validRecipe(t, "  project: {mode: existing, name: proj}\n  features: {models: {enabled: true, model: qwen3-1-7b, exposure: default-gateway}, maas: {enabled: true, publish: true}}\n")
+	pub := validRecipe(t, "  project: {mode: existing, name: proj}\n  features: {models: {enabled: true, model: qwen35-2b, exposure: default-gateway}, maas: {enabled: true, publish: true}}\n")
 	fc.model.Exposure = serving.ExposureMaaS
 	if chk, err := checkModel(nil, &State{Recipe: pub}); err != nil || chk.Blocked != "" || !chk.Done {
 		t.Errorf("published by the recipe: %+v %v", chk, err)

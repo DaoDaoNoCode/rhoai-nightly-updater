@@ -786,33 +786,48 @@ export const MODEL_CATALOG = [
   { name: "smollm2-135m-instruct", displayName: "SmolLM2 135M Instruct (CPU)", uri: "hf://HuggingFaceTB/SmolLM2-135M-Instruct:12fd25f77366fa6b3b4b768ec3050bf629380bac", cpu: "2", memoryRequest: "4Gi", memory: "5Gi",
     type: "chat", useCase: "Chat (smoke test)", downloadSize: "270 MB", args: "--max-model-len 4096 --enable-force-include-usage",
     description: "A very small chat model, for checking that model serving works. From Hugging Face (HuggingFaceTB/SmolLM2-135M-Instruct), served by vLLM on CPU. Set up by rhoai-nightly-updater." },
+  { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", uri: "hf://Qwen/Qwen3.5-0.8B:2fc06364715b967f1860aea9cf38778875588b17", cpu: "4", memoryRequest: "8Gi", memory: "10Gi",
+    type: "chat", useCase: "Chat, Basic tool calling", downloadSize: "1.8 GB", args: "--language-model-only --max-model-len 8192 --enable-auto-tool-choice --tool-call-parser qwen3_coder --enable-force-include-usage", default: true,
+    description: "A small chat model. It can call tools, though not reliably: for tool calling and MCP, use Qwen3.5 2B. From Hugging Face (Qwen/Qwen3.5-0.8B), served by vLLM on CPU. Set up by rhoai-nightly-updater." },
+  { name: "qwen35-2b", displayName: "Qwen3.5 2B (CPU, tool calling)", uri: "hf://Qwen/Qwen3.5-2B:15852e8c16360a2fea060d615a32b45270f8a8fc", cpu: "4", memoryRequest: "14Gi", memory: "16Gi",
+    type: "chat", toolCalling: true, useCase: "Chat, Tool calling, Reasoning", downloadSize: "4.6 GB",
+    args: `--language-model-only --max-model-len 8192 --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}' --enable-force-include-usage`,
+    description: "A chat model that can call tools, for tool calling and MCP; its reasoning (thinking) is off unless a request turns it on. From Hugging Face (Qwen/Qwen3.5-2B), served by vLLM on CPU. Set up by rhoai-nightly-updater." },
+  { name: "qwen35-4b", displayName: "Qwen3.5 4B (CPU, tool calling)", uri: "hf://Qwen/Qwen3.5-4B:851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a", cpu: "4", memoryRequest: "20Gi", memory: "24Gi",
+    type: "chat", toolCalling: true, useCase: "Chat, Tool calling, Reasoning", downloadSize: "9.3 GB",
+    args: `--language-model-only --max-model-len 8192 --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}' --enable-force-include-usage`,
+    description: "A larger chat model that calls tools more reliably than Qwen3.5 2B, for workers with room for it; its reasoning (thinking) is off unless a request turns it on. From Hugging Face (Qwen/Qwen3.5-4B), served by vLLM on CPU. Set up by rhoai-nightly-updater." },
+  { name: "granite-embedding-english-r2", displayName: "Granite Embedding English R2 (CPU)", uri: "hf://ibm-granite/granite-embedding-english-r2:47ea694b257b703fee9253d75c2b1f2985180498", cpu: "2", memoryRequest: "3Gi", memory: "5Gi",
+    type: "embedding", embeddingDimension: 768, useCase: "Embeddings, Semantic search", downloadSize: "300 MB", args: "--runner pooling --max-model-len 8192",
+    description: "An English embedding model (768 dimensions, texts of up to 8192 tokens) for semantic search. From Hugging Face (ibm-granite/granite-embedding-english-r2), served by vLLM on CPU. Set up by rhoai-nightly-updater." },
+  // Retired in 5.0.0: listed where they are set up, never offered.
   { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", uri: "hf://Qwen/Qwen2.5-0.5B-Instruct:7ae557604adf67be50417f59c2c2f167def9a775", cpu: "4", memoryRequest: "6Gi", memory: "8Gi",
-    type: "chat", useCase: "Chat", downloadSize: "1.0 GB", args: "--max-model-len 4096 --enable-force-include-usage", default: true,
+    type: "chat", useCase: "Chat", downloadSize: "1.0 GB", args: "--max-model-len 4096 --enable-force-include-usage", retired: true,
     description: "A small chat model. From Hugging Face (Qwen/Qwen2.5-0.5B-Instruct), served by vLLM on CPU. Set up by rhoai-nightly-updater." },
   { name: "qwen3-1-7b", displayName: "Qwen3 1.7B (CPU, tool calling)", uri: "hf://Qwen/Qwen3-1.7B:70d244cc86ccca08cf5af4e1e306ecf908b1ad5e", cpu: "4", memoryRequest: "12Gi", memory: "14Gi",
-    type: "chat", toolCalling: true, useCase: "Chat, Tool calling, Reasoning", downloadSize: "4.1 GB",
+    type: "chat", toolCalling: true, useCase: "Chat, Tool calling, Reasoning", downloadSize: "4.1 GB", retired: true,
     args: `--max-model-len 4096 --enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}' --enable-force-include-usage`,
     description: "A chat model that can call tools; its reasoning (thinking) is off unless a request turns it on. From Hugging Face (Qwen/Qwen3-1.7B), served by vLLM on CPU. Set up by rhoai-nightly-updater." },
   { name: "granite-embedding-125m-english", displayName: "Granite Embedding 125M English (CPU)", uri: "hf://ibm-granite/granite-embedding-125m-english:4ab61ffd423be45cd932b21a7c696063d82bf45f", cpu: "2", memoryRequest: "3Gi", memory: "4Gi",
-    type: "embedding", embeddingDimension: 768, useCase: "Embeddings, Semantic search", downloadSize: "250 MB", args: "--runner pooling --max-model-len 512",
+    type: "embedding", embeddingDimension: 768, useCase: "Embeddings, Semantic search", downloadSize: "250 MB", args: "--runner pooling --max-model-len 512", retired: true,
     description: "An English embedding model (768 dimensions) for semantic search. From Hugging Face (ibm-granite/granite-embedding-125m-english), served by vLLM on CPU. Set up by rhoai-nightly-updater." },
 ];
 const displayOf = (name) => MODEL_CATALOG.find((c) => c.name === name)?.displayName ?? name;
 
-const MODEL = { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", deployed: true };
+const MODEL = { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", deployed: true };
 export const modelStates = {
   ready: (ns = "dev-project", over = {}) => ({ ...MODEL, namespace: ns, ready: true, managedByTool: true, message: "Running", url: `${INFERENCE}/${ns}/${over.name ?? MODEL.name}`, imageKind: "preset", hardwareProfile: "redhat-ods-applications/default-profile",
     // Per-model SA/token secrets the tool provisions (pkg/cluster models_token.go).
     tokenSecret: `default-name-${over.name ?? MODEL.name}-sa`, tokenServiceAccount: `${over.name ?? MODEL.name}-sa`, ...over }),
   /** Alternate catalog entry on the released CPU image (nightly cluster uses shipping bits). */
   readyAs: (name, ns = "dev-project") => modelStates.ready(ns, { name, displayName: displayOf(name), imageKind: "released", imageVersion: "3.5.3", currentImage: RELEASED_IMAGE,
-    hardwareProfile: name === "qwen3-1-7b" ? undefined : "redhat-ods-applications/default-profile" }),
+    hardwareProfile: name === "qwen35-2b" ? undefined : "redhat-ods-applications/default-profile" }),
   startingAs: (name, ns = "dev-project") => ({ ...MODEL, name, displayName: displayOf(name), namespace: ns, ready: false, managedByTool: true, message: `MainWorkloadReady: Deployment ${name}-kserve is not ready`, imageKind: "released" }),
   released: (ns = "dev-project") => modelStates.ready(ns, { imageKind: "released", imageVersion: "3.5.3", currentImage: RELEASED_IMAGE }),
-  starting: (ns = "dev-project") => ({ ...MODEL, namespace: ns, ready: false, managedByTool: true, message: "MainWorkloadReady: Deployment qwen25-05b-instruct-kserve is not ready", imageKind: "preset" }),
+  starting: (ns = "dev-project") => ({ ...MODEL, namespace: ns, ready: false, managedByTool: true, message: "MainWorkloadReady: Deployment qwen35-0-8b-kserve is not ready", imageKind: "preset" }),
   imageMissing: (ns = "dev-project") => ({
     ...MODEL, namespace: ns, ready: false, managedByTool: true, terminalError: true, presetImageMissing: true, imageKind: "preset", currentImage: undefined,
-    hardwareProfile: "redhat-ods-applications/default-profile", tokenSecret: "default-name-qwen25-05b-instruct-sa", tokenServiceAccount: "qwen25-05b-instruct-sa",
+    hardwareProfile: "redhat-ods-applications/default-profile", tokenSecret: "default-name-qwen35-0-8b-sa", tokenServiceAccount: "qwen35-0-8b-sa",
     waitingReason: "ErrImagePull", message: `ErrImagePull: reading manifest ${PRESET_IMAGE.split("@")[1]} in registry.redhat.io/rhaii/vllm-cpu-rhel9: manifest unknown`,
   }),
   foreign: (ns = "llm-eval") => ({ ...MODEL, displayName: "Qwen (team copy)", namespace: ns, ready: false, managedByTool: false, healthUnknown: true, message: "Reports no Ready condition", teardownBlockedReason: "This model was not created by this tool (for example in the dashboard), so the tool does not change or delete it." }),
@@ -835,7 +850,7 @@ export const modelsStatus = (over = {}) => {
 /** Capacity warning text for a catalog row (pkg/cluster roomWarning). */
 export const CAPACITY_WARNING = "No worker seems to have room for the model: it needs 4 CPUs and 12 GiB of memory free (up to 14 GiB); the worker with the most free CPU, ip-10-0-1-23.ec2.internal, has 5.5 CPUs and 8.2 GiB free.";
 /** MODEL_CATALOG clone attaching the warning to Qwen3. */
-export const catalogWithoutRoom = (name = "qwen3-1-7b") => MODEL_CATALOG.map((c) => (c.name === name ? { ...c, capacityWarning: CAPACITY_WARNING } : c));
+export const catalogWithoutRoom = (name = "qwen35-2b") => MODEL_CATALOG.map((c) => (c.name === name ? { ...c, capacityWarning: CAPACITY_WARNING } : c));
 
 // --- Samples (pkg/types SampleStatus, MLflowSamplesStatus, PipelineSampleSpec) ---
 // Labels, UX strings, and actions come from pkg/cluster samples_*.go.
@@ -1079,8 +1094,8 @@ export function updateSteps(image) {
 // (aaa/models, maas/models).
 
 export const playgroundModels = {
-  qwen: { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", source: "namespace", status: "Running", ready: true, chat: true },
-  granite: { name: "granite-embedding-125m-english", displayName: "Granite Embedding 125M English (CPU)", source: "namespace", status: "Running", ready: true, chat: false, embeddingDimension: 768 },
+  qwen: { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", source: "namespace", status: "Running", ready: true, chat: true },
+  granite: { name: "granite-embedding-english-r2", displayName: "Granite Embedding English R2 (CPU)", source: "namespace", status: "Running", ready: true, chat: false, embeddingDimension: 768 },
   deepseek: { name: "deepseek-r1-qwen-7b", displayName: "DeepSeek R1 Distill Qwen 7B", source: "namespace", status: "Failed", ready: false, chat: true },
   // A model without a route: KServe reports its Service without the port (pkg/cluster/internal/serving PlaygroundNoPortNote).
   smolNoPort: { name: "smollm2-135m-instruct", displayName: "SmolLM2 135M Instruct (CPU)", source: "namespace", status: "Running", ready: true, chat: true,
@@ -1302,7 +1317,7 @@ function maasSetupPlan(parts, { fresh }) {
  * maasOnlySetup meaning Models-tab-only routing—unpublish drops every route
  * (pkg/cluster MaaSModel.MaaSOnlySetup).
  */
-export function maasModel(published, { ready = true, name = "qwen25-05b-instruct", maasOnlySetup = false } = {}) {
+export function maasModel(published, { ready = true, name = "qwen35-0-8b", maasOnlySetup = false } = {}) {
   return {
     namespace: "dev-project", name, displayName: displayOf(name), managedByTool: true, modelReady: true,
     deployed: published, ready: published && ready, published, message: published ? (ready ? "Published" : "Published; waiting") : "Not published",
@@ -1312,7 +1327,7 @@ export function maasModel(published, { ready = true, name = "qwen25-05b-instruct
 }
 
 /** Dual-gateway publication left by an older build (GetMaaSStatus). */
-export function maasEarlierBuildPublication({ name = "qwen25-05b-instruct" } = {}) {
+export function maasEarlierBuildPublication({ name = "qwen35-0-8b" } = {}) {
   return { ...maasModel(true, { name }), ready: false, partly: true,
     message: "Partly published: the model routes through openshift-ingress/maas-default-gateway and openshift-ingress/openshift-ai-inference, as an earlier build of this tool published it, so calls to its direct address fail with 500. Unpublish, then Publish again." };
 }
@@ -1321,13 +1336,13 @@ export function maasEarlierBuildPublication({ name = "qwen25-05b-instruct" } = {
  * Publication whose recorded refs omit a gateway someone attached later
  * (GetMaaSStatus refsAddedStatus).
  */
-export function maasSomeoneAddedPublication({ name = "qwen25-05b-instruct" } = {}) {
+export function maasSomeoneAddedPublication({ name = "qwen35-0-8b" } = {}) {
   return { ...maasModel(true, { name }), ready: false, partly: true,
     message: `Partly published: someone added openshift-ingress/openshift-ai-inference since the model was published, so direct calls to the model through that gateway fail with 500 once the rate limit applies to it. Unpublish and Publish refuse, since writing back the gateways the model had before would drop it. Set the gateways the model should use yourself, without maas-default-gateway (for KServe's default gateway: oc patch llminferenceservice ${name} -n dev-project --type=merge -p '{"spec":{"router":{"gateway":{"refs":null}}}}'), then Unpublish.` };
 }
 
-/** env-models-several trio: configurable Qwen2.5/Qwen3 rows plus embedding entry MaaS never sells. */
-export function maasSeveral(qwen25 = maasModel(true), qwen3 = maasModel(false, { name: "qwen3-1-7b" })) {
+/** env-models-several trio: configurable Qwen3.5 0.8B/Qwen3 rows plus embedding entry MaaS never sells. */
+export function maasSeveral(qwen25 = maasModel(true), qwen3 = maasModel(false, { name: "qwen35-2b" })) {
   return [maasEmbeddingModel(), qwen25, qwen3];
 }
 
@@ -1363,14 +1378,14 @@ export function setMaaSPublished(resources, project, model, published, { maasOnl
 
 /** Embedding catalog row listed but blocked from MaaS publish (pkg/cluster maasEmbeddingReason). */
 export const maasEmbeddingModel = () => ({
-  namespace: "dev-project", name: "granite-embedding-125m-english", displayName: displayOf("granite-embedding-125m-english"), managedByTool: true, modelReady: true,
+  namespace: "dev-project", name: "granite-embedding-english-r2", displayName: displayOf("granite-embedding-english-r2"), managedByTool: true, modelReady: true,
   deployed: false, ready: false, published: false, message: "Not offered for MaaS",
   setupBlockedReason: "This tool publishes chat models only. Use the embedding model at its own address (the Models tab shows it), or add it to the Gen AI playground.",
 });
 
 /** Orphan publication: missing project, listed only under GetMaaSStatus.removing. */
 export function maasGonePublication(namespace) {
-  return { namespace, name: "qwen25-05b-instruct", reason: `project ${namespace} no longer exists` };
+  return { namespace, name: "qwen35-0-8b", reason: `project ${namespace} no longer exists` };
 }
 
 /** Teardown guard when foreign MaaS consumers exist (pkg/cluster teardown, foreignMaaSObjects). */
@@ -1478,7 +1493,7 @@ export const routed = (m, { exposure = "default-gateway", check = "ok" } = {}) =
   url: exposure === "internal" ? undefined : m.url,
   callCheck: check === "ok" ? { result: "ok", ok: true, status: 200, message: exposure === "internal" ? `A chat request for "${m.name}" was answered (HTTP 200).` : `A chat request for "${m.name}" was answered (HTTP 200). A request without a token was refused (HTTP 401).`, url: `${m.url}/v1/chat/completions`, at: "2026-11-18T18:04:12Z" }
     : check === "unauthenticated" ? { result: "unauthenticated", ok: false, status: 200, message: `The model also answered a request without a token (HTTP 200): gateway ${GW_KEY} does not check who calls, so anyone who can reach ${m.url} can use the model. Check that RHOAI's AuthPolicy on the gateway is enforced (odh-model-controller and Red Hat Connectivity Link run), and that the gateway is not labelled opendatahub.io/managed=false.`, url: `${m.url}/v1/chat/completions`, at: "2026-11-18T18:04:12Z" }
-    : check === "model-name" ? { result: "model-name", ok: false, status: 404, message: `The model's server answered 404: it does not serve a model named "Qwen/Qwen2.5-0.5B-Instruct". A request must send "model": "${m.name}", the name the model was set up with (not its display name or its Hugging Face id).`, at: "2026-11-18T18:04:12Z" }
+    : check === "model-name" ? { result: "model-name", ok: false, status: 404, message: `The model's server answered 404: it does not serve a model named "Qwen/Qwen3.5-0.8B". A request must send "model": "${m.name}", the name the model was set up with (not its display name or its Hugging Face id).`, at: "2026-11-18T18:04:12Z" }
       : check === "route" ? { result: "route", ok: false, status: 404, message: `No answer at ${m.url}/v1/chat/completions (404, empty body): the gateway didn't route the request to the model. Right after setup the gateway can take a minute to load the route; check again shortly.`, at: "2026-11-18T18:04:12Z" }
         : undefined,
 });
@@ -1486,7 +1501,7 @@ export const routed = (m, { exposure = "default-gateway", check = "ok" } = {}) =
 // --- Model registry (GET /api/resources/model-registry, modelregistry.ReadStatus) ---
 
 const REGISTRY_BASE = { name: "nightly-registry", namespace: "rhoai-model-registries", component: "aiHub", dashboardUrl: DASHBOARD_URL };
-const REGISTRY_SAMPLE = { model: "qwen25-05b-instruct", version: "v1", uri: "hf://Qwen/Qwen2.5-0.5B-Instruct:7ae557604adf67be50417f59c2c2f167def9a775" };
+const REGISTRY_SAMPLE = { model: "qwen35-0-8b", version: "v1", uri: "hf://Qwen/Qwen3.5-0.8B:2fc06364715b967f1860aea9cf38778875588b17" };
 
 /** This tool's model registry, one state each. */
 export const modelRegistryStates = {
@@ -1515,7 +1530,7 @@ export function kueueWorld(state = "none", { optIn = false, samples = false, pro
     ...(missing ? { refusal: "Set up its prerequisites first (above): Kueue is turned off on this cluster.", refusalCode: "prerequisites",
       blocked: { component: "kueue", dsc: "default-dsc", state: "Removed", reason: "Kueue component is turned off on this cluster: component kueue is Removed in DataScienceCluster default-dsc, so nothing would run it. A cluster-admin turns it on by setting it to Unmanaged." } } : {}),
     objects: missing ? [] : [obj("ResourceFlavor", "nightly-kueue-cpu"), obj("ClusterQueue", "nightly-kueue"), obj("LocalQueue", "nightly-kueue", project)],
-    quota: "14 CPUs, 44Gi of memory and 12Gi of ephemeral storage",
+    quota: "14 CPUs, 60Gi of memory and 27Gi of ephemeral storage",
     ...(set ? { label: { present: true, addedByTool: true } } : {}),
     samples: [
       samples ? { kind: "raycluster", name: "nightly-raycluster", present: true, managedByTool: true, image: KUEUE_IMAGE, state: "Running", rayState: "ready" } : { kind: "raycluster", name: "nightly-raycluster", present: false },
@@ -1712,7 +1727,7 @@ const DSC_PLAN_BINDING = "0".repeat(24);
 
 // Mock DSC encodes active MaaS usage—published model plus tool subscription/policy—
 // matching dsc_maas_guard.go expectations on real clusters.
-const DSC_MAAS_IN_USE = "MaaS is in use (published model dev-project/qwen25-05b-instruct; subscription models-as-a-service/rhoai-nightly-updater-subscription; access policy models-as-a-service/rhoai-nightly-updater-access; set up by this tool on the MaaS tab).";
+const DSC_MAAS_IN_USE = "MaaS is in use (published model dev-project/qwen35-0-8b; subscription models-as-a-service/rhoai-nightly-updater-subscription; access policy models-as-a-service/rhoai-nightly-updater-access; set up by this tool on the MaaS tab).";
 
 /** Planned DSC mutation preview (GET /api/components/dsc/plan) against manager m. */
 export function dscPlan(m, action, path, to, withParent, keepEnabled = false) {
@@ -1769,11 +1784,11 @@ export function dscPlan(m, action, path, to, withParent, keepEnabled = false) {
     deleteTimeoutSeconds: 600,
     stopsWorking: [
       ...(kept.includes("aigateway") ? [
-        { resource: "published model dev-project/qwen25-05b-instruct", components: ["aigateway"] },
+        { resource: "published model dev-project/qwen35-0-8b", components: ["aigateway"] },
         { resource: "every MaaS API key", components: ["aigateway"] },
       ] : []),
       { resource: "pipeline server dev-project/dspa", components: ["aipipelines"] },
-      { resource: "LLMInferenceService dev-project/qwen25-05b-instruct", components: ["kserve"] },
+      { resource: "LLMInferenceService dev-project/qwen35-0-8b", components: ["kserve"] },
       { resource: "playground server dev-project/lsd-genai-playground", components: ["dashboard", "ogx"] },
     ],
     conversionCRDs: [
@@ -1809,7 +1824,7 @@ export const fullRecipe = () => ({
     project: { mode: "create", name: "recipe-full", displayName: "Recipe full" },
     features: {
       pipelines: { enabled: true }, mlflow: { enabled: true, samples: true },
-      models: { enabled: true, model: "qwen3-1-7b", exposure: "default-gateway" }, playground: { enabled: true },
+      models: { enabled: true, model: "qwen35-2b", exposure: "default-gateway" }, playground: { enabled: true },
       maas: { enabled: true, database: "development", publish: true }, modelRegistry: { enabled: true, sample: true }, workbench: { enabled: true },
       kueue: { enabled: true, rayCluster: true },
     },
@@ -1822,7 +1837,7 @@ export const fullRecipe = () => ({
  * Steps): id, title, typical and max seconds, in the runner's order.
  */
 /** The catalog's display names (pkg/cluster internal/serving ModelCatalog), which the model step's title uses. */
-const MODEL_NAMES = { "qwen25-05b-instruct": "Qwen2.5 0.5B Instruct (CPU)", "qwen3-1-7b": "Qwen3 1.7B (CPU, tool calling)", "smollm2-135m-instruct": "SmolLM2 135M Instruct (CPU)" };
+const MODEL_NAMES = { "qwen35-0-8b": "Qwen3.5 0.8B (CPU)", "qwen35-2b": "Qwen3.5 2B (CPU, tool calling)", "smollm2-135m-instruct": "SmolLM2 135M Instruct (CPU)" };
 
 export function recipeSteps(rcp = recipe()) {
   const sp = rcp.spec;
@@ -1839,7 +1854,7 @@ export function recipeSteps(rcp = recipe()) {
   if (f.maas?.enabled) out.push(["maas", "Models as a Service", 600, 900]);
   if (f.models?.enabled) {
     if (!f.models.exposure) out.push(["models-prereq", "What the model's access needs", f.maas?.enabled ? 60 : 240, 900]);
-    out.push(["model", `Model ${MODEL_NAMES[f.models.model || "qwen25-05b-instruct"] ?? f.models.model}`, 300, 900]);
+    out.push(["model", `Model ${MODEL_NAMES[f.models.model || "qwen35-0-8b"] ?? f.models.model}`, 300, 900]);
     if (f.maas?.enabled && f.maas.publish && f.models.exposure !== "maas") out.push(["maas-publish", "Publish the model through MaaS", 120, 900]);
   }
   if (f.playground?.enabled) out.push(["playground", "Playground", 120, 540]);
@@ -1951,7 +1966,7 @@ function playgroundWarnings(rcp) {
   const maas = f.models?.enabled && ((f.maas?.enabled && f.maas.publish) || f.models.exposure === "maas");
   if (!f.playground?.enabled || !maas) return [];
   const how = f.models.exposure === "maas" ? "it is reached through Models as a Service" : "the run publishes it there";
-  const entry = MODEL_CATALOG.find((c) => c.name === (f.models.model || "qwen25-05b-instruct"));
+  const entry = MODEL_CATALOG.find((c) => c.name === (f.models.model || "qwen35-0-8b"));
   return [{ kind: "advice", message: `Model ${entry?.displayName ?? f.models.model} is offered to the playground only through Models as a Service (${how}), so the playground uses it from there: the dashboard sets the playground up with your sign-in, as when you choose a Models as a Service model in its Gen AI studio. Chatting with it needs a Models as a Service subscription to it.` }];
 }
 
@@ -2062,9 +2077,9 @@ const RECIPE_DONE = {
   "mlflow-samples": "Samples added in project 'recipe-dev'.",
   maas: "The MaaS platform is set up and ready.",
   "models-prereq": "What Models needs on the cluster is set up.",
-  model: "qwen3-1-7b in recipe-dev serves, through the cluster's default gateway.",
-  "maas-publish": "Published qwen3-1-7b in recipe-dev through MaaS.",
-  playground: "The playground in recipe-dev is ready, with qwen3-1-7b.",
+  model: "qwen35-2b in recipe-dev serves, through the cluster's default gateway.",
+  "maas-publish": "Published qwen35-2b in recipe-dev through MaaS.",
+  playground: "The playground in recipe-dev is ready, with qwen35-2b.",
   "model-registry": "Model registry nightly-registry is ready in rhoai-model-registries. Sample model mnist (version v1) is registered.",
   workbench: "Workbench nightly-workbench is starting in recipe-dev with Jupyter | Data Science | CPU | Python 3.12 on hardware profile Default.",
   "kueue-prereq": "What Distributed workloads needs on the cluster is set up.",

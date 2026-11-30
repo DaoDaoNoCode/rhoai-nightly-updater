@@ -36,7 +36,7 @@ func putMainPullFailure(mc *modelsCluster, reason, msg string) {
 // putMainPullFailureSince is putMainPullFailure for the pod at path, whose
 // storage-initializer finished at since (the pull's start).
 func putMainPullFailureSince(mc *modelsCluster, path, reason, msg string, since time.Time) {
-	mc.f.putJSON(path, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON(path, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"nodeName":"node-a","containers":[{"name":"main","image":"`+testPresetImage+`"}]},
 		"status":{"startTime":"`+since.Add(-time.Minute).UTC().Format(time.RFC3339)+`","initContainerStatuses":[{"name":"storage-initializer","image":"`+testInitImage+`","state":{"terminated":{"reason":"Completed","finishedAt":"`+since.UTC().Format(time.RFC3339)+`"}}}],
 		"containerStatuses":[{"name":"main","image":"`+testPresetImage+`","state":{"waiting":{"reason":"`+reason+`","message":"`+msg+`"}}}]}}`)
@@ -115,7 +115,7 @@ func TestProjectModel_AMissingStorageInitializerImageIsNotThePresets(t *testing.
 	mc := newModelsCluster(t)
 	mc.readyAfter = 0
 	putInitPullFailure(mc, testSourceOnly)
-	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode == "image_unavailable" || !strings.Contains(res.Message, "container storage-initializer (KServe's storage-initializer") || strings.Contains(res.Message, "newest released") {
 		t.Fatalf("got %+v", res)
 	}
@@ -142,7 +142,7 @@ func TestModelsSetup_AMissingRuntimeImageOfThePresetOffersTheReleasedImage(t *te
 	pc := newModelsCluster(t)
 	pc.readyAfter = 0
 	putMainPullFailure(pc, "ErrImagePull", testPresetMissing)
-	res, _ = runProjectModelForTest(t, projectModelUser(pc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, _ = runProjectModelForTest(t, projectModelUser(pc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "image_unavailable" || !strings.Contains(res.Message, "set it up again with the newest released Red Hat image") && !strings.Contains(res.Message, "Set it up again with the newest released Red Hat image") {
 		t.Fatalf("project action: %+v", res)
 	}
@@ -274,8 +274,8 @@ func TestModelsStatus_AMirrorWaitDoesNotHideAnotherReplicasCrash(t *testing.T) {
 	mc := newModelsCluster(t)
 	setUpFailingModel(t, mc)
 	putStageMirror(mc, 3*time.Minute)
-	const second = "/api/v1/namespaces/proj/pods/qwen25-05b-instruct-kserve-b"
-	crash := `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	const second = "/api/v1/namespaces/proj/pods/qwen35-0-8b-kserve-b"
+	crash := `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"containers":[{"name":"main","image":"` + testPresetImage + `"}]},
 		"status":{"containerStatuses":[{"name":"main","image":"` + testPresetImage + `","state":{"waiting":{"reason":"CrashLoopBackOff","message":"back-off restarting"}}}]}}`
 	for _, swap := range []bool{false, true} {
@@ -340,7 +340,7 @@ func TestProjectModelAndStatus_AMirrorWaitPastItsWindowOffersTheReleasedImage(t 
 	putStageMirror(mc, 3*time.Hour)
 	putMainPullFailure(mc, "ImagePullBackOff", testPresetMissing)
 	u := projectModelUser(mc)
-	res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "image_unavailable" || !strings.Contains(res.Message, "for 2:00.") {
 		t.Fatalf("action: %+v", res)
 	}
@@ -388,12 +388,12 @@ func TestModelsStatus_ReadsTheMirrorRulesOncePerStatus(t *testing.T) {
 	// A second catalog model in the project, its pull failing too.
 	other := mc.f.get(testModelPath)
 	meta := ensureMap(other, "metadata")
-	meta["name"], meta["uid"] = "qwen3-1-7b", "uid-qwen3"
-	mc.f.put("/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/qwen3-1-7b", other)
-	mc.f.putJSON("/apis/apps/v1/namespaces/proj/deployments/qwen3-1-7b-kserve", `{"metadata":{"name":"qwen3-1-7b-kserve","generation":1,
-		"labels":{"app.kubernetes.io/name":"qwen3-1-7b","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	meta["name"], meta["uid"] = "qwen35-2b", "uid-qwen3"
+	mc.f.put("/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/qwen35-2b", other)
+	mc.f.putJSON("/apis/apps/v1/namespaces/proj/deployments/qwen35-2b-kserve", `{"metadata":{"name":"qwen35-2b-kserve","generation":1,
+		"labels":{"app.kubernetes.io/name":"qwen35-2b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1}}`)
-	mc.f.putJSON("/api/v1/namespaces/proj/pods/qwen3-1-7b-kserve-a", `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen3-1-7b","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON("/api/v1/namespaces/proj/pods/qwen35-2b-kserve-a", `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-2b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"containers":[{"name":"main","image":"`+testPresetImage+`"}]},
 		"status":{"startTime":"`+kube.Clock().Now().UTC().Format(time.RFC3339)+`","containerStatuses":[{"name":"main","image":"`+testPresetImage+`","state":{"waiting":{"reason":"ImagePullBackOff","message":"`+testPresetMissing+`"}}}]}}`)
 	const idms = "/apis/config.openshift.io/v1/imagedigestmirrorsets"

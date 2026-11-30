@@ -13,21 +13,21 @@ import (
 // shell. Only a plain https URL is exposed.
 func TestSnippetURL(t *testing.T) {
 	for s, want := range map[string]bool{
-		"https://inference.apps.example.com/proj/qwen25-05b-instruct": true,
-		"https://ds-pipeline-dspa-proj.apps.example.com":              true,
-		"https://maas.apps.example.com":                               true,
-		"https://host.example.com:8443/a/b":                           true,
-		"http://inference.apps.example.com/proj/m":                    false,
-		"https://x.example.com/$(touch /tmp/pwned)":                   false,
-		"https://x.example.com/`id`":                                  false,
-		"https://x.example.com/a';rm -rf ~;'":                         false,
-		`https://x.example.com/a"b`:                                   false,
-		"https://x.example.com/a b":                                   false,
-		"https://user:pw@x.example.com":                               false,
-		"https://x.example.com/a?b=1&c=2":                             false,
-		"https://x.example.com/a\nb":                                  false,
-		"https://":                                                    false,
-		"":                                                            false,
+		"https://inference.apps.example.com/proj/qwen35-0-8b": true,
+		"https://ds-pipeline-dspa-proj.apps.example.com":      true,
+		"https://maas.apps.example.com":                       true,
+		"https://host.example.com:8443/a/b":                   true,
+		"http://inference.apps.example.com/proj/m":            false,
+		"https://x.example.com/$(touch /tmp/pwned)":           false,
+		"https://x.example.com/`id`":                          false,
+		"https://x.example.com/a';rm -rf ~;'":                 false,
+		`https://x.example.com/a"b`:                           false,
+		"https://x.example.com/a b":                           false,
+		"https://user:pw@x.example.com":                       false,
+		"https://x.example.com/a?b=1&c=2":                     false,
+		"https://x.example.com/a\nb":                          false,
+		"https://":                                            false,
+		"":                                                    false,
 	} {
 		if got := kube.SnippetURL(s); got != want {
 			t.Errorf("snippetURL(%q) = %v, want %v", s, got, want)

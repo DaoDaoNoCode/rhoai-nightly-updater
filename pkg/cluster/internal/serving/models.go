@@ -90,7 +90,17 @@ const (
 // commit in KServe's hf://<org>/<repo>:<revision> form (kserve rhoai-3.6
 // python/storage/kserve_storage/kserve_storage.py _download_hf:
 // model_part.partition(":") gives snapshot_download its revision). The
-// order is the page's; qwen25 is the default (an empty Model).
+// order is the page's: the models offered first, qwen35-0-8b the default
+// (an empty Model in a new request), then the retired ones.
+//
+// A retired model (Retired) is no longer offered: no new setup, recipe
+// run or project model action takes it (OfferedModelName). It stays in the
+// catalog with exactly what it was set up with, because models of it are
+// still on clusters: status, check, publish and unpublish, teardown, Clean
+// up, the MaaS prune job, the playground and Diagnostics act on them as
+// before (KnownModelName), and the publish check compares a model's spec with
+// its entry. Records written before 5.0.0 name no model where they meant
+// the default of their time, LegacyDefaultModel (LegacyEntry).
 //
 // Every model's arguments go to vLLM through VLLM_ADDITIONAL_ARGS, which
 // the CPU preset expands inside eval "exec vllm serve ... ${VLLM_ADDITIONAL_ARGS} ..."
@@ -108,12 +118,30 @@ const (
 // docs/content/configuration-and-management/quota-and-access-configuration.md
 // "Model server must include usage data", which says to append it to
 // VLLM_ADDITIONAL_ARGS; install/model-setup.md). It is set at setup, not
-// at publish, because changing the env restarts the model. vLLM has it in
-// the CPU preset's 0.18 (kserve rhoai-3.6 config/overlays/odh/params.env
-// kserve-llm-d-cpu-upstream-version) and in the released 0.24
-// (vllm entrypoints/openai/cli_args.py FrontendArgs.enable_force_include_usage
-// at v0.18.0 and v0.24.0). The embedding model has none: an embeddings
-// response is never streamed and always holds its usage (the same doc).
+// at publish, because changing the env restarts the model. vLLM has the
+// flag at v0.18.0 and v0.24.0 (vllm entrypoints/openai/cli_args.py
+// FrontendArgs.enable_force_include_usage), and the CPU presets' images
+// run a vLLM at least that new. The embedding models
+// have none: an embeddings response is never streamed and always holds
+// its usage (the same doc).
+//
+// Qwen3.5 (the qwen35 entries) needs vLLM 0.17 or later for its
+// architecture (Qwen3_5ForConditionalGeneration) and, on CPU, Red Hat AI
+// Inference 3.5.0 or later, whose release notes list Qwen 3.5 on CPU as
+// fixed. Each checkpoint has a vision encoder; --language-model-only
+// leaves it out. Its native context is 262144 tokens, more than the KV
+// cache below holds, so vLLM would refuse to start without
+// --max-model-len. Tool calls are Qwen3.5's XML form, parser qwen3_coder
+// (the model cards). The cards say thinking is off by default in 0.8B and
+// 2B and on in 4B, but with --reasoning-parser qwen3 the 2B model's whole
+// answer came back in reasoning, content null (live, RHOAI 3.7.0-ea.1), so
+// 2B and 4B both turn it off with --default-chat-template-kwargs, as Qwen3
+// 1.7B did; a request turns it on with chat_template_kwargs
+// {"enable_thinking": true}. The 0.8B model has no reasoning parser and
+// answers in content. The 0.8B model can
+// call tools, but its card rates it low there (BFCL-V4 25.3 against 43.6
+// for 2B), so its entry does not offer tool calling (ToolCalling) and its
+// use case says so; 2B is the tool-calling model.
 //
 // Memory (requests and limits below, in one place), measured live on
 // RHOAI 3.6 with vLLM CPU 0.24 on 2026-11-18: the main container's memory
@@ -128,6 +156,20 @@ const (
 // dashboard's default hardware profile (up to 4 CPUs and 8 GiB on 3.6);
 // Qwen3 fits none.
 //
+// The Qwen3.5 and Granite R2 sizes are PROVISIONAL: from a first live run
+// on RHOAI 3.7.0-ea.1 (released vLLM CPU image, m5.4xlarge workers,
+// 2026-11-30) with the threads and KV cache below, and re-measured at
+// these sizes, which ran without restarts. Idle after start: Qwen3.5 0.8B
+// 7.7 GiB, 2B 10.8 GiB, 4B 20.0 GiB, Granite R2 2.5 GiB. With an 8Gi limit
+// the 0.8B model (and 2B at 14Gi) did not start: it found less memory free
+// than its KV cache ("Available memory on node 0 (1.95/8.0 GiB) on kv
+// cache allocation is less than requested memory for kv (2.0 GiB)").
+// Granite R2 fits the dashboard's default hardware profile; the Qwen3.5
+// models fit none, the 0.8B one included. Ready 210-492 s after the apply
+// (0.8B), 257-477 s (2B), 479 s (4B, first download), 423 s (Granite R2),
+// all within modelReadyTimeout; about 24 tokens took 5.9 s (0.8B), 8.4 s
+// (2B) and 19.7 s (4B).
+//
 // DownloadSize is what the storage-initializer fetches at the pinned
 // commit with storageIgnorePatterns applied (Hugging Face API file sizes).
 var ModelCatalog = []CatalogModel{
@@ -139,8 +181,47 @@ var ModelCatalog = []CatalogModel{
 		Threads:     "2", KVCacheGiB: "1", EphemeralStorage: "400M",
 	},
 	{
+		Name: "qwen35-0-8b", DisplayName: "Qwen3.5 0.8B (CPU)", URI: "hf://Qwen/Qwen3.5-0.8B:2fc06364715b967f1860aea9cf38778875588b17",
+		CPU: "4", MemoryRequest: "8Gi", Memory: "10Gi", Type: ModelTypeChat, UseCase: "Chat, Basic tool calling", DownloadSize: "1.8 GB", Default: true,
+		Description: "A small chat model. It can call tools, though not reliably: for tool calling and MCP, use Qwen3.5 2B. From Hugging Face (Qwen/Qwen3.5-0.8B), served by vLLM on CPU. Set up by rhoai-nightly-updater.",
+		Args:        "--language-model-only --max-model-len 8192 --enable-auto-tool-choice --tool-call-parser qwen3_coder --enable-force-include-usage",
+		Threads:     "4", KVCacheGiB: "2", EphemeralStorage: "2.7G",
+	},
+	{
+		// Thinking is off (the user's choice, as for Qwen3 1.7B); a request
+		// turns it on with chat_template_kwargs {"enable_thinking": true}.
+		Name: "qwen35-2b", DisplayName: "Qwen3.5 2B (CPU, tool calling)", URI: "hf://Qwen/Qwen3.5-2B:15852e8c16360a2fea060d615a32b45270f8a8fc",
+		CPU: "4", MemoryRequest: "14Gi", Memory: "16Gi", Type: ModelTypeChat, ToolCalling: true, UseCase: "Chat, Tool calling, Reasoning", DownloadSize: "4.6 GB",
+		Description: "A chat model that can call tools, for tool calling and MCP; its reasoning (thinking) is off unless a request turns it on. From Hugging Face (Qwen/Qwen3.5-2B), served by vLLM on CPU. Set up by rhoai-nightly-updater.",
+		Args:        `--language-model-only --max-model-len 8192 --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}' --enable-force-include-usage`,
+		Threads:     "4", KVCacheGiB: "2", EphemeralStorage: "6.9G",
+	},
+	{
+		// It thinks by default, so thinking is turned off (the user's
+		// choice, as for Qwen3 1.7B); a request turns it on with
+		// chat_template_kwargs {"enable_thinking": true}.
+		Name: "qwen35-4b", DisplayName: "Qwen3.5 4B (CPU, tool calling)", URI: "hf://Qwen/Qwen3.5-4B:851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+		CPU: "4", MemoryRequest: "20Gi", Memory: "24Gi", Type: ModelTypeChat, ToolCalling: true, UseCase: "Chat, Tool calling, Reasoning", DownloadSize: "9.3 GB",
+		Description: "A larger chat model that calls tools more reliably than Qwen3.5 2B, for workers with room for it; its reasoning (thinking) is off unless a request turns it on. From Hugging Face (Qwen/Qwen3.5-4B), served by vLLM on CPU. Set up by rhoai-nightly-updater.",
+		Args:        `--language-model-only --max-model-len 8192 --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}' --enable-force-include-usage`,
+		Threads:     "4", KVCacheGiB: "2", EphemeralStorage: "14G",
+	},
+	{
+		// A ModernBertModel, which vLLM serves as an embedding model with
+		// the pooling runner; 8192 positions. The same 768 dimensions as
+		// granite-embedding-125m-english, but other vectors: data embedded
+		// with that model is embedded again.
+		Name: "granite-embedding-english-r2", DisplayName: "Granite Embedding English R2 (CPU)", URI: "hf://ibm-granite/granite-embedding-english-r2:47ea694b257b703fee9253d75c2b1f2985180498",
+		CPU: "2", MemoryRequest: "3Gi", Memory: "5Gi", Type: ModelTypeEmbedding, EmbeddingDimension: 768, UseCase: "Embeddings, Semantic search", DownloadSize: "300 MB",
+		Description: "An English embedding model (768 dimensions, texts of up to 8192 tokens) for semantic search. From Hugging Face (ibm-granite/granite-embedding-english-r2), served by vLLM on CPU. Set up by rhoai-nightly-updater.",
+		Args:        "--runner pooling --max-model-len 8192",
+		Threads:     "2", KVCacheGiB: "2", EphemeralStorage: "450M",
+	},
+	// Retired in 5.0.0: exactly as they were set up, for the models of
+	// them still on clusters.
+	{
 		Name: "qwen25-05b-instruct", DisplayName: "Qwen2.5 0.5B Instruct (CPU)", URI: "hf://Qwen/Qwen2.5-0.5B-Instruct:7ae557604adf67be50417f59c2c2f167def9a775",
-		CPU: "4", MemoryRequest: "6Gi", Memory: "8Gi", Type: ModelTypeChat, UseCase: "Chat", DownloadSize: "1.0 GB", Default: true,
+		CPU: "4", MemoryRequest: "6Gi", Memory: "8Gi", Type: ModelTypeChat, UseCase: "Chat", DownloadSize: "1.0 GB", Retired: true,
 		Description: "A small chat model. From Hugging Face (Qwen/Qwen2.5-0.5B-Instruct), served by vLLM on CPU. Set up by rhoai-nightly-updater.",
 		Args:        "--max-model-len 4096 --enable-force-include-usage",
 		Threads:     "4", KVCacheGiB: "2", EphemeralStorage: "1.5G",
@@ -149,7 +230,7 @@ var ModelCatalog = []CatalogModel{
 		// Thinking is off by default (the user's choice); a request turns
 		// it on with chat_template_kwargs {"enable_thinking": true}.
 		Name: "qwen3-1-7b", DisplayName: "Qwen3 1.7B (CPU, tool calling)", URI: "hf://Qwen/Qwen3-1.7B:70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
-		CPU: "4", MemoryRequest: "12Gi", Memory: "14Gi", Type: ModelTypeChat, ToolCalling: true, UseCase: "Chat, Tool calling, Reasoning", DownloadSize: "4.1 GB",
+		CPU: "4", MemoryRequest: "12Gi", Memory: "14Gi", Type: ModelTypeChat, ToolCalling: true, UseCase: "Chat, Tool calling, Reasoning", DownloadSize: "4.1 GB", Retired: true,
 		Description: "A chat model that can call tools; its reasoning (thinking) is off unless a request turns it on. From Hugging Face (Qwen/Qwen3-1.7B), served by vLLM on CPU. Set up by rhoai-nightly-updater.",
 		Args:        `--max-model-len 4096 --enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}' --enable-force-include-usage`,
 		Threads:     "4", KVCacheGiB: "2", EphemeralStorage: "6.2G",
@@ -158,7 +239,7 @@ var ModelCatalog = []CatalogModel{
 		// A RobertaModel, which vLLM serves as an embedding model with the
 		// pooling runner (vLLM 0.24 removed --task); 512 positions.
 		Name: "granite-embedding-125m-english", DisplayName: "Granite Embedding 125M English (CPU)", URI: "hf://ibm-granite/granite-embedding-125m-english:4ab61ffd423be45cd932b21a7c696063d82bf45f",
-		CPU: "2", MemoryRequest: "3Gi", Memory: "4Gi", Type: ModelTypeEmbedding, EmbeddingDimension: 768, UseCase: "Embeddings, Semantic search", DownloadSize: "250 MB",
+		CPU: "2", MemoryRequest: "3Gi", Memory: "4Gi", Type: ModelTypeEmbedding, EmbeddingDimension: 768, UseCase: "Embeddings, Semantic search", DownloadSize: "250 MB", Retired: true,
 		Description: "An English embedding model (768 dimensions) for semantic search. From Hugging Face (ibm-granite/granite-embedding-125m-english), served by vLLM on CPU. Set up by rhoai-nightly-updater.",
 		Args:        "--runner pooling --max-model-len 512",
 		Threads:     "2", KVCacheGiB: "1", EphemeralStorage: "375M",
@@ -176,7 +257,12 @@ var ModelCatalog = []CatalogModel{
 // user-provided env vars into storage-initializer for hf:// URI").
 const storageIgnorePatterns = `["onnx/*","*.onnx","*.bin","*.pt"]`
 
-// CatalogEntry is the catalog model of that name; "" is the default.
+// LegacyDefaultModel is the catalog's default before 5.0.0: what a record
+// written then means by no model (LegacyEntry).
+const LegacyDefaultModel = "qwen25-05b-instruct"
+
+// CatalogEntry is the catalog model of that name, retired or not; "" is
+// the default of a new request.
 func CatalogEntry(name string) (CatalogModel, bool) {
 	for _, m := range ModelCatalog {
 		if m.Name == name || (name == "" && m.Default) {
@@ -186,10 +272,42 @@ func CatalogEntry(name string) (CatalogModel, bool) {
 	return CatalogModel{}, false
 }
 
-// ValidModelName reports whether name is a catalog model ("" is the default).
-func ValidModelName(name string) bool {
+// LegacyEntry is CatalogEntry for a name read from a record written before
+// 5.0.0 (the MaaS record's project-only entries, a recipe run's recipe):
+// there "" is LegacyDefaultModel, the default when it was written.
+func LegacyEntry(name string) (CatalogModel, bool) {
+	if name == "" {
+		name = LegacyDefaultModel
+	}
+	return CatalogEntry(name)
+}
+
+// KnownModelName reports whether name is a catalog model, retired or not
+// ("" is the default): what acts on a model that may be set up already
+// (status, check, teardown, publish, the playground) takes it.
+func KnownModelName(name string) bool {
 	_, ok := CatalogEntry(name)
 	return ok
+}
+
+// OfferedModelName reports whether a new setup may take name: a catalog
+// model that is not retired ("" is the default).
+func OfferedModelName(name string) bool {
+	entry, ok := CatalogEntry(name)
+	return ok && !entry.Retired
+}
+
+// RetiredModelName reports whether name is a retired catalog model.
+func RetiredModelName(name string) bool {
+	entry, ok := CatalogEntry(name)
+	return ok && entry.Retired
+}
+
+// RetiredModelRefusal says why a new setup of retired model name is
+// refused, and what still works.
+func RetiredModelRefusal(name string) string {
+	entry, _ := CatalogEntry(name)
+	return fmt.Sprintf("%s (%s) was retired from this tool's model catalog, so it is no longer set up. Choose another model. A model of it that is set up already can still be used, published and deleted.", kube.FirstNonEmpty(entry.DisplayName, name), name)
 }
 
 // ToolModelPath returns the path of a catalog model in project; only the
@@ -199,6 +317,14 @@ func ToolModelPath(project, name string) (string, bool) {
 	switch name {
 	case "smollm2-135m-instruct":
 		return rhoai.NamespacedPath("serving.kserve.io/v1alpha2", "llminferenceservices", project, "smollm2-135m-instruct"), true
+	case "qwen35-0-8b":
+		return rhoai.NamespacedPath("serving.kserve.io/v1alpha2", "llminferenceservices", project, "qwen35-0-8b"), true
+	case "qwen35-2b":
+		return rhoai.NamespacedPath("serving.kserve.io/v1alpha2", "llminferenceservices", project, "qwen35-2b"), true
+	case "qwen35-4b":
+		return rhoai.NamespacedPath("serving.kserve.io/v1alpha2", "llminferenceservices", project, "qwen35-4b"), true
+	case "granite-embedding-english-r2":
+		return rhoai.NamespacedPath("serving.kserve.io/v1alpha2", "llminferenceservices", project, "granite-embedding-english-r2"), true
 	case "qwen25-05b-instruct":
 		return rhoai.NamespacedPath("serving.kserve.io/v1alpha2", "llminferenceservices", project, "qwen25-05b-instruct"), true
 	case "qwen3-1-7b":
@@ -1013,7 +1139,7 @@ func ValidateModelsRequest(req types.ModelsRequest) string {
 		if req.Project == "" || req.Gateway || req.ReleasedImage || req.Exposure != "" || req.GatewayRef != "" {
 			return "check takes a project and a model only"
 		}
-		if !ValidModelName(req.Model) {
+		if !KnownModelName(req.Model) {
 			return "unknown model"
 		}
 		return ""
@@ -1023,8 +1149,11 @@ func ValidateModelsRequest(req types.ModelsRequest) string {
 	if !req.Gateway && req.Project == "" {
 		return "nothing to do: name the gateway, a project, or both"
 	}
-	if req.Project != "" && !ValidModelName(req.Model) {
+	if req.Project != "" && !KnownModelName(req.Model) {
 		return "unknown model"
+	}
+	if req.Action == "setup" && req.Project != "" && RetiredModelName(req.Model) {
+		return RetiredModelRefusal(req.Model)
 	}
 	if req.ReleasedImage && (req.Action != "setup" || req.Project == "") {
 		return "releasedImage needs a model setup"

@@ -148,7 +148,7 @@ func TestMaaSStatus_WarnsAboutAModelWithoutTheUsageFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, i := range st.Items {
-			if i.Name == "qwen25-05b-instruct" {
+			if i.Name == "qwen35-0-8b" {
 				return i
 			}
 		}

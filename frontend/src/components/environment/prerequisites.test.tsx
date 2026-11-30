@@ -69,7 +69,7 @@ describe("one-click prerequisites", () => {
       "/api/resources/status": status,
       "/api/resources/projects": { projects: ["dev"] },
       "/api/resources/prerequisites": { features: { pipelines: ready, mlflow: ready, models, playground: ready } },
-      "/api/resources/models/exposures": { project: "dev", model: "qwen25-05b-instruct", default: "internal", options: [{ key: "internal", exposure: "internal", title: "Only inside the cluster", description: "No route.", available: true }], authReady: false },
+      "/api/resources/models/exposures": { project: "dev", model: "qwen35-0-8b", default: "internal", options: [{ key: "internal", exposure: "internal", title: "Only inside the cluster", description: "No route.", available: true }], authReady: false },
       "POST /api/resources/prerequisites/stream": sse({ step: "prerequisites", status: "success", message: "Checked.", elapsedMs: 1 }, { step: "operation_complete", status: "success", message: "What Models needs on the cluster is set up.", elapsedMs: 2 }),
     });
     render(<MemoryRouter initialEntries={["/test-resources?tab=models&project=dev"]}><QuickResourceCreator mutateBlocker={null} /></MemoryRouter>);
@@ -105,7 +105,7 @@ describe("one-click prerequisites", () => {
       "/api/resources/projects": { projects: ["dev"] },
       // The backend echoes the exposure it planned for: here never "internal".
       "/api/resources/prerequisites": { features: { pipelines: ready, mlflow: ready, models, playground: ready }, modelsExposure: "default-gateway" },
-      "/api/resources/models/exposures": { project: "dev", model: "qwen25-05b-instruct", default: "internal", options: [{ key: "internal", exposure: "internal", title: "Only inside the cluster", description: "No route.", available: true }], authReady: false },
+      "/api/resources/models/exposures": { project: "dev", model: "qwen35-0-8b", default: "internal", options: [{ key: "internal", exposure: "internal", title: "Only inside the cluster", description: "No route.", available: true }], authReady: false },
     });
     render(<MemoryRouter initialEntries={["/test-resources?tab=models&project=dev"]}><QuickResourceCreator mutateBlocker={null} /></MemoryRouter>);
     expect(await screen.findByRole("radio", { name: /Only inside the cluster/ })).toBeChecked();

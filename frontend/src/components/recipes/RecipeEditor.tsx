@@ -56,7 +56,7 @@ function useCatalog(wanted: boolean) {
     if (!wanted || catalog) return;
     const controller = new AbortController();
     getResourcesStatus(null, controller.signal)
-      .then((res) => { if (!controller.signal.aborted) setCatalog((res.models?.catalog ?? []).filter((m) => m.type === "chat")); })
+      .then((res) => { if (!controller.signal.aborted) setCatalog((res.models?.catalog ?? []).filter((m) => m.type === "chat" && !m.retired)); })
       .catch((e) => { if (!controller.signal.aborted) setError(toApiError(e).message); });
     return () => controller.abort();
   }, [wanted, catalog]);

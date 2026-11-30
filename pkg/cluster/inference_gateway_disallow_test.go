@@ -173,7 +173,7 @@ func TestModels_ReleasesDeletedRecordedProjects(t *testing.T) {
 		}
 		// The project is deleted with its model, behind the tool's back.
 		delete(mc.f.objects, fakeKey{gv: "v1", plural: "namespaces", name: "proj"})
-		delete(mc.f.objects, fakeKey{gv: "serving.kserve.io/v1alpha2", ns: "proj", plural: "llminferenceservices", name: "qwen25-05b-instruct"})
+		delete(mc.f.objects, fakeKey{gv: "serving.kserve.io/v1alpha2", ns: "proj", plural: "llminferenceservices", name: "qwen35-0-8b"})
 		mc.f.putJSON("/api/v1/namespaces/team", `{"metadata":{"labels":{"opendatahub.io/dashboard":"true"}}}`)
 		return mc
 	}

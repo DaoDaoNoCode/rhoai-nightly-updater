@@ -229,6 +229,12 @@ func ModelRoutePath(project, name string) (string, bool) {
 	switch name {
 	case "smollm2-135m-instruct":
 		return rhoai.NamespacedPath("gateway.networking.k8s.io/v1", "httproutes", project, "smollm2-135m-instruct-kserve-route"), true
+	case "qwen35-0-8b":
+		return rhoai.NamespacedPath("gateway.networking.k8s.io/v1", "httproutes", project, "qwen35-0-8b-kserve-route"), true
+	case "qwen35-2b":
+		return rhoai.NamespacedPath("gateway.networking.k8s.io/v1", "httproutes", project, "qwen35-2b-kserve-route"), true
+	case "qwen35-4b":
+		return rhoai.NamespacedPath("gateway.networking.k8s.io/v1", "httproutes", project, "qwen35-4b-kserve-route"), true
 	case "qwen25-05b-instruct":
 		return rhoai.NamespacedPath("gateway.networking.k8s.io/v1", "httproutes", project, "qwen25-05b-instruct-kserve-route"), true
 	case "qwen3-1-7b":

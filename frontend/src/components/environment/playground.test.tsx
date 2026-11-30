@@ -11,7 +11,7 @@ import { PLAYGROUND_POLL_MS } from "./usePlaygroundStatus";
 
 const none: ResourceState = { deployed: false, ready: false, message: "Not deployed", managedByTool: false };
 const status: ResourcesStatus = { minio: none, mlflow: none, pipelineServers: [], dashboardUrl: "https://rh-ai.apps.example.com" };
-const qwen: PlaygroundModel = { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", source: "namespace", status: "Running", ready: true, chat: true };
+const qwen: PlaygroundModel = { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", source: "namespace", status: "Running", ready: true, chat: true };
 const maas: PlaygroundModel = { name: "gpt-oss-20b", source: "maas", status: "Ready", ready: true, chat: true };
 const item = (ns: string, over: Partial<PlaygroundState> = {}): PlaygroundState => ({
   namespace: ns, name: "lsd-genai-playground", deployed: true, ready: true, phase: "Ready", managedByTool: true, requested: true, message: "Ready", ...over,
@@ -93,12 +93,12 @@ describe("Playground clean-up and steps", () => {
   });
 
   it("the chat request uses the user's own token and the plain model name", () => {
-    const curl = playgroundCurl("https://rh-ai.apps.example.com/", "dev", "qwen25-05b-instruct", "namespace");
+    const curl = playgroundCurl("https://rh-ai.apps.example.com/", "dev", "qwen35-0-8b", "namespace");
     expect(curl).toContain("TOKEN=$(oc whoami -t)");
     // The dashboard's address comes from the cluster: single-quoted.
     expect(curl).toContain("curl -s -X POST 'https://rh-ai.apps.example.com/gen-ai/api/v1/lsd/responses?namespace=dev' \\\n");
     expect(playgroundCurl("https://x.example.com/$(id)'", "dev", "m", "namespace")).toContain(`'https://x.example.com/$(id)'\\''/gen-ai/`);
-    expect(curl).toContain('"model":"qwen25-05b-instruct","model_source_type":"namespace"');
+    expect(curl).toContain('"model":"qwen35-0-8b","model_source_type":"namespace"');
   });
 });
 
@@ -118,20 +118,20 @@ describe("Playground tab", () => {
     renderAt("/test-resources?tab=playground&project=dev");
     const models = await screen.findByRole("listitem", { name: "Models" });
     const table = within(models).getByRole("grid", { name: "Models the playground can use" });
-    expect(within(table).getByText("Qwen2.5 0.5B Instruct (CPU)")).toBeInTheDocument();
+    expect(within(table).getByText("Qwen3.5 0.8B (CPU)")).toBeInTheDocument();
     expect(within(table).getByRole("checkbox", { name: "Select row 0" })).toBeChecked();
     expect(within(table).getByRole("checkbox", { name: "Select row 1" })).not.toBeChecked();
     expect(within(table).getByText("Not used unless you choose it (needs a Models as a Service subscription)")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Set up the playground in dev" }));
     const dialog = await screen.findByRole("dialog", { name: /Set up the playground in dev\?/ });
-    expect(within(dialog).getByText(/with Qwen2.5 0.5B Instruct \(CPU\)\. It takes/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/with Qwen3.5 0.8B \(CPU\)\. It takes/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Set up" }));
     await screen.findByRole("dialog", { name: "Set up the playground in dev" });
-    expect(api.bodies["POST /api/resources/playground/stream"]).toEqual([{ action: "setup", project: "dev", models: [{ name: "qwen25-05b-instruct", source: "namespace" }] }]);
+    expect(api.bodies["POST /api/resources/playground/stream"]).toEqual([{ action: "setup", project: "dev", models: [{ name: "qwen35-0-8b", source: "namespace" }] }]);
   });
 
   it("this tool's embedding model is added as one; another embedding model is explained, not added", async () => {
-    const granite: PlaygroundModel = { name: "granite-embedding-125m-english", displayName: "Granite Embedding 125M English (CPU)", source: "namespace", status: "Running", ready: true, chat: false, embeddingDimension: 768 };
+    const granite: PlaygroundModel = { name: "granite-embedding-english-r2", displayName: "Granite Embedding English R2 (CPU)", source: "namespace", status: "Running", ready: true, chat: false, embeddingDimension: 768 };
     const theirs: PlaygroundModel = { name: "bge-small", source: "namespace", status: "Running", ready: true, chat: false };
     const api = stubApi({
       "/api/resources/status": status, "/api/resources/projects": { projects: ["dev"] },
@@ -152,7 +152,7 @@ describe("Playground tab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Set up the playground in dev" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: /Set up the playground in dev\?/ })).getByRole("button", { name: "Set up" }));
     await screen.findByRole("dialog", { name: "Set up the playground in dev" });
-    expect(api.bodies["POST /api/resources/playground/stream"]).toEqual([{ action: "setup", project: "dev", models: [{ name: "qwen25-05b-instruct", source: "namespace" }, { name: "granite-embedding-125m-english", source: "namespace" }] }]);
+    expect(api.bodies["POST /api/resources/playground/stream"]).toEqual([{ action: "setup", project: "dev", models: [{ name: "qwen35-0-8b", source: "namespace" }, { name: "granite-embedding-english-r2", source: "namespace" }] }]);
   });
 
   it("no ready chat model: Set up is disabled and points at the Models tab", async () => {
@@ -172,7 +172,7 @@ describe("Playground tab", () => {
   });
 
   // A model published through Models as a Service is offered only as a MaaS model, listed by its MaaS name.
-  const maasQwen: PlaygroundModel = { name: "publishers/dev/models/qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct", source: "maas", status: "Ready", ready: true, chat: true, subscriptions: ["rhoai-nightly-updater-subscription"] };
+  const maasQwen: PlaygroundModel = { name: "publishers/dev/models/qwen35-0-8b", displayName: "Qwen3.5 0.8B", source: "maas", status: "Ready", ready: true, chat: true, subscriptions: ["rhoai-nightly-updater-subscription"] };
 
   it("the set-up confirmation names a Models as a Service model by its display name and says the dashboard uses your sign-in (N1)", async () => {
     const api = stubApi({
@@ -185,11 +185,11 @@ describe("Playground tab", () => {
     fireEvent.click(within(table).getByRole("checkbox", { name: "Select row 0" }));
     fireEvent.click(screen.getByRole("button", { name: "Set up the playground in dev" }));
     const dialog = await screen.findByRole("dialog", { name: /Set up the playground in dev\?/ });
-    expect(dialog).toHaveTextContent("as its own Gen AI studio does, with Qwen2.5 0.5B Instruct (Models as a Service). It takes 1 to 2 minutes. The dashboard reaches the Models as a Service model with your sign-in, as when you choose one in its Gen AI studio.");
+    expect(dialog).toHaveTextContent("as its own Gen AI studio does, with Qwen3.5 0.8B (Models as a Service). It takes 1 to 2 minutes. The dashboard reaches the Models as a Service model with your sign-in, as when you choose one in its Gen AI studio.");
     expect(dialog).not.toHaveTextContent("publishers/");
     fireEvent.click(within(dialog).getByRole("button", { name: "Set up" }));
     await screen.findByRole("dialog", { name: "Set up the playground in dev" });
-    expect(api.bodies["POST /api/resources/playground/stream"]).toEqual([{ action: "setup", project: "dev", models: [{ name: "publishers/dev/models/qwen25-05b-instruct", source: "maas" }] }]);
+    expect(api.bodies["POST /api/resources/playground/stream"]).toEqual([{ action: "setup", project: "dev", models: [{ name: "publishers/dev/models/qwen35-0-8b", source: "maas" }] }]);
   });
 
   it("after Set up with a Models as a Service model, the tab says what was chosen and what the playground offers (N2)", async () => {
@@ -199,7 +199,7 @@ describe("Playground tab", () => {
     });
     renderAt("/test-resources?tab=playground&project=dev");
     const models = await screen.findByRole("listitem", { name: "Models" });
-    expect(within(models).getByText("Set up chose Qwen2.5 0.5B Instruct (Models as a Service). The playground offers the project's own ready models and the Models as a Service models your subscriptions allow.")).toBeInTheDocument();
+    expect(within(models).getByText("Set up chose Qwen3.5 0.8B (Models as a Service). The playground offers the project's own ready models and the Models as a Service models your subscriptions allow.")).toBeInTheDocument();
     // The same rule for every Models as a Service row.
     expect(within(models).getByText("Only with a Models as a Service subscription")).toBeInTheDocument();
   });
@@ -211,7 +211,7 @@ describe("Playground tab", () => {
     });
     renderAt("/test-resources?tab=playground&project=dev");
     const models = await screen.findByRole("listitem", { name: "Models" });
-    expect(within(models).getByText("Set up chose Qwen2.5 0.5B Instruct (CPU). The playground offers the project's own ready models and the Models as a Service models your subscriptions allow.")).toBeInTheDocument();
+    expect(within(models).getByText("Set up chose Qwen3.5 0.8B (CPU). The playground offers the project's own ready models and the Models as a Service models your subscriptions allow.")).toBeInTheDocument();
     expect(within(models).getByText("Only with a Models as a Service subscription")).toBeInTheDocument();
   });
 

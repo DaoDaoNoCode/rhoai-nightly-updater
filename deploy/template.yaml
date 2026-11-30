@@ -371,7 +371,7 @@ objects:
         verbs: ["list"]
       - apiGroups: ["gateway.networking.k8s.io"]
         resources: ["httproutes"]
-        resourceNames: ["smollm2-135m-instruct-kserve-route", "qwen25-05b-instruct-kserve-route", "qwen3-1-7b-kserve-route"]
+        resourceNames: ["smollm2-135m-instruct-kserve-route", "qwen35-0-8b-kserve-route", "qwen35-2b-kserve-route", "qwen35-4b-kserve-route", "qwen25-05b-instruct-kserve-route", "qwen3-1-7b-kserve-route"]
         verbs: ["get"]
       - apiGroups: ["maas.opendatahub.io"]
         resources: ["maasmodelrefs", "maassubscriptions", "maasauthpolicies"]
@@ -389,7 +389,7 @@ objects:
       # MaaS prune job").
       - apiGroups: ["maas.opendatahub.io"]
         resources: ["maasmodelrefs"]
-        resourceNames: ["smollm2-135m-instruct", "qwen25-05b-instruct", "qwen3-1-7b"]
+        resourceNames: ["smollm2-135m-instruct", "qwen35-0-8b", "qwen35-2b", "qwen35-4b", "qwen25-05b-instruct", "qwen3-1-7b"]
         verbs: ["get", "delete"]
       - apiGroups: ["maas.opendatahub.io"]
         resources: ["maassubscriptions"]
@@ -658,7 +658,7 @@ objects:
                 # Must match api.ExpectedTemplateRevision; bump both when a
                 # template change matters to the running code.
                 - name: TEMPLATE_REVISION
-                  value: "9"
+                  value: "10"
                 # The update check (GET /api/update-check).
                 - name: IMAGE_REPOSITORY
                   value: ${IMAGE_REPOSITORY}

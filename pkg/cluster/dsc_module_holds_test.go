@@ -20,13 +20,13 @@ import (
 
 const (
 	llmisvcListPath = "/apis/serving.kserve.io/v1alpha2/llminferenceservices"
-	kserveHangText  = "in use by LLMInferenceService recipe-dev/qwen25-05b-instruct, so its removal would hang; delete those models first"
+	kserveHangText  = "in use by LLMInferenceService recipe-dev/qwen35-0-8b, so its removal would hang; delete those models first"
 )
 
-// putLLMISvc stores LLMInferenceService recipe-dev/qwen25-05b-instruct, the
+// putLLMISvc stores LLMInferenceService recipe-dev/qwen35-0-8b, the
 // live case's; deleting sets its deletionTimestamp.
 func putLLMISvc(f *resourceFake, deleting bool) {
-	const ns, name = "recipe-dev", "qwen25-05b-instruct"
+	const ns, name = "recipe-dev", "qwen35-0-8b"
 	meta := map[string]any{"name": name, "namespace": ns}
 	if deleting {
 		meta["deletionTimestamp"] = "2026-11-27T10:00:00Z"
@@ -83,7 +83,7 @@ func TestHardResetBlocksKServeWhileAnLLMInferenceServiceIsBeingDeleted(t *testin
 	f, c := managerWorld(t, nil)
 	putLLMISvc(f, true)
 	plan := mustPlan(t, c, "hard-reset", "", "", true)
-	want := []string{"in use by LLMInferenceService recipe-dev/qwen25-05b-instruct (being deleted; wait until it is gone), so its removal would hang; delete those models first"}
+	want := []string{"in use by LLMInferenceService recipe-dev/qwen35-0-8b (being deleted; wait until it is gone), so its removal would hang; delete those models first"}
 	if got := blockOf(plan, "kserve"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("kserve blocked for %q", got)
 	}

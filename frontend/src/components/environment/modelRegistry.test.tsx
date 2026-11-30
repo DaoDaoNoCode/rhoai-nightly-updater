@@ -74,7 +74,7 @@ describe("Model registry tab", () => {
     expect(within(registry).getByRole("link", { name: /Open model registry/ })).toHaveAttribute("href", "https://rh-ai.apps.example.com/ai-hub/models/registry/nightly-registry");
     const sample = screen.getByRole("listitem", { name: /^Sample model/ });
     expect(within(sample).getByText("Ready")).toBeInTheDocument();
-    expect(sample).toHaveTextContent("qwen25-05b-instruct");
+    expect(sample).toHaveTextContent("qwen35-0-8b");
     expect(screen.getByRole("button", { name: "Clean up the model registry" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "What this creates" }));
     expect(screen.getByRole("link", { name: /Managing model registries/ })).toHaveAttribute("href", expect.stringContaining("managing_model_registries"));
@@ -168,14 +168,14 @@ describe("Model registry tab: the sample and refresh errors", () => {
     const sample = await screen.findByRole("listitem", { name: /^Sample model/ });
     expect(within(sample).getByText("Incomplete")).toBeInTheDocument();
     expect(within(sample).getByRole("button", { name: "Add the sample" })).toBeInTheDocument();
-    expect(sample).toHaveTextContent("Sample model qwen25-05b-instruct (the Models tab's default chat model), version v1");
+    expect(sample).toHaveTextContent("Sample model qwen35-0-8b (the Models tab's default chat model), version v1");
   });
 
   it("before setup the sample is named the same way (U4)", async () => {
     stub(absent);
     renderAt("/test-resources?tab=model-registry");
     const sample = await screen.findByRole("listitem", { name: /^Sample model/ });
-    expect(sample).toHaveTextContent("Sample model qwen25-05b-instruct (the Models tab's default chat model), version v1");
+    expect(sample).toHaveTextContent("Sample model qwen35-0-8b (the Models tab's default chat model), version v1");
     fireEvent.click(await screen.findByRole("button", { name: "Set up the model registry" }));
     const dialog = await screen.findByRole("dialog", { name: "Set up the model registry?" });
     expect(dialog).toHaveTextContent("Registered models cannot be deleted, only archived; they are deleted when the registry is cleaned up.");

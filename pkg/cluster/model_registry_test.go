@@ -383,7 +383,7 @@ func TestModelRegistrySetup_CreatesItAsTheDashboardAndRegistersTheSample(t *test
 		}
 	}
 	model := e.reg.body(http.MethodPost, "/registered_models")
-	if model["name"] != "qwen25-05b-instruct" || model["owner"] != "alice" || model["state"] != "LIVE" ||
+	if model["name"] != "qwen35-0-8b" || model["owner"] != "alice" || model["state"] != "LIVE" ||
 		!reflect.DeepEqual(model["customProperties"], map[string]any{"model_type": map[string]any{"metadataType": "MetadataStringValue", "string_value": "generative"}}) {
 		t.Fatalf("model body %v", model)
 	}
@@ -495,7 +495,7 @@ func TestModelRegistrySetup_AgainRestoresTheArchivedSample(t *testing.T) {
 		t.Fatal(res.Message)
 	}
 	e.reg.mu.Lock()
-	e.reg.models["qwen25-05b-instruct"]["state"] = "ARCHIVED"
+	e.reg.models["qwen35-0-8b"]["state"] = "ARCHIVED"
 	e.reg.versions["1"][0]["state"] = "ARCHIVED"
 	e.reg.calls = nil
 	e.reg.mu.Unlock()
@@ -754,7 +754,7 @@ func TestModelRegistrySample_IncompleteUntilVersionAndArtifactAreThere(t *testin
 		t.Fatal(res.Message)
 	}
 	e.reg.mu.Lock()
-	e.reg.models["qwen25-05b-instruct"] = map[string]any{"id": "7", "name": "qwen25-05b-instruct", "state": "LIVE"}
+	e.reg.models["qwen35-0-8b"] = map[string]any{"id": "7", "name": "qwen35-0-8b", "state": "LIVE"}
 	e.reg.next = 7
 	e.reg.mu.Unlock()
 	st, _ := GetModelRegistryStatus(e.sa, e.u)

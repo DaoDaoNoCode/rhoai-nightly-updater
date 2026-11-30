@@ -26,7 +26,7 @@ import { keptStorage, workbenchSettling, workbenchStatusOf } from "./workbenchSt
 import { CapabilityReasons, ProjectActionButton, ProjectCapabilitiesProvider, ProjectRunPanel, useProjectCapability, useProjectRun, WORKBENCH_DELETE_STORAGE, WORKBENCH_KEEP_STORAGE, type ProjectRunRequest } from "./projectActions";
 import { FORBIDDEN_FOR_USER_BODY, FORBIDDEN_FOR_USER_TITLE, describeError, isNotForUser } from "../../errors";
 import { EnvStatusLabel, envStatus } from "./resourceStatus";
-import { IDLE, modelsWithoutPortText, playgroundIn } from "./featureState";
+import { IDLE, RETIRED_NOTE, modelsWithoutPortText, offeredModels, playgroundIn } from "./featureState";
 import { playgroundSettling } from "./usePlaygroundStatus";
 import { isTerminating, terminalReason } from "./resourceRow";
 import { useResourcePolling } from "./useResourceStatus";
@@ -424,7 +424,7 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
           <Tbody>
             {models.map((m) => (
               <Tr key={m.name ?? m.displayName}>
-                <Td dataLabel="Model">{m.displayName || m.name}</Td>
+                <Td dataLabel="Model">{m.displayName || m.name}{(data?.modelCatalog ?? []).some((c) => c.name === m.name && c.retired) && <Content component="small"><br />{RETIRED_NOTE}</Content>}</Td>
                 <Td dataLabel="Status"><EnvStatusLabel status={envStatus(m)} /></Td>
                 <Td dataLabel="Address">
                   {m.url ? <ModelAddress name={m.displayName || m.name || "the model"} url={m.url} />
@@ -854,7 +854,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
     <Stack hasGutter>
       {run && <StackItem><Card><CardBody><ProjectRunPanel run={run} idPrefix="user-env-run" /></CardBody></Card></StackItem>}
       <StackItem>
-        <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
+        <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={offeredModels(status.data?.modelCatalog ?? [])} busy={running}
           playgroundBlocked={recipePlaygroundBlocked(playground.data, project)} present={present}
           deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} details={details}
           connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}
@@ -873,7 +873,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
       <StackItem><PlaygroundPart project={project} read={playground} busy={busy} start={start} recipe={recipeOn("playground")} /></StackItem>
       <StackItem><SamplesPart project={project} read={samples} busy={busy} start={start} recipe={recipeOn("mlflow-samples")} /></StackItem>
       {deploying && (
-        <DeployProjectModel project={project} catalog={status.data?.modelCatalog ?? []} deployed={(status.data?.models ?? []).map((m) => m.name ?? "")} onClose={() => setDeploying(false)}
+        <DeployProjectModel project={project} catalog={offeredModels(status.data?.modelCatalog ?? [])} deployed={(status.data?.models ?? []).map((m) => m.name ?? "")} onClose={() => setDeploying(false)}
           onDeploy={(choice) => { setDeploying(false); startRun(choice.title, { kind: "models", req: choice.req }); }} />
       )}
       {pending && (

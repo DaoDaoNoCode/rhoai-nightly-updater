@@ -81,9 +81,9 @@ func TestModelRoutePath_IsEachChatModelsOwnRoute(t *testing.T) {
 // route, and Unpublish of one restores only its refs; the other stays
 // published with its record.
 func TestMaaSPublish_TwoModelsOfAProjectKeepTheirOwnRefs(t *testing.T) {
-	mc := maasWithModels(t, "qwen25-05b-instruct", "smollm2-135m-instruct")
+	mc := maasWithModels(t, "qwen35-0-8b", "smollm2-135m-instruct")
 	setModelRefsOf(mc, "smollm2-135m-instruct", []any{tTeamGatewayRef})
-	for _, name := range []string{"smollm2-135m-instruct", "qwen25-05b-instruct"} {
+	for _, name := range []string{"smollm2-135m-instruct", "qwen35-0-8b"} {
 		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: name}); !res.Success {
 			t.Fatalf("publish %s: %+v", name, res)
 		}
@@ -94,7 +94,7 @@ func TestMaaSPublish_TwoModelsOfAProjectKeepTheirOwnRefs(t *testing.T) {
 			t.Fatalf("%s route = %s", name, got)
 		}
 	}
-	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"modelRefs":{"proj/qwen25-05b-instruct":{},"proj/smollm2-135m-instruct":{"refs":[{"name":"team-gateway","namespace":"team"}]}}`) {
+	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"modelRefs":{"proj/qwen35-0-8b":{},"proj/smollm2-135m-instruct":{"refs":[{"name":"team-gateway","namespace":"team"}]}}`) {
 		t.Fatalf("record = %s", rec)
 	}
 
@@ -107,23 +107,23 @@ func TestMaaSPublish_TwoModelsOfAProjectKeepTheirOwnRefs(t *testing.T) {
 	if got := routeParentsOf(t, mc, "smollm2-135m-instruct"); got != "team-gateway" {
 		t.Fatalf("smollm2 route after unpublish = %s", got)
 	}
-	if got := modelRefsOf(mc, "qwen25-05b-instruct"); got != tMaaSOnly {
+	if got := modelRefsOf(mc, "qwen35-0-8b"); got != tMaaSOnly {
 		t.Fatalf("qwen25 refs after unpublishing smollm2 = %s", got)
 	}
-	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"modelRefs":{"proj/qwen25-05b-instruct":{}}`) {
+	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"modelRefs":{"proj/qwen35-0-8b":{}}`) {
 		t.Fatalf("record after unpublishing smollm2 = %s", rec)
 	}
 	st, _ := GetMaaSStatus(mc.c)
 	for _, it := range st.Items {
-		if it.Partly || it.Published != (it.Name == "qwen25-05b-instruct") {
+		if it.Partly || it.Published != (it.Name == "qwen35-0-8b") {
 			t.Fatalf("status after unpublishing smollm2 = %+v", st.Items)
 		}
 	}
 
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen25-05b-instruct"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish qwen25: %+v", res)
 	}
-	if got := modelRefsOf(mc, "qwen25-05b-instruct"); got != "null" {
+	if got := modelRefsOf(mc, "qwen35-0-8b"); got != "null" {
 		t.Fatalf("qwen25 refs after unpublish = %s", got)
 	}
 	if rec := rawMaaSRecord(mc); strings.Contains(rec, "modelRefs") {
@@ -134,21 +134,21 @@ func TestMaaSPublish_TwoModelsOfAProjectKeepTheirOwnRefs(t *testing.T) {
 // A gateway someone added to one published model refuses Unpublish of that
 // model only; the other model of the project unpublishes.
 func TestMaaSUnpublish_SomeoneAddedAGatewayToOneModelOnly(t *testing.T) {
-	mc := maasWithModels(t, "qwen25-05b-instruct", "qwen3-1-7b")
-	for _, name := range []string{"qwen25-05b-instruct", "qwen3-1-7b"} {
+	mc := maasWithModels(t, "qwen35-0-8b", "qwen35-2b")
+	for _, name := range []string{"qwen35-0-8b", "qwen35-2b"} {
 		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: name}); !res.Success {
 			t.Fatalf("publish %s: %+v", name, res)
 		}
 	}
-	setModelRefsOf(mc, "qwen3-1-7b", []any{tMaaSGatewayRef, tTeamGatewayRef})
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen3-1-7b"})
-	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "oc patch llminferenceservice qwen3-1-7b -n proj") {
+	setModelRefsOf(mc, "qwen35-2b", []any{tMaaSGatewayRef, tTeamGatewayRef})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-2b"})
+	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "oc patch llminferenceservice qwen35-2b -n proj") {
 		t.Fatalf("unpublish qwen3 = %+v", res)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen25-05b-instruct"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish qwen25: %+v", res)
 	}
-	if got := modelRefsOf(mc, "qwen25-05b-instruct"); got != "null" {
+	if got := modelRefsOf(mc, "qwen35-0-8b"); got != "null" {
 		t.Fatalf("qwen25 refs = %s", got)
 	}
 }
@@ -157,7 +157,15 @@ func TestMaaSUnpublish_SomeoneAddedAGatewayToOneModelOnly(t *testing.T) {
 // project only) is qwen25's: its refs are restored by Unpublish of qwen25,
 // and no other model of the project takes them.
 func TestMaaSRecord_AProjectOnlyEntryIsTheDefaultModels(t *testing.T) {
-	mc := publishedMaaSCluster(t)
+	// A cluster from before 5.0.0: the default then, Qwen2.5, published.
+	mc := newMaaSCluster(t)
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG}); !res.Success {
+		t.Fatalf("setup: %+v", res)
+	}
+	setUpBeforeRetirement(t, mc, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj", Model: "qwen25-05b-instruct"})
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen25-05b-instruct"}); !res.Success {
+		t.Fatalf("publish: %+v", res)
+	}
 	rec, err := serving.ReadMaaSRecord(mc.c)
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +187,7 @@ func TestMaaSRecord_AProjectOnlyEntryIsTheDefaultModels(t *testing.T) {
 	if st, _ := GetMaaSStatus(mc.c); len(st.Items) != 1 || st.Items[0].Partly || st.Items[0].Message != "Published" {
 		t.Fatalf("status = %+v", st.Items)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen25-05b-instruct"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	if got := modelRefsOf(mc, "qwen25-05b-instruct"); got != `[{"name":"team-gateway","namespace":"team"}]` {
