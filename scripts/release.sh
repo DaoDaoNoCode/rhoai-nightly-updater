@@ -323,7 +323,9 @@ NOTES_MAX_BYTES_DEFAULT=120000
 NOTES_MIN_BYTES=2000
 NOTES_MAX_BYTES_CAP=124000
 
-bytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
+# bytes TEXT: the bytes TEXT takes when printed with its final newline
+# (what cmd_notes prints; $(...) drops that newline).
+bytes() { printf '%s\n' "$1" | wc -c | tr -d ' '; }
 
 cmd_notes() {
 	version=$1
@@ -334,6 +336,9 @@ cmd_notes() {
 	[ -n "$body" ] || die "CHANGELOG.md at $ref has no section [${final#v}]."
 	max=${NOTES_MAX_BYTES:-$NOTES_MAX_BYTES_DEFAULT}
 	case $max in '' | *[!0-9]*) die "NOTES_MAX_BYTES must be a number of bytes (got '$max')." ;; esac
+	# Decimal, whatever its leading zeros (dash reads 08 as bad octal).
+	max=$(printf '%s' "$max" | sed 's/^0*//')
+	max=${max:-0}
 	[ "$max" -ge "$NOTES_MIN_BYTES" ] && [ "$max" -le "$NOTES_MAX_BYTES_CAP" ] ||
 		die "NOTES_MAX_BYTES must be between $NOTES_MIN_BYTES and $NOTES_MAX_BYTES_CAP (got $max)."
 	# The head ends with the --- separator; $(...) drops its trailing
@@ -348,9 +353,7 @@ cmd_notes() {
 		kept=$(printf '%s\n' "$body" | awk '
 			/^### / { keep = ($0 == "### Security" || $0 == "### Known issues") }
 			keep { print }')
-		names=$(printf '%s\n' "$kept" | sed -n 's/^### //p' | awk 'NR > 1 { printf " and " } { printf "%s", $0 }')
-		intro="The notes of ${final#v} so far are longer than a release page allows: the whole section is in [CHANGELOG.md of this tag]($url)."
-		[ -z "$names" ] || intro="$intro $names follow."
+		intro=$(notes_intro "${final#v}" "$url" "$kept")
 		footer="(The rest is cut here; it is in [CHANGELOG.md of this tag]($url).)"
 		notes=$(printf '%s\n\n%s\n' "$head" "$intro")
 		[ -z "$kept" ] || notes=$(printf '%s\n\n%s\n' "$notes" "$kept")
@@ -359,11 +362,22 @@ cmd_notes() {
 			# last whole line outside a code block that fits, then the link.
 			room=$((max - $(bytes "$head") - $(bytes "$intro") - $(bytes "$footer") - 16))
 			[ "$room" -gt 0 ] || die "The notes' head alone exceeds NOTES_MAX_BYTES ($max)."
+			# A code block opens with 3+ backticks or tildes and closes
+			# with the same character, at least as many, and nothing else
+			# (CommonMark fenced code blocks); a cut inside one would show
+			# the closing link as code.
 			kept=$(printf '%s\n' "$kept" | LC_ALL=C awk -v room="$room" '
 				{ used += length($0) + 1; if (used > room) exit; lines[++n] = $0
-				  if ($0 ~ /^[ \t]*```/) fence = !fence
-				  if (!fence) safe = n }
+				  line = $0; sub(/^[ \t]*/, "", line)
+				  if (open == "") {
+					if (match(line, /^(```+|~~~+)/)) { open = substr(line, 1, 1); olen = RLENGTH }
+				  } else if (match(line, /^(```+|~~~+)[ \t]*$/) && substr(line, 1, 1) == open) {
+					f = line; sub(/[ \t]*$/, "", f)
+					if (length(f) >= olen) open = ""
+				  }
+				  if (open == "") safe = n }
 				END { for (i = 1; i <= safe; i++) print lines[i] }')
+			intro=$(notes_intro "${final#v}" "$url" "$kept")
 			notes=$(printf '%s\n\n%s\n' "$head" "$intro")
 			[ -z "$kept" ] || notes=$(printf '%s\n\n%s\n' "$notes" "$kept")
 			notes=$(printf '%s\n\n%s\n' "$notes" "$footer")
@@ -371,6 +385,15 @@ cmd_notes() {
 	fi
 	[ "$(bytes "$notes")" -le "$max" ] || die "The release notes are $(bytes "$notes") bytes, over NOTES_MAX_BYTES ($max)."
 	printf '%s\n' "$notes"
+}
+
+# notes_intro X.Y.Z URL KEPT: the line that replaces the section, naming the
+# kept sections that are printed.
+notes_intro() {
+	names=$(printf '%s\n' "$3" | sed -n 's/^### //p' | awk 'NR > 1 { printf " and " } { printf "%s", $0 }')
+	printf 'The notes of %s so far are longer than a release page allows: the whole section is in [CHANGELOG.md of this tag](%s).' "$1" "$2"
+	[ -z "$names" ] || printf ' %s follow.' "$names"
+	printf '\n'
 }
 
 # notes_head VERSION REF FINAL: the notes up to the CHANGELOG section: the

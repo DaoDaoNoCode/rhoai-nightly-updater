@@ -330,28 +330,56 @@ url=$(inlong "IMAGE=x NOTES_MAX_BYTES=4000 NOTES_CHANGELOG_URL=https://example.c
 printf '%s\n' "$url" | grep -qF '(https://example.com/c.md)' && pass || fail "notes: NOTES_CHANGELOG_URL not used"
 # A budget even the short notes exceed: the head (with its install block)
 # stays whole; the kept sections are cut at a whole line outside a code
-# block, then the link.
+# block (```, ~~~, and a ```` block holding ``` lines), then the link; the
+# intro names only the sections that are printed.
 (
 	cd "$WORK/long"
 	{
 		changelog '## [1.3.0] - 2026-12-01' '' '### Added' '' '- Something.' '' '### Security' ''
 		i=0
 		while [ $i -lt 60 ]; do
-			printf -- '- Security item %s, long enough to fill the budget quickly.\n' $i
-			printf '%s\n' '' '```sh' 'oc get secret example -o yaml' '```' ''
+			printf -- '- Security item %s, long enough to fill the budget quickly.\n\n' $i
+			case $((i % 3)) in
+			0) printf '%s\n' '```sh' 'oc get secret example -o yaml' '```' '' ;;
+			1) printf '%s\n' '~~~' 'oc get route example' '~~~' '' ;;
+			2) printf '%s\n' '````md' '```' 'inner' '```' '````' '' ;;
+			esac
 			i=$((i + 1))
 		done
+		printf '%s\n' '### Known issues' '' '- A known issue.'
 	} >CHANGELOG.md
 	commit_all v1.3.0
 )
-cut=$(inlong "INSTALLER='$WORK/install.sh' INSTALLER_URL=https://example.com/i.sh IMAGE=x NOTES_MAX_BYTES=2500 $SH '$RELEASE' notes v1.3.0 HEAD")
-[ "$(printf '%s\n' "$cut" | wc -c)" -le 2500 ] && pass || fail "notes cut: $(printf '%s\n' "$cut" | wc -c) bytes"
+# open_fence: whether the text ends inside a fenced code block (CommonMark).
+open_fence() {
+	awk '{ l = $0; sub(/^[ \t]*/, "", l)
+		if (o == "") { if (match(l, /^(```+|~~~+)/)) { o = substr(l, 1, 1); n = RLENGTH } }
+		else if (match(l, /^(```+|~~~+)[ \t]*$/) && substr(l, 1, 1) == o) { f = l; sub(/[ \t]*$/, "", f); if (length(f) >= n) o = "" } }
+		END { print (o == "" ? "closed" : "open") }'
+}
+for budget in 2500 2600 2700 2800 3000 3300; do
+	cut=$(inlong "INSTALLER='$WORK/install.sh' INSTALLER_URL=https://example.com/i.sh IMAGE=x NOTES_MAX_BYTES=$budget $SH '$RELEASE' notes v1.3.0 HEAD")
+	[ "$(printf '%s\n' "$cut" | wc -c)" -le $budget ] && pass || fail "notes cut at $budget: $(printf '%s\n' "$cut" | wc -c) bytes"
+	expect_eq "notes cut at $budget: no open code block before the link" closed \
+		"$(printf '%s\n' "$cut" | sed '$d' | open_fence)"
+	printf '%s\n' "$cut" | tail -1 | grep -qF '(The rest is cut here; it is in [CHANGELOG.md of this tag]' && pass ||
+		fail "notes cut at $budget: no closing line: $(printf '%s\n' "$cut" | tail -2)"
+done
 printf '%s\n' "$cut" | grep -qxF 'bash install.sh' && printf '%s\n' "$cut" | grep -qxF -- '---' && pass || fail "notes cut: the head is not whole: $cut"
 printf '%s\n' "$cut" | grep -qxF -- '- Security item 0, long enough to fill the budget quickly.' && pass || fail "notes cut: no Security item kept"
-fences=$(printf '%s\n' "$cut" | grep -c '^```')
-[ $((fences % 2)) -eq 0 ] && pass || fail "notes cut: a code block is left open ($fences fences)"
-printf '%s\n' "$cut" | tail -1 | grep -qF '(The rest is cut here; it is in [CHANGELOG.md of this tag]' && pass ||
-	fail "notes cut: no closing line: $(printf '%s\n' "$cut" | tail -2)"
+printf '%s\n' "$cut" | grep -qxF '### Known issues' && fail "notes cut: Known issues printed though cut" || pass
+printf '%s\n' "$cut" | grep -qF 'Known issues follow' && fail "notes cut: the intro names Known issues, which is not printed" || pass
+printf '%s\n' "$cut" | grep -qF 'Security follow.' && pass || fail "notes cut: the intro does not name Security"
+# The limit is exact (the final newline counts) and the budget is decimal.
+fullv=$(inlong "IMAGE=x NOTES_MAX_BYTES=124000 $SH '$RELEASE' notes v1.3.0 HEAD")
+n=$(printf '%s\n' "$fullv" | wc -c | tr -d ' ')
+at=$(inlong "IMAGE=x NOTES_MAX_BYTES=$n $SH '$RELEASE' notes v1.3.0 HEAD")
+expect_eq "notes at exactly the budget are whole" "$fullv" "$at"
+under=$(inlong "IMAGE=x NOTES_MAX_BYTES=$((n - 1)) $SH '$RELEASE' notes v1.3.0 HEAD")
+[ "$under" != "$fullv" ] && [ "$(printf '%s\n' "$under" | wc -c)" -le $((n - 1)) ] && pass || fail "notes one byte over the budget are not shortened"
+padded=$(inlong "IMAGE=x NOTES_MAX_BYTES=02800 $SH '$RELEASE' notes v1.3.0 HEAD")
+plain=$(inlong "IMAGE=x NOTES_MAX_BYTES=2800 $SH '$RELEASE' notes v1.3.0 HEAD")
+expect_eq "notes: a zero-padded budget is decimal" "$plain" "$padded"
 expect_fail "notes: a budget that is not a number" "NOTES_MAX_BYTES must be a number" \
 	sh -c "cd '$WORK/long' && NOTES_MAX_BYTES=lots $SH '$RELEASE' notes v1.3.0 HEAD"
 expect_fail "notes: a budget below the minimum" "between 2000 and 124000" \
