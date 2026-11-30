@@ -673,6 +673,16 @@ it is redeployed.
 
 ### Fixed
 
+- **Diagnostics, Aggregated APIs: a Service that no longer exists is not
+  called "down".** For an APIService whose Service is gone and that has no
+  `olm.owner`, Observed ended with "the backing service is down: check its
+  pods", though there is no Service whose pods could be checked. With
+  nothing on the APIService saying who made it, it now asks to find the
+  operator or install that created it before removing anything, with the
+  command that shows its uid, Service reference, owner references and
+  olm.owner labels; with a label, Helm release or owner reference, it asks
+  to check that first. Neither suggests a removal.
+
 - **Test sign-in (Keycloak): a Clean up that leaves the keys to you says so
   first.** When Clean up could not verify that the test users' MaaS API keys
   are revoked, its final message began with "The test sign-in is cleaned up"

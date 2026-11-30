@@ -402,6 +402,18 @@ func (a unavailableAPI) removalCandidate(csvs map[csvRef]csvState) bool {
 func (a unavailableAPI) apiServiceRemedy(csvs map[csvRef]csvState, services map[string]serviceNow) string {
 	ref, owned := olmOwnerRef(a.labels)
 	pods := "; the backing service is down: check its pods in " + a.shownNS()
+	if a.reason == "ServiceNotFound" && !owned {
+		// The Service does not exist, so its pods say nothing; without
+		// olm.owner no CSV can be checked either.
+		if len(a.ownerHints()) > 0 {
+			return "; that may still manage it, so check it before removing anything"
+		}
+		find := "; find out which operator or install created it before removing anything"
+		if a.nameOK() {
+			find += " (" + apiServiceRecheckCmd(a.name) + " shows its uid, Service reference, owner references and olm.owner labels)"
+		}
+		return find
+	}
 	if a.reason != "ServiceNotFound" || !owned || csvs[ref].presence != csvAbsent {
 		return pods
 	}
@@ -425,7 +437,7 @@ func (a unavailableAPI) apiServiceRemedy(csvs map[csvRef]csvState, services map[
 }
 
 // apiServiceRecheckCmd shows an APIService's spec.service and owner
-// references (name already validated: removalCandidate).
+// references (name already validated by the caller).
 func apiServiceRecheckCmd(name string) string {
 	return "oc get apiservice " + name + ` -o jsonpath='{.metadata.uid}{"\n"}{.spec.service}{"\n"}{.metadata.ownerReferences}{"\n"}` +
 		`{.metadata.labels.olm\.owner}{"\n"}{.metadata.labels.olm\.owner\.namespace}{"\n"}'`
