@@ -45,6 +45,7 @@ describe("ComponentsPage DSC states", () => {
   it("no-dsc shows the create flow with the operator's defaults, not 'not installed'", async () => {
     const api = stubApi({
       "/api/components": { components: [], deployments: [], dscName: "", dscPhase: "", changedCount: 0, dscExists: false, dscState: "no-dsc", operatorVersion: "3.6.0", operatorPhase: "Succeeded" },
+      "/api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [] },
       "/api/setup/dsc/preview": { yaml: "kind: DataScienceCluster\nmetadata:\n  name: default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v2", operatorVersion: "3.6.0", branch: "rhoai-3.6", sourceURL: "", source: "csv", sourceDescription: "alm-examples of the installed CSV rhods-operator.3.6.0" },
       "POST /api/setup/dsc": { success: true, message: "DataScienceCluster default-dsc created", logs: [] },
     });
@@ -79,6 +80,18 @@ describe("ComponentsPage DSC states", () => {
     await settleApps();
   });
 
+  it("holds Create while it cannot tell whether a hard reset's earlier create is pending", async () => {
+    stubApi({
+      "/api/components": { components: [], deployments: [], dscName: "", dscPhase: "", changedCount: 0, dscExists: false, dscState: "no-dsc", operatorVersion: "3.6.0", operatorPhase: "Succeeded" },
+      "/api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [], pendingHardResetError: "Cannot read the recorded hard reset: HTTP 500" },
+    });
+    renderPage();
+    await settleApps();
+    await screen.findByRole("button", { name: "Preview and create DataScienceCluster" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Preview and create DataScienceCluster" })).toHaveAttribute("aria-disabled", "true"));
+    await settleApps();
+  });
+
   it("keeps the create's result above the live rows once the DSC exists, and the preview says what a missing prerequisite does", async () => {
     let created = false;
     const after = present([dep("agent-ops-ui")]);
@@ -87,6 +100,7 @@ describe("ComponentsPage DSC states", () => {
     stubApi({
       "/api/components": () => jsonResponse(created ? after
         : { components: [], deployments: [], dscName: "", dscPhase: "", changedCount: 0, dscExists: false, dscState: "no-dsc", operatorVersion: "3.7.0", operatorPhase: "Succeeded" }),
+      "/api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [] },
       "/api/setup/dsc/preview": { yaml: "kind: DataScienceCluster", apiVersion: "datasciencecluster.opendatahub.io/v2", operatorVersion: "3.7.0", branch: "rhoai-3.7", sourceURL: "", source: "csv", sourceDescription: "alm-examples of the installed CSV rhods-operator.3.7.0" },
       "POST /api/setup/dsc": () => { created = true; return jsonResponse({ success: true, message: "DataScienceCluster created with default components", logs: ["OK: DataScienceCluster created"] }); },
     });

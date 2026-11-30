@@ -788,6 +788,36 @@ func finishAction(rec *types.DSCHardResetRecord, live *kube.ObjectMeta) (action,
 	return action, "", ""
 }
 
+// earlierCreateRefusal is the refusal of any create of a DataScienceCluster
+// (Finish's, Create DataScienceCluster's) while the last create of rec's
+// may still be stored ("" when it may not): a create now would fail, or
+// race that one.
+func earlierCreateRefusal(rec *types.DSCHardResetRecord) string {
+	if !earlierCreateMayBeStored(rec) {
+		return ""
+	}
+	return fmt.Sprintf("A hard reset sent its create of DataScienceCluster %s at %s, and the API server may still store it for up to %s after that. Nothing was changed; check again after that time.",
+		rec.Name, rec.CreateStartedAt, record.PendingCreateBound)
+}
+
+// EarlierCreateRefusal reads the recorded hard reset and returns
+// earlierCreateRefusal of it, failing closed: a record that cannot be read
+// refuses too. It returns the refusal and its error code ("" when a create
+// may go ahead).
+func EarlierCreateRefusal(c *kube.Client) (msg, code string) {
+	rec, err := record.ReadDSCHardResetRecord(c)
+	if err != nil {
+		return "Cannot check whether an earlier create of a hard reset is still pending (" + kube.FactReadProblem(err) + "). Nothing was changed; try again.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
+	}
+	if rec == nil {
+		return "", ""
+	}
+	if msg := earlierCreateRefusal(rec); msg != "" {
+		return msg, "conflict"
+	}
+	return "", ""
+}
+
 // earlierCreateMayBeStored reports whether the last create of rec's
 // DataScienceCluster may still be stored (it was sent, and its bound,
 // record.PendingCreateBound after its start, has not passed).
@@ -885,9 +915,8 @@ func FinishHardReset(c *kube.Client, req types.DSCFinishRequest) (*types.Operati
 	// server error may still be stored until its bound passes: a create
 	// now would then fail, or leave that object with a create id the
 	// record no longer names.
-	if earlierCreateMayBeStored(rec) {
-		return refuse(fmt.Sprintf("This hard reset sent its create of DataScienceCluster %s at %s, and the API server may still store it for up to %s after that. Nothing was changed; finish the hard reset after that time.",
-			rec.Name, rec.CreateStartedAt, record.PendingCreateBound), "conflict")
+	if msg := earlierCreateRefusal(rec); msg != "" {
+		return refuse(msg, "conflict")
 	}
 	// The same teardown the reset waits for (dsc_hard_reset_teardown.go).
 	var ops []HardResetOperator

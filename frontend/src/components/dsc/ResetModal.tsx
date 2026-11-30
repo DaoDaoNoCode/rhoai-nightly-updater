@@ -230,31 +230,47 @@ export const FinishHardReset: React.FC<{
   disabledReason: string | null;
   onDone: (res: OperationResponse) => void;
 }> = ({ pending, error, disabledReason, onDone }) => {
-  const [confirming, setConfirming] = useState(false);
+  // The hard reset the dialog shows, as it was when the dialog opened: its token is the one sent, never a newer one.
+  const [reviewed, setReviewed] = useState<DSCPendingHardReset | null>(null);
+  const [changedWhileOpen, setChangedWhileOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [yamlOpen, setYamlOpen] = useState(false);
   const adopt = !!pending?.adopt;
   const marksOnly = pending?.phase === RESTORING_MARKS || adopt;
   const waiting = !marksOnly && !!pending?.earlierCreatePending;
-  const finish = async () => {
+  // A refresh that changes the hard reset while the dialog is open closes it: what it showed is no longer what Finish would do.
+  useEffect(() => {
+    if (reviewed && !busy && pending?.token !== reviewed.token) {
+      setReviewed(null);
+      setChangedWhileOpen(true);
+    }
+  }, [pending, reviewed, busy]);
+  const open = () => {
     if (!pending) return;
+    setChangedWhileOpen(false);
+    setReviewed(pending);
+  };
+  const finish = async () => {
+    if (!reviewed) return;
     setBusy(true);
     let res: OperationResponse;
     try {
-      res = await finishDSCHardReset(pending.name, pending.token);
+      res = await finishDSCHardReset(reviewed.name, reviewed.token);
     } catch (e) {
       res = errorResult(e, "Could not finish the hard reset");
     }
     setBusy(false);
-    setConfirming(false);
+    setReviewed(null);
     onDone(res);
   };
+  const rAdopt = !!reviewed?.adopt;
+  const rMarksOnly = reviewed?.phase === RESTORING_MARKS || rAdopt;
   return (
     <PageSection>
       <Card>
         <CardHeader actions={pending && !waiting ? {
           actions: (
-            <TooltipButton variant="primary" onClick={() => setConfirming(true)} isDisabled={!!disabledReason || busy} disabledReason={disabledReason}>
+            <TooltipButton variant="primary" onClick={open} isDisabled={!!disabledReason || busy} disabledReason={disabledReason}>
               Finish the hard reset
             </TooltipButton>
           ),
@@ -265,6 +281,13 @@ export const FinishHardReset: React.FC<{
         <CardBody>
           <Stack hasGutter>
             {error && <StackItem><Alert component="p" variant="danger" isInline title="Could not read the recorded hard reset">{error}</Alert></StackItem>}
+            {changedWhileOpen && (
+              <StackItem>
+                <Alert component="p" variant="warning" isInline title="The hard reset changed while you were reviewing it">
+                  Nothing was sent. Review it again below.
+                </Alert>
+              </StackItem>
+            )}
             {pending && adopt && (
               <StackItem>
                 <Content component="p">
@@ -310,24 +333,24 @@ export const FinishHardReset: React.FC<{
           </Stack>
         </CardBody>
       </Card>
-      {pending && confirming && (
+      {reviewed && (
         <ConfirmActionModal
           isOpen
           title="Finish the hard reset?"
-          changes={[adopt
-            ? <>Takes DataScienceCluster <code>{pending.name}</code> as the one the hard reset created and marks the fields it kept as this tool&apos;s again, as the hard reset recorded them. Creates nothing; no value changes.</>
-            : marksOnly
-            ? <>Marks the fields DataScienceCluster <code>{pending.name}</code> kept as this tool&apos;s again, as the hard reset recorded them. No value changes.</>
-            : <>Creates DataScienceCluster <code>{pending.name}</code> ({pending.apiVersion}) exactly as the hard reset planned it.</>]}
+          changes={[rAdopt
+            ? <>Takes DataScienceCluster <code>{reviewed.name}</code> as the one the hard reset created and marks the fields it kept as this tool&apos;s again, as the hard reset recorded them. Creates nothing; no value changes.</>
+            : rMarksOnly
+            ? <>Marks the fields DataScienceCluster <code>{reviewed.name}</code> kept as this tool&apos;s again, as the hard reset recorded them. No value changes.</>
+            : <>Creates DataScienceCluster <code>{reviewed.name}</code> ({reviewed.apiVersion}) exactly as the hard reset planned it.</>]}
           changesOpen
-          confirmLabel={marksOnly ? "Put the marks back" : `Create ${pending.name}`}
+          confirmLabel={rMarksOnly ? "Put the marks back" : `Create ${reviewed.name}`}
           isLoading={busy}
           confirmDisabled={busy || !!disabledReason}
           onConfirm={() => void finish()}
-          onCancel={() => !busy && setConfirming(false)}
+          onCancel={() => !busy && setReviewed(null)}
         >
           <Content component="p" className="pf-v6-u-text-color-subtle">
-            {marksOnly
+            {rMarksOnly
               ? "The server checks again that the DataScienceCluster is the one the reset created and that the operator is the one the reset ran with and is running, and writes a mark only where it is missing and the field still has the value the reset created."
               : "The server checks again that no DataScienceCluster exists and that the operator is the one the reset planned for, then runs a dry run first."}
           </Content>

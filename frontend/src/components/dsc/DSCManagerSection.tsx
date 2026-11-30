@@ -13,7 +13,7 @@ import {
   StackItem,
   Title,
 } from "@patternfly/react-core";
-import type { DSCManager, DSCNode, DSCPendingHardReset, DSCPlan, OperationResponse } from "../../types";
+import type { DSCManager, DSCNode, DSCPlan, OperationResponse } from "../../types";
 import { getDSCManager, getDSCPlan, runDSCPlan, setDSCManagementState, toApiError } from "../../services/api";
 import { ConfirmActionModal } from "../ConfirmActionModal";
 import { TooltipButton } from "../TooltipButton";
@@ -40,6 +40,9 @@ interface PendingChange {
  * the differences that are real problems (Fix), and Reset to the release
  * default. Every change is confirmed with its exact change list.
  */
+/** Whether a hard reset's earlier create of the DataScienceCluster may still be stored, as the last load of the manager said. */
+export type HardResetRecovery = "loading" | "failed" | "waiting" | "clear";
+
 export const DSCManagerSection: React.FC<{
   /** Reloads the tree when it changes (the page's last refresh). */
   refreshKey: unknown;
@@ -47,9 +50,12 @@ export const DSCManagerSection: React.FC<{
   mutateReason: string | null;
   onResult: (res: OperationResponse) => void;
   onChanged: () => void;
-  /** Called with the hard reset to finish (or none) on each load, so the page can hold its own create while one may still be stored. */
-  onPendingHardReset?: (pending: DSCPendingHardReset | undefined) => void;
-}> = ({ refreshKey, mutateReason, onResult, onChanged, onPendingHardReset }) => {
+  /**
+   * Told on each load whether a hard reset's earlier create may still be stored ("waiting"), is not ("clear"), or whether
+   * that is not known ("loading", "failed"), so the page holds its own create unless it is "clear".
+   */
+  onRecovery?: (state: HardResetRecovery) => void;
+}> = ({ refreshKey, mutateReason, onResult, onChanged, onRecovery }) => {
   const [manager, setManager] = useState<DSCManager | null>(null);
   const [loadError, setLoadError] = useState("");
   const [pending, setPending] = useState<PendingChange | null>(null);
@@ -60,10 +66,19 @@ export const DSCManagerSection: React.FC<{
 
   useEffect(() => {
     let active = true;
-    getDSCManager().then((m) => { if (active) { setManager(m); setLoadError(""); onPendingHardReset?.(m.pendingHardReset); } })
-      .catch((e) => { if (active) setLoadError(toApiError(e).message); });
+    onRecovery?.("loading");
+    getDSCManager().then((m) => {
+      if (!active) return;
+      setManager(m);
+      setLoadError("");
+      onRecovery?.(m.pendingHardResetError ? "failed" : m.pendingHardReset?.earlierCreatePending ? "waiting" : "clear");
+    }).catch((e) => {
+      if (!active) return;
+      setLoadError(toApiError(e).message);
+      onRecovery?.("failed");
+    });
     return () => { active = false; };
-  }, [refreshKey, reload, onPendingHardReset]);
+  }, [refreshKey, reload, onRecovery]);
 
   const changed = useCallback((res: OperationResponse) => {
     setResult(res);

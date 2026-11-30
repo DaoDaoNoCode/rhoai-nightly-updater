@@ -62,6 +62,10 @@ func CreateDefault(c *kube.Client) (*types.OperationResponse, error) {
 			Logs:    logs,
 		}, nil
 	}
+	// A hard reset's create that may still be stored would race this one.
+	if msg, code := EarlierCreateRefusal(c); msg != "" {
+		return &types.OperationResponse{Success: false, Message: msg, Logs: logs, ErrorCode: code}, nil
+	}
 
 	// Step 2: Use the sample shipped with the installed operator version.
 	logs = append(logs, "Creating default DataScienceCluster")

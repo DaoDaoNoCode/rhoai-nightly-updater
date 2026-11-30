@@ -1200,11 +1200,14 @@ If it stops after the delete, every message prints the object it planned, and no
 - In each case **Finish the hard reset** checks the same (no module CR owned by the old DSC, the recorded operators gone, the Platform settled) and refuses, saying what is still there, until it is done; once it is, use it.
 - **"could not be read for the last poll"**: reads of the DSC kept failing until the deadline (they are retried while waiting). Check it with `oc get datasciencecluster`, then finish as above.
 - **"The reset was stopped"**: the tool lost its lock or was stopping while the DSC was deleted. Finish as above once it is gone.
-- **"creating the release default failed"** or **"refused the release default in its dry run"**: the old DSC is gone. Fix what the message quotes, then use **Finish the hard reset**, or create the printed object yourself. After a timeout or a server error (5xx) the API server may still store the create for up to 90 seconds: the Components page then says **An earlier create may still be stored** and offers no Finish. Wait that long, then list the DataScienceClusters again right before any `oc create`; if one is there now, it is the reset's (the page offers **Finish the hard reset** to put back the marks on it), so do not create another:
+- **"creating the release default failed"** or **"refused the release default in its dry run"**: the old DSC is gone. Fix what the message quotes, then use **Finish the hard reset**, or create the printed object yourself. After a timeout or a server error (5xx) the API server may still store the create for up to 90 seconds: the Components page then says **An earlier create may still be stored**, offers no Finish, and holds **Create DataScienceCluster** (the server refuses that create too). Wait that long, then list the DataScienceClusters again right before any `oc create`. A DSC found then is the reset's only when its `rhoai-nightly-updater/create-id` annotation equals the `createID` in the record (the page then offers **Finish the hard reset** to put back the marks on it); one without it, or with another value, is someone else's. Either way, do not create another:
 
   ```bash
   oc get datasciencecluster                 # expect: No resources found (check again right before the create)
-  oc create -f dsc.yaml                     # the object from the message
+  # a DSC found: its create id, and the one the reset recorded
+  oc get datasciencecluster -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.annotations.rhoai-nightly-updater/create-id}{"\n"}{end}'
+  oc get configmap rhoai-nightly-updater-operation -n <updater namespace> -o jsonpath='{.data.dscHardReset}' | jq -r .createID
+  oc create -f dsc.yaml                     # only when no DSC exists: the object from the message
   ```
 
 - **"A new DataScienceCluster ... appeared"** or **"DataScienceCluster X now exists"**: someone, or the operator, created one meanwhile; the reset created nothing and Finish is not offered while it exists. Review it on the Components page.

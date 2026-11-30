@@ -741,8 +741,11 @@ it is redeployed.
   review binds the action (create, marks, or taking the DataScienceCluster)
   and the DataScienceCluster's UID, so a confirmed "creates nothing" never
   creates one and a confirmed create never takes one. While an earlier
-  create of the reset may still be stored, the Components page says so and
-  Finish creates nothing; a create refused outright (4xx) does not hold it.
+  create of the reset may still be stored, the Components page says so,
+  and neither Finish nor Create DataScienceCluster creates anything (both
+  refuse on the server; the page also holds Create while it cannot tell);
+  a create refused outright (4xx) does not hold them. The Finish dialog
+  sends the token of what it showed, and closes when a refresh changes it.
   The id is not logged or returned by an API. No new permission.
 - **Finish the hard reset, marks only, runs the operation guards.** With
   the DataScienceCluster the reset created present, Finish put back the

@@ -260,3 +260,31 @@ func TestFinishRefusesADSCBeingDeleted(t *testing.T) {
 		})
 	}
 }
+
+// The ordinary Create DataScienceCluster holds while a hard reset's create
+// may still be stored, and while the record that says so cannot be read.
+func TestCreateDefaultWaitsForAHardResetsEarlierCreate(t *testing.T) {
+	t.Run("may still be stored", func(t *testing.T) {
+		f, c := createFailedWith(t, http.StatusGatewayTimeout)
+		res, err := CreateDefaultDSC(c)
+		if err != nil || res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "may still store it for up to "+record.PendingCreateBound.String()) {
+			t.Fatalf("create = %+v, %v", res, err)
+		}
+		if realPosts(f) != 1 { // the hard reset's own
+			t.Fatalf("creates = %d", realPosts(f))
+		}
+	})
+	t.Run("the record cannot be read", func(t *testing.T) {
+		f, c := createFailedWith(t, http.StatusGatewayTimeout)
+		f.mu.Lock()
+		f.fail["GET "+operationRecordPath()] = http.StatusInternalServerError
+		f.mu.Unlock()
+		res, err := CreateDefaultDSC(c)
+		if err != nil || res.Success || !strings.Contains(res.Message, "Cannot check whether an earlier create of a hard reset is still pending") {
+			t.Fatalf("create = %+v, %v", res, err)
+		}
+		if realPosts(f) != 1 {
+			t.Fatalf("creates = %d", realPosts(f))
+		}
+	})
+}
