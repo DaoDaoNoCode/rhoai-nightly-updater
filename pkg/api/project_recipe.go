@@ -59,9 +59,11 @@ import (
 
 // Seams of the project recipes; tests replace them.
 var (
-	projectRecipeSteps   = cluster.ProjectRecipeSteps
-	saveProjectRecipeRun = cluster.SaveProjectRecipeRun
-	readProjectRecipeRun = cluster.ReadProjectRecipeRun
+	projectRecipeSteps = cluster.ProjectRecipeSteps
+	// beginProjectRecipeAction records Begun on the run's lock entry.
+	beginProjectRecipeAction = beginProjectAction
+	saveProjectRecipeRun     = cluster.SaveProjectRecipeRun
+	readProjectRecipeRun     = cluster.ReadProjectRecipeRun
 )
 
 // maxProjectRecipeRequestBytes bounds a project recipe request.
@@ -561,13 +563,20 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		return
 	}
 	st.slot = true
+	// What a refusal from here on says was changed: nothing, or, once
+	// adopt ran, the records of the parts it took on.
+	unchanged := "Nothing was changed"
 	if adopt != nil {
+		unchanged = "This tool may have taken on parts the last run made as its own; nothing was removed"
 		if unresolved := adopt(&spec); len(unresolved) > 0 {
 			st.abandon()
 			w.Header().Set("Retry-After", "30")
 			writeRecipeRefusal(w, http.StatusServiceUnavailable, "unknown", fmt.Sprintf("Cannot take on now some parts the last project recipe run in %s made. Nothing was removed; try again.", st.project), unresolvedProblems(spec, unresolved), nil)
 			return
 		}
+		// The steps run on the parts as adopt confirmed them (their UIDs),
+		// never on what was read before it.
+		steps = projectRecipeSteps(spec)
 	}
 	name := "project recipe in " + st.project
 	if spec.Cleanup {
@@ -575,11 +584,15 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 	}
 	// The lock entry records Begun before the record says running, so a
 	// process that dies from here on leaves an interrupted action.
-	if err := beginProjectAction(st.op.ID, recipeTarget(name, 0, len(steps), nil)); err != nil {
+	if err := beginProjectRecipeAction(st.op.ID, recipeTarget(name, 0, len(steps), nil)); err != nil {
 		st.abandon()
 		slog.Warn("project recipe not begun: its lock entry could not be written", "operation", st.op.ID, "error", err)
 		w.Header().Set("Retry-After", strconv.Itoa(int(lockUnavailableRetryAfter.Seconds())))
-		writeError(w, lockUnavailableMessage, http.StatusServiceUnavailable, "lock_unavailable")
+		msg := lockUnavailableMessage
+		if adopt != nil {
+			msg = "Cannot verify that no other updater pod is running an operation (the operation lock could not be read or written). " + unchanged + "; try again."
+		}
+		writeError(w, msg, http.StatusServiceUnavailable, "lock_unavailable")
 		return
 	}
 	ctx, cancel := context.WithTimeout(st.runCtx, recipeRecordTimeout)
@@ -588,11 +601,11 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 	if err != nil {
 		st.abandon()
 		if errors.Is(err, cluster.ErrProjectRecipeRunsFull) {
-			writeError(w, fmt.Sprintf("The updater keeps the records of at most %d project recipe runs, and that many run now. Nothing was changed; try again once one ended.", cluster.MaxProjectRecipeRuns), http.StatusConflict, "records_full")
+			writeError(w, fmt.Sprintf("The updater keeps the records of at most %d project recipe runs, and that many run now. %s; try again once one ended.", cluster.MaxProjectRecipeRuns, unchanged), http.StatusConflict, "records_full")
 			return
 		}
 		slog.Warn("project recipe refused: its record cannot be written", "error", err)
-		writeError(w, "Cannot record the project recipe run in the updater's operation ConfigMap. Nothing was changed; try again.", http.StatusServiceUnavailable, "record_unavailable")
+		writeError(w, "Cannot record the project recipe run in the updater's operation ConfigMap. "+unchanged+"; try again.", http.StatusServiceUnavailable, "record_unavailable")
 		return
 	}
 	rr := projectRunners.get(st.uid)
@@ -852,7 +865,12 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 		return
 	}
 	client := cleanupReadClient(st.runCtx, st.scope, st.caller.admin)
-	if unresolved, _ := resolveProjectRecipePending(client, prior, &spec, false); len(unresolved) > 0 {
+	// The read-only pass works on a copy: the UIDs it finds for parts not
+	// taken on yet are provisional, and only adopt (under the lock, with
+	// writes) confirms them in spec.
+	provisional := spec
+	provisional.Parts = slices.Clone(spec.Parts)
+	if unresolved, _ := resolveProjectRecipePending(client, prior, &provisional, false); len(unresolved) > 0 {
 		w.Header().Set("Retry-After", "30")
 		writeRecipeRefusal(w, http.StatusServiceUnavailable, "unknown", fmt.Sprintf("Cannot check now whether the last project recipe run in %s made some of its parts. Nothing was changed; try again.", req.Project), unresolvedProblems(spec, unresolved), nil)
 		return

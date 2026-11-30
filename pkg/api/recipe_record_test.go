@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -257,5 +258,102 @@ func TestProjectRecipeLastWriteFailureNamesWhatCleanupMisses(t *testing.T) {
 	}
 	if run := f.record(t); run.State != types.RecipeRunRunning || locks.projectOp("uid-team-a") != "" {
 		t.Fatalf("record %s; lock %q", run.State, locks.projectOp("uid-team-a"))
+	}
+}
+
+// pendingWorkbenchRun is alice's run in team-a whose workbench step left
+// its create pending (no created part, its create-id recorded).
+func pendingWorkbenchRun(t *testing.T, f *projectRecipeFake) *types.RecipeRun {
+	t.Helper()
+	f.mu.Lock()
+	f.pending["workbench"] = true
+	f.result["workbench"] = &types.OperationResponse{Success: false, ErrorCode: "internal", Message: "The workbench could not be recorded."}
+	f.mu.Unlock()
+	startProjectRecipe(t, "workbench")
+	f.wait(t)
+	f.mu.Lock()
+	f.result["workbench"] = nil
+	f.mu.Unlock()
+	return f.record(t)
+}
+
+// fakeResolve resolves the pending workbench as ResolvePendingParts does:
+// the read-only pass counts it with its UID (provisional, adoptable); the
+// adopt pass confirms it when adopts, and otherwise (its adoption failed,
+// and the read that follows failed too) keeps a UID the spec holds already
+// (as one the run recorded) and leaves the part unresolved when there is
+// none.
+func fakeResolve(t *testing.T, adopts *atomic.Bool) {
+	t.Helper()
+	orig := resolveProjectRecipePending
+	t.Cleanup(func() { resolveProjectRecipePending = orig })
+	resolveProjectRecipePending = func(_ *cluster.Client, _ *types.RecipeRun, spec *types.ProjectRecipe, adopt bool) (map[string]string, []string) {
+		has := slices.ContainsFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == "workbench" })
+		set := func() {
+			spec.Parts = append(slices.DeleteFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == "workbench" }),
+				types.RecipeCreatedPart{Part: "workbench", UID: "00000000-0000-0000-0000-0000000000aa"})
+		}
+		switch {
+		case !adopt:
+			set()
+			return nil, []string{"workbench"}
+		case adopts.Load():
+			set()
+			return nil, nil
+		case has:
+			return nil, nil
+		}
+		return map[string]string{"workbench": "whether the run made it cannot be checked now (HTTP 503); try again"}, nil
+	}
+}
+
+// A part the read-only pass found (provisional) is cleaned up only once
+// adopt confirmed it: when adoption fails and the read after it fails too,
+// Clean up refuses and the setup run's record (its evidence) stays.
+func TestProjectRecipeCleanupNeedsConfirmedAdoption(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	setup := pendingWorkbenchRun(t, f)
+	var adopts atomic.Bool
+	fakeResolve(t, &adopts)
+	ran := len(f.ranSteps())
+	w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+setup.ID+`"}`)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "Cannot take on now some parts") {
+		t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
+	}
+	if run := f.record(t); run.ID != setup.ID || run.ProjectRecipe.Cleanup || len(f.ranSteps()) != ran {
+		t.Fatalf("the setup run's record was replaced (%s cleanup %v) or a step ran (%v)", run.ID, run.ProjectRecipe.Cleanup, f.ranSteps())
+	}
+}
+
+// A write that fails after adopt took parts on (the lock entry's Begun,
+// the run's record) refuses without saying nothing was changed: what was
+// taken on may be recorded as this tool's.
+func TestProjectRecipeCleanupRefusalAfterAdoptionSaysWhatChanged(t *testing.T) {
+	for _, failing := range []string{"lock entry", "run record"} {
+		t.Run(failing, func(t *testing.T) {
+			f := newProjectRecipeFake(t)
+			setup := pendingWorkbenchRun(t, f)
+			var adopts atomic.Bool
+			adopts.Store(true)
+			fakeResolve(t, &adopts)
+			if failing == "lock entry" {
+				orig := beginProjectRecipeAction
+				t.Cleanup(func() { beginProjectRecipeAction = orig })
+				beginProjectRecipeAction = func(string, string) error { return errors.New("etcdserver: request timed out") }
+			} else {
+				orig := saveProjectRecipeRun
+				t.Cleanup(func() { saveProjectRecipeRun = orig })
+				saveProjectRecipeRun = func(c *cluster.Client, run *types.RecipeRun, replace bool) error {
+					if replace {
+						return &cluster.K8sError{Status: 500}
+					}
+					return orig(c, run, replace)
+				}
+			}
+			w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+setup.ID+`"}`)
+			if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "Nothing was changed") || !strings.Contains(w.Body.String(), "may have taken on parts the last run made as its own; nothing was removed") {
+				t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }
