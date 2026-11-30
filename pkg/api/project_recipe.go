@@ -171,6 +171,10 @@ func playgroundUsable(models []types.PlaygroundModel) bool {
 	})
 }
 
+// sampleIdentityPattern is the form of an MLflow sample's identity
+// (types.SampleStatus Identity): key=value pairs of IDs and times.
+var sampleIdentityPattern = regexp.MustCompile(`^[a-z]+=[0-9A-Za-z-]{1,64}(,[a-z]+=[0-9A-Za-z-]{1,64}){0,3}$`)
+
 // uidPattern is the form of a Kubernetes object UID.
 var uidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -727,6 +731,15 @@ func recordedSpec(rec types.ProjectRecipe) (types.ProjectRecipe, []types.RecipeP
 			}
 			spec.Samples = slices.Clone(rec.Samples)
 		}
+		for id, identity := range rec.SampleIdentities {
+			if !slices.Contains(rec.Samples, id) || !sampleIdentityPattern.MatchString(identity) {
+				problems = append(problems, types.RecipeProblem{Field: "sampleIdentities", Message: "A recorded sample identity is not one of the Clean up's samples, or is not valid."})
+				break
+			}
+		}
+		if len(rec.SampleIdentities) > 0 {
+			spec.SampleIdentities = maps.Clone(rec.SampleIdentities)
+		}
 	}
 	return spec, problems
 }
@@ -880,6 +893,14 @@ func projectRecipeCleanupPreview(w http.ResponseWriter, r *http.Request, usernam
 			chk, err := s.Check(c, &cluster.RecipeState{})
 			if err != nil || !chk.Done {
 				out.Remove = append(out.Remove, s.ID)
+				if err == nil && chk.Reason != "" {
+					// Removed in part: what it leaves unchanged, and why
+					// (MLflow samples this tool cannot tell as the run's).
+					if out.Unchanged == nil {
+						out.Unchanged = map[string]string{}
+					}
+					out.Unchanged[s.ID] = sanitizeRunText(chk.Reason)
+				}
 				continue
 			}
 			if out.Unchanged == nil {

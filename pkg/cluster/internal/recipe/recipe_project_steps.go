@@ -121,7 +121,8 @@ var clusterStepNames = map[string]string{
 }
 
 // sampleCreatedPrefix starts the created part of an MLflow sample a run
-// added: "mlflow-samples:<sample id>".
+// added: "mlflow-samples:<sample id>", with the sample's identity as it was
+// then (SampleStatus Identity) as its UID.
 const sampleCreatedPrefix = StepMLflowSamples + ":"
 
 // ProjectStepCatalog is the steps a project recipe offers, in run order.
@@ -282,13 +283,17 @@ func ProjectCleanup(run *types.RecipeRun) (types.ProjectRecipe, bool) {
 	}
 	p := run.ProjectRecipe
 	spec := types.ProjectRecipe{Project: p.Project, ProjectUID: p.ProjectUID, Steps: steps, Cleanup: true, CleanupOf: run.ID}
-	parts, samples := run.CreatedParts, []string(nil)
+	parts, samples, identities := run.CreatedParts, []string(nil), map[string]string{}
 	if p.Cleanup {
 		spec.CleanupOf, parts, samples = p.CleanupOf, p.Parts, slices.Clone(p.Samples)
+		maps.Copy(identities, p.SampleIdentities)
 	} else {
 		for _, part := range run.CreatedParts {
 			if id, ok := strings.CutPrefix(part.Part, sampleCreatedPrefix); ok {
 				samples = append(samples, id)
+				if part.UID != "" {
+					identities[id] = part.UID
+				}
 			}
 		}
 	}
@@ -298,6 +303,9 @@ func ProjectCleanup(run *types.RecipeRun) (types.ProjectRecipe, bool) {
 	if slices.Contains(steps, StepMLflowSamples) {
 		spec.Samples = samples
 		slices.Sort(spec.Samples)
+		if len(identities) > 0 {
+			spec.SampleIdentities = identities
+		}
 	}
 	for _, part := range parts {
 		if slices.Contains(steps, part.Part) && part.Part != StepMLflowSamples {
@@ -347,7 +355,7 @@ func projectStepFuncs(id string, spec types.ProjectRecipe) (checkFunc, runFunc) 
 	probe := partProbes(p, spec.Model)[id]
 	if spec.Cleanup {
 		if id == StepMLflowSamples {
-			return checkRemoveSamples(p, spec.Samples), runRemoveSamples(p, spec.Samples)
+			return checkRemoveSamples(p, spec.Samples, spec.SampleIdentities), runRemoveSamples(p, spec.Samples, spec.SampleIdentities)
 		}
 		remove := map[string]func(*kube.Client, func(types.UpdateStepEvent)) (*types.OperationResponse, error){
 			// The data volume is kept: deleting it is the page's typed
@@ -944,7 +952,8 @@ func runAddSamples(project string) runFunc {
 }
 
 // recordAddedSamples records as the run's each sample of ids (absent
-// before the add) that is there now.
+// before the add) that is there now, with its identity (Clean up removes
+// it only while it is the same).
 func recordAddedSamples(c *kube.Client, s *State, project string, ids []string) {
 	rc, cancel := readWithin(c)
 	defer cancel()
@@ -952,8 +961,10 @@ func recordAddedSamples(c *kube.Client, s *State, project string, ids []string) 
 	if err != nil || !st.Available {
 		return
 	}
-	for _, id := range removableSamples(st, ids) {
-		s.AddCreated(types.RecipeCreatedPart{Part: sampleCreatedPrefix + id})
+	for _, sm := range st.Samples {
+		if slices.Contains(removableSamples(st, ids), sm.ID) {
+			s.AddCreated(types.RecipeCreatedPart{Part: sampleCreatedPrefix + sm.ID, UID: sm.Identity})
+		}
 	}
 }
 
@@ -968,23 +979,63 @@ func removableSamples(st *types.MLflowSamplesStatus, ids []string) []string {
 	return out
 }
 
-// checkRemoveSamples: none of the samples the run added is left → done.
-func checkRemoveSamples(project string, ids []string) checkFunc {
+// verifiedSamples splits the removable samples of ids into those that are
+// still the very ones the run added (their identity now is the one the run
+// recorded, identities) and the others, which are left unchanged: note
+// says why, in plain words ("" when none is left). A sample whose identity
+// is unknown, then or now (a run recorded before identities, an MLflow
+// that does not report creation times), cannot be told from one removed
+// and added again since, so it is never removed automatically.
+func verifiedSamples(st *types.MLflowSamplesStatus, ids []string, identities map[string]string) (remove []string, note string) {
+	var changed, unknown []string
+	for _, s := range st.Samples {
+		if !slices.Contains(removableSamples(st, ids), s.ID) {
+			continue
+		}
+		recorded := identities[s.ID]
+		switch {
+		case recorded != "" && s.Identity == recorded:
+			remove = append(remove, s.ID)
+		case recorded != "" && s.Identity != "":
+			changed = append(changed, kube.FirstNonEmpty(s.Name, s.ID))
+		default:
+			unknown = append(unknown, kube.FirstNonEmpty(s.Name, s.ID))
+		}
+	}
+	var notes []string
+	if len(changed) > 0 {
+		notes = append(notes, fmt.Sprintf("%s %s added again since the run, so %s left unchanged", strings.Join(changed, ", "), kube.Verb(len(changed), "was", "were"), kube.Verb(len(changed), "it is", "they are")))
+	}
+	if len(unknown) > 0 {
+		notes = append(notes, fmt.Sprintf("this tool cannot tell whether %s %s the run added, so %s left unchanged (remove %s on the MLflow tab if not needed)",
+			strings.Join(unknown, ", "), kube.Verb(len(unknown), "is the one", "are the ones"), kube.Verb(len(unknown), "it is", "they are"), kube.Verb(len(unknown), "it", "them")))
+	}
+	return remove, strings.Join(notes, "; ")
+}
+
+// checkRemoveSamples: none of the samples the run added is left as it
+// added it → done (with why any are left unchanged). Otherwise not done,
+// its reason saying what is left unchanged.
+func checkRemoveSamples(project string, ids []string, identities map[string]string) checkFunc {
 	return func(c *kube.Client, _ *State) (Check, error) {
 		st, err := projectSamples(c, project)
 		if err != nil || !st.Available {
 			return Check{}, err
 		}
-		if len(removableSamples(st, ids)) > 0 {
-			return Check{}, nil
+		remove, note := verifiedSamples(st, ids, identities)
+		if len(remove) == 0 {
+			return Check{Done: true, Reason: kube.FirstNonEmpty(note, "the samples the run added are not there any more") + "."}, nil
 		}
-		return Check{Done: true, Reason: "the samples the run added are not there any more."}, nil
+		if note != "" {
+			return Check{Reason: note + "."}, nil
+		}
+		return Check{}, nil
 	}
 }
 
 // runRemoveSamples is the MLflow tab's Remove of the samples the run
-// added, never others.
-func runRemoveSamples(project string, ids []string) runFunc {
+// added, never others, and only while each is still the one it added.
+func runRemoveSamples(project string, ids []string, identities map[string]string) runFunc {
 	return func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 		st, err := projectSamples(c, project)
 		if err != nil {
@@ -993,10 +1044,22 @@ func runRemoveSamples(project string, ids []string) runFunc {
 		if !st.Available {
 			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed; Resume tries again.", "prerequisites")
 		}
-		present := removableSamples(st, ids)
-		if len(present) == 0 {
-			return &types.OperationResponse{Success: true, Message: "The samples the run added are not there any more."}, nil
+		present, note := verifiedSamples(st, ids, identities)
+		if note != "" {
+			note = " " + strings.ToUpper(note[:1]) + note[1:] + "."
 		}
-		return runSamples(c, types.MLflowSamplesRequest{Project: project, Action: "remove", Samples: present}, emit)
+		if len(present) == 0 {
+			if note == "" {
+				return &types.OperationResponse{Success: true, Message: "The samples the run added are not there any more."}, nil
+			}
+			return &types.OperationResponse{Success: true, Message: "No sample the run added is left to remove." + note}, nil
+		}
+		res, err := runSamples(c, types.MLflowSamplesRequest{Project: project, Action: "remove", Samples: present}, emit)
+		if res != nil && note != "" {
+			out := *res
+			out.Message += note
+			res = &out
+		}
+		return res, err
 	}
 }

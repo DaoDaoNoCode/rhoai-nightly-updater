@@ -28,6 +28,12 @@ type ProjectRecipe struct {
 	Cleanup   bool     `json:"cleanup,omitempty"`
 	CleanupOf string   `json:"cleanupOf,omitempty"`
 	Samples   []string `json:"samples,omitempty"`
+	// SampleIdentities are, for a Clean up, the identities of Samples as
+	// the earlier run added them (sample ID to SampleStatus Identity): a
+	// sample is removed only while it is still that one. A sample without
+	// one (a run recorded before 5.0.0-alpha.4, or an MLflow that does not
+	// tell) is left unchanged, saying so.
+	SampleIdentities map[string]string `json:"sampleIdentities,omitempty"`
 	// Parts are, for a Clean up, the parts the earlier run created, each
 	// with the UID of the object it made: a part is removed only while
 	// that very object is there.

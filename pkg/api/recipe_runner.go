@@ -248,7 +248,7 @@ func copyRecipeRun(run *types.RecipeRun) *types.RecipeRun {
 	}
 	if run.ProjectRecipe != nil {
 		p := *run.ProjectRecipe
-		p.Steps, p.Samples = slices.Clone(p.Steps), slices.Clone(p.Samples)
+		p.Steps, p.Samples, p.SampleIdentities = slices.Clone(p.Steps), slices.Clone(p.Samples), maps.Clone(p.SampleIdentities)
 		cp.ProjectRecipe = &p
 	}
 	return &cp

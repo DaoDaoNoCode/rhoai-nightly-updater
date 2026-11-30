@@ -953,6 +953,16 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   lease outlasts it). When it fails, the lock is still given back, and the
   operation's outcome and the activity entry say the record keeps an earlier
   state, which Resume and Clean up go by.
+- **A project recipe's Clean up no longer deletes an MLflow sample added
+  again since the run.** Runs remembered only the sample's ID, so a sample
+  removed and added again (by anyone) before Clean up was deleted with its
+  registered model versions. A run now records each sample's identity as it
+  added it (the training experiment's ID and the registered model's creation
+  time; the MCP server's and skill's creation times), and Clean up removes a
+  sample only while that identity is the same. A sample added again since,
+  one MLflow does not report creation times for, and those of runs recorded
+  before this change are left unchanged; the Clean up preview and the step's
+  result say which and why (remove them on the MLflow tab if not needed).
 - **A failed access review refuses only what needs it.** On a project's
   page (users who are not cluster-admins), one SelfSubjectAccessReview
   that fails no longer makes every action unknown: only the actions, and

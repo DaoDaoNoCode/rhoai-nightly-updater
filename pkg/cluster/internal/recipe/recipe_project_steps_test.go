@@ -146,11 +146,13 @@ type projectSeams struct {
 	result    *types.OperationResponse
 	afterRun  func()
 	samplesIn map[string]bool
+	// identity is each sample's identity now (SampleStatus Identity).
+	identity map[string]string
 }
 
 func installProjectSeams(t *testing.T) *projectSeams {
 	t.Helper()
-	f := &projectSeams{uid: map[string]string{}, samplesIn: map[string]bool{}}
+	f := &projectSeams{uid: map[string]string{}, samplesIn: map[string]bool{}, identity: map[string]string{"training": "experiment=7,model=1700000000000", "mcp-server": "created=1700000000001"}}
 	saved := []any{projectStorageStatus, runProjectStorage, projectDSPAs, pipelineRecord, runProjectPipeline, toolNotebook, toolModel, modelsRecord, runProjectModel, toolPlayground, runPlayground, runWorkbench, sampleStates, runSamples}
 	t.Cleanup(func() {
 		projectStorageStatus, runProjectStorage = saved[0].(func(*kube.Client, string) *types.ProjectStorageStatus), saved[1].(func(*kube.Client, types.ProjectStorageRequest, func(types.UpdateStepEvent)) (*types.OperationResponse, error))
@@ -237,7 +239,7 @@ func installProjectSeams(t *testing.T) *projectSeams {
 		st := &types.MLflowSamplesStatus{Available: true}
 		for _, id := range []string{"training", "mcp-server"} {
 			if f.samplesIn[id] {
-				st.Samples = append(st.Samples, types.SampleStatus{ID: id, State: "present", Actions: []string{"remove"}})
+				st.Samples = append(st.Samples, types.SampleStatus{ID: id, Name: "Sample " + id, State: "present", Actions: []string{"remove"}, Identity: f.identity[id]})
 			} else {
 				st.Samples = append(st.Samples, types.SampleStatus{ID: id, State: "absent", Actions: []string{"add"}})
 			}
@@ -278,7 +280,7 @@ func TestProjectRecipe_RequestBodies(t *testing.T) {
 	}
 	f.requests = nil
 	f.samplesIn = map[string]bool{"training": true}
-	cleanup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen3-1-7b", Cleanup: true, Samples: []string{"training"}, ConfirmWorkbenches: map[string]string{"wb": "wb-uid"}})
+	cleanup := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: all, Model: "qwen3-1-7b", Cleanup: true, Samples: []string{"training"}, SampleIdentities: map[string]string{"training": "experiment=7,model=1700000000000"}, ConfirmWorkbenches: map[string]string{"wb": "wb-uid"}})
 	for _, s := range cleanup {
 		if _, err := s.Run(c, &State{}, func(types.UpdateStepEvent) {}); err != nil {
 			t.Fatal(err)
@@ -381,7 +383,7 @@ func TestProjectRecipe_RecordsWhatTheActionMade(t *testing.T) {
 	if res, _ := projectStepOf(t, setup, StepMLflowSamples).Run(c, st, func(types.UpdateStepEvent) {}); res.Success {
 		t.Fatal("the cancel was lost")
 	}
-	if !slices.Equal(st.Created, []types.RecipeCreatedPart{{Part: "mlflow-samples:training"}}) {
+	if !slices.Equal(st.Created, []types.RecipeCreatedPart{{Part: "mlflow-samples:training", UID: "experiment=7,model=1700000000000"}}) {
 		t.Fatalf("created %v", st.Created)
 	}
 	// A create left pending (record.CreateTracked kept its pending entry:
@@ -393,5 +395,87 @@ func TestProjectRecipe_RecordsWhatTheActionMade(t *testing.T) {
 	st = &State{}
 	if _, err := projectStepOf(t, wb, StepWorkbench).Run(c, st, func(types.UpdateStepEvent) {}); err != nil || len(st.Created) != 0 {
 		t.Fatalf("a pending create was recorded: %v %v", st.Created, err)
+	}
+}
+
+// Clean up removes an MLflow sample only while it is the very one the run
+// added: its identity (the MLflow objects' IDs and creation times, recorded
+// with the part) is the same now. One removed and added again since (by
+// anyone: another identity), one recorded without an identity (a run of an
+// earlier version), or one MLflow cannot identify now is left unchanged,
+// and the Check (the preview) and the removal's message say so.
+func TestProjectRecipe_CleanupRemovesOnlyTheSamplesTheRunAdded(t *testing.T) {
+	f := installProjectSeams(t)
+	c := testClient()
+	const training, mcp = "experiment=7,model=1700000000000", "created=1700000000001"
+	run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{StepMLflowSamples}},
+		CreatedParts: []types.RecipeCreatedPart{{Part: "mlflow-samples:training", UID: training}, {Part: "mlflow-samples:mcp-server", UID: mcp}}}
+	spec, ok := ProjectCleanup(run)
+	if !ok || !slices.Equal(spec.Samples, []string{"mcp-server", "training"}) || spec.SampleIdentities["training"] != training || spec.SampleIdentities["mcp-server"] != mcp {
+		t.Fatalf("clean up %+v", spec)
+	}
+	// A Clean up of that Clean up carries them on.
+	again, _ := ProjectCleanup(&types.RecipeRun{ID: "r2", ProjectRecipe: &spec, Steps: []types.RecipeRunStep{{ID: StepMLflowSamples, Status: types.RecipeStepFailed}}})
+	if again.SampleIdentities["training"] != training {
+		t.Fatalf("clean up again %+v", again)
+	}
+	step := projectStepOf(t, ProjectSteps(spec), StepMLflowSamples)
+	removed := func() []string {
+		t.Helper()
+		var out []string
+		for _, r := range f.requests {
+			out = append(out, r.(types.MLflowSamplesRequest).Samples...)
+		}
+		f.requests = nil
+		return out
+	}
+	f.samplesIn = map[string]bool{"training": true, "mcp-server": true}
+
+	// Both the run's: removed.
+	if chk, err := step.Check(c, &State{}); err != nil || chk.Done || chk.Reason != "" {
+		t.Fatalf("check %+v %v", chk, err)
+	}
+	if res, err := step.Run(c, &State{}, func(types.UpdateStepEvent) {}); err != nil || !res.Success || !slices.Equal(removed(), []string{"training", "mcp-server"}) {
+		t.Fatalf("removal %+v %v", res, err)
+	}
+
+	// The MCP server was removed and added again since: only training goes.
+	f.identity["mcp-server"] = "created=1800000000000"
+	chk, _ := step.Check(c, &State{})
+	if chk.Done || !strings.Contains(chk.Reason, "Sample mcp-server was added again since the run, so it is left unchanged") {
+		t.Fatalf("check %+v", chk)
+	}
+	res, _ := step.Run(c, &State{}, func(types.UpdateStepEvent) {})
+	if got := removed(); !slices.Equal(got, []string{"training"}) || !strings.Contains(res.Message, "Sample mcp-server was added again since the run") {
+		t.Fatalf("removed %v: %q", got, res.Message)
+	}
+
+	// Neither can be told: MLflow reports no creation time for the MCP
+	// server, and training was added again since. Nothing is removed.
+	f.identity = map[string]string{"training": "experiment=7,model=1900000000000"}
+	chk, _ = step.Check(c, &State{})
+	if !chk.Done || !strings.Contains(chk.Reason, "cannot tell whether Sample mcp-server is the one the run added") || !strings.Contains(chk.Reason, "Sample training was added again since") {
+		t.Fatalf("check %+v", chk)
+	}
+	if res, _ := step.Run(c, &State{}, func(types.UpdateStepEvent) {}); len(removed()) != 0 || !res.Success || !strings.Contains(res.Message, "left unchanged") {
+		t.Fatalf("removal %+v", res)
+	}
+
+	// A run recorded before identities (alpha.3): its samples are left
+	// unchanged, saying why, never deleted by name.
+	f.identity = map[string]string{"training": training, "mcp-server": mcp}
+	legacy := &types.RecipeRun{ID: "r0", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{StepMLflowSamples}},
+		CreatedParts: []types.RecipeCreatedPart{{Part: "mlflow-samples:training"}}}
+	spec, ok = ProjectCleanup(legacy)
+	if !ok || !slices.Equal(spec.Samples, []string{"training"}) || spec.SampleIdentities != nil {
+		t.Fatalf("legacy clean up %+v", spec)
+	}
+	step = projectStepOf(t, ProjectSteps(spec), StepMLflowSamples)
+	chk, _ = step.Check(c, &State{})
+	if !chk.Done || !strings.Contains(chk.Reason, "this tool cannot tell whether Sample training is the one the run added, so it is left unchanged (remove it on the MLflow tab if not needed)") {
+		t.Fatalf("legacy check %+v", chk)
+	}
+	if res, _ := step.Run(c, &State{}, func(types.UpdateStepEvent) {}); len(removed()) != 0 || !res.Success {
+		t.Fatalf("legacy removal %+v", res)
 	}
 }

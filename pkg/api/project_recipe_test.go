@@ -50,6 +50,8 @@ type projectRecipeFake struct {
 	// pending: the step's Run leaves its part's create pending (no created
 	// part; the create-id the runner planned stays the evidence).
 	pending map[string]bool
+	// leaves: what a Clean up step that removes leaves unchanged, by step.
+	leaves map[string]string
 	// needsPart: a Clean up step's Check finds its part only when the
 	// Clean up carries a UID for it (as removalCheck does).
 	needsPart bool
@@ -63,7 +65,7 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 	newProjectGateEnv(t, roleEditor)
 	f := &projectRecipeFake{t: t, records: map[string]string{}, tokens: map[string]string{}, projectUser: map[string]bool{}, clients: map[string]*cluster.Client{},
 		block: map[string]chan struct{}{}, started: map[string]chan struct{}{}, onRun: map[string]func(){}, done: map[string]bool{},
-		checkErr: map[string]error{}, result: map[string]*types.OperationResponse{}, ended: make(chan string, 16), pending: map[string]bool{}}
+		checkErr: map[string]error{}, result: map[string]*types.OperationResponse{}, ended: make(chan string, 16), pending: map[string]bool{}, leaves: map[string]string{}}
 	mutationLimiter.window = 0
 	mutationPermission = func(_ context.Context, token string) (bool, error) { return token == "user:admin", nil }
 	isUserProject = func(_ *cluster.Client, project string) (bool, error) {
@@ -145,6 +147,11 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 				defer f.mu.Unlock()
 				if f.needsPart && spec.Cleanup && !slices.ContainsFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == id && p.UID != "" }) {
 					return cluster.RecipeCheck{Done: true, Reason: "it is not the one the run created."}, nil
+				}
+				if spec.Cleanup && !f.done[id] {
+					// A removal's Check says nothing while it removes the part
+					// (only what it leaves unchanged, for MLflow samples).
+					return cluster.RecipeCheck{Reason: f.leaves[id]}, f.checkErr[id]
 				}
 				return cluster.RecipeCheck{Done: f.done[id], Reason: id + " is there"}, f.checkErr[id]
 			}
@@ -1004,6 +1011,19 @@ func TestProjectRecipeCleanupPreviewAndConfirmations(t *testing.T) {
 	if !slices.Equal(p.Remove, []string{"project-pipeline-server", "project-s3"}) || p.Unchanged["workbench"] == "" {
 		t.Fatalf("preview %+v", p)
 	}
+	// A part removed in part (MLflow samples it cannot tell as the run's):
+	// listed to remove, and what it leaves unchanged with why.
+	f.mu.Lock()
+	f.leaves["project-s3"] = "Agent skill was added again since the run, so it is left unchanged."
+	f.mu.Unlock()
+	w = projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", preview)
+	p = types.ProjectRecipeCleanupPreview{}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &p) != nil || !slices.Contains(p.Remove, "project-s3") || !strings.Contains(p.Unchanged["project-s3"], "added again since") {
+		t.Fatalf("preview of a part removed in part: %d %s", w.Code, w.Body.String())
+	}
+	f.mu.Lock()
+	delete(f.leaves, "project-s3")
+	f.mu.Unlock()
 	f.mu.Lock()
 	wrote := len(f.saved) - saves
 	f.mu.Unlock()

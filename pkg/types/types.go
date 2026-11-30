@@ -2685,6 +2685,11 @@ type SampleStatus struct {
 	// make first instead of the sample (the demo on an MLflow CR with the
 	// 2Gi limit an earlier version set); the confirmation names it.
 	Repair string `json:"repair,omitempty"`
+	// Identity tells this very sample from one removed and added again
+	// since (the MLflow objects' IDs and creation times, "" when MLflow
+	// does not report them): a project recipe's Clean up removes a sample
+	// only while it is the same. Never in an API answer.
+	Identity string `json:"-"`
 }
 
 // MLflowSamplesStatus is GET /api/resources/samples/mlflow?project=.
