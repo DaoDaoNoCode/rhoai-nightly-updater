@@ -58,9 +58,9 @@ is out of date" until it is redeployed.
   ([SECURITY.md](SECURITY.md#reading-apiservices-500)).
 - **ModelExpressServers hold kserve like models do.** The Kserve module
   waits for every ModelExpressServer that carries its auth-delegator
-  finalizer, one being deleted included, so the hard reset, setting kserve
-  to Removed, the repair and Clean up now count them as they count
-  LLMInferenceServices: the plan blocks, the change checks again right
+  finalizer (set only on servers with `spec.security.mode: enforce`), one
+  being deleted included, so the hard reset, setting kserve to Removed, the
+  repair and Clean up now count those as they count LLMInferenceServices: the plan blocks, the change checks again right
   before its write or delete, and one stuck terminating is called so. No
   ModelExpressServer API means none; any other failed read blocks. New
   ServiceAccount rule (owner-approved 2026-11-30): `list` on

@@ -367,21 +367,25 @@ func componentUsers(c *kube.Client, key string) ([]componentUser, error) {
 		for _, m := range models {
 			add(m.Metadata, "LLMInferenceService", true)
 		}
-		// Every ModelExpressServer holds the module: one being deleted
-		// while the auth-delegator finalizer is set (stuck), and every live
-		// one. A live one without the finalizer counts on purpose: the
-		// operator adds it, and removing kserve under a running server is
-		// what this guard prevents. One being deleted without it is about
-		// to be gone.
+		// A ModelExpressServer holds the module exactly when it carries
+		// the auth-delegator finalizer, running or being deleted (stuck),
+		// as the module checks (modelexpress.go:33-37). The ModelExpress
+		// operator sets that finalizer only on a server whose
+		// spec.security.mode is enforce (the CRD default is disabled):
+		// red-hat-data-services/modelexpress rhoai-3.7
+		// operator/src/rbac.rs:62-69 renders the auth-delegator binding
+		// only then, and controller.rs:337-357 sets the finalizer with the
+		// binding and removes it without one. A server without it does not
+		// hold the module and is not counted.
 		servers, err := listModelExpressServers(c)
 		if err != nil {
 			return nil, err
 		}
 		for _, m := range servers {
-			deleting := m.DeletionTimestamp != ""
-			if deleting && !slices.Contains(m.Finalizers, modelExpressFinalizer) {
+			if !slices.Contains(m.Finalizers, modelExpressFinalizer) {
 				continue
 			}
+			deleting := m.DeletionTimestamp != ""
 			out = append(out, componentUser{text: modelExpressKind + " " + m.Namespace + "/" + m.Name, deleting: deleting, stuck: deleting, holdsModule: true})
 		}
 		body, found, err := c.GetOptional(rhoai.ClusterPath("serving.kserve.io/v1beta1", "inferenceservices", ""))

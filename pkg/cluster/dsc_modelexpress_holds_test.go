@@ -117,12 +117,27 @@ func TestKServeHoldStuckTerminatingModelExpressServer(t *testing.T) {
 	})
 }
 
-// dsc.ComponentUsers (Diagnostics' leftovers) names a live one.
+// dsc.ComponentUsers (Diagnostics' leftovers) names a live one that
+// carries the finalizer.
 func TestComponentUsersNamesALiveModelExpressServer(t *testing.T) {
 	f, c := managerWorld(t, nil)
-	putMES(f, false, false)
+	putMES(f, false, true)
 	users, err := dsc.ComponentUsers(c, "kserve")
 	if err != nil || !reflect.DeepEqual(users, []string{"ModelExpressServer team/mx"}) {
+		t.Fatalf("users = %v, %v", users, err)
+	}
+}
+
+// A running ModelExpressServer without the auth-delegator finalizer (its
+// security.mode is not enforce, the default) does not hold the module:
+// the module only waits for servers carrying it (modelexpress.go:33-37).
+func TestModelExpressServerWithoutTheFinalizerDoesNotHoldKServe(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	putMES(f, false, false)
+	if got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve"); got != nil {
+		t.Fatalf("kserve blocked for %q", got)
+	}
+	if users, err := dsc.ComponentUsers(c, "kserve"); err != nil || len(users) != 0 {
 		t.Fatalf("users = %v, %v", users, err)
 	}
 }
