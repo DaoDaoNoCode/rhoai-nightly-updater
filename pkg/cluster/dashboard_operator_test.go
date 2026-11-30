@@ -73,8 +73,11 @@ type dashboardDevFixture struct {
 	noDetach          bool
 	noRollout         bool
 	noRestore         bool
-	dashboardDeleting bool
-	dashboardNotReady bool
+	// releaseScalesToZero: the release the Platform applies has the
+	// operator at 0 replicas.
+	releaseScalesToZero bool
+	dashboardDeleting   bool
+	dashboardNotReady   bool
 	// removed: the DataScienceCluster removed the dashboard; the operator,
 	// its workloads and the Dashboard CR are gone.
 	removed bool
@@ -293,6 +296,10 @@ func (f *dashboardDevFixture) restore() {
 func (f *dashboardDevFixture) applyRelease() {
 	raw, _ := json.Marshal(f.owner())
 	json.Unmarshal(raw, &f.operator.Metadata.OwnerReferences)
+	if f.releaseScalesToZero {
+		zero := 0
+		f.operator.Spec.Replicas = &zero
+	}
 	changed := f.setImage()
 	if f.setEnv() {
 		changed = true

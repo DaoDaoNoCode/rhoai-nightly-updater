@@ -141,6 +141,8 @@ All objects are in the applications namespace (`redhat-ods-applications` by defa
 
 Revert is safe to repeat and works without a saved session.
 
+Revert to default reports success once the Platform owns the operator again, the opt-out and the session's images and env are gone, every Dashboard-owned workload's pod template has the release images, no opted-out workload is left on a Dashboard Dev build, and the operator and those workloads are Ready (bounded by 5 minutes). The revert that runs before an RHOAI operation (*Revert Dashboard Dev and continue*, and the hard reset) checks the same, except that it does not wait for pods to become Ready, since the operation rolls them out anyway; it requires the operator to have replicas (`spec.replicas` > 0), and the operation starts only when no Dashboard Dev override is left afterwards. Its log and the activity entry say the session ended in the specs and name the Deployments not Ready yet, whose old pods may still serve the Dashboard Dev build until the release rolls out.
+
 ## 8. Environment page
 
 ### S3 storage: SeaweedFS (namespace `seaweedfs`)

@@ -217,9 +217,9 @@ func assertNoRealDSCPatch(t *testing.T, f *resourceFake) {
 // record is cleared.
 func TestHardResetRechecksHoldersRightBeforeTheDelete(t *testing.T) {
 	f, c := managerWorld(t, nil)
-	t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) error {
+	t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) (string, error) {
 		putLLMISvc(f, false)
-		return nil
+		return "", nil
 	}))
 	res, _ := runHardReset(t, c, nil)
 	if res.Success || res.ErrorCode != "prerequisites" || !strings.Contains(res.Message, kserveHangText) || !strings.Contains(res.Message, "Nothing was changed.") {
@@ -239,11 +239,11 @@ func TestHardResetRechecksHoldersRightBeforeTheDelete(t *testing.T) {
 // plan refuses it (conflict), nothing is deleted.
 func TestHardResetRefusesASpecChangedSinceTheReview(t *testing.T) {
 	f, c := managerWorld(t, nil)
-	t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) error {
+	t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) (string, error) {
 		obj := f.get(dscV3Path)
 		setPath(t, obj, "spec.components.kueue.defaultLocalQueueName", "changed-since")
 		f.put(dscV3Path, obj)
-		return nil
+		return "", nil
 	}))
 	res, _ := runHardReset(t, c, nil)
 	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "changed since you reviewed") {

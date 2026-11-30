@@ -21,17 +21,24 @@ import (
 // release image.
 func assertRelease(t *testing.T, f *dashboardDevFixture) {
 	t.Helper()
+	assertReleaseSpecs(t, f, true)
+}
+
+// assertReleaseSpecs is assertRelease; ready false checks the specs only
+// (what a revert before an RHOAI operation waits for).
+func assertReleaseSpecs(t *testing.T, f *dashboardDevFixture, ready bool) {
+	t.Helper()
 	if !f.owned() || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "" || len(f.changedEnv()) != 0 || f.operator.Spec.Template.Spec.Containers[0].Image != fixtureOperatorImage {
 		t.Fatalf("operator not restored: owned=%v env=%v image=%s", f.owned(), f.changedEnv(), f.operator.Spec.Template.Spec.Containers[0].Image)
 	}
-	if !dashdev.DeploymentReady(f.operator) {
+	if ready && !dashdev.DeploymentReady(f.operator) {
 		t.Fatalf("operator not ready: %+v", f.operator.Status)
 	}
 	for name, env := range f.renders {
 		if got := fixtureImage(f, name); got != f.releaseEnv[env] {
 			t.Fatalf("%s runs %s, want the release %s", name, got, f.releaseEnv[env])
 		}
-		if !dashdev.DeploymentReady(f.workloads[name]) {
+		if ready && !dashdev.DeploymentReady(f.workloads[name]) {
 			t.Fatalf("%s is not ready: %+v", name, f.workloads[name].Status)
 		}
 	}
@@ -119,7 +126,8 @@ func TestDashboardRevertObservesTheOldPauseToTheEnd(t *testing.T) {
 			} else if result, err := RevertDashboardImage(c); err != nil || !result.Success {
 				t.Fatalf("revert: %+v %v", result, err)
 			}
-			assertRelease(t, f)
+			// Before an RHOAI operation only the specs are waited for.
+			assertReleaseSpecs(t, f, !forOperation)
 			if *f.operator.Spec.Replicas != 2 || len(f.platformPatches) != 0 {
 				t.Fatalf("replicas=%d platform patches=%v", *f.operator.Spec.Replicas, f.platformPatches)
 			}
@@ -713,21 +721,21 @@ func TestHardResetEndsADashboardDevSessionFirst(t *testing.T) {
 	f, c := managerWorld(t, nil)
 	operatorRemovesDSCAfter(f, 3)
 	deletesAtRevert := -1
-	t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) error {
+	t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) (string, error) {
 		deletesAtRevert = 0
 		for _, d := range f.callsTo(http.MethodDelete, dscV3Path) {
 			if !d.dryRun() {
 				deletesAtRevert++
 			}
 		}
-		return nil
+		return "", nil
 	}))
 	if res, _ := runHardReset(t, c, nil); !res.Success || deletesAtRevert != 0 {
 		t.Fatalf("result=%+v deletes before the revert=%d", res, deletesAtRevert)
 	}
 	t.Run("refused-when-it-cannot", func(t *testing.T) {
 		f, c := managerWorld(t, nil)
-		t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) error { return context.DeadlineExceeded }))
+		t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) (string, error) { return "", context.DeadlineExceeded }))
 		res, _ := runHardReset(t, c, nil)
 		if res.Success || res.ErrorCode != "dashboard_dev_active" {
 			t.Fatalf("result=%+v", res)

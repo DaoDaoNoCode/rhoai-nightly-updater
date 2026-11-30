@@ -270,8 +270,8 @@ func finishHelp(yamlText string) string {
 // dry runs. It stops without creating anything when the old DSC is not
 // gone by HardResetDeleteTimeout; it never removes a finalizer.
 // revertDashboardDev ends a Dashboard Dev session before the hard reset
-// changes anything (dashdev.RevertForOperation; tests replace it).
-var revertDashboardDev = dashdev.RevertForOperation
+// changes anything (dashdev.RevertForOperationNote; tests replace it).
+var revertDashboardDev = dashdev.RevertForOperationNote
 
 // operatorErrorCodeDashboardDevActive is operator.ErrorCodeDashboardDevActive
 // (that package is a layer above).
@@ -328,8 +328,10 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	}
 	// A Dashboard Dev session ends first, as before Update and Refresh: the
 	// recreated DataScienceCluster must bring the release dashboard.
-	if err := revertDashboardDev(c); err != nil {
+	if note, err := revertDashboardDev(c); err != nil {
 		return r.fail("check", "Could not end the Dashboard Dev session, so the hard reset was not started: "+err.Error()+". The DataScienceCluster was not changed.", operatorErrorCodeDashboardDevActive), nil
+	} else if note != "" {
+		r.logs = append(r.logs, note)
 	}
 	// The module operators whose removal (the platform's phase 2) the reset
 	// waits for after their module CRs are gone.

@@ -488,10 +488,11 @@ func updateVerifyTarget(c *kube.Client, image string, chk *updateChecks, logs *[
 	}
 	if revertDashboard {
 		emit(types.UpdateStepEvent{Step: "validate_prerequisites", Status: "running", Message: "Ending the Dashboard Dev session"})
-		if err := dashdev.RevertForOperation(c); err != nil {
+		note, err := dashdev.RevertForOperationNote(c)
+		if err != nil {
 			return fail("Could not end the Dashboard Dev session, so the update was not started: "+err.Error(), ErrorCodeDashboardDevActive)
 		}
-		*logs = append(*logs, "OK: Dashboard Dev session ended; the dashboard operator is running again")
+		*logs = append(*logs, "OK: "+note)
 	}
 	emit(types.UpdateStepEvent{Step: "validate_prerequisites", Status: "success", Message: "Prerequisites validated"})
 	chk.target, chk.captured = target, captured
@@ -1212,10 +1213,11 @@ func reinstallCaptureRecovery(c *kube.Client, rs *reinstallChecks, logs *[]strin
 	}
 	if revertDashboard {
 		emit(types.UpdateStepEvent{Step: "validate_target", Status: "running", Message: "Ending the Dashboard Dev session"})
-		if err := dashdev.RevertForOperation(c); err != nil {
+		note, err := dashdev.RevertForOperationNote(c)
+		if err != nil {
 			return fail("Could not end the Dashboard Dev session, so the install was not started: "+err.Error(), ErrorCodeDashboardDevActive)
 		}
-		*logs = append(*logs, "OK: Dashboard Dev session ended; the dashboard operator is running again")
+		*logs = append(*logs, "OK: "+note)
 	}
 	emit(types.UpdateStepEvent{Step: "validate_target", Status: "success", Message: validated, Detail: crdWarning})
 	rs.captured = captured
@@ -1737,10 +1739,11 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 		logs = append(logs, fmt.Sprintf("OK: channel %s still installs %s", sub.Channel, target))
 	}
 	if revertDashboard {
-		if err := dashdev.RevertForOperation(c); err != nil {
+		note, err := dashdev.RevertForOperationNote(c)
+		if err != nil {
 			return fail("Could not end the Dashboard Dev session, so the refresh was not started: "+err.Error(), ErrorCodeDashboardDevActive)
 		}
-		logs = append(logs, "OK: Dashboard Dev session ended; the dashboard operator is running again")
+		logs = append(logs, "OK: "+note)
 	}
 	recovery = captured
 	emit(types.UpdateStepEvent{Step: "get_subscription", Status: "success", Message: fmt.Sprintf("Subscription: %s/%s", sub.Source, sub.Channel), Detail: sub.Channel})

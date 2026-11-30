@@ -1161,7 +1161,7 @@ func TestOperationsEndDashboardDevBeforeTheFirstChange(t *testing.T) {
 			case "refresh":
 				r, _ = RefreshOperatorStreamWithOptions(c, opts, func(UpdateStepEvent) {})
 			}
-			if r == nil || !r.Success || !slices.Contains(r.Logs, "OK: Dashboard Dev session ended; the dashboard operator is running again") {
+			if r == nil || !r.Success || !slices.ContainsFunc(r.Logs, func(l string) bool { return strings.HasPrefix(l, "OK: The Dashboard Dev session ended in the specs: ") }) {
 				t.Fatalf("result = %+v", r)
 			}
 			ended := false

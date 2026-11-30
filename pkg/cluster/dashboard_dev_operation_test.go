@@ -67,6 +67,72 @@ func TestDashboardDevActive(t *testing.T) {
 	}
 }
 
+// Before an RHOAI operation the revert waits for the specs, not for pods to
+// become Ready: the operation rolls them out anyway, and a release pod that
+// never becomes Ready (a broken nightly) must not stop the update that
+// replaces it. Everything else still refuses: an operator at 0 replicas and
+// a workload whose pod template keeps the Dashboard Dev build. The
+// user-facing Revert still waits for Ready.
+func TestRevertForOperationWaitsForTheSpecsNotForReady(t *testing.T) {
+	session := func(t *testing.T) (*dashboardDevFixture, *Client) {
+		f, c := newDashboardDevFixture(t)
+		mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
+		mustDeploy(t, c, "pr", 1, "")
+		return f, c
+	}
+	neverReady := func(f *dashboardDevFixture, name string) {
+		d := f.workloads[name]
+		d.Status.ReadyReplicas = 0
+		f.workloads[name] = d
+	}
+	t.Run("an unready release workload", func(t *testing.T) {
+		f, c := session(t)
+		neverReady(f, "notebooks-ui")
+		if err := dashdev.RevertForOperation(c); err != nil {
+			t.Fatalf("RevertForOperation: %v", err)
+		}
+		if f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "" || !f.owned() || len(f.changedEnv()) != 0 || fixtureImage(f, "notebooks-ui") != "release-notebooks" {
+			t.Fatalf("not reverted: %+v", f.operator.Metadata)
+		}
+	})
+	t.Run("the note names it", func(t *testing.T) {
+		f, c := session(t)
+		neverReady(f, "notebooks-ui")
+		note, err := dashdev.RevertForOperationNote(c)
+		if err != nil || !strings.HasPrefix(note, "The Dashboard Dev session ended in the specs: ") ||
+			!strings.Contains(note, "Not Ready yet: notebooks-ui; until the release rolls out, their old pods may still serve the Dashboard Dev build.") || strings.Contains(note, "are ready") {
+			t.Fatalf("note=%q err=%v", note, err)
+		}
+	})
+	t.Run("an operator at 0 replicas", func(t *testing.T) {
+		f, c := session(t)
+		f.releaseScalesToZero = true
+		err := dashdev.RevertForOperation(c)
+		if err == nil || !strings.Contains(err.Error(), fixtureOperatorName+" is scaled to 0 replicas") {
+			t.Fatalf("RevertForOperation: %v", err)
+		}
+		if f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
+			t.Fatal("the session was ended")
+		}
+	})
+	t.Run("a dev image still in a spec", func(t *testing.T) {
+		f, c := session(t)
+		delete(f.renders, "notebooks-ui") // the operator does not render it
+		err := dashdev.RevertForOperation(c)
+		if err == nil || !strings.Contains(err.Error(), "notebooks-ui/notebooks-ui does not run the release image yet") || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
+			t.Fatalf("RevertForOperation: %v", err)
+		}
+	})
+	t.Run("Revert to default still waits for Ready", func(t *testing.T) {
+		f, c := session(t)
+		neverReady(f, "notebooks-ui")
+		result, err := RevertDashboardImage(c)
+		if err != nil || result.Success || !strings.Contains(result.Message, "notebooks-ui is not ready yet") || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
+			t.Fatalf("revert: %+v %v", result, err)
+		}
+	})
+}
+
 func TestRevertDashboardDevForOperation(t *testing.T) {
 	t.Run("inactive-is-a-no-op", func(t *testing.T) {
 		f, c := newDashboardDevFixture(t)

@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -408,9 +409,14 @@ func detachedFromPlatform(c *kube.Client, operator *Deployment) error {
 
 // restoredCheck is one observation of Revert: the Platform with uid owns the
 // operator again, it is not opted out, none of the session's values is left
-// (session may be nil), it is Ready, and every dashboard workload runs the
-// image the operator's env names and is Ready.
-func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSession) (bool, string, error) {
+// (session may be nil), it is Ready, and every dashboard workload's pod
+// template has the image the operator's env names and is Ready.
+//
+// needReady false is the check before an RHOAI operation, which rolls the
+// pods out anyway: everything but the Ready tests, and the operator must
+// have replicas (spec.replicas > 0). When it is done, waiting names the
+// Deployments that are not Ready yet ("" when all are).
+func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSession, needReady bool) (bool, string, error) {
 	current, err := readDashboardOperatorAt(c, ns, name)
 	switch {
 	case err != nil:
@@ -433,8 +439,15 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 			return false, name + " still runs the dev operator build", nil
 		}
 	}
-	if !DeploymentReady(*current) {
+	var notReady []string
+	switch {
+	case !needReady && dashboardOperatorReplicas(current) == 0:
+		return false, name + " is scaled to 0 replicas", nil
+	case DeploymentReady(*current):
+	case needReady:
 		return false, fmt.Sprintf("%s: %d of %d replicas ready", name, current.Status.ReadyReplicas, dashboardOperatorReplicas(current)), nil
+	default:
+		notReady = append(notReady, name)
 	}
 	items, err := listDashboardNamespaceDeployments(c, ns)
 	if err != nil {
@@ -448,7 +461,7 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 	}
 	images, workloads, err := dashboardWorkloadsIn(items, current, session)
 	if errors.Is(err, errNoDashboard) {
-		return true, "", nil
+		return true, strings.Join(notReady, ", "), nil
 	}
 	if err != nil {
 		return false, "", err
@@ -469,10 +482,15 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 			return false, image.Deployment + "/" + image.Container + " does not run the release image yet", nil
 		}
 		if !DeploymentReady(workloads[image.Deployment]) {
-			return false, image.Deployment + " is not ready yet", nil
+			if needReady {
+				return false, image.Deployment + " is not ready yet", nil
+			}
+			if !slices.Contains(notReady, image.Deployment) {
+				notReady = append(notReady, image.Deployment)
+			}
 		}
 	}
-	return true, "", nil
+	return true, strings.Join(notReady, ", "), nil
 }
 
 // DeployMain deploys the latest main build of the given flavor ("" means

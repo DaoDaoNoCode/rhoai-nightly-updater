@@ -715,6 +715,21 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   `oc describe pod <pod> -n <namespace>`; ErrImageNeverPull, whose message
   quotes the image too, says "the image is not on the node and its pull
   policy is Never".
+- **An RHOAI operation no longer waits for the dashboard pods to become
+  Ready before it starts.** Update, Install a different build, Refresh and
+  the hard reset end a Dashboard Dev session first, and that revert waited
+  until the operator and every dashboard workload were Ready: on a nightly
+  whose release dashboard pod never becomes Ready, every attempt timed out
+  after 5 minutes and the operation that would replace it could not start.
+  It now waits for the specs (the Platform owns the operator again, the
+  opt-out and the session's images are gone, every Dashboard-owned
+  workload's pod template has the release images, no opted-out workload is
+  on a Dashboard Dev build), also requires the operator to have replicas,
+  and starts the operation only when no override is left. Its log and the
+  activity entry now say the session ended in the specs and name the
+  Deployments not Ready yet, whose old pods may still serve the Dashboard
+  Dev build until the release rolls out. Revert to default on the Dashboard
+  Dev page still waits for Ready.
 - **Revert to default keeps its record of a legacy opt-out until the
   release is back.** A Revert that restored `opendatahub.io/managed` on a
   workload of this tool's legacy PR flow removed the record at once; when
