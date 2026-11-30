@@ -420,6 +420,9 @@ type keycloakKeysLeft struct {
 	user    string
 	revoked int
 	problem string
+	// accepted: the gateway accepted the user's token on the strict-auth
+	// route (the baseline the drop wait compares refusals with).
+	accepted bool
 }
 
 // revokeKeycloakUserKeys lists test user u's active MaaS API keys and
@@ -430,9 +433,13 @@ type keycloakKeysLeft struct {
 // before it is. An empty list is trusted only once a strict-auth route
 // (GET /v1/api-keys/config) accepted the same token: the search route
 // answers an empty list to a request with no identity at all.
-func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret string, u keycloakTestUser, password string) keycloakKeysLeft {
-	out := keycloakKeysLeft{user: u.Username}
-	token, err := keycloakPasswordToken(ctx, issuer, clientSecret, u.Username, password)
+//
+// listOnly (a legacy name, rnu-kc-<kind>, which an OpenShift user can also
+// have, and MaaS owns keys by name only): the keys are listed and counted,
+// never revoked; they stay for the admin to check by hand.
+func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret, name, password string, listOnly bool) keycloakKeysLeft {
+	out := keycloakKeysLeft{user: name}
+	token, err := keycloakPasswordToken(ctx, issuer, clientSecret, name, password)
 	if err != nil {
 		out.problem = err.Error()
 		return out
@@ -447,12 +454,13 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 		out.problem = fmt.Sprintf("MaaS did not accept the test user's token on a route that requires it (HTTP %d%s), so an empty key list would prove nothing", status, errSuffixText(err))
 		return out
 	}
+	out.accepted = true
 	revoked := map[string]bool{}
 	// A revoked key leaves the active list, so the first page is read
 	// again until it lists nothing new (bounded).
 	for range 20 {
 		body, _ := json.Marshal(map[string]any{
-			"filters":    map[string]any{"username": u.Username, "status": []string{"active"}, "includeEphemeral": true},
+			"filters":    map[string]any{"username": name, "status": []string{"active"}, "includeEphemeral": true},
 			"pagination": map[string]any{"limit": 100, "offset": 0},
 		})
 		status, data, err := keycloakDo(ctx, keycloakHTTPClient, http.MethodPost, search, "application/json", body, token)
@@ -461,8 +469,9 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 			return out
 		}
 		var list struct {
-			Object string `json:"object"`
-			Data   *[]struct {
+			Object  string `json:"object"`
+			HasMore bool   `json:"has_more"`
+			Data    *[]struct {
 				ID       string `json:"id"`
 				Username string `json:"username"`
 				Status   string `json:"status"`
@@ -474,13 +483,21 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 		}
 		var todo []string
 		for _, k := range *list.Data {
-			if k.ID == "" || k.Username != u.Username {
+			if k.ID == "" || k.Username != name {
 				out.problem = "the key list names a key that is not this test user's; nothing more was revoked"
 				return out
 			}
 			if !revoked[k.ID] {
 				todo = append(todo, k.ID)
 			}
+		}
+		if listOnly {
+			count := fmt.Sprint(len(*list.Data))
+			if list.HasMore || len(*list.Data) >= 100 {
+				count = "at least " + count
+			}
+			out.problem = fmt.Sprintf("%s active key(s) listed, none revoked: %s can also be an OpenShift user's name, and MaaS owns keys by name only, so check whose they are and revoke them by hand", count, name)
+			return out
 		}
 		if len(todo) == 0 {
 			if len(*list.Data) > 0 {
@@ -503,11 +520,56 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 	return out
 }
 
+// keycloakProbe is what the MaaS gateway answered a test user's token on
+// the strict-auth route GET /maas-api/v1/api-keys/config (a read: no key
+// is ever made): "rejected" (401, the gateway authenticated nothing),
+// "accepted" (200, or 403: authenticated, then refused), or "unknown" with
+// why (no answer, or another status).
+type keycloakProbe struct{ state, why string }
+
+func keycloakGatewayProbe(ctx context.Context, host, token string) keycloakProbe {
+	target, err := keycloakHTTPS(host, "/maas-api/v1/api-keys/config")
+	if err != nil {
+		return keycloakProbe{"unknown", err.Error()}
+	}
+	status, _, err := keycloakDo(ctx, keycloakHTTPClient, http.MethodGet, target, "", nil, token)
+	switch {
+	case err != nil:
+		return keycloakProbe{"unknown", "the MaaS gateway did not answer" + errSuffixText(err)}
+	case status == http.StatusUnauthorized:
+		return keycloakProbe{"rejected", ""}
+	case status == http.StatusOK || status == http.StatusForbidden:
+		return keycloakProbe{"accepted", fmt.Sprintf("HTTP %d", status)}
+	}
+	return keycloakProbe{"unknown", fmt.Sprintf("the MaaS gateway answered HTTP %d", status)}
+}
+
 func errSuffixText(err error) string {
 	if err == nil {
 		return ""
 	}
 	return ": " + kube.TruncateText(err.Error(), 200)
+}
+
+// keycloakKeyCommands are the manual key commands for users in maas-api's
+// namespace (MaaSInfraNamespace), or why there are none: the namespace
+// cannot be read, or is not a DNS-1123 label (it goes into a command).
+// Only the test users' names, current or legacy, are written.
+func keycloakKeyCommands(c *kube.Client, users []string) (string, string) {
+	infra, err := MaaSInfraNamespace(c)
+	switch {
+	case err != nil:
+		return "", "maas-api's namespace cannot be read (" + kube.FactReadProblem(err) + ")"
+	case !dnsLabel.MatchString(infra):
+		return "", "MaaS reports no usable namespace for maas-api (status.infraNamespace)"
+	}
+	var names []string
+	for _, u := range users {
+		if _, ok := keycloakUser(u); ok || keycloakIsLegacyName(u) {
+			names = append(names, u)
+		}
+	}
+	return KeycloakAdminKeyCommands(infra, names), ""
 }
 
 // KeycloakAdminKeyCommands list and revoke test users' MaaS API keys by
@@ -522,17 +584,22 @@ func errSuffixText(err error) string {
 // identity: search lists only that user's keys and DELETE lets the owner
 // revoke them. No token is sent anywhere.
 func KeycloakAdminKeyCommands(infra string, users []string) string {
-	ns := kube.FirstNonEmpty(infra, "<maas-api namespace: oc get maastenantconfig default-tenant -n models-as-a-service -o jsonpath='{.status.infraNamespace}'>")
 	var b strings.Builder
 	b.WriteString("# Without the MaaS gateway: a port-forward to maas-api, which takes the caller from these headers (no token is sent)\n")
-	b.WriteString("NS=" + ns + "\n")
+	b.WriteString("NS=" + infra + "\n")
 	b.WriteString("PORT=$(oc get svc maas-api -n \"$NS\" -o jsonpath='{.spec.ports[0].port}')\n")
 	b.WriteString("SCHEME=http; [ \"$(oc get svc maas-api -n \"$NS\" -o jsonpath='{.spec.ports[0].name}')\" = https ] && SCHEME=https\n")
 	b.WriteString("oc port-forward -n \"$NS\" svc/maas-api 18443:\"$PORT\" >/dev/null & PF=$!; sleep 2\n")
+	b.WriteString("# The search answers up to 100 keys a page: while it answers \"has_more\":true, repeat it with \"offset\" raised by 100\n")
 	for _, u := range users {
 		hdr := "-H 'X-MaaS-Username: " + u + "' -H 'X-MaaS-Group: [\"system:authenticated\",\"" + keycloakUsersGroup + "\"]'"
-		b.WriteString("# " + u + ": list its active keys, then revoke each id listed\n")
-		b.WriteString("curl -sk " + hdr + " -H 'Content-Type: application/json' \\\n  -d '{\"filters\":{\"username\":\"" + u + "\",\"status\":[\"active\"],\"includeEphemeral\":true}}' \"$SCHEME://localhost:18443/v1/api-keys/search\"\n")
+		b.WriteString("# " + u + ": list its active keys, then revoke only keys you can attribute to the test user (made after the realm was connected)\n")
+		if keycloakIsLegacyName(u) {
+			b.WriteString("# Caution: this lists every key owned by the name " + u + ", also an OpenShift user's of that name\n")
+		} else {
+			b.WriteString("# Caution: this lists every key owned by the name " + u + "; no OpenShift user has it only while OpenShift signs users in with its own OAuth server\n")
+		}
+		b.WriteString("curl -sk " + hdr + " -H 'Content-Type: application/json' \\\n  -d '{\"filters\":{\"username\":\"" + u + "\",\"status\":[\"active\"],\"includeEphemeral\":true},\"pagination\":{\"limit\":100,\"offset\":0}}' \"$SCHEME://localhost:18443/v1/api-keys/search\"\n")
 		b.WriteString("curl -sk " + hdr + " -X DELETE \"$SCHEME://localhost:18443/v1/api-keys/<id>\"\n")
 	}
 	b.WriteString("kill $PF")

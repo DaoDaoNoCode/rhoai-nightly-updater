@@ -140,4 +140,21 @@ func TestWriteDocsFixtures(t *testing.T) {
 	pods := diagnostics.CheckRHOAIPods(lw.c)
 	pods.Check.Name = "RHOAI pods"
 	write("leftovers", leftovers, pods)
+
+	// Aggregated APIs that are down: an operator removed without its
+	// APIService (its CSV and Service gone), and one whose pods are down.
+	restoreAPI := diagnostics.SetWallClockForTest(func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) })
+	af, ac := newFakeAPI(t)
+	serveAPIServices(af,
+		apiSvc{name: "v1.apps"},
+		apiSvc{name: "v1beta1.metrics.k8s.io", svc: "openshift-monitoring/metrics-server", status: "True", reason: "Passed"},
+		apiSvc{name: "v1alpha1.custom.metrics.example.com", svc: "openshift-operators/custom-metrics-apiserver", status: "False", reason: "ServiceNotFound",
+			labels: olmLabels("custom-metrics-operator.v0.9.1", "openshift-operators"), uid: "7f3e2a91-5c4b-4d2e-9a61-0b8c3d4e5f60"},
+		apiSvc{name: "v1beta1.external.metrics.example.io", svc: "keda/keda-metrics-apiserver", status: "False", reason: "MissingEndpoints",
+			annotations: map[string]string{"meta.helm.sh/release-name": "keda", "meta.helm.sh/release-namespace": "keda"}},
+	)
+	apis := diagnostics.CheckAPIServices(ac)
+	apis.Check.Name = diagnostics.APIServicesCheckName
+	restoreAPI()
+	write("apiservice-unavailable", apis)
 }

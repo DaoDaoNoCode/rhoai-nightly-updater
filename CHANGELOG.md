@@ -20,7 +20,10 @@ own. See [CONTRIBUTING.md](CONTRIBUTING.md#releases).
 
 ## [5.0.0] - unreleased
 
-Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-to-v500)).
+Template revision 9: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-to-v500)). Revision 9
+(from 8, which the 5.0.0 pre-releases up to alpha.3 have) adds the ServiceAccount
+rule for APIServices; an alpha install shows "deployment is out of date" until
+it is redeployed.
 
 ### Added
 
@@ -32,19 +35,68 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   the CSV named in olm.owner is present, terminating or absent. A webhook
   with failurePolicy Ignore is listed as info. It only reads, with
   permissions the app already has, and deletes nothing.
+- **Diagnostics: aggregated APIs that are down.** A new check, Aggregated
+  APIs, lists every APIService served by a Service that the API server
+  reports unavailable (its `Available` condition is `False`): in plain words
+  keyed to the reason (the Service no longer exists, has no ready endpoints,
+  or cannot be reached; an unrecognised reason gets a generic text, and the
+  raw reason and message are never shown), since when, and who made it (the
+  CSV named in olm.owner and whether it is present, being deleted or gone;
+  otherwise its labels, Helm release or owner references), with
+  `oc get apiservice <name> -o yaml` and the commands for its Service, pods
+  and CSVs. A down aggregated API breaks API discovery and keeps namespaces
+  from finishing deletion. It suggests deleting an APIService only when its
+  Service is still gone when read again, its CSV is absent and no owner
+  reference names another owner, never for one OpenShift manages. Only
+  valid Kubernetes names go into its commands (the API server checks an
+  APIService's Service reference for presence only).
+  `Available` `Unknown` or not set is listed as info. It deletes nothing. New
+  ServiceAccount rule (owner-approved 2026-11-30): `list` on
+  `apiregistration.k8s.io` `apiservices`, in `deploy/template.yaml` and the
+  gitops profile's RBAC; an install still on an older template gets "Cannot
+  evaluate" and is told to redeploy from the current template
+  ([SECURITY.md](SECURITY.md#reading-apiservices-500)).
+- **ModelExpressServers hold kserve like models do.** The Kserve module
+  waits for every ModelExpressServer that carries its auth-delegator
+  finalizer (set only on servers with `spec.security.mode: enforce`), one
+  being deleted included, so the hard reset, setting kserve to Removed, the
+  repair and Clean up now count those as they count LLMInferenceServices: the plan blocks, the change checks again right
+  before its write or delete, and one stuck terminating is called so. No
+  ModelExpressServer API means none; any other failed read blocks. They
+  are listed with the signed-in cluster-admin's own token (the plan,
+  Diagnostics and every change carry it; without it the check blocks), and
+  only their metadata and `spec.security.mode` are decoded; a running
+  server in enforce mode counts before its finalizer appears. The
+  ServiceAccount gets no permission for them, as a server's
+  spec can hold a Redis URL with credentials (owner decision 2026-11-30;
+  [SECURITY.md](SECURITY.md#reading-modelexpressservers-500)).
 - **MaaS test sign-in (Keycloak).** On the MaaS tab, for cluster-admins
   once MaaS's tenant is Ready: a Red Hat build of Keycloak with three test
-  users (`rnu-kc-org-admin`, `rnu-kc-org-member`, `rnu-kc-no-org`) connected
+  users (`rnu-kc:org-admin`, `rnu-kc:org-member`, `rnu-kc:no-org`) connected
   to the tenant's external OIDC sign-in (`AITenant.spec.oidc`, a MaaS Tech
   Preview), labelled "Test identity provider, not a supported production
   setup". **Check** shows a test user's token claims next to MaaS's
   requirements and calls `/maas-api/v1/models` with it; **Show password**
-  reads a password on request. Set up refuses a `spec.oidc` someone else
+  reads a password on request. Set up needs a model published through MaaS first (maas-controller
+  writes `spec.oidc` into its gateway only when it reconciles an access
+  policy), refuses a `spec.oidc` someone else
   set, and points MaaS only at a host whose Route the default router
   admitted for it (the host is predictable). Clean up revokes the test
   users' API keys with their own tokens first (never the admin's OpenShift
-  token) and reports keys it cannot verify, with commands that revoke them
-  without crossing the MaaS gateway; it removes `spec.oidc` only while it
+  token), removes the realm from the tenant, and waits until the gateway's
+  AuthPolicy no longer names it and Kuadrant reports it enforced (or, without
+  that status, the gateway refuses a test user's token twice in a row), with
+  no test-user token still accepted. A key made between the revocation and
+  that moment cannot be ruled out. So Clean up then ends with the test users
+  unverified, and only then gives the commands that list and revoke their
+  keys without crossing the MaaS gateway. The admin's confirmation counts
+  only after a Clean up verified the drop. The test users are named
+  `rnu-kc:<kind>`: MaaS owns keys by user name alone, and the OpenShift OAuth
+  server allows no User name with ":" (unless it starts with `b64:`). On a
+  cluster that signs users in through external OIDC instead of the OAuth
+  server, that guarantee does not hold. A realm an earlier build imported
+  (users `rnu-kc-<kind>`) gets its keys listed, not revoked. Set up refuses to
+  go on with such a realm. it removes `spec.oidc` only while it
   is this tool's, and keeps the namespace and the operator. Every
   read and change uses the admin's own token; no ServiceAccount permission
   and no template change. New user-token requests (owner sign-off at golden
@@ -925,6 +977,59 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   the record cannot be read, the preview says the part cannot be checked now
   and Clean up refuses, keeping the run's record for a retry. No API answer
   carries the create-id.
+- **A project recipe's Clean up no longer loses a part whose record write
+  never happened.** When the updater stopped after a step's create and before
+  the part's record held the object, Clean up skipped the part (its record did
+  not hold the object), replaced the run's record, and the object stayed with
+  nothing left to say it was the run's. Clean up now resolves those creates
+  first, under the project's lock, as the part's own Set up and Delete do: an
+  object that carries the run's create-id and was made in its create's time
+  window is recorded as this tool's and removed with the others. The preview
+  lists it to remove and writes nothing. An object with another run's
+  create-id, or made outside the window, is never adopted or removed. When it
+  cannot be told yet (a read fails, the object cannot be recorded now, or the
+  create may still be under way), Clean up refuses and keeps the run's record.
+  Clean up resolves only the pending creates that carry the run's own
+  create-ids, never another run's, and only once every other check passed:
+  a refused Clean up writes nothing.
+  Once the create's time bound has passed, the object is read again before
+  it counts as never made: a read that came just before the bound and a
+  create that committed right after it leave the part unresolved.
+- **A recipe step starts only once the run's record says so.** The write that
+  marks a batch of steps running, with the create-ids project steps plan
+  for their parts, could fail and only be logged, and the steps ran anyway:
+  a create then made an object no record tied to the run. Now a failed write
+  starts none of them: they are pending again, the run stops with "the run's
+  record could not be written (HTTP ...), so no step started" (errorCode
+  `record_unavailable`, ending `record` while other steps finish), the lock
+  is given back, and Resume continues with them.
+- **A recipe run writes its outcome before it gives its lock back.** The run's
+  last record write ran beside the lock's release, so a Resume or Clean up
+  could take the lock, read the attempt before, and replace it; the late
+  write was then refused and the outcome and the run's latest parts were
+  lost. The last write now runs under the lock (at most 5 seconds; the
+  lease outlasts it). When it fails, the lock is still given back, and the
+  operation's outcome and the activity entry say the record keeps an earlier
+  state, which Resume and Clean up go by, and name the parts only that write
+  held (a project's pipeline server, playground and MLflow samples), which
+  Clean up then leaves. The write is tried once more first (both within the
+  5 seconds). A record that holds another run now (a newer run started) is
+  said as such, at the run's end and when it stops a batch from starting
+  (errorCode `record_replaced`, no Resume offered).
+- **A project recipe's Clean up no longer deletes an MLflow sample added
+  again since the run.** Runs remembered only the sample's ID, so a sample
+  removed and added again (by anyone) before Clean up was deleted with its
+  registered model versions. A run now records each sample's identity as it
+  added it (the training experiment's ID and the registered model's creation
+  time; the MCP server's and skill's creation times), and Clean up removes a
+  sample only while that identity is the same. A sample added again since,
+  one MLflow does not report creation times for, and those of runs recorded
+  before this change are left unchanged; the Clean up preview and the step's
+  result say which and why (remove them on the MLflow tab if not needed).
+  Each object is checked on its own (a Clean up that removed the registered
+  model and failed on the experiment removes the experiment on its retry,
+  and is not done while it is there), is read again right before its delete,
+  and the experiment is deleted by its recorded ID.
 - **A failed access review refuses only what needs it.** On a project's
   page (users who are not cluster-admins), one SelfSubjectAccessReview
   that fails no longer makes every action unknown: only the actions, and

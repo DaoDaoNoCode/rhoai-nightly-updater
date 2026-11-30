@@ -35,7 +35,7 @@ func TestKeycloakHandlersUseTheAdminsToken(t *testing.T) {
 	})
 	mux := http.NewServeMux()
 	Register(mux)
-	for _, path := range []string{"/api/resources/maas/keycloak", "/api/resources/maas/keycloak/check?user=rnu-kc-org-admin", "/api/resources/maas/keycloak/password?user=rnu-kc-no-org"} {
+	for _, path := range []string{"/api/resources/maas/keycloak", "/api/resources/maas/keycloak/check?user=rnu-kc:org-admin", "/api/resources/maas/keycloak/password?user=rnu-kc:no-org"} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, getAs(t, path, "user:admin"))
 		if w.Code != http.StatusOK {
@@ -60,7 +60,7 @@ func TestKeycloakHandlersUseTheAdminsToken(t *testing.T) {
 		code        int
 	}{
 		{"/api/resources/maas/keycloak", "user:carol", http.StatusForbidden},
-		{"/api/resources/maas/keycloak/password?user=rnu-kc-no-org", "user:carol", http.StatusForbidden},
+		{"/api/resources/maas/keycloak/password?user=rnu-kc:no-org", "user:carol", http.StatusForbidden},
 		{"/api/resources/maas/keycloak/check?user=kube:admin", "user:admin", http.StatusBadRequest},
 		{"/api/resources/maas/keycloak/password", "user:admin", http.StatusBadRequest},
 	} {
@@ -87,7 +87,7 @@ func TestKeycloakUnavailableIsAConflict(t *testing.T) {
 	mux := http.NewServeMux()
 	Register(mux)
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, getAs(t, "/api/resources/maas/keycloak/password?user=rnu-kc-no-org", "user:admin"))
+	mux.ServeHTTP(w, getAs(t, "/api/resources/maas/keycloak/password?user=rnu-kc:no-org", "user:admin"))
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "not set up") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}

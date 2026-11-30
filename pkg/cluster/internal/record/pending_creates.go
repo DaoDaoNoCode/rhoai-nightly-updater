@@ -439,12 +439,16 @@ func resolveAfter(after func(func(*kube.Client) error) error, kind PendingKind, 
 // or PendingCreateBound passed since it started); a failed read, adopt or
 // drop keeps e. It never deletes anything.
 func resolveOne(c *kube.Client, kind PendingKind, e PendingCreate, settled bool) resolution {
+	// Whether the create can still store its object is decided before the
+	// read: a 404 drops the entry only when the read began after the
+	// create's bound (a read from before it may predate a late commit).
+	over := settled || boundPassed(e)
 	meta, found, err := kind.Read(c, e.Project, e.Name)
 	if err != nil {
 		logPendingStays("the object of a pending create cannot be read", e, err)
 		return resolution{kept: true}
 	}
-	if !found && !settled && !boundPassed(e) {
+	if !found && !over {
 		// The create may still store it.
 		return resolution{kept: true}
 	}
@@ -496,6 +500,18 @@ func madeInWindow(meta kube.ObjectMeta, e PendingCreate) bool {
 	return !made.Before(start.Add(-creationMargin)) && !made.After(start.Add(PendingCreateBound))
 }
 
+// Adoptable reports whether meta is the object e's create made, by the
+// rule a resolution adopts it by (resolveOne): its create-id is e's nonce
+// and it was made in the create's window.
+func Adoptable(meta kube.ObjectMeta, e PendingCreate) bool {
+	return carriesNonce(meta, e.Nonce) && madeInWindow(meta, e)
+}
+
+// MayStillStore reports whether e's create may still store its object
+// (PendingCreateBound has not passed since it started): a resolution keeps
+// e while its object is not there.
+func MayStillStore(e PendingCreate) bool { return !boundPassed(e) }
+
 // carriesNonce reports whether meta's create-id is nonce (never for an
 // empty one).
 func carriesNonce(meta kube.ObjectMeta, nonce string) bool {
@@ -516,6 +532,45 @@ func logPendingStays(msg string, e PendingCreate, err error) {
 // logged, and the part's own steps go on (a create of that object is
 // refused while its entry stays).
 func ResolvePending(c *kube.Client, project string, kinds ...PendingKind) {
+	if PendingResolutionSkipped(c) {
+		return
+	}
+	resolvePendingOf(c, project, nil, kinds...)
+}
+
+type skipResolutionKey struct{}
+
+// WithoutPendingResolution is ctx whose actions leave the pending creates
+// to their caller (ResolvePending does nothing): a project recipe's Clean
+// up resolved its own run's before it began, and its removals must not
+// adopt or drop another run's.
+func WithoutPendingResolution(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipResolutionKey{}, true)
+}
+
+// PendingResolutionSkipped reports whether c's context is
+// WithoutPendingResolution.
+func PendingResolutionSkipped(c *kube.Client) bool {
+	if c == nil || c.Context() == nil {
+		return false
+	}
+	skip, _ := c.Context().Value(skipResolutionKey{}).(bool)
+	return skip
+}
+
+// ResolvePendingOf is ResolvePending of only the entries whose nonce is
+// one of nonces (a project recipe run's create-ids: its Clean up resolves
+// what that run may have made, never another run's or another user's
+// pending creates). No nonce: nothing.
+func ResolvePendingOf(c *kube.Client, project string, nonces []string, kinds ...PendingKind) {
+	if len(nonces) > 0 {
+		resolvePendingOf(c, project, nonces, kinds...)
+	}
+}
+
+// resolvePendingOf resolves the entries of kinds in project, only those
+// whose nonce is one of nonces when it is not nil.
+func resolvePendingOf(c *kube.Client, project string, nonces []string, kinds ...PendingKind) {
 	pending, err := ReadPendingCreates(c)
 	if err != nil {
 		kube.LogFactReadFailure("cannot read this tool's pending creates", "snapshot", err)
@@ -523,7 +578,7 @@ func ResolvePending(c *kube.Client, project string, kinds ...PendingKind) {
 	}
 	for _, slot := range slices.Sorted(maps.Keys(pending)) {
 		e := pending[slot]
-		if project != "" && e.Project != project {
+		if project != "" && e.Project != project || nonces != nil && !slices.Contains(nonces, e.Nonce) {
 			continue
 		}
 		i := slices.IndexFunc(kinds, func(k PendingKind) bool { return k.Part == e.Part && k.Kind == e.Kind })

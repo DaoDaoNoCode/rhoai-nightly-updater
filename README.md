@@ -246,7 +246,7 @@ The MaaS tab sets up the cluster's Models as a Service platform the way the [Maa
 
 #### MaaS test sign-in (Keycloak)
 
-Under the MaaS tab, once MaaS's tenant is Ready, **Test sign-in (Keycloak)** sets up a *test identity provider, not a supported production setup*: the Red Hat build of Keycloak (RHBK) with realm `rnu-maas-test`, a confidential client and three test users (`rnu-kc-org-admin` in a test organization with the role `admins`, `rnu-kc-org-member` in it without a role, `rnu-kc-no-org` in none), connected to MaaS's external OIDC sign-in (`AITenant.spec.oidc`, a Tech Preview of MaaS). It changes sign-in for the whole tenant: every MaaS user can then also sign in with these test users; OpenShift sign-in and API keys keep working.
+Under the MaaS tab, once MaaS's tenant is Ready, **Test sign-in (Keycloak)** sets up a *test identity provider, not a supported production setup*: the Red Hat build of Keycloak (RHBK) with realm `rnu-maas-test`, a confidential client and three test users (`rnu-kc:org-admin` in a test organization with the role `admins`, `rnu-kc:org-member` in it without a role, `rnu-kc:no-org` in none), connected to MaaS's external OIDC sign-in (`AITenant.spec.oidc`, a Tech Preview of MaaS). It changes sign-in for the whole tenant: every MaaS user can then also sign in with these test users; OpenShift sign-in and API keys keep working.
 
 - **Check** gets a test user's token with the password grant and shows its claims next to what MaaS requires (`iss`, `azp`, `aud`, `token_use`, `org_id`, `org_name`, `roles`, `groups`, `email_verified`), then calls `GET /maas-api/v1/models` with it. The token is never shown.
 - **Show password** reads a test user's password when you ask (never cached); the CLI command that reads it is next to it.
@@ -425,7 +425,7 @@ Environment variables of the `app` container. The template sets the first group;
 |---|---|---|
 | `BIND_ADDRESS`, `PORT` | `127.0.0.1`, `8080` | API listener, reachable only by oauth-proxy |
 | `METRICS_PORT` | `9090` | probes, `/api/version` and `/metrics` |
-| `TEMPLATE_REVISION` | `5` | lets the UI warn admins when the Deployment is older than the image expects |
+| `TEMPLATE_REVISION` | `9` | lets the UI warn admins when the Deployment is older than the image expects |
 | `INSTALL_METHOD` | empty; `gitops` from the Helm chart | `gitops` words the upgrade notices for Git (change the chart's `targetRevision` and image) instead of `install.sh` ([GITOPS.md](docs/GITOPS.md)) |
 | `PROFILE` | empty (`full`); `gitops` from the Helm chart unless its `profile` is `full` | what the updater may do: `full`, every feature; `gitops`, only Update's Argo CD path and the Status, Components and Diagnostics reads, for cluster-admins ([GITOPS.md §11](docs/GITOPS.md#11-profiles)). Any other value stops the updater at startup |
 | `SUBSCRIPTION_ENV_ALLOWLIST`, `GITOPS_ADMISSION_POLICY` | `DISABLE_DSC_CONFIG`; `<APP_NAME>-<NAMESPACE>-gitops` | gitops profile only: the environment variables the RHOAI Subscription's `spec.config.env` may set (the chart sets it from `gitops.subscriptionEnvAllowlist`), and the admission policy Update needs in place ([GITOPS.md §11](docs/GITOPS.md#the-admission-policy)) |

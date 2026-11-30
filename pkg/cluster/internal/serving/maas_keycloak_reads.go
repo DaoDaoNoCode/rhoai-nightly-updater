@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/authz"
@@ -301,15 +302,41 @@ func readLegacyTenantOIDC(c *kube.Client) (bool, error) {
 	return found && len(t.Spec.ExternalOIDC) > 0, nil
 }
 
-// readKeycloakGatewayAuth reads maas-controller's AuthPolicy on the MaaS
-// gateway (found by its target and maas-controller's label, as
-// MaaSGatewayAuth does) and says whether one of its authentication methods
-// is a JWT method for issuer (maas-controller's oidc-identities,
+// keycloakGatewayNames says whether maas-controller's AuthPolicy on the
+// MaaS gateway names issuer (readKeycloakGatewayAuth).
+func keycloakGatewayNames(c *kube.Client, issuer string) (hasIssuer bool, err error) {
+	st, err := readKeycloakGatewayAuth(c, []string{issuer})
+	return st.names, err
+}
+
+// keycloakGatewayAuth is maas-controller's AuthPolicy on the MaaS gateway
+// as read for some issuers.
+type keycloakGatewayAuth struct {
+	// names: one of its authentication methods is a JWT method for one of
+	// the issuers.
+	names bool
+	// enforced: at least one such policy was found, and each reports
+	// Enforced True for its current generation. Kuadrant writes
+	// status.observedGeneration with the conditions it computed for that
+	// generation, and Enforced True only once the Authorino AuthConfigs
+	// built from it are Ready, an AuthConfig it just changed counting as not
+	// Ready (kuadrant-operator v1.5.4
+	// internal/controller/auth_policy_status_updater.go L95-120, L296-367,
+	// L388-406).
+	enforced bool
+}
+
+// readKeycloakGatewayAuth reads maas-controller's AuthPolicy on the
+// MaaS gateway (found by its target and maas-controller's label, as
+// MaaSGatewayAuth does): whether one of its authentication methods is a
+// JWT method for one of issuers (maas-controller's oidc-identities,
 // maasauthpolicy_controller.go: jwt.issuerUrl), in spec.rules,
-// spec.defaults.rules or spec.overrides.rules.
-func readKeycloakGatewayAuth(c *kube.Client, issuer string) (hasIssuer bool, err error) {
+// spec.defaults.rules or spec.overrides.rules, and whether Kuadrant reports
+// it enforced at its generation.
+func readKeycloakGatewayAuth(c *kube.Client, issuers []string) (keycloakGatewayAuth, error) {
+	var out keycloakGatewayAuth
 	if err := keycloakUserOnly(c); err != nil {
-		return false, err
+		return out, err
 	}
 	version := rhoai.ServedVersions(c, KuadrantGroup, []string{"v1"}).Versions[0]
 	type rules struct {
@@ -335,15 +362,23 @@ func readKeycloakGatewayAuth(c *kube.Client, issuer string) (hasIssuer bool, err
 					Rules *rules `json:"rules"`
 				} `json:"overrides"`
 			} `json:"spec"`
+			Status struct {
+				ObservedGeneration int64            `json:"observedGeneration"`
+				Conditions         []kube.Condition `json:"conditions"`
+			} `json:"status"`
 		} `json:"items"`
 	}
 	if err := c.GetInto("/apis/"+KuadrantGroup+"/"+version+"/namespaces/"+inferenceGatewayNamespace+"/authpolicies", &list); err != nil {
-		return false, fmt.Errorf("list the AuthPolicies in %s: %w", inferenceGatewayNamespace, err)
+		return out, fmt.Errorf("list the AuthPolicies in %s: %w", inferenceGatewayNamespace, err)
 	}
+	found, enforced := false, true
 	for _, it := range list.Items {
 		if it.Spec.TargetRef.Kind != "Gateway" || it.Spec.TargetRef.Name != MaaSGatewayName || it.Metadata.Labels[kube.ManagedByLabelKey] != maasControllerLabel {
 			continue
 		}
+		found = true
+		cond, ok := kube.FindCondition(it.Status.Conditions, "Enforced")
+		enforced = enforced && ok && cond.Status == "True" && it.Status.ObservedGeneration == it.Metadata.Generation
 		all := []*rules{it.Spec.Rules}
 		if it.Spec.Defaults != nil {
 			all = append(all, it.Spec.Defaults.Rules)
@@ -356,13 +391,40 @@ func readKeycloakGatewayAuth(c *kube.Client, issuer string) (hasIssuer bool, err
 				continue
 			}
 			for _, m := range r.Authentication {
-				if m.JWT != nil && m.JWT.IssuerURL == issuer {
-					hasIssuer = true
+				if m.JWT != nil && slices.Contains(issuers, m.JWT.IssuerURL) {
+					out.names = true
 				}
 			}
 		}
 	}
-	return hasIssuer, nil
+	out.enforced = found && enforced
+	return out, nil
+}
+
+// keycloakNoAccessPolicy says why MaaS's gateway does not change with the
+// tenant's spec.oidc while MaaS has no access policy: maas-controller
+// writes the gateway's AuthPolicy, oidc-identities included, when it
+// reconciles a MaaSAuthPolicy (models-as-a-service rhoai-3.7-ea.1
+// maasauthpolicy_controller.go Reconcile L557, reconcileGatewayAuthPolicyWithHeaders
+// L1730-1750); with none, only an IPP ExternalModel change syncs it
+// (L2685-2697, L2704-2727). Seen live on RHOAI 3.7.0-ea.1 (2026-11-30):
+// spec.oidc set, the AuthPolicy stayed at generation 1 without the realm
+// until a model was published through MaaS.
+const keycloakNoAccessPolicy = "MaaS adds a sign-in to its gateway only once it has an access policy: publish a model through MaaS first (Models as a Service tab), then Set up again."
+
+// readKeycloakAccessPolicies counts MaaS's access policies (MaaSAuthPolicy
+// in the tenant namespace), with the admin's own token.
+func readKeycloakAccessPolicies(c *kube.Client) (int, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return 0, err
+	}
+	var items []struct {
+		Metadata kube.ObjectMeta `json:"metadata"`
+	}
+	if err := c.ListInto(rhoai.NamespacedPath(MaaSAPI(c), "maasauthpolicies", MaaSTenantNamespace, ""), &items); err != nil {
+		return 0, fmt.Errorf("list the MaaSAuthPolicies in %s: %w", MaaSTenantNamespace, err)
+	}
+	return len(items), nil
 }
 
 // keycloakGatewayHost is the MaaS gateway's host name (its listener's), the
@@ -584,7 +646,8 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	if st.Recorded {
 		if st.Connected {
 			st.CleanupPlan = append(st.CleanupPlan, "Revoke the MaaS API keys of the three test users, each with its own Keycloak token (never your OpenShift token)",
-				"AITenant "+maasAITenantNamespace+"/"+keycloakAITenant+": spec.oidc and this tool's mark removed (one merge patch, only while they are this tool's), then wait for the gateway's AuthPolicy to drop the realm")
+				"AITenant "+maasAITenantNamespace+"/"+keycloakAITenant+": spec.oidc and this tool's mark removed (one merge patch, only while they are this tool's), then wait until the gateway's AuthPolicy drops the realm and the gateway refuses a test user's token",
+				"A key a test user makes between the revocation and the gateway refusing the realm cannot be ruled out: Clean up ends with the commands that list the test users' keys without crossing the MaaS gateway, and you confirm once you checked them")
 		}
 		if rec.TenantSecretUID != "" {
 			st.CleanupPlan = append(st.CleanupPlan, "Secret "+keycloakTenantSecret+" in "+rec.TenantNamespace)
@@ -594,19 +657,20 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	// What Clean up still owes: a stale mark, the gateway's reconciliation,
 	// and keys whose revocation is not verified.
 	st.StaleMark = tenErr == nil && tenFound && len(ten.Spec.OIDC) == 0 && ten.mark() != ""
-	var gatewayNamesIssuer bool
+	var gatewayNamesIssuer, gatewayRead bool
 	var gatewayErr error
 	if !st.Connected {
 		for _, i := range []string{rec.AuthIssuerPending, rec.Issuer} {
 			if i == "" {
 				continue
 			}
-			has, err := readKeycloakGatewayAuth(c, i)
+			has, err := keycloakGatewayNames(c, i)
 			if err != nil {
 				problem("the MaaS gateway's AuthPolicy", err)
 				gatewayErr = err
 				break
 			}
+			gatewayRead = true
 			st.GatewayNamesRealm = st.GatewayNamesRealm || has
 			if i == rec.Issuer {
 				gatewayNamesIssuer = has
@@ -620,9 +684,32 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	}
 	if len(rec.KeysUnverified) > 0 {
 		st.KeysUnverified = rec.KeysUnverified
-		infra, _ := MaaSInfraNamespace(c)
-		st.KeysCommands = KeycloakAdminKeyCommands(infra, rec.KeysUnverified)
-		st.CleanupPlan = append([]string{"Try again to revoke the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " (each with its own token), or forget them once you revoked them by hand"}, st.CleanupPlan...)
+		users := strings.Join(rec.KeysUnverified, ", ")
+		// The commands are given only once a Clean up saw the gateway stop
+		// accepting the realm (DropVerified) and this read of its AuthPolicy
+		// succeeded: a listing before proves nothing.
+		readNow := gatewayErr == nil && gatewayRead
+		dropped := !st.Connected && rec.AuthIssuerPending == "" && !st.GatewayNamesRealm && readNow && rec.Issuer != "" && rec.DropVerified == rec.Issuer
+		line := "Try again to revoke the MaaS API keys of " + users + " (each with its own token); the MaaS gateway still accepts the realm"
+		switch {
+		case !st.Connected && rec.Issuer == "":
+			line = "This tool cannot check yet whether MaaS dropped the realm: no issuer of the realm is recorded. Run Clean up again; the commands that list the keys of " + users + " are shown once it can check"
+		case !st.Connected && gatewayErr != nil:
+			line = "This tool cannot check whether MaaS dropped the realm now; try again. The commands that list the keys of " + users + " are shown once it can"
+		case dropped:
+			cmds, noCmds := keycloakKeyCommands(c, rec.KeysUnverified)
+			st.KeysCommands = cmds
+			line = "List the MaaS API keys of " + users + " with the commands and revoke only keys you can attribute to the test user (made after the realm was connected) (MaaS no longer accepts the realm's tokens, so Clean up cannot check them), then forget them"
+			if noCmds != "" {
+				line = "The commands that list the MaaS API keys of " + users + " cannot be shown: " + noCmds
+			}
+		case !st.Connected:
+			line = "Run Clean up again: it waits until the MaaS gateway no longer accepts the realm, then gives the commands that list the keys of " + users
+		}
+		if st.KeysCaution = keycloakLegacyCaution(rec.KeysUnverified); st.KeysCaution != "" {
+			line += ". " + st.KeysCaution
+		}
+		st.CleanupPlan = append([]string{line}, st.CleanupPlan...)
 	}
 	if st.StaleMark && !st.Recorded {
 		st.CleanupPlan = append(st.CleanupPlan, "AITenant "+maasAITenantNamespace+"/"+keycloakAITenant+": this tool's mark "+KeycloakIssuerAnnotation+", left without spec.oidc, removed")
@@ -641,18 +728,18 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 }
 
 // keycloakSetupWait says why Set up waits ("" when it need not): a Clean up
-// that has not ended (keys not verified as revoked, or the gateway's
-// AuthPolicy still to drop the realm), or the MaaS gateway still accepting
+// that has not ended (the gateway still to drop the realm, or keys not
+// verified as revoked), or the MaaS gateway still accepting
 // this tool's realm while the tenant no longer names it. gatewayNames and
 // gatewayErr are the AuthPolicy read for rec.Issuer, used only while the
 // tenant is not connected to it. A read error waits too (fail closed): Set
 // up cannot tell that it would not undo a Clean up.
 func keycloakSetupWait(rec KeycloakRecord, connected, gatewayNames bool, gatewayErr error) string {
 	switch {
-	case len(rec.KeysUnverified) > 0:
-		return "Clean up is not finished: the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " are not verified as revoked. Finish it before you set up the test sign-in again."
 	case rec.AuthIssuerPending != "":
 		return "Clean up is not finished: it waits for the MaaS gateway to stop accepting the realm. Run Clean up again to finish it before you set up the test sign-in again."
+	case len(rec.KeysUnverified) > 0:
+		return "Clean up is not finished: the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " are not verified as revoked. Finish it before you set up the test sign-in again."
 	case connected || rec.Issuer == "":
 		return ""
 	case gatewayErr != nil:

@@ -68,6 +68,9 @@ type KeycloakStatus struct {
 	// crossing the MaaS gateway.
 	KeysUnverified []string `json:"keysUnverified,omitempty"`
 	KeysCommands   string   `json:"keysCommands,omitempty"`
+	// KeysCaution warns that listing a legacy name's keys shows a same-named
+	// OpenShift user's keys too.
+	KeysCaution string `json:"keysCaution,omitempty"`
 }
 
 // KeycloakPart is one piece of the test sign-in, as read.

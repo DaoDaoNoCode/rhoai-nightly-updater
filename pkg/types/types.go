@@ -2685,6 +2685,15 @@ type SampleStatus struct {
 	// make first instead of the sample (the demo on an MLflow CR with the
 	// 2Gi limit an earlier version set); the confirmation names it.
 	Repair string `json:"repair,omitempty"`
+	// Parts are the sample's objects that are there now and this tool's,
+	// each by what tells it from one made again since ("experiment": its
+	// ID; "model", "created": a creation time; "" when MLflow does not
+	// report it). Identity is all of them as one string ("key=value,...",
+	// "" when one is unknown), which a project recipe run records: its
+	// Clean up removes each object only while it is the same. Never in an
+	// API answer.
+	Parts    map[string]string `json:"-"`
+	Identity string            `json:"-"`
 }
 
 // MLflowSamplesStatus is GET /api/resources/samples/mlflow?project=.
@@ -2720,6 +2729,11 @@ type MLflowSamplesRequest struct {
 	// Samples are SampleStatus IDs, in any order; they run in the order
 	// genai-demo, training, mcp-server, skill (remove: the reverse).
 	Samples []string `json:"samples"`
+	// Expect, for a remove (a project recipe's Clean up only, never from a
+	// request body), is the Identity each sample must still have: each of
+	// its objects is read again right before its delete and left unchanged
+	// when it is another one.
+	Expect map[string]string `json:"-"`
 }
 
 // --- Models routing (GET /api/resources/models/exposures) -------------------

@@ -164,6 +164,24 @@ describe("a project recipe", () => {
     ]));
   });
 
+  it("lists a part Clean up removes in part both to remove and with what it leaves unchanged", async () => {
+    stubUserApi({
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: recordedRun("failed"), cleanup: ["mlflow-samples"] })),
+      "POST /api/recipes/project/cleanup": (_url: string, init?: RequestInit) => isPreview(init)
+        ? jsonResponse({ remove: ["mlflow-samples"], unchanged: { "mlflow-samples": "Agent skill was added again since the run, so it is left unchanged." } })
+        : jsonResponse({ runId: "1123456789abcdef" }, 202),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    fireEvent.click(await within(region).findByRole("button", { name: "Clean up" }));
+    const dialog = await screen.findByRole("dialog");
+    // The samples it removes are listed, and so are the ones it leaves.
+    expect(within(dialog).getByText("This removes from team-a:")).toBeInTheDocument();
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent("MLflow sample data");
+    expect(within(dialog).getByText("Left unchanged: MLflow sample data (Agent skill was added again since the run, so it is left unchanged).")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Clean up" })).toBeEnabled();
+  });
+
   it("says a part the run may have made cannot be checked now, and keeps Clean up until it can", async () => {
     const api = stubUserApi({
       "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: recordedRun("failed"), cleanup: ["workbench"] })),

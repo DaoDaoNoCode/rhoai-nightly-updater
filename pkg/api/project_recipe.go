@@ -59,9 +59,11 @@ import (
 
 // Seams of the project recipes; tests replace them.
 var (
-	projectRecipeSteps   = cluster.ProjectRecipeSteps
-	saveProjectRecipeRun = cluster.SaveProjectRecipeRun
-	readProjectRecipeRun = cluster.ReadProjectRecipeRun
+	projectRecipeSteps = cluster.ProjectRecipeSteps
+	// beginProjectRecipeAction records Begun on the run's lock entry.
+	beginProjectRecipeAction = beginProjectAction
+	saveProjectRecipeRun     = cluster.SaveProjectRecipeRun
+	readProjectRecipeRun     = cluster.ReadProjectRecipeRun
 )
 
 // maxProjectRecipeRequestBytes bounds a project recipe request.
@@ -170,6 +172,10 @@ func playgroundUsable(models []types.PlaygroundModel) bool {
 		return m.Source == "namespace" && m.Ready && m.Chat && m.Unusable == ""
 	})
 }
+
+// sampleIdentityPattern is the form of an MLflow sample's identity
+// (types.SampleStatus Identity): key=value pairs of IDs and times.
+var sampleIdentityPattern = regexp.MustCompile(`^[a-z]+=[0-9A-Za-z-]{1,64}(,[a-z]+=[0-9A-Za-z-]{1,64}){0,3}$`)
 
 // uidPattern is the form of a Kubernetes object UID.
 var uidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -490,7 +496,12 @@ func endedWellBefore(prior *types.RecipeRun, id string) bool {
 // owner is who the run belongs to: the caller of a new run, the recorded
 // owner of a resume or a Clean up (a cluster-admin's runs with their token
 // and is recorded as RunBy, the owner keeps the run).
-func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec types.ProjectRecipe, prior *types.RecipeRun, owner string) {
+//
+// adopt, for a Clean up, records the creates its run left pending as this
+// tool's (ResolvePendingParts with adopt), on spec, once every other
+// refusal passed and before anything else is written; what it cannot tell
+// refuses the Clean up (only those records may have changed then).
+func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec types.ProjectRecipe, prior *types.RecipeRun, owner string, adopt func(*types.ProjectRecipe) map[string]string) {
 	spec.Project, spec.ProjectUID = st.project, st.uid
 	steps := projectRecipeSteps(spec)
 	if len(steps) == 0 {
@@ -552,17 +563,36 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		return
 	}
 	st.slot = true
+	// What a refusal from here on says was changed: nothing, or, once
+	// adopt ran, the records of the parts it took on.
+	unchanged := "Nothing was changed"
+	if adopt != nil {
+		unchanged = "This tool may have taken on parts the last run made as its own; nothing was removed"
+		if unresolved := adopt(&spec); len(unresolved) > 0 {
+			st.abandon()
+			w.Header().Set("Retry-After", "30")
+			writeRecipeRefusal(w, http.StatusServiceUnavailable, "unknown", fmt.Sprintf("Cannot take on now some parts the last project recipe run in %s made. Nothing was removed; try again.", st.project), unresolvedProblems(spec, unresolved), nil)
+			return
+		}
+		// The steps run on the parts as adopt confirmed them (their UIDs),
+		// never on what was read before it.
+		steps = projectRecipeSteps(spec)
+	}
 	name := "project recipe in " + st.project
 	if spec.Cleanup {
 		name = "Clean up of the project recipe in " + st.project
 	}
 	// The lock entry records Begun before the record says running, so a
 	// process that dies from here on leaves an interrupted action.
-	if err := beginProjectAction(st.op.ID, recipeTarget(name, 0, len(steps), nil)); err != nil {
+	if err := beginProjectRecipeAction(st.op.ID, recipeTarget(name, 0, len(steps), nil)); err != nil {
 		st.abandon()
 		slog.Warn("project recipe not begun: its lock entry could not be written", "operation", st.op.ID, "error", err)
 		w.Header().Set("Retry-After", strconv.Itoa(int(lockUnavailableRetryAfter.Seconds())))
-		writeError(w, lockUnavailableMessage, http.StatusServiceUnavailable, "lock_unavailable")
+		msg := lockUnavailableMessage
+		if adopt != nil {
+			msg = "Cannot verify that no other updater pod is running an operation (the operation lock could not be read or written). " + unchanged + "; try again."
+		}
+		writeError(w, msg, http.StatusServiceUnavailable, "lock_unavailable")
 		return
 	}
 	ctx, cancel := context.WithTimeout(st.runCtx, recipeRecordTimeout)
@@ -571,11 +601,11 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 	if err != nil {
 		st.abandon()
 		if errors.Is(err, cluster.ErrProjectRecipeRunsFull) {
-			writeError(w, fmt.Sprintf("The updater keeps the records of at most %d project recipe runs, and that many run now. Nothing was changed; try again once one ended.", cluster.MaxProjectRecipeRuns), http.StatusConflict, "records_full")
+			writeError(w, fmt.Sprintf("The updater keeps the records of at most %d project recipe runs, and that many run now. %s; try again once one ended.", cluster.MaxProjectRecipeRuns, unchanged), http.StatusConflict, "records_full")
 			return
 		}
 		slog.Warn("project recipe refused: its record cannot be written", "error", err)
-		writeError(w, "Cannot record the project recipe run in the updater's operation ConfigMap. Nothing was changed; try again.", http.StatusServiceUnavailable, "record_unavailable")
+		writeError(w, "Cannot record the project recipe run in the updater's operation ConfigMap. "+unchanged+"; try again.", http.StatusServiceUnavailable, "record_unavailable")
 		return
 	}
 	rr := projectRunners.get(st.uid)
@@ -595,7 +625,7 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		client: client, newBookkeeper: st.scope.bookkeeper, state: state, steps: steps, done: done,
 		rr: rr, name: name, kind: "project-recipe", doneMessage: doneMessage,
 		saveRun: saveProjectRecipeRun, release: func() { releaseProjectLock(st.uid) }, project: st.scope,
-		retire: func() { projectRunners.retire(st.uid, rr) },
+		retire: func() { projectRunners.retire(st.uid, rr) }, written: copyRecipeRun(run),
 	}
 	verb := "Started"
 	if prior != nil {
@@ -607,6 +637,18 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w, types.RecipeRunAccepted{RunID: run.ID}, "project-recipe-run")
+}
+
+// unresolvedProblems are the steps of spec whose part cannot be told now,
+// each with why (ResolvePendingParts).
+func unresolvedProblems(spec types.ProjectRecipe, unresolved map[string]string) []types.RecipeProblem {
+	var problems []types.RecipeProblem
+	for _, s := range projectRecipeSteps(spec) {
+		if why := unresolved[s.ID]; why != "" {
+			problems = append(problems, types.RecipeProblem{Field: "steps", Message: s.Title + ": " + why + "."})
+		}
+	}
+	return problems
 }
 
 // decodeProjectRecipeRun reads the body of a request that names a
@@ -675,7 +717,7 @@ var HandleProjectRecipeRun = withProjectRecipeAuth(func(w http.ResponseWriter, r
 		return
 	}
 	slog.Info("mutation", "op", "project-recipe-run", "project", req.Project, "steps", spec.Steps)
-	beginProjectRecipe(w, st, spec, nil, caller.user)
+	beginProjectRecipe(w, st, spec, nil, caller.user, nil)
 })
 
 // priorProjectRun reads the project's recorded run for a resume or a
@@ -727,6 +769,15 @@ func recordedSpec(rec types.ProjectRecipe) (types.ProjectRecipe, []types.RecipeP
 			}
 			spec.Samples = slices.Clone(rec.Samples)
 		}
+		for id, identity := range rec.SampleIdentities {
+			if !slices.Contains(rec.Samples, id) || !sampleIdentityPattern.MatchString(identity) {
+				problems = append(problems, types.RecipeProblem{Field: "sampleIdentities", Message: "A recorded sample identity is not one of the Clean up's samples, or is not valid."})
+				break
+			}
+		}
+		if len(rec.SampleIdentities) > 0 {
+			spec.SampleIdentities = maps.Clone(rec.SampleIdentities)
+		}
 	}
 	return spec, problems
 }
@@ -763,7 +814,7 @@ var HandleProjectRecipeResume = withProjectRecipeAuth(func(w http.ResponseWriter
 		return
 	}
 	slog.Info("mutation", "op", "project-recipe-resume", "project", req.Project, "run", prior.ID)
-	beginProjectRecipe(w, st, spec, prior, prior.User)
+	beginProjectRecipe(w, st, spec, prior, prior.User, nil)
 })
 
 // HandleProjectRecipeCleanup removes what the project's recorded run
@@ -801,32 +852,39 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 		writeError(w, fmt.Sprintf("The last project recipe run in %s recorded nothing it created that Clean up removes. Nothing was changed.", req.Project), http.StatusConflict, "nothing_to_clean")
 		return
 	}
-	// The parts a step left pending that it made after all (adopted since):
-	// read under the lock, as the steps read them. One that cannot be
-	// checked now refuses the Clean up, so the run's record (its evidence)
-	// stays for a Clean up again.
-	if unresolved := resolveProjectRecipePending(cleanupReadClient(st.runCtx, st.scope, st.caller.admin), prior, &cleanup); len(unresolved) > 0 {
-		var problems []types.RecipeProblem
-		for _, s := range projectRecipeSteps(cleanup) {
-			if why := unresolved[s.ID]; why != "" {
-				problems = append(problems, types.RecipeProblem{Field: "steps", Message: s.Title + ": " + why + "."})
-			}
-		}
-		w.Header().Set("Retry-After", "30")
-		writeRecipeRefusal(w, http.StatusServiceUnavailable, "unknown", fmt.Sprintf("Cannot check now whether the last project recipe run in %s made some of its parts. Nothing was changed; try again.", req.Project), problems, nil)
-		return
-	}
+	// The recorded Clean up is checked first, then the parts a step left
+	// pending that it made after all are read (the run's create-ids, the
+	// objects as the steps read them); one that cannot be told now refuses
+	// the Clean up, so the run's record (its evidence) stays for a Clean up
+	// again. Nothing is written before every refusal: the creates are
+	// recorded as this tool's (the run's own only, adopt) once the run is
+	// about to begin.
 	spec, problems := recordedSpec(cleanup)
 	if len(problems) > 0 {
 		writeRecipeRefusal(w, http.StatusUnprocessableEntity, "validation", "The recorded project recipe is not valid for this updater. Nothing was changed.", problems, nil)
 		return
+	}
+	client := cleanupReadClient(st.runCtx, st.scope, st.caller.admin)
+	// The read-only pass works on a copy: the UIDs it finds for parts not
+	// taken on yet are provisional, and only adopt (under the lock, with
+	// writes) confirms them in spec.
+	provisional := spec
+	provisional.Parts = slices.Clone(spec.Parts)
+	if unresolved, _ := resolveProjectRecipePending(client, prior, &provisional, false); len(unresolved) > 0 {
+		w.Header().Set("Retry-After", "30")
+		writeRecipeRefusal(w, http.StatusServiceUnavailable, "unknown", fmt.Sprintf("Cannot check now whether the last project recipe run in %s made some of its parts. Nothing was changed; try again.", req.Project), unresolvedProblems(spec, unresolved), nil)
+		return
+	}
+	adopt := func(spec *types.ProjectRecipe) map[string]string {
+		unresolved, _ := resolveProjectRecipePending(client, prior, spec, true)
+		return unresolved
 	}
 	resumed := prior
 	if !prior.ProjectRecipe.Cleanup {
 		resumed = nil // a new run: the Clean up of prior
 	}
 	slog.Info("mutation", "op", "project-recipe-cleanup", "project", req.Project, "of", prior.ID, "steps", spec.Steps)
-	beginProjectRecipe(w, st, spec, resumed, prior.User)
+	beginProjectRecipe(w, st, spec, resumed, prior.User, adopt)
 })
 
 // projectRecipeCleanupPreview answers what Clean up of the project's
@@ -861,7 +919,7 @@ func projectRecipeCleanupPreview(w http.ResponseWriter, r *http.Request, usernam
 	c := cleanupReadClient(r.Context(), scope, caller.admin)
 	out := types.ProjectRecipeCleanupPreview{Remove: []string{}}
 	if spec, found := cluster.ProjectRecipeCleanup(run); found {
-		unresolved := resolveProjectRecipePending(c, run, &spec)
+		unresolved, adoptable := resolveProjectRecipePending(c, run, &spec, false)
 		for _, s := range projectRecipeSteps(spec) {
 			if why := unresolved[s.ID]; why != "" {
 				if out.Unresolved == nil {
@@ -870,9 +928,23 @@ func projectRecipeCleanupPreview(w http.ResponseWriter, r *http.Request, usernam
 				out.Unresolved[s.ID] = sanitizeRunText(why)
 				continue
 			}
+			if slices.Contains(adoptable, s.ID) {
+				// Made by the run, not recorded yet: Clean up records it as
+				// this tool's first (under the lock), then removes it.
+				out.Remove = append(out.Remove, s.ID)
+				continue
+			}
 			chk, err := s.Check(c, &cluster.RecipeState{})
 			if err != nil || !chk.Done {
 				out.Remove = append(out.Remove, s.ID)
+				if err == nil && chk.Reason != "" {
+					// Removed in part: what it leaves unchanged, and why
+					// (MLflow samples this tool cannot tell as the run's).
+					if out.Unchanged == nil {
+						out.Unchanged = map[string]string{}
+					}
+					out.Unchanged[s.ID] = sanitizeRunText(chk.Reason)
+				}
 				continue
 			}
 			if out.Unchanged == nil {

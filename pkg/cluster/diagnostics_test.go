@@ -196,6 +196,11 @@ func buildAllHealthyResponses() map[string]mockResponse {
 		paths["appPods"]:       {body: buildEmptyList()},
 		"/api/v1/namespaces":   {body: buildEmptyList()},
 		"/apis":                {body: `{"kind":"APIGroupList","groups":[]}`},
+		// The API server's own groups, and one served by a Service that is
+		// available.
+		"/apis/apiregistration.k8s.io/v1/apiservices": {body: `{"items":[{"metadata":{"name":"v1.apps"},"spec":{"group":"apps","version":"v1"}},` +
+			`{"metadata":{"name":"v1beta1.metrics.k8s.io"},"spec":{"group":"metrics.k8s.io","version":"v1beta1","service":{"namespace":"openshift-monitoring","name":"metrics-server"}},` +
+			`"status":{"conditions":[{"type":"Available","status":"True","reason":"Passed"}]}}]}`},
 	}
 }
 

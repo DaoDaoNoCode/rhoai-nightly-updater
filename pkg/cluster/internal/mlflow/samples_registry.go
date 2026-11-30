@@ -62,6 +62,9 @@ type mcpServer struct {
 	AccessEndpoints []json.RawMessage `json:"access_endpoints"`
 	LatestVersion   string            `json:"latest_version"`
 	Tags            map[string]string `json:"tags"`
+	// CreationTimestamp: a server deleted and made again has another one
+	// (absent on releases that do not report it).
+	CreationTimestamp mlflowMillis `json:"creation_timestamp"`
 }
 
 // registryEntry reads a registry object at path into out; found is false on
@@ -99,6 +102,7 @@ func mcpStatus(t *Target) types.SampleStatus {
 		s.Message = foreignMessage("MCP server '" + MCPSampleName + "'")
 		return s
 	}
+	setParts(&s, map[string]string{"created": string(srv.CreationTimestamp)})
 	if srv.Status != "active" {
 		s.Missing = append(s.Missing, "active version")
 	}
@@ -119,6 +123,8 @@ type skill struct {
 	Name          string            `json:"name"`
 	LatestVersion *int              `json:"latest_version"`
 	Tags          map[string]string `json:"tags"`
+	// CreationTimestamp, as for mcpServer.
+	CreationTimestamp mlflowMillis `json:"creation_timestamp"`
 }
 
 // skillStatus also detects the API: a 404 ENDPOINT_NOT_FOUND (or an unknown
@@ -140,7 +146,9 @@ func skillStatus(t *Target) types.SampleStatus {
 		s.Message = foreignMessage("Skill '" + SkillSampleName + "'")
 	case sk.LatestVersion == nil:
 		s.State, s.Actions, s.Missing = "partial", []string{"add", "remove"}, []string{"version"}
+		setParts(&s, map[string]string{"created": string(sk.CreationTimestamp)})
 	default:
+		setParts(&s, map[string]string{"created": string(sk.CreationTimestamp)})
 		s.State, s.Actions = "present", []string{"remove"}
 		s.Message = "Registers " + skillSampleSource + " (" + SkillSampleSubpath + " at " + SkillSampleRef[:12] + "); the dashboard's Skills page needs the skillRegistry feature flag."
 	}

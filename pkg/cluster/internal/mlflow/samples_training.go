@@ -19,9 +19,12 @@ const (
 )
 
 type mlflowRegisteredModel struct {
-	Name    string      `json:"name"`
-	Tags    []mlflowTag `json:"tags"`
-	Aliases []struct {
+	Name string `json:"name"`
+	// CreationTimestamp is set when the model is created; a model deleted
+	// (a hard delete) and made again has another one.
+	CreationTimestamp mlflowMillis `json:"creation_timestamp"`
+	Tags              []mlflowTag  `json:"tags"`
+	Aliases           []struct {
 		Alias   string `json:"alias"`
 		Version string `json:"version"`
 	} `json:"aliases"`
@@ -87,6 +90,19 @@ func trainingStatus(t *Target) types.SampleStatus {
 	if exp != nil && exp.active() {
 		s.Link = t.ExperimentLink(exp.ExperimentID)
 	}
+	// Each object on its own (a Clean up that removed one and stopped
+	// removes the other on its retry). A restored experiment keeps its ID;
+	// the registered model is made again by an Add after a remove (a hard
+	// delete), so a model of another creation time means the sample was
+	// added again.
+	parts := map[string]string{}
+	if exp != nil && exp.active() {
+		parts["experiment"] = exp.ExperimentID
+	}
+	if model != nil {
+		parts["model"] = string(model.CreationTimestamp)
+	}
+	setParts(&s, parts)
 	switch {
 	case exp == nil && model == nil:
 		s.State, s.Actions = "absent", []string{"add"}

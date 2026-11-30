@@ -536,9 +536,10 @@ type RecipeRunStatus struct {
 	// ends once the running ones finished, and why: "failed" (a step
 	// failed; the steps show which), "stopped" (Stop), "restart" (the
 	// updater is restarting), "gate" (the sign-in or permission check
-	// before steps refused), "timeout" (the run's limit), "lock_lost" or
-	// "internal" (the runner broke; the run ends failed); "" while it goes
-	// on. For a run in another pod it is what that pod recorded (the run
+	// before steps refused), "timeout" (the run's limit), "lock_lost",
+	// "internal" (the runner broke; the run ends failed) or "record" (the
+	// write that records steps as running failed, so they did not start);
+	// "" while it goes on. For a run in another pod it is what that pod recorded (the run
 	// record's Ending): a Stop shows there once that pod decided to start
 	// nothing, with its next record write after a step ended, not when
 	// Stop was asked for.

@@ -772,7 +772,7 @@ func (v *dscView) removalBlocks(c *kube.Client, before, after map[string]any, te
 			if UsersCheckedComponents[name] {
 				users, err := componentUsers(c, name)
 				if err != nil {
-					reasons = append(reasons, fmt.Sprintf("could not check what still uses %s: %v", name, err))
+					reasons = append(reasons, fmt.Sprintf("could not check what still uses %s: %v.%s", name, err, kube.TemplateHint(err)))
 				}
 				// What holds the module CR's finalizer blocks every removal,
 				// a teardown's too (the module would never finish deleting);

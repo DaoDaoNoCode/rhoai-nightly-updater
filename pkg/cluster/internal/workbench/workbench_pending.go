@@ -72,6 +72,14 @@ func (r *run) resolvePending(project string) {
 	record.ResolvePending(r.c, project, storagePending(), notebookPending())
 }
 
+// ResolvePendingOf resolves, with c, the pending creates of project's
+// workbench and storage whose create-id is one of nonces
+// (record.ResolvePendingOf), under the project's lock: a project recipe's
+// Clean up, for what its run may have made.
+func ResolvePendingOf(c *kube.Client, project string, nonces []string) {
+	record.ResolvePendingOf(c, project, nonces, storagePending(), notebookPending())
+}
+
 // createTracked creates obj (send: its create) through
 // record.CreateTracked; del deletes it again by UID.
 func (r *run) createTracked(kind record.PendingKind, project, name string, obj map[string]any, send func(o map[string]any) ([]byte, error), del func(dc *kube.Client, uid string) error) record.TrackedResult {

@@ -679,12 +679,12 @@ export const scenarios = {
   // Sample changes wait for /__docs/advance: a row shows its operation.
   "env-samples-gated": (w) => { scenarios["env-samples-new"](w); w.gated = true; },
 };
-for (const name of ["healthy", "prerequisite-missing", "operand-missing", "module-backoff", "certificate-stale", "apply-failures", "upgrade-gates", "conversion-webhook", "leftovers"]) {
+for (const name of ["healthy", "prerequisite-missing", "operand-missing", "module-backoff", "certificate-stale", "apply-failures", "upgrade-gates", "conversion-webhook", "leftovers", "apiservice-unavailable"]) {
   scenarios[`diag-${name}`] = (w) => {
     w.diagnostics = F.diagnostics(name);
     // The operator cannot convert the DSC to v3: the Components page reads it as v2.
     if (name === "conversion-webhook") w.components = F.conversionFallbackComponents();
-    else if (name !== "healthy") w.components = F.notReadyComponents();
+    else if (name !== "healthy" && name !== "apiservice-unavailable") w.components = F.notReadyComponents();
     if (name === "module-backoff") w.gated = true;
   };
 }

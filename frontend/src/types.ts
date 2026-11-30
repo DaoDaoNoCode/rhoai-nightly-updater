@@ -2416,8 +2416,8 @@ export interface RecipeRunStep {
   created?: boolean;
 }
 
-/** Why a running run starts no other step (pkg/types RecipeRunStatus Ending); "internal": the runner broke. */
-export type RecipeRunEnding = "failed" | "stopped" | "cancelled" | "restart" | "gate" | "timeout" | "lock_lost" | "internal";
+/** Why a running run starts no other step (pkg/types RecipeRunStatus Ending); "internal": the runner broke; "record": the run's record could not be written. */
+export type RecipeRunEnding = "failed" | "stopped" | "cancelled" | "restart" | "gate" | "timeout" | "lock_lost" | "internal" | "record";
 
 /** The record of the last recipe run (pkg/types RecipeRun). */
 export interface RecipeRun {
@@ -2676,6 +2676,8 @@ export interface KeycloakStatus {
   /** Test users whose MaaS API keys Clean up could not verify as revoked, and the commands that revoke them without the gateway. */
   keysUnverified?: string[];
   keysCommands?: string;
+  /** Listing a legacy test user name's keys also shows a same-named OpenShift user's keys. */
+  keysCaution?: string;
 }
 
 export interface KeycloakPart {

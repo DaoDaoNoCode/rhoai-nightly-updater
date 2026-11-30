@@ -27,7 +27,7 @@ func init() { types.SetDocsVersion(Version) }
 // TEMPLATE_REVISION env var; bump both together whenever a template change
 // matters to the running code (probes, listeners, strategy, timeouts, RBAC).
 // An install whose template predates the variable reports revision "".
-const ExpectedTemplateRevision = "8"
+const ExpectedTemplateRevision = "9"
 
 // templateRevision reads the revision of the template that deployed us.
 func templateRevision() string {
