@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -145,9 +147,35 @@ func keycloakIsLegacyName(name string) bool {
 }
 
 // keycloakLegacyRealm: the recorded realm was imported by an earlier build,
-// so its test users have the legacy names.
+// so its test users have the legacy names, or a Clean up of such a realm
+// still has their keys to verify. A record without UserScheme was written
+// by a build from main, whose realms always had the legacy names: realms
+// with rnu-kc:<kind> users were only made by builds that also record
+// UserScheme.
 func keycloakLegacyRealm(rec KeycloakRecord) bool {
-	return rec.UserScheme == "" && (rec.RealmDone || rec.RealmImportUID != "")
+	if rec.UserScheme != "" {
+		return false
+	}
+	if rec.RealmDone || rec.RealmImportUID != "" || rec.LegacyUsers {
+		return true
+	}
+	return slices.ContainsFunc(rec.KeysUnverified, keycloakIsLegacyName)
+}
+
+// keycloakLegacyCaution warns about the legacy names among names: MaaS owns
+// keys by user name alone, so their listing also shows the keys of an
+// OpenShift user of the same name ("" without such names).
+func keycloakLegacyCaution(names []string) string {
+	var legacy []string
+	for _, n := range names {
+		if keycloakIsLegacyName(n) {
+			legacy = append(legacy, n)
+		}
+	}
+	if len(legacy) == 0 {
+		return ""
+	}
+	return "Caution: listing the keys of " + strings.Join(legacy, ", ") + " shows every key owned by that user name, so the keys of an OpenShift user of the same name appear too (MaaS owns keys by user name alone). Revoke only keys created after the realm was connected (this tool did not record that time) that you know a test user made."
 }
 
 // keycloakEmail is a test user's email: its kind under "rnu-kc-".
@@ -237,8 +265,12 @@ type KeycloakRecord struct {
 	// (keycloakUserPrefix); a realm an earlier build imported has none and
 	// its users are named rnu-kc-<kind> (keycloakLegacyName).
 	UserScheme string `json:"userScheme,omitempty"`
-	At         string `json:"at,omitempty"`
-	By         string `json:"by,omitempty"`
+	// LegacyUsers: Clean up found a realm with the legacy names; it stays
+	// until the keys are no longer unverified, so a retry after the realm
+	// is deleted still uses those names.
+	LegacyUsers bool   `json:"legacyUsers,omitempty"`
+	At          string `json:"at,omitempty"`
+	By          string `json:"by,omitempty"`
 }
 
 // Empty: nothing Clean up removes is recorded (the namespace and the

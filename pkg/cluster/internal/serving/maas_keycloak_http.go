@@ -465,8 +465,9 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret, nam
 			return out
 		}
 		var list struct {
-			Object string `json:"object"`
-			Data   *[]struct {
+			Object  string `json:"object"`
+			HasMore bool   `json:"has_more"`
+			Data    *[]struct {
 				ID       string `json:"id"`
 				Username string `json:"username"`
 				Status   string `json:"status"`
@@ -487,7 +488,11 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret, nam
 			}
 		}
 		if listOnly {
-			out.problem = fmt.Sprintf("%d active key(s) listed, none revoked: %s can also be an OpenShift user's name, and MaaS owns keys by name only, so check whose they are and revoke them by hand", len(*list.Data), name)
+			count := fmt.Sprint(len(*list.Data))
+			if list.HasMore || len(*list.Data) >= 100 {
+				count = "at least " + count
+			}
+			out.problem = fmt.Sprintf("%s active key(s) listed, none revoked: %s can also be an OpenShift user's name, and MaaS owns keys by name only, so check whose they are and revoke them by hand", count, name)
 			return out
 		}
 		if len(todo) == 0 {
@@ -564,6 +569,9 @@ func KeycloakAdminKeyCommands(infra string, users []string) string {
 	for _, u := range users {
 		hdr := "-H 'X-MaaS-Username: " + u + "' -H 'X-MaaS-Group: [\"system:authenticated\",\"" + keycloakUsersGroup + "\"]'"
 		b.WriteString("# " + u + ": list its active keys, then revoke each id listed\n")
+		if keycloakIsLegacyName(u) {
+			b.WriteString("# Caution: this lists every key owned by the name " + u + ", also an OpenShift user's of that name: revoke only keys created after the realm was connected that a test user made\n")
+		}
 		b.WriteString("curl -sk " + hdr + " -H 'Content-Type: application/json' \\\n  -d '{\"filters\":{\"username\":\"" + u + "\",\"status\":[\"active\"],\"includeEphemeral\":true}}' \"$SCHEME://localhost:18443/v1/api-keys/search\"\n")
 		b.WriteString("curl -sk " + hdr + " -X DELETE \"$SCHEME://localhost:18443/v1/api-keys/<id>\"\n")
 	}

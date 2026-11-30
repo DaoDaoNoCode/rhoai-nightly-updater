@@ -403,6 +403,7 @@ export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, k
                       : "Clean up has not yet seen the MaaS gateway stop accepting the realm, so a listing now would prove nothing. Run Clean up again: it gives the commands once the gateway no longer accepts the realm."}
                   </Content>
                 </StackItem>
+                {k.keysCaution && <StackItem><Content component="p">{k.keysCaution}</Content></StackItem>}
                 {k.keysCommands && <StackItem><CopyableCode id="keycloak-keys-commands" label="the commands" code={k.keysCommands} /></StackItem>}
                 {baseReason && <StackItem><HelperText><HelperTextItem>{baseReason}</HelperTextItem></HelperText></StackItem>}
               </Stack>

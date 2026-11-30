@@ -801,7 +801,7 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 	}
 	switch {
 	case req.ConfirmKeysRevoked && confirmWhy == "":
-		rec.KeysUnverified, rec.WasConnected = nil, false
+		rec.KeysUnverified, rec.WasConnected, rec.LegacyUsers = nil, false, false
 		if err := writeKeycloakRecord(c, rec); err != nil {
 			return m.Fail("keycloak-keys", err.Error(), keycloakCode(err), "record write failed")
 		}
@@ -878,6 +878,7 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		keyLines = strings.Join(lines, ". ")
 		rec.KeysUnverified = outstanding
 		rec.WasConnected = len(outstanding) > 0
+		rec.LegacyUsers = legacy && len(outstanding) > 0
 		if err := writeKeycloakRecord(c, rec); err != nil {
 			return m.Fail("keycloak-keys", err.Error(), keycloakCode(err), "record write failed")
 		}
@@ -1095,6 +1096,9 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 			why = keyLines + "; a key made " + when + " cannot be ruled out, and keys outlive the realm"
 		}
 		msg := done + " Not verified: " + why + ". The MaaS gateway no longer accepts the realm: list their keys with the commands in the log (they do not cross the MaaS gateway), revoke any listed, then choose that you revoked them on the MaaS tab."
+		if caution := keycloakLegacyCaution(rec.KeysUnverified); caution != "" {
+			msg += " " + caution
+		}
 		res, _ := m.Fail("keycloak-keys", msg, "keys_unverified", "keys not verified")
 		infra, _ := MaaSInfraNamespace(c)
 		res.Logs = append(res.Logs, KeycloakAdminKeyCommands(infra, rec.KeysUnverified))
@@ -1223,7 +1227,13 @@ func keycloakWaitGatewayDrop(c *kube.Client, rec KeycloakRecord, expected string
 			return false, err
 		}
 		last.auth = again
-		return !again.names, nil
+		if again.names {
+			// The AuthPolicy names the realm again: the refusals before
+			// count for nothing.
+			last.rejections = 0
+			return false, nil
+		}
+		return true, nil
 	})
 	return ok, last, err
 }

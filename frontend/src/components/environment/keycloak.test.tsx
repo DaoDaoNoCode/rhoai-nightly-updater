@@ -212,6 +212,10 @@ describe("MaaS test sign-in (Keycloak)", () => {
     cleanup();
     renderSection({ ...base, keysCommands: "oc port-forward -n redhat-ai-gateway-infra svc/maas-api 18443:8443" });
     expect(screen.getByRole("button", { name: "I revoked them, finish clean-up" })).not.toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByText(/Caution:/)).toBeNull();
+    cleanup();
+    renderSection({ ...base, keysUnverified: ["rnu-kc-org-member"], keysCommands: "oc port-forward", keysCaution: "Caution: listing the keys of rnu-kc-org-member shows every key owned by that user name" });
+    expect(screen.getByText(/Caution: listing the keys of rnu-kc-org-member/)).toBeInTheDocument();
     // MaaS no longer accepts the realm: Clean up cannot revoke them any more.
     expect(screen.getByRole("button", { name: "Run Clean up again" })).toHaveAttribute("aria-disabled", "true");
   });

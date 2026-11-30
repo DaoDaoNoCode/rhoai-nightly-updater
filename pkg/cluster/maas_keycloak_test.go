@@ -1643,3 +1643,87 @@ func TestKeycloakLegacyRealmKeysListedNotRevoked(t *testing.T) {
 	}
 	k.finish(t)
 }
+
+// Two refusals, then the confirming read of the AuthPolicy names the realm
+// again: the refusals count for nothing, and one more refusal after the
+// policy drops the realm again is not proof either.
+func TestKeycloakCleanupReReadSeesTheIssuer(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	issuer := "https://" + k.idp.host + "/realms/rnu-maas-test"
+	k.authNotEnforced = true
+	k.idp.detachedConfig = []int{http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusOK}
+	reads := 0
+	prev := k.f.onGet
+	k.f.onGet = func(key fakeKey, obj map[string]any) {
+		// Under the fake's lock: the tenant is read from its objects.
+		ten := k.f.objects[fakeKey{gv: "maas.opendatahub.io/v1alpha1", ns: "ai-tenants", plural: "aitenants", name: "models-as-a-service"}]
+		if fakePath(key) == kcAuth && ensureMap(ten, "spec")["oidc"] == nil {
+			reads++
+			k.authKeeps = ""
+			if reads == 3 {
+				k.authKeeps = issuer
+			}
+		}
+		prev(key, obj)
+	}
+	res, _ := k.run(t, "teardown")
+	if res.ErrorCode != "timeout" || !k.f.has(kcCR) || k.record(t).DropVerified != "" {
+		t.Fatalf("verified after the AuthPolicy named the realm again: %+v (reads %d)", res, reads)
+	}
+}
+
+// A legacy realm's Clean up keeps its names after the realm is deleted: a
+// retry lists the same three legacy names only, with the caution that a
+// same-named OpenShift user's keys show too, and a full page is "at least".
+func TestKeycloakLegacyRealmRetryKeepsTheNames(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	rec := k.record(t)
+	rec.UserScheme = ""
+	data, _ := json.Marshal(rec)
+	if err := serving.WriteKeycloakRecordForTest(k.u, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	var many []string
+	for i := range 100 {
+		many = append(many, fmt.Sprintf("m%d", i))
+	}
+	k.idp.keys = map[string][]string{"rnu-kc-org-member": many}
+	res, _ := k.run(t, "teardown")
+	if res.ErrorCode != "keys_unverified" || k.f.has(kcCR) || !strings.Contains(strings.Join(res.Logs, "\n"), "at least 100 active key(s) listed") ||
+		!strings.Contains(res.Message, "Caution: listing the keys of rnu-kc-org-admin, rnu-kc-org-member, rnu-kc-no-org shows every key owned by that user name") ||
+		!strings.Contains(strings.Join(res.Logs, "\n"), "# Caution: this lists every key owned by the name rnu-kc-org-admin") {
+		t.Fatalf("first: %+v", res)
+	}
+	res, _ = k.run(t, "teardown")
+	want := "rnu-kc-org-admin,rnu-kc-org-member,rnu-kc-no-org"
+	if got := strings.Join(k.record(t).KeysUnverified, ","); res.ErrorCode != "keys_unverified" || got != want {
+		t.Fatalf("retry: %s %+v", got, res)
+	}
+	if st, _ := GetKeycloakStatus(k.u); !strings.HasPrefix(st.KeysCaution, "Caution:") || !strings.Contains(st.CleanupPlan[0], "Caution:") {
+		t.Fatalf("status: %+v", st)
+	}
+	k.finish(t)
+	if rec := k.record(t); rec.LegacyUsers || len(rec.KeysUnverified) != 0 {
+		t.Fatalf("record: %+v", rec)
+	}
+}
+
+// The status gives the key commands (and so the confirmation) only when
+// its own read of the AuthPolicy succeeded: a failed read hides them.
+func TestKeycloakStatusHidesKeyCommandsWithoutAGatewayRead(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" {
+		t.Fatalf("%+v", res)
+	}
+	if st, _ := GetKeycloakStatus(k.u); st.KeysCommands == "" {
+		t.Fatalf("verified drop: %+v", st)
+	}
+	k.f.fail["GET /apis/kuadrant.io/v1/namespaces/openshift-ingress/authpolicies"] = http.StatusInternalServerError
+	st, _ := GetKeycloakStatus(k.u)
+	if st.KeysCommands != "" || !strings.HasPrefix(st.CleanupPlan[0], "This tool cannot check whether MaaS dropped the realm now; try again") {
+		t.Fatalf("failed read: %+v", st)
+	}
+}

@@ -631,7 +631,7 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	// What Clean up still owes: a stale mark, the gateway's reconciliation,
 	// and keys whose revocation is not verified.
 	st.StaleMark = tenErr == nil && tenFound && len(ten.Spec.OIDC) == 0 && ten.mark() != ""
-	var gatewayNamesIssuer bool
+	var gatewayNamesIssuer, gatewayRead bool
 	var gatewayErr error
 	if !st.Connected {
 		for _, i := range []string{rec.AuthIssuerPending, rec.Issuer} {
@@ -644,6 +644,7 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 				gatewayErr = err
 				break
 			}
+			gatewayRead = true
 			st.GatewayNamesRealm = st.GatewayNamesRealm || has
 			if i == rec.Issuer {
 				gatewayNamesIssuer = has
@@ -659,16 +660,23 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 		st.KeysUnverified = rec.KeysUnverified
 		users := strings.Join(rec.KeysUnverified, ", ")
 		// The commands are given only once a Clean up saw the gateway stop
-		// accepting the realm (DropVerified): a listing before proves nothing.
-		dropped := !st.Connected && rec.AuthIssuerPending == "" && !st.GatewayNamesRealm && (rec.Issuer == "" || rec.DropVerified == rec.Issuer)
+		// accepting the realm (DropVerified) and this read of its AuthPolicy
+		// succeeded: a listing before proves nothing.
+		readNow := gatewayErr == nil && gatewayRead
+		dropped := !st.Connected && rec.AuthIssuerPending == "" && !st.GatewayNamesRealm && (rec.Issuer == "" || (readNow && rec.DropVerified == rec.Issuer))
 		line := "Try again to revoke the MaaS API keys of " + users + " (each with its own token); the MaaS gateway still accepts the realm"
 		switch {
+		case !st.Connected && gatewayErr != nil:
+			line = "This tool cannot check whether MaaS dropped the realm now; try again. The commands that list the keys of " + users + " are shown once it can"
 		case dropped:
 			infra, _ := MaaSInfraNamespace(c)
 			st.KeysCommands = KeycloakAdminKeyCommands(infra, rec.KeysUnverified)
 			line = "List the MaaS API keys of " + users + " with the commands and revoke any listed (MaaS no longer accepts the realm's tokens, so Clean up cannot check them), then forget them"
 		case !st.Connected:
 			line = "Run Clean up again: it waits until the MaaS gateway no longer accepts the realm, then gives the commands that list the keys of " + users
+		}
+		if st.KeysCaution = keycloakLegacyCaution(rec.KeysUnverified); st.KeysCaution != "" {
+			line += ". " + st.KeysCaution
 		}
 		st.CleanupPlan = append([]string{line}, st.CleanupPlan...)
 	}
