@@ -49,3 +49,13 @@ func resolveModelsPending(c *kube.Client, project string) {
 		record.ResolvePending(c, project, modelPending())
 	}
 }
+
+// ResolveModelsPendingOf resolves, with c, the pending creates of
+// project's models whose create-id is one of nonces
+// (record.ResolvePendingOf), under the project's lock: a project recipe's
+// Clean up, for what its run may have made (never another model's).
+func ResolveModelsPendingOf(c *kube.Client, project string, nonces []string) {
+	if project != "" {
+		record.ResolvePendingOf(c, project, nonces, modelPending())
+	}
+}

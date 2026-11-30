@@ -48,7 +48,10 @@ type mlflowFake struct {
 	onRequest func(method, path string)
 	requests  []string
 
-	nextID      int
+	nextID int
+	// clock gives each created model, MCP server and skill its
+	// creation_timestamp (ms), one later than the last.
+	clock       int64
 	experiments map[string]*fakeExperiment // by id
 	runs        map[string]*fakeRun
 	models      map[string]*fakeModel
@@ -70,12 +73,15 @@ type fakeRun struct {
 }
 
 type fakeModel struct {
+	// created is its creation_timestamp (0: not reported).
+	created  int64
 	tags     map[string]string
 	versions []string // run ids
 	aliases  map[string]string
 }
 
 type fakeMCP struct {
+	created     int64
 	tags        map[string]string
 	versions    map[string]string // version -> status
 	endpoints   int
@@ -84,6 +90,7 @@ type fakeMCP struct {
 }
 
 type fakeSkill struct {
+	created  int64
 	tags     map[string]string
 	versions int          // the highest version number
 	deleted  map[int]bool // versions deleted since
@@ -103,6 +110,20 @@ func sortedKeys(m map[string]string) []string {
 
 // fakeCaller is the user MLflow records as created_by for the tool's token.
 const fakeCaller = "system:serviceaccount:rhoai-nightly-updater:rhoai-nightly-updater"
+
+// tick is the next creation_timestamp (ms).
+func (f *mlflowFake) tick() int64 {
+	f.clock++
+	return 1700000000000 + f.clock
+}
+
+// orZero is a creation_timestamp as MLflow answers it: null when not set.
+func orZero(ms int64) any {
+	if ms == 0 {
+		return nil
+	}
+	return ms
+}
 
 // orNull is created_by as MLflow answers it: null when unknown.
 func orNull(s string) any {
@@ -536,13 +557,13 @@ func (f *mlflowFake) handle(w http.ResponseWriter, r *http.Request, rule mlflowF
 		for a, v := range m.aliases {
 			aliases = append(aliases, map[string]string{"alias": a, "version": v})
 		}
-		f.writeJSON(w, map[string]any{"registered_model": map[string]any{"name": r.URL.Query().Get("name"), "tags": tagList(m.tags), "aliases": aliases}})
+		f.writeJSON(w, map[string]any{"registered_model": map[string]any{"name": r.URL.Query().Get("name"), "tags": tagList(m.tags), "aliases": aliases, "creation_timestamp": orZero(m.created)}})
 	case "POST /api/2.0/mlflow/registered-models/create":
 		if f.models[str("name")] != nil {
 			f.mlflowError(w, 400, "RESOURCE_ALREADY_EXISTS", "model exists")
 			return
 		}
-		f.models[str("name")] = &fakeModel{tags: tagsOf(body), aliases: map[string]string{}}
+		f.models[str("name")] = &fakeModel{tags: tagsOf(body), aliases: map[string]string{}, created: f.tick()}
 		f.writeJSON(w, map[string]any{"registered_model": map[string]string{"name": str("name")}})
 	case "DELETE /api/2.0/mlflow/registered-models/delete":
 		if f.models[str("name")] == nil {
@@ -682,7 +703,7 @@ func (f *mlflowFake) handleRegistry(w http.ResponseWriter, rule mlflowFakeRule, 
 		for i := 0; i < srv.endpoints; i++ {
 			eps = append(eps, map[string]string{"id": strconv.Itoa(i)})
 		}
-		f.writeJSON(w, map[string]any{"name": name, "status": status, "access_endpoints": eps, "tags": srv.tags, "description": srv.description, "created_by": orNull(srv.createdBy)})
+		f.writeJSON(w, map[string]any{"name": name, "status": status, "access_endpoints": eps, "tags": srv.tags, "description": srv.description, "created_by": orNull(srv.createdBy), "creation_timestamp": orZero(srv.created)})
 	case "GET /api/3.0/mlflow/mcp-servers/{mcp}/versions":
 		if srv == nil {
 			notFound()
@@ -736,7 +757,7 @@ func (f *mlflowFake) handleRegistry(w http.ResponseWriter, rule mlflowFakeRule, 
 			return
 		}
 		if srv == nil {
-			srv = &fakeMCP{tags: map[string]string{}, versions: map[string]string{}, createdBy: fakeCaller}
+			srv = &fakeMCP{tags: map[string]string{}, versions: map[string]string{}, createdBy: fakeCaller, created: f.tick()}
 			f.mcp[name] = srv
 		}
 		v := fmt.Sprint(sj["version"])
@@ -801,7 +822,7 @@ func (f *mlflowFake) handleRegistry(w http.ResponseWriter, rule mlflowFakeRule, 
 				break
 			}
 		}
-		f.writeJSON(w, map[string]any{"name": name, "latest_version": latest, "tags": sk.tags, "created_by": orNull(sk.createdBy)})
+		f.writeJSON(w, map[string]any{"name": name, "latest_version": latest, "tags": sk.tags, "created_by": orNull(sk.createdBy), "creation_timestamp": orZero(sk.created)})
 	case "GET /api/3.0/mlflow/skills/{skill}/versions":
 		if sk == nil {
 			notFound()
@@ -838,7 +859,7 @@ func (f *mlflowFake) handleRegistry(w http.ResponseWriter, rule mlflowFakeRule, 
 			return
 		}
 		if sk == nil {
-			sk = &fakeSkill{tags: map[string]string{}, createdBy: fakeCaller}
+			sk = &fakeSkill{tags: map[string]string{}, createdBy: fakeCaller, created: f.tick()}
 			f.skills[name] = sk
 		}
 		sk.versions++

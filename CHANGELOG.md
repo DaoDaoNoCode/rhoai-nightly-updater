@@ -973,6 +973,59 @@ it is redeployed.
   the record cannot be read, the preview says the part cannot be checked now
   and Clean up refuses, keeping the run's record for a retry. No API answer
   carries the create-id.
+- **A project recipe's Clean up no longer loses a part whose record write
+  never happened.** When the updater stopped after a step's create and before
+  the part's record held the object, Clean up skipped the part (its record did
+  not hold the object), replaced the run's record, and the object stayed with
+  nothing left to say it was the run's. Clean up now resolves those creates
+  first, under the project's lock, as the part's own Set up and Delete do: an
+  object that carries the run's create-id and was made in its create's time
+  window is recorded as this tool's and removed with the others. The preview
+  lists it to remove and writes nothing. An object with another run's
+  create-id, or made outside the window, is never adopted or removed. When it
+  cannot be told yet (a read fails, the object cannot be recorded now, or the
+  create may still be under way), Clean up refuses and keeps the run's record.
+  Clean up resolves only the pending creates that carry the run's own
+  create-ids, never another run's, and only once every other check passed:
+  a refused Clean up writes nothing.
+  Once the create's time bound has passed, the object is read again before
+  it counts as never made: a read that came just before the bound and a
+  create that committed right after it leave the part unresolved.
+- **A recipe step starts only once the run's record says so.** The write that
+  marks a batch of steps running, with the create-ids project steps plan
+  for their parts, could fail and only be logged, and the steps ran anyway:
+  a create then made an object no record tied to the run. Now a failed write
+  starts none of them: they are pending again, the run stops with "the run's
+  record could not be written (HTTP ...), so no step started" (errorCode
+  `record_unavailable`, ending `record` while other steps finish), the lock
+  is given back, and Resume continues with them.
+- **A recipe run writes its outcome before it gives its lock back.** The run's
+  last record write ran beside the lock's release, so a Resume or Clean up
+  could take the lock, read the attempt before, and replace it; the late
+  write was then refused and the outcome and the run's latest parts were
+  lost. The last write now runs under the lock (at most 5 seconds; the
+  lease outlasts it). When it fails, the lock is still given back, and the
+  operation's outcome and the activity entry say the record keeps an earlier
+  state, which Resume and Clean up go by, and name the parts only that write
+  held (a project's pipeline server, playground and MLflow samples), which
+  Clean up then leaves. The write is tried once more first (both within the
+  5 seconds). A record that holds another run now (a newer run started) is
+  said as such, at the run's end and when it stops a batch from starting
+  (errorCode `record_replaced`, no Resume offered).
+- **A project recipe's Clean up no longer deletes an MLflow sample added
+  again since the run.** Runs remembered only the sample's ID, so a sample
+  removed and added again (by anyone) before Clean up was deleted with its
+  registered model versions. A run now records each sample's identity as it
+  added it (the training experiment's ID and the registered model's creation
+  time; the MCP server's and skill's creation times), and Clean up removes a
+  sample only while that identity is the same. A sample added again since,
+  one MLflow does not report creation times for, and those of runs recorded
+  before this change are left unchanged; the Clean up preview and the step's
+  result say which and why (remove them on the MLflow tab if not needed).
+  Each object is checked on its own (a Clean up that removed the registered
+  model and failed on the experiment removes the experiment on its retry,
+  and is not done while it is there), is read again right before its delete,
+  and the experiment is deleted by its recorded ID.
 - **A failed access review refuses only what needs it.** On a project's
   page (users who are not cluster-admins), one SelfSubjectAccessReview
   that fails no longer makes every action unknown: only the actions, and

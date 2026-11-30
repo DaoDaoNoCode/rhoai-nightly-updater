@@ -282,8 +282,11 @@ export const RecipeRunCard: React.FC<{
           </Alert>
         );
       } else {
-        const warn = ending === "timeout" || ending === "lock_lost" || ending === "internal";
-        const title = ending === "restart" ? "Stopping: the updater is restarting" : ending === "internal" ? "Stopping: an internal error in the updater" : warn ? "Stopping" : "Stopping as asked";
+        const warn = ending === "timeout" || ending === "lock_lost" || ending === "internal" || ending === "record";
+        const title = ending === "restart" ? "Stopping: the updater is restarting"
+          : ending === "internal" ? "Stopping: an internal error in the updater"
+            : ending === "record" ? "Stopping: the run's record cannot be saved"
+              : warn ? "Stopping" : "Stopping as asked";
         outcome = (
           <Alert variant={warn ? "warning" : "info"} isInline component="p" isLiveRegion title={title}>
             No other step starts; {finishing} {resumeLine}

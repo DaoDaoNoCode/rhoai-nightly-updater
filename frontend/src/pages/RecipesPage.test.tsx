@@ -374,6 +374,16 @@ describe("Recipes page", () => {
     expect(await screen.findByRole("tooltip")).toHaveTextContent("No other step starts: the run stops once the running steps finish.");
   });
 
+  it("the run's record could not be saved before new steps: stopping with that reason, a warning", async () => {
+    stubApi({ "GET /api/recipes/run": runStatus({ steps: steps(4, "running") }, { running: true, ending: "record" }) });
+    renderPage(<RecipesPage />, "/recipes", { operation: async () => RECIPE_OPERATION });
+    await settleApps();
+    await settle();
+    expect(screen.getByText("Stopping: the run's record cannot be saved")).toBeInTheDocument();
+    expect(screen.getByText(/No other step starts; S3 storage finishes first, then the run stops\. Resume runs the steps that are not set up\./)).toBeInTheDocument();
+    expect(screen.queryByText("Stopping as asked")).not.toBeInTheDocument();
+  });
+
   it("stop with steps in flight: says which finish first", async () => {
     const two = steps(4, "running").map((s) => (s.id === "mlflow" ? { ...s, status: "running" as const, startedAt: new Date(Date.now() - 30_000).toISOString() } : s));
     stubApi({ "GET /api/recipes/run": runStatus({ steps: two }, { running: true, stopRequested: true, ending: "stopped" }) });

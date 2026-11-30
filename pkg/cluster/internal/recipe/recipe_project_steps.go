@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -120,7 +121,8 @@ var clusterStepNames = map[string]string{
 }
 
 // sampleCreatedPrefix starts the created part of an MLflow sample a run
-// added: "mlflow-samples:<sample id>".
+// added: "mlflow-samples:<sample id>", with the sample's identity as it was
+// then (SampleStatus Identity) as its UID.
 const sampleCreatedPrefix = StepMLflowSamples + ":"
 
 // ProjectStepCatalog is the steps a project recipe offers, in run order.
@@ -281,13 +283,17 @@ func ProjectCleanup(run *types.RecipeRun) (types.ProjectRecipe, bool) {
 	}
 	p := run.ProjectRecipe
 	spec := types.ProjectRecipe{Project: p.Project, ProjectUID: p.ProjectUID, Steps: steps, Cleanup: true, CleanupOf: run.ID}
-	parts, samples := run.CreatedParts, []string(nil)
+	parts, samples, identities := run.CreatedParts, []string(nil), map[string]string{}
 	if p.Cleanup {
 		spec.CleanupOf, parts, samples = p.CleanupOf, p.Parts, slices.Clone(p.Samples)
+		maps.Copy(identities, p.SampleIdentities)
 	} else {
 		for _, part := range run.CreatedParts {
 			if id, ok := strings.CutPrefix(part.Part, sampleCreatedPrefix); ok {
 				samples = append(samples, id)
+				if part.UID != "" {
+					identities[id] = part.UID
+				}
 			}
 		}
 	}
@@ -297,6 +303,9 @@ func ProjectCleanup(run *types.RecipeRun) (types.ProjectRecipe, bool) {
 	if slices.Contains(steps, StepMLflowSamples) {
 		spec.Samples = samples
 		slices.Sort(spec.Samples)
+		if len(identities) > 0 {
+			spec.SampleIdentities = identities
+		}
 	}
 	for _, part := range parts {
 		if slices.Contains(steps, part.Part) && part.Part != StepMLflowSamples {
@@ -346,7 +355,7 @@ func projectStepFuncs(id string, spec types.ProjectRecipe) (checkFunc, runFunc) 
 	probe := partProbes(p, spec.Model)[id]
 	if spec.Cleanup {
 		if id == StepMLflowSamples {
-			return checkRemoveSamples(p, spec.Samples), runRemoveSamples(p, spec.Samples)
+			return checkRemoveSamples(p, spec.Samples, spec.SampleIdentities), runRemoveSamples(p, spec.Samples, spec.SampleIdentities)
 		}
 		remove := map[string]func(*kube.Client, func(types.UpdateStepEvent)) (*types.OperationResponse, error){
 			// The data volume is kept: deleting it is the page's typed
@@ -374,7 +383,14 @@ func projectStepFuncs(id string, spec types.ProjectRecipe) (checkFunc, runFunc) 
 			return nil, nil
 		}
 		return removalCheck(probe, partUID(spec, id)), func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-			return remove(c, emit)
+			// The Clean up resolved its run's pending creates before it
+			// began (ResolvePendingParts, by the run's create-ids): the
+			// part's removal resolves none itself, never another run's.
+			ctx := c.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			return remove(c.WithContext(record.WithoutPendingResolution(ctx)), emit)
 		}
 	}
 	switch id {
@@ -521,6 +537,16 @@ func claimingCheck(id string, reads map[string]partObject, check checkFunc) chec
 	}
 }
 
+// PartTracked reports whether the part a project step records (id, or
+// "<id>:...") is one whose create the run plans a create-id for before the
+// step starts (trackedObjects): Resume and Clean up tell it as the run's
+// from that, also when the run's later record writes failed.
+func PartTracked(part string) bool {
+	id, _, _ := strings.Cut(part, ":")
+	_, ok := trackedObjects[id]
+	return ok
+}
+
 // trackedObjects are the project steps whose part's object is created
 // through record.CreateTracked (its create may be left pending), with that
 // object's pending part and kind: the project S3 storage's Deployment,
@@ -573,20 +599,35 @@ func partObjects(project, model string) map[string]partObject {
 
 // ResolvePendingParts settles, for spec, the Clean up of run (a run that
 // set up, not a Clean up), the creates of run's steps it did not record
-// (left pending, or the updater stopped first): a part counts as the
+// (left pending, or the updater stopped first). A part counts as the
 // run's, with its object's UID, only when the object there now carries a
 // create-id the run planned for the step (the object is the one the
 // step's create made, record.CarriesCreateID) and the part's record holds
-// that object's UID (it is this tool's, adopted since or recorded).
-// That replaces a UID the run recorded for the part in an earlier attempt
-// (an object made again since by a later attempt). Anything else adds
-// nothing: the part stays one Clean up leaves unchanged. A read that
-// fails leaves a part the run did not record unresolved, with why (the
-// answer, by step): the caller must not clean up as if it were not there;
-// a part the run recorded keeps its UID.
-func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.ProjectRecipe) map[string]string {
+// that object's UID (it is this tool's, adopted since or recorded). That
+// replaces a UID the run recorded for the part in an earlier attempt (an
+// object made again since by a later attempt).
+//
+// The updater can stop after a step's create and before the part's record
+// holds the object: the create's pending entry (record.CreateTracked) then
+// names it, with the run's create-id. With adopt (a Clean up, under the
+// project's lock) each such part is resolved first, as the part's own Set
+// up and Delete do (resolvePartPending: the pending entry's object is
+// adopted when it carries its create-id and was made in its create's
+// window, record.Adoptable), so the record holds it and it counts. Without
+// adopt (the preview: no lock, no write) a part whose object the
+// resolution would adopt counts the same, and is returned in adoptable.
+//
+// Anything else adds nothing: the part stays one Clean up leaves
+// unchanged (an object with another run's create-id, or one made outside
+// its create's window, is never the run's). What cannot be told now
+// leaves the part unresolved, with why (the answer, by step): a read that
+// fails, an object the run made that cannot be recorded yet, or a create
+// that may still store its object. The caller must not clean up as if
+// such a part were not there. A part the run recorded keeps its UID when
+// its object cannot be read (its removal reads again).
+func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.ProjectRecipe, adopt bool) (unresolved map[string]string, adoptable []string) {
 	if run == nil || run.ProjectRecipe == nil || run.ProjectRecipe.Cleanup || spec == nil || !spec.Cleanup {
-		return nil
+		return nil, nil
 	}
 	nonces := map[string][]string{}
 	for _, p := range run.PendingParts {
@@ -594,11 +635,19 @@ func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.Proje
 			nonces[p.Part] = append(nonces[p.Part], p.Nonce)
 		}
 	}
-	var unresolved map[string]string
+	unknown := func(id, why string) {
+		if unresolved == nil {
+			unresolved = map[string]string{}
+		}
+		unresolved[id] = why
+	}
 	reads := partObjects(spec.Project, spec.Model)
 	for _, id := range projectStepOrder {
 		if len(nonces[id]) == 0 {
 			continue
+		}
+		if adopt {
+			resolvePartPending(c, id, spec.Project, nonces[id])
 		}
 		meta, found, recorded, err := reads[id](c)
 		if err != nil {
@@ -606,21 +655,88 @@ func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.Proje
 			if partUID(*spec, id) != "" {
 				continue // the part the run recorded stays; its removal reads again
 			}
-			if unresolved == nil {
-				unresolved = map[string]string{}
+			unknown(id, fmt.Sprintf("whether the run made it cannot be checked now (%s); try again", kube.FactReadProblem(err)))
+			continue
+		}
+		if found && meta.UID != "" && recorded == meta.UID && carriesAny(meta, nonces[id]) {
+			setPart(spec, id, meta.UID)
+			continue
+		}
+		entry, pending, err := runPendingCreate(c, id, spec.Project, nonces[id])
+		switch {
+		case err != nil:
+			kube.LogFactReadFailure("whether a project recipe run left a create pending cannot be read", "project recipe", err, "part", id)
+			unknown(id, fmt.Sprintf("whether the run made it cannot be checked now (%s); try again", kube.FactReadProblem(err)))
+		case !pending:
+			// No create of the run's is pending: the object there, if any,
+			// is not the one the run made.
+		case found && meta.UID != "" && record.Adoptable(meta, entry):
+			if adopt {
+				// The resolution above could not record it.
+				unknown(id, "the run made it, but this tool cannot take it on as its own now; try again")
+				continue
 			}
-			unresolved[id] = fmt.Sprintf("whether the run made it cannot be checked now (%s); try again", kube.FactReadProblem(err))
-			continue
+			setPart(spec, id, meta.UID)
+			adoptable = append(adoptable, id)
+		case !found && record.MayStillStore(entry):
+			unknown(id, "the run's create of it may still be under way; try again in a few minutes")
+		case !found:
+			// The create's bound has passed, but the read above may have
+			// come before it: only a read from now on says it stored
+			// nothing.
+			if _, again, _, err := reads[id](c); err != nil {
+				kube.LogFactReadFailure("whether a project recipe run made a part cannot be read", "project recipe", err, "part", id)
+				unknown(id, fmt.Sprintf("whether the run made it cannot be checked now (%s); try again", kube.FactReadProblem(err)))
+			} else if again {
+				unknown(id, "the run's create of it finished just now; try again")
+			}
 		}
-		if !found || meta.UID == "" || recorded != meta.UID || !carriesAny(meta, nonces[id]) {
-			continue
-		}
-		spec.Parts = slices.DeleteFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == id })
-		spec.Parts = append(spec.Parts, types.RecipeCreatedPart{Part: id, UID: meta.UID})
 	}
 	slices.SortFunc(spec.Parts, func(a, b types.RecipeCreatedPart) int { return byRunOrder(a.Part, b.Part) })
-	return unresolved
+	return unresolved, adoptable
 }
+
+// setPart makes uid the part id of spec (a Clean up's parts).
+func setPart(spec *types.ProjectRecipe, id, uid string) {
+	spec.Parts = slices.DeleteFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == id })
+	spec.Parts = append(spec.Parts, types.RecipeCreatedPart{Part: id, UID: uid})
+}
+
+// runPendingCreate is the pending entry (record.CreateTracked) of tracked
+// part id's object in project whose create-id is one of nonces (the run's),
+// read afresh; pending false when there is none.
+func runPendingCreate(c *kube.Client, id, project string, nonces []string) (record.PendingCreate, bool, error) {
+	entries, err := pendingCreates(c)
+	if err != nil {
+		return record.PendingCreate{}, false, err
+	}
+	want := trackedObjects[id]
+	for _, slot := range slices.Sorted(maps.Keys(entries)) {
+		if e := entries[slot]; e.Part == want.part && e.Kind == want.kind && e.Project == project && slices.Contains(nonces, e.Nonce) {
+			return e, true, nil
+		}
+	}
+	return record.PendingCreate{}, false, nil
+}
+
+// resolvePartPending resolves the pending creates of tracked part id in
+// project whose create-id is one of nonces (the run's: never another run's
+// or user's), as the part's own Set up and Delete do at their start
+// (record.ResolvePendingOf: it adopts, drops or keeps, never deletes);
+// pendingCreates reads the pending entries. Tests replace them.
+var (
+	resolvePartPending = func(c *kube.Client, id, project string, nonces []string) {
+		switch id {
+		case StepProjectS3:
+			storage.ResolveProjectS3PendingOf(c, project, nonces)
+		case StepWorkbench:
+			workbench.ResolvePendingOf(c, project, nonces)
+		case StepModel:
+			serving.ResolveModelsPendingOf(c, project, nonces)
+		}
+	}
+	pendingCreates = record.ReadPendingCreates
+)
 
 // presenceCheck is done when the tool's part is there.
 func presenceCheck(probe uidProbe, reason string) checkFunc {
@@ -864,7 +980,8 @@ func runAddSamples(project string) runFunc {
 }
 
 // recordAddedSamples records as the run's each sample of ids (absent
-// before the add) that is there now.
+// before the add) that is there now, with its identity (Clean up removes
+// it only while it is the same).
 func recordAddedSamples(c *kube.Client, s *State, project string, ids []string) {
 	rc, cancel := readWithin(c)
 	defer cancel()
@@ -872,39 +989,97 @@ func recordAddedSamples(c *kube.Client, s *State, project string, ids []string) 
 	if err != nil || !st.Available {
 		return
 	}
-	for _, id := range removableSamples(st, ids) {
-		s.AddCreated(types.RecipeCreatedPart{Part: sampleCreatedPrefix + id})
-	}
-}
-
-// removableSamples are the samples of ids whose state allows Remove.
-func removableSamples(st *types.MLflowSamplesStatus, ids []string) []string {
-	var out []string
-	for _, s := range st.Samples {
-		if slices.Contains(ids, s.ID) && slices.Contains(s.Actions, "remove") {
-			out = append(out, s.ID)
+	for _, sm := range st.Samples {
+		if removable(sm, ids) {
+			s.AddCreated(types.RecipeCreatedPart{Part: sampleCreatedPrefix + sm.ID, UID: sm.Identity})
 		}
 	}
-	return out
 }
 
-// checkRemoveSamples: none of the samples the run added is left → done.
-func checkRemoveSamples(project string, ids []string) checkFunc {
+// removable: s is one of ids and its state allows Remove.
+func removable(s types.SampleStatus, ids []string) bool {
+	return slices.Contains(ids, s.ID) && slices.Contains(s.Actions, "remove")
+}
+
+// verifiedSamples splits the removable samples of ids into those whose
+// objects there now are still the ones the run added (mlflow.AsAdded
+// against the identity the run recorded, identities; each object on its
+// own, so what a Clean up that stopped left is removed by its retry) and
+// the others, which are left unchanged: note says why, in plain words (""
+// when none is left). A sample whose identity is unknown, then or now (a
+// run recorded before identities, an MLflow that does not report creation
+// times), cannot be told from one removed and added again since, so it is
+// never removed automatically.
+func verifiedSamples(st *types.MLflowSamplesStatus, ids []string, identities map[string]string) (remove []string, note string) {
+	var changed, unknown []string
+	for _, s := range st.Samples {
+		if !removable(s, ids) {
+			continue
+		}
+		same, other := mlflow.AsAdded(s, identities[s.ID])
+		switch {
+		case same:
+			remove = append(remove, s.ID)
+		case other:
+			changed = append(changed, kube.FirstNonEmpty(s.Name, s.ID))
+		default:
+			unknown = append(unknown, kube.FirstNonEmpty(s.Name, s.ID))
+		}
+	}
+	var notes []string
+	if len(changed) > 0 {
+		notes = append(notes, fmt.Sprintf("%s %s added again since the run, so %s left unchanged", strings.Join(changed, ", "), kube.Verb(len(changed), "was", "were"), kube.Verb(len(changed), "it is", "they are")))
+	}
+	if len(unknown) > 0 {
+		notes = append(notes, fmt.Sprintf("this tool cannot tell whether %s %s the run added, so %s left unchanged (remove %s on the MLflow tab if not needed)",
+			strings.Join(unknown, ", "), kube.Verb(len(unknown), "is the one", "are the ones"), kube.Verb(len(unknown), "it is", "they are"), kube.Verb(len(unknown), "it", "them")))
+	}
+	return remove, strings.Join(notes, "; ")
+}
+
+// unreadableSamples says which samples of ids MLflow could not be read
+// for now ("" when none): a Clean up neither counts them as gone nor
+// removes anything then (fail closed: Clean up again reads them again).
+func unreadableSamples(st *types.MLflowSamplesStatus, ids []string) string {
+	var names []string
+	for _, s := range st.Samples {
+		if slices.Contains(ids, s.ID) && s.State == "unknown" {
+			names = append(names, kube.FirstNonEmpty(s.Name, s.ID))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Cannot read %s in MLflow now, so whether the run's samples are still there cannot be told. Nothing was removed; Clean up again tries again.", strings.Join(names, ", "))
+}
+
+// checkRemoveSamples: none of the samples the run added is left as it
+// added it → done (with why any are left unchanged). Otherwise not done,
+// its reason saying what is left unchanged.
+func checkRemoveSamples(project string, ids []string, identities map[string]string) checkFunc {
 	return func(c *kube.Client, _ *State) (Check, error) {
 		st, err := projectSamples(c, project)
 		if err != nil || !st.Available {
 			return Check{}, err
 		}
-		if len(removableSamples(st, ids)) > 0 {
-			return Check{}, nil
+		if msg := unreadableSamples(st, ids); msg != "" {
+			// Not done: the step fails and Clean up again reads it again.
+			return Check{Blocked: msg}, nil
 		}
-		return Check{Done: true, Reason: "the samples the run added are not there any more."}, nil
+		remove, note := verifiedSamples(st, ids, identities)
+		if len(remove) == 0 {
+			return Check{Done: true, Reason: kube.FirstNonEmpty(note, "the samples the run added are not there any more") + "."}, nil
+		}
+		if note != "" {
+			return Check{Reason: note + "."}, nil
+		}
+		return Check{}, nil
 	}
 }
 
 // runRemoveSamples is the MLflow tab's Remove of the samples the run
-// added, never others.
-func runRemoveSamples(project string, ids []string) runFunc {
+// added, never others, and only while each is still the one it added.
+func runRemoveSamples(project string, ids []string, identities map[string]string) runFunc {
 	return func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 		st, err := projectSamples(c, project)
 		if err != nil {
@@ -913,10 +1088,31 @@ func runRemoveSamples(project string, ids []string) runFunc {
 		if !st.Available {
 			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed; Resume tries again.", "prerequisites")
 		}
-		present := removableSamples(st, ids)
-		if len(present) == 0 {
-			return &types.OperationResponse{Success: true, Message: "The samples the run added are not there any more."}, nil
+		if msg := unreadableSamples(st, ids); msg != "" {
+			return fail(msg, "unknown")
 		}
-		return runSamples(c, types.MLflowSamplesRequest{Project: project, Action: "remove", Samples: present}, emit)
+		present, note := verifiedSamples(st, ids, identities)
+		if note != "" {
+			note = " " + strings.ToUpper(note[:1]) + note[1:] + "."
+		}
+		if len(present) == 0 {
+			if note == "" {
+				return &types.OperationResponse{Success: true, Message: "The samples the run added are not there any more."}, nil
+			}
+			return &types.OperationResponse{Success: true, Message: "No sample the run added is left to remove." + note}, nil
+		}
+		// Each object is read again right before its delete and left
+		// unchanged when it is not the recorded one any more (Expect).
+		expect := map[string]string{}
+		for _, id := range present {
+			expect[id] = identities[id]
+		}
+		res, err := runSamples(c, types.MLflowSamplesRequest{Project: project, Action: "remove", Samples: present, Expect: expect}, emit)
+		if res != nil && note != "" {
+			out := *res
+			out.Message += note
+			res = &out
+		}
+		return res, err
 	}
 }

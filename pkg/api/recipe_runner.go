@@ -93,9 +93,11 @@ var (
 )
 
 // recipeRecordTimeout bounds one write of the run record. The last one
-// runs at the same time as the marker clear (cluster.MarkerClearTimeout,
-// which is longer), so a draining pod's last step and its bookkeeping
-// still fit cluster.ShutdownDrainTimeout.
+// runs before the lock is given back, then the activity entry runs beside
+// the marker clear (cluster.MarkerClearTimeout, which is longer): a
+// draining pod's last step and its bookkeeping still fit
+// cluster.ShutdownDrainTimeout, and the lease (renewed until the release)
+// outlasts the write by far (leaseLossAfter).
 const recipeRecordTimeout = 5 * time.Second
 
 // recipeRunCap bounds a whole run: the sum of its steps' budgets. A safety
@@ -246,7 +248,7 @@ func copyRecipeRun(run *types.RecipeRun) *types.RecipeRun {
 	}
 	if run.ProjectRecipe != nil {
 		p := *run.ProjectRecipe
-		p.Steps, p.Samples = slices.Clone(p.Steps), slices.Clone(p.Samples)
+		p.Steps, p.Samples, p.SampleIdentities = slices.Clone(p.Steps), slices.Clone(p.Samples), maps.Clone(p.SampleIdentities)
 		cp.ProjectRecipe = &p
 	}
 	return &cp
@@ -390,7 +392,7 @@ func beginRecipeRun(c *cluster.Client, w http.ResponseWriter, st *recipeStart, r
 		runCtx: st.runCtx, cancelRun: st.cancelRun, opID: st.op.ID, gate: st.sw.gate, user: st.sw.user,
 		client: c, newBookkeeper: st.sw.newBookkeeper, state: state, steps: steps, done: done,
 		rr: recipes, name: rcp.Metadata.Name, kind: "recipe", doneMessage: fmt.Sprintf("Every step of recipe %s is set up.", rcp.Metadata.Name),
-		saveRun: saveRecipeRun, release: releaseClusterMutationLock,
+		saveRun: saveRecipeRun, release: releaseClusterMutationLock, written: copyRecipeRun(run),
 	}
 	verb := "Started"
 	if prior != nil {
@@ -474,6 +476,9 @@ type recipeExec struct {
 	// retire, when set, runs once the run ended and its last record and
 	// activity writes settled (a project run's runner leaves the table).
 	retire func()
+	// written is the run as its last record write that went through wrote
+	// it (nil before one); only the loop's goroutine uses it.
+	written *types.RecipeRun
 }
 
 // runner is the run's runner: rr, or this process's environment recipe
@@ -548,6 +553,9 @@ const (
 	// haltCancelled: a project recipe run's operation was cancelled
 	// (POST /api/operation/cancel).
 	haltCancelled = "cancelled"
+	// haltRecord: the write that records steps as running (and the
+	// create-ids they planned) failed, so they did not start.
+	haltRecord = "record"
 )
 
 // endingInternal is the ending of a run whose loop broke (recoverLoop): it
@@ -666,7 +674,10 @@ func (x *recipeExec) loop() (end recipeEnd) {
 			saved = x.startSteps(l, results)
 		}
 		// A step's end is written with the next start, or here when none
-		// starts while others run (the run's end writes the last one).
+		// starts while others run (the run's end writes the last one). A
+		// failed write here is logged only: what it records already
+		// happened, and the next write (at the latest the run's end)
+		// carries it again.
 		if unsaved && !saved && l.running > 0 {
 			x.save(x.snapshot())
 		}
@@ -744,6 +755,8 @@ func (x *recipeExec) recoverLoop(l *recipeLoop, results chan stepResult) {
 	})
 	func() {
 		defer recoverRun("recipe recovery record", func() {})
+		// Logged only when it fails: no step starts any more, and the run's
+		// end writes the record again.
 		x.save(x.snapshot())
 	}()
 	var drained []stepResult
@@ -805,7 +818,25 @@ func (x *recipeExec) startSteps(l *recipeLoop, results chan<- stepResult) bool {
 	for _, i := range batch {
 		x.stepStarted(i)
 	}
-	x.save(x.snapshot())
+	// That write gates the batch: a step must not act before the record
+	// holds what Resume and Clean up need to tell what it made (its
+	// create-id, its running marker). When it fails no step of the batch
+	// starts, each is pending again, and the run stops (Resume continues
+	// with them).
+	if err := x.write(x.snapshot()); err != nil {
+		l.halt = &recipeHalt{kind: haltRecord, msg: recordUnwritten(err) + ", so no step started", code: "record_unavailable"}
+		if errors.Is(err, cluster.ErrRecipeRunReplaced) {
+			// Another run's record now: this run cannot be resumed.
+			l.halt.code = "record_replaced"
+		}
+		for _, i := range batch {
+			x.stepEnded(i, types.RecipeStepPending, "", "", l.ending())
+		}
+		if l.running > 0 {
+			x.save(x.snapshot())
+		}
+		return true
+	}
 	// The gate and the transition write took time: a drain that began
 	// meanwhile must not get a whole new step, and a Stop accepted
 	// meanwhile starts nothing either. Nothing that waits lies between this
@@ -819,6 +850,7 @@ func (x *recipeExec) startSteps(l *recipeLoop, results chan<- stepResult) bool {
 			x.stepEnded(i, types.RecipeStepPending, "", "", l.ending())
 		}
 		if l.running > 0 {
+			// Logged only when it fails: these steps did not start.
 			x.save(x.snapshot())
 		}
 		return true
@@ -952,6 +984,11 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped before %s: %s", andList(next), h.msg), h.code}
 		case haltTimeout:
 			return recipeEnd{types.RecipeRunFailed, fmt.Sprintf("Stopped %s: the run took longer than its limit (%s).", where, recipeRunCap(n)), "timeout"}
+		case haltRecord:
+			if h.code == "record_replaced" {
+				return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped before %s: %s.", andList(next), h.msg), h.code}
+			}
+			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped before %s: %s. %s continues with %s.", andList(next), h.msg, x.resumeWord(), andList(next)), h.code}
 		}
 		// haltLockLost: the lease's loss is checked first.
 	}
@@ -1191,15 +1228,92 @@ func (x *recipeExec) stepEnded(i int, status, msg, code, ending string) {
 	inflight.recordStep(x.opID, UpdateStep{Step: x.steps[i].ID, Status: status, Message: msg, ErrorCode: code})
 }
 
-// save writes the run record with a fresh ServiceAccount client; a failed
-// write is logged (the record is what other pods and a restart see; the
-// run goes on).
-func (x *recipeExec) save(run *types.RecipeRun) {
+// write writes the run record with a fresh ServiceAccount client, within
+// recipeRecordTimeout, and returns why it failed (logged). The record is
+// what other pods, a restart, Resume and Clean up see.
+func (x *recipeExec) write(run *types.RecipeRun) error {
 	ctx, cancel := context.WithTimeout(context.Background(), recipeRecordTimeout)
 	defer cancel()
-	if err := x.saveFunc()(x.newBookkeeper(ctx), run, false); err != nil {
+	return x.writeWithin(ctx, run)
+}
+
+// writeWithin is write on ctx; it keeps what the record holds once a write
+// went through (written).
+func (x *recipeExec) writeWithin(ctx context.Context, run *types.RecipeRun) error {
+	err := x.saveFunc()(x.newBookkeeper(ctx), run, false)
+	if err != nil {
 		slog.Warn("could not record the recipe run", "run", run.ID, "error", err)
+		return err
 	}
+	x.written = copyRecipeRun(run)
+	return nil
+}
+
+// writeFinal writes the finished run, trying once more when the write
+// failed but for the record holding another run, both within
+// recipeRecordTimeout.
+func (x *recipeExec) writeFinal(run *types.RecipeRun) error {
+	ctx, cancel := context.WithTimeout(context.Background(), recipeRecordTimeout)
+	defer cancel()
+	err := x.writeWithin(ctx, run)
+	if err != nil && !errors.Is(err, cluster.ErrRecipeRunReplaced) && ctx.Err() == nil {
+		err = x.writeWithin(ctx, run)
+	}
+	return err
+}
+
+// finalNotWritten says what a failed last write of run (err) leaves: the
+// record holds another run now, or it keeps an earlier state, which Resume
+// and Clean up go by; the parts the run made that only this write held
+// (no create-id of theirs is in the record) are named: Clean up does not
+// know them.
+func (x *recipeExec) finalNotWritten(run *types.RecipeRun, err error) string {
+	if errors.Is(err, cluster.ErrRecipeRunReplaced) {
+		return "The run's record holds another run now (a newer run started), so this outcome is not in it."
+	}
+	msg := capitalize(recordUnwritten(err)) + ": it keeps an earlier state of this run, which Resume and Clean up go by."
+	var lost []string
+	for _, p := range run.CreatedParts {
+		if x.written != nil && slices.Contains(x.written.CreatedParts, p) || x.project != nil && cluster.ProjectRecipePartTracked(p.Part) {
+			continue
+		}
+		name := p.Part
+		id, _, _ := strings.Cut(p.Part, ":")
+		for _, s := range x.steps {
+			if s.ID == id {
+				name = s.Title
+			}
+		}
+		if !slices.Contains(lost, name) {
+			lost = append(lost, name)
+		}
+	}
+	if len(lost) > 0 {
+		msg += fmt.Sprintf(" That state does not show that the run set up %s: Clean up leaves %s, so remove %s on the Environment page if not needed.",
+			andList(lost), map[bool]string{true: "it", false: "them"}[len(lost) == 1], map[bool]string{true: "it", false: "them"}[len(lost) == 1])
+	}
+	return msg
+}
+
+// save is write where a failed write only gets logged: each caller says
+// why the run may go on without it.
+func (x *recipeExec) save(run *types.RecipeRun) { _ = x.write(run) }
+
+// capitalize is s with its first letter upper-case (ASCII).
+func capitalize(s string) string {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return s
+	}
+	return string(s[0]-'a'+'A') + s[1:]
+}
+
+// recordUnwritten says, in plain words, why the run's record could not be
+// written (no API server text).
+func recordUnwritten(err error) string {
+	if errors.Is(err, cluster.ErrRecipeRunReplaced) {
+		return "the run's record could not be written (it holds another run now)"
+	}
+	return fmt.Sprintf("the run's record could not be written (%s)", cluster.FactReadProblem(err))
 }
 
 // activity writes a run's activity entry with a fresh ServiceAccount
@@ -1214,10 +1328,16 @@ func (x *recipeExec) activity(action, detail string, success bool) {
 	recordRecipeActivity(c, action, fmt.Sprintf("%s=%s %s", kubeFirst(x.kind, "recipe"), x.runName(), detail), success)
 }
 
-// finish ends the run: its outcome becomes the operation's, the record's
-// last write and the activity entry run while the lock is released (the
-// marker clear, which is longer, bounds all three), then the run's
-// mutation slot is given back.
+// finish ends the run: the record's last write runs while the run still
+// holds its lock (a Resume or Clean up that takes the lock next reads this
+// attempt, never the one before it), bounded by recipeRecordTimeout. Then
+// its outcome becomes the operation's, and the activity entry runs while
+// the lock is released (the marker clear, which is longer, bounds both),
+// then the run's mutation slot is given back. A last write that fails
+// does not keep the lock: the outcome and the activity say the record
+// keeps an earlier state, and the next Resume or Clean up goes by what that
+// record holds (the create-ids written before each step started) and by
+// the cluster.
 func (x *recipeExec) finish(end recipeEnd) {
 	// The outcome and not running any more in one change, so no status
 	// read sees a running run that ended. Before the lock is free: a run
@@ -1232,12 +1352,15 @@ func (x *recipeExec) finish(end recipeEnd) {
 	if end.state == types.RecipeRunSucceeded {
 		status = "success"
 	}
-	inflight.recordStep(x.opID, UpdateStep{Step: "operation_complete", Status: status, Message: end.reason, ErrorCode: end.code})
+	reason := end.reason
+	if err := x.writeFinal(run); err != nil {
+		reason += " " + x.finalNotWritten(run, err)
+	}
+	inflight.recordStep(x.opID, UpdateStep{Step: "operation_complete", Status: status, Message: reason, ErrorCode: end.code})
 	slog.Info("recipe run ended", "run", run.ID, "state", end.state, "code", end.code)
 	var wg sync.WaitGroup
-	wg.Go(func() { x.save(run) })
 	wg.Go(func() {
-		x.activity(kubeFirst(x.kind, "recipe"), end.state+": "+end.reason, end.state == types.RecipeRunSucceeded)
+		x.activity(kubeFirst(x.kind, "recipe"), end.state+": "+reason, end.state == types.RecipeRunSucceeded)
 	})
 	if x.release != nil {
 		x.release()
