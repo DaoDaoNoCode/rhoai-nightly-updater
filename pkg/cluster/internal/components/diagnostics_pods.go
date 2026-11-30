@@ -455,7 +455,7 @@ func PodGroupProblem(c *kube.Client, g podIssueGroup, critical bool) report.Prob
 		if is.Reason != "" {
 			line += ", " + is.Reason
 		}
-		if is.Kind == IssueImagePull && is.Image != "" {
+		if is.Kind == IssueImagePull && is.Image != "" && rhoai.ImageShown(is.Reason) {
 			line += ", image " + is.Image
 		}
 		if is.Restarts > 0 {

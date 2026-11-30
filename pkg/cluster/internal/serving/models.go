@@ -2092,7 +2092,15 @@ func DescribeModelPod(p ModelPod, event string) modelProgress {
 					}
 				}
 				return modelProgress{Problem: fmt.Sprintf("container %s keeps crashing.%s Its logs say why.", s.Name, last)}, true
-			case r == "CreateContainerConfigError" || r == "CreateContainerError" || r == "InvalidImageName":
+			case r == "InvalidImageName":
+				// A fixed text, never the kubelet's message: it quotes the
+				// rejected reference, which can hold anything (rhoai.PullDetail).
+				words := rhoai.PullFailureWords(w.Reason, w.Message)
+				if cmd := rhoai.PodDescribeCommand(p.Metadata.Name, p.Metadata.Namespace); cmd != "" {
+					words += "; the full answer: " + cmd
+				}
+				return modelProgress{Problem: fmt.Sprintf("container %s cannot be created (%s).", s.Name, words)}, true
+			case r == "CreateContainerConfigError" || r == "CreateContainerError":
 				return modelProgress{Problem: fmt.Sprintf("container %s cannot be created (%s: %s).", s.Name, w.Reason, kube.TruncateText(w.Message, 300))}, true
 			case r == "ContainerCreating" || r == "PodInitializing":
 				if init {
