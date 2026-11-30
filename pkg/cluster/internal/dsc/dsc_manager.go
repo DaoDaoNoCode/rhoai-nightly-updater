@@ -325,13 +325,13 @@ func Manager(c *kube.Client) (*types.DSCManager, error) {
 	// that DSC exists.
 	switch v.state {
 	case rhoai.DSCStateNoDSC:
-		pending, err := PendingHardReset(c, "")
+		pending, err := PendingHardReset(c, nil)
 		if err != nil {
 			m.PendingHardResetError = "Cannot read the recorded hard reset: " + err.Error()
 		}
 		m.PendingHardReset = pending
 	case rhoai.DSCStatePresent:
-		if pending, err := PendingHardReset(c, v.uid); err == nil {
+		if pending, err := PendingHardReset(c, &v.meta); err == nil {
 			m.PendingHardReset = pending
 		}
 	}

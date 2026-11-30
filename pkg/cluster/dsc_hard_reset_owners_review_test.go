@@ -73,7 +73,7 @@ func stoppedBeforeCreate(t *testing.T) (*resourceFake, *Client) {
 
 func finish(t *testing.T, c *Client) *types.OperationResponse {
 	t.Helper()
-	pending, err := dsc.PendingHardReset(c, "")
+	pending, err := dsc.PendingHardReset(c, nil)
 	if err != nil || pending == nil {
 		t.Fatalf("pending = %+v, %v", pending, err)
 	}
@@ -99,7 +99,7 @@ func createdDSC(f *resourceFake) bool {
 func TestFinishRefusesForgedOrEditedMarks(t *testing.T) {
 	t.Run("edited after the review", func(t *testing.T) {
 		f, c := stoppedBeforeCreate(t)
-		pending, _ := dsc.PendingHardReset(c, "")
+		pending, _ := dsc.PendingHardReset(c, nil)
 		rec := readHardResetRecord(t, f)
 		rec.FieldOwners = rec.FieldOwners[:1]
 		writeRecord(t, f, rec)
@@ -242,6 +242,9 @@ func TestHardResetStoppedWhileRestoringIsFinishedByFinish(t *testing.T) {
 				t.Fatalf("applies before the stop = %+v", appliesTo(f))
 			}
 			f.beforeRequest = nil
+			// The guards Finish runs read the platform (the new DSC's
+			// status, as the fake's operator writes it, names none).
+			selfManagedDSCI(f, dsc.SelfManagedPlatform)
 			rec := readHardResetRecord(t, f)
 			newUID := dscMeta(t, f.get(dscV3Path)).UID
 			if rec.Phase != types.DSCHardResetRestoring || rec.NewUID != newUID || newUID == liveDSCUID {

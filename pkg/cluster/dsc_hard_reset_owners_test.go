@@ -509,7 +509,7 @@ func TestFinishHardResetRestoresTheRecordedFieldOwners(t *testing.T) {
 	f.put("/apis/dscinitialization.opendatahub.io/v2/dscinitializations/default-dsci", map[string]any{
 		"metadata": map[string]any{"name": "default-dsci"}, "status": map[string]any{"release": map[string]any{"name": dsc.SelfManagedPlatform}}})
 	serveDSCApply(t, f, nil)
-	pending, err := dsc.PendingHardReset(c, "")
+	pending, err := dsc.PendingHardReset(c, nil)
 	if err != nil || pending == nil {
 		t.Fatalf("pending = %+v, %v", pending, err)
 	}

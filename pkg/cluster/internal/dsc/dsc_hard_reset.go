@@ -412,7 +412,12 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	}
 
 	r.step("create", "running", "Creating the release default DataScienceCluster "+v.name)
-	uid, msg, code := createPlannedDSC(c, v.version, obj)
+	if msg, code := recordCreateID(c, rec); msg != "" {
+		res := r.fail("create", "The old DataScienceCluster was deleted, but "+msg+" "+finishHelp(createYAML), code)
+		record.Action(c, "hard-reset-dsc", v.name+": deleted, creating the release default failed", false)
+		return res, nil
+	}
+	uid, msg, code := createPlannedDSC(c, v.version, obj, rec.CreateID)
 	if msg != "" {
 		res := r.fail("create", "The old DataScienceCluster was deleted, but "+msg+" "+finishHelp(createYAML), code)
 		record.Action(c, "hard-reset-dsc", v.name+": deleted, creating the release default failed", false)
@@ -446,9 +451,12 @@ func firstLine(s string) string {
 // createPlannedDSC creates obj at version after checking that no
 // DataScienceCluster exists (the operator allows one, and one that
 // appeared meanwhile is someone else's) and a server-side dry run, with
-// fieldValidation=Strict. It returns the UID of the object created, or why
-// it did not create it and an error code.
-func createPlannedDSC(c *kube.Client, version string, obj map[string]any) (uid, why, code string) {
+// fieldValidation=Strict. The object sent carries createID (recordCreateID)
+// as its create-id annotation, and the create asks the API server to give
+// up after kube.CreateTimeout, so the window in which it may still store
+// the object is bounded (createdByReset). It returns the UID of the object
+// created, or why it did not create it and an error code.
+func createPlannedDSC(c *kube.Client, version string, obj map[string]any, createID string) (uid, why, code string) {
 	listPath := fmt.Sprintf(rhoai.DSCListFmt, version)
 	body, _, err := c.Get(listPath)
 	if err != nil {
@@ -465,11 +473,11 @@ func createPlannedDSC(c *kube.Client, version string, obj map[string]any) (uid, 
 	if len(list.Items) > 0 {
 		return "", fmt.Sprintf("DataScienceCluster %s now exists (someone else, or the operator, created it), so nothing was created. Review it on the Components page.", list.Items[0].Metadata.Name), "conflict"
 	}
-	raw, err := json.Marshal(obj)
+	raw, err := json.Marshal(withCreateID(obj, createID))
 	if err != nil {
 		return "", "the new DataScienceCluster could not be encoded: " + err.Error() + ". Nothing was created.", "internal"
 	}
-	q := url.Values{"fieldManager": {ComponentsManager}, "fieldValidation": {"Strict"}}
+	q := url.Values{"fieldManager": {ComponentsManager}, "fieldValidation": {"Strict"}, "timeout": {kube.CreateTimeoutQuery()}}
 	dry := url.Values{"fieldManager": {ComponentsManager}, "fieldValidation": {"Strict"}, "dryRun": {"All"}}
 	if _, _, err := c.Do(http.MethodPost, listPath, "application/json", raw, dry); err != nil {
 		return "", "the API server refused the release default in its dry run: " + rhoai.ConversionMessage(err) + ". Nothing was created.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "validation")
@@ -480,6 +488,57 @@ func createPlannedDSC(c *kube.Client, version string, obj map[string]any) (uid, 
 	}
 	meta, _ := kube.ParseObjectMeta(answer)
 	return meta.UID, "", ""
+}
+
+// withCreateID is a copy of obj whose metadata.annotations carry createID
+// as record.CreateIDAnnotation ("" leaves obj as it is). Only the create's
+// body carries it: the record's object and YAML, the plan and the logs do
+// not.
+func withCreateID(obj map[string]any, createID string) map[string]any {
+	out, _ := kube.NormalizeJSON(obj).(map[string]any)
+	if createID == "" || out == nil {
+		return out
+	}
+	meta, _ := out["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		out["metadata"] = meta
+	}
+	ann, _ := meta["annotations"].(map[string]any)
+	if ann == nil {
+		ann = map[string]any{}
+		meta["annotations"] = ann
+	}
+	ann[record.CreateIDAnnotation] = createID
+	return out
+}
+
+// recordCreateID writes ahead of a create of rec's DataScienceCluster: a
+// new create id and the time the create starts, saved on the record, so
+// Finish the hard reset can tell the object this create makes
+// (createdByReset) whatever stops the run after it. When that cannot be
+// saved, nothing may be created: it returns why (to follow "but") and the
+// error code.
+func recordCreateID(c *kube.Client, rec *types.DSCHardResetRecord) (why, code string) {
+	id, err := record.NewCreateID()
+	if err != nil {
+		return "the create could not be prepared (no random create id), so nothing was created.", "internal"
+	}
+	rec.CreateID, rec.CreateStartedAt = id, kube.Clock().Now().UTC().Format(time.RFC3339)
+	if err := record.SaveDSCHardResetRecord(c, rec); err != nil {
+		return "the create could not be recorded before it was sent (" + kube.FactReadProblem(err) + "), so nothing was created.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
+	}
+	return "", ""
+}
+
+// createdByReset reports whether the DataScienceCluster meta is the one
+// rec's last create made: it has the recorded name, carries the recorded
+// create id and was made within that create's time window (the rule a
+// pending create is adopted by, record.Adoptable). Never for a record
+// without a create id (one from before it was kept).
+func createdByReset(rec *types.DSCHardResetRecord, meta kube.ObjectMeta) bool {
+	return rec.CreateID != "" && meta.Name == rec.Name &&
+		record.Adoptable(meta, record.PendingCreate{Nonce: rec.CreateID, StartedAt: rec.CreateStartedAt})
 }
 
 // dscWaitState is what one poll of a DSC being deleted or provisioned sees.
@@ -676,9 +735,11 @@ func PendingHardResetToken(rec *types.DSCHardResetRecord) string {
 
 // PendingHardReset is the recorded hard reset the Components page offers to
 // finish: while no DataScienceCluster exists, or while the one it created
-// (uid) exists and only its marks are left to put back (Phase
-// DSCHardResetRestoring). uid is "" when no DataScienceCluster exists.
-func PendingHardReset(c *kube.Client, uid string) (*types.DSCPendingHardReset, error) {
+// (live) exists and only its marks are left to put back: the record says so
+// (Phase DSCHardResetRestoring, its UID), or the run stopped before it
+// recorded that and the DSC carries the reset's create id (Adopt). live is
+// nil when no DataScienceCluster exists.
+func PendingHardReset(c *kube.Client, live *kube.ObjectMeta) (*types.DSCPendingHardReset, error) {
 	rec, err := record.ReadDSCHardResetRecord(c)
 	if err != nil || rec == nil {
 		return nil, err
@@ -686,10 +747,13 @@ func PendingHardReset(c *kube.Client, uid string) (*types.DSCPendingHardReset, e
 	p := &types.DSCPendingHardReset{Name: rec.Name, APIVersion: rec.APIVersion, NewObject: rec.YAML, OperatorVersion: rec.OperatorVersion,
 		User: rec.User, StartedAt: rec.StartedAt, Token: PendingHardResetToken(rec)}
 	switch {
-	case uid == "":
+	case live == nil:
 		return p, nil
-	case rec.Phase == types.DSCHardResetRestoring && rec.NewUID == uid:
+	case rec.Phase == types.DSCHardResetRestoring && live.UID != "" && rec.NewUID == live.UID:
 		p.Phase = rec.Phase
+		return p, nil
+	case rec.Phase == "" && createdByReset(rec, *live):
+		p.Adopt = true
 		return p, nil
 	}
 	return nil, nil
@@ -701,7 +765,10 @@ func PendingHardReset(c *kube.Client, uid string) (*types.DSCPendingHardReset, e
 // exists, the CRD still stores the recorded version, the installed operator
 // is still the one whose release default it is, the platform is
 // self-managed, the operator runs, and the API server accepts it in a dry
-// run.
+// run. When the DataScienceCluster the reset created exists (the record
+// names its UID, or it carries the reset's create id: createdByReset), it
+// runs the same guards (finishGuards) and puts back only the marks
+// (finishMarks).
 func FinishHardReset(c *kube.Client, req types.DSCFinishRequest) (*types.OperationResponse, error) {
 	refuse := func(msg, code string) (*types.OperationResponse, error) {
 		return &types.OperationResponse{Success: false, Message: msg, ErrorCode: code}, nil
@@ -731,12 +798,23 @@ func FinishHardReset(c *kube.Client, req types.DSCFinishRequest) (*types.Operati
 	switch {
 	case v.state == rhoai.DSCStateNoCRD:
 		return refuse("The DataScienceCluster API is not installed now. Nothing was changed.", "prerequisites")
-	case v.state == rhoai.DSCStatePresent && rec.Phase == types.DSCHardResetRestoring && rec.NewUID != "" && v.uid == rec.NewUID:
-		return finishMarks(c, rec, version, obj)
+	case v.state == rhoai.DSCStatePresent && (rec.Phase == types.DSCHardResetRestoring && rec.NewUID != "" && v.uid == rec.NewUID ||
+		rec.Phase == "" && createdByReset(rec, v.meta)):
+		// The DSC the reset created: recorded (its UID), or adopted by its
+		// create id when the run stopped before it recorded that.
+		return finishMarks(c, v, rec, version, obj, rec.Phase == "")
 	case v.state == rhoai.DSCStatePresent:
 		return refuse(fmt.Sprintf("DataScienceCluster %s now exists, so there is nothing to finish. Nothing was changed.", v.name), "conflict")
 	case rec.Phase != "":
 		return refuse("The recorded hard reset already created its DataScienceCluster, which is gone now. Create the DataScienceCluster again with Create DataScienceCluster. Nothing was changed.", "conflict")
+	}
+	// An earlier create of this reset that failed with a timeout or a
+	// server error may still be stored until its bound passes: a create
+	// now would then fail, or leave that object with a create id the
+	// record no longer names.
+	if rec.CreateID != "" && record.MayStillStore(record.PendingCreate{StartedAt: rec.CreateStartedAt}) {
+		return refuse(fmt.Sprintf("This hard reset sent its create of DataScienceCluster %s at %s, and the API server may still store it for up to %s after that. Nothing was changed; finish the hard reset after that time.",
+			rec.Name, rec.CreateStartedAt, record.PendingCreateBound), "conflict")
 	}
 	// The same teardown the reset waits for (dsc_hard_reset_teardown.go).
 	var ops []HardResetOperator
@@ -754,32 +832,13 @@ func FinishHardReset(c *kube.Client, req types.DSCFinishRequest) (*types.Operati
 	if !td.done() {
 		return refuse("The old DataScienceCluster's modules are not cleaned up yet: "+td.Stuck()+". Nothing was changed; finish the hard reset once they are.", "prerequisites")
 	}
-	crd, err := components.ReadDSCCRD(c)
-	if err != nil {
-		return refuse("Cannot read the DataScienceCluster CRD: "+err.Error()+". Nothing was changed.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
+	if msg, code := finishGuards(c, v, rec, version, false); msg != "" {
+		return refuse(msg, code)
 	}
-	if crd.Storage() != version || crd.Version(version) == nil {
-		return refuse(fmt.Sprintf("The DataScienceCluster CRD now stores %s, not %s, the version the reset planned, so the recorded object is not used. Create the DataScienceCluster again with Create DataScienceCluster. Nothing was changed.", kube.NonEmpty(crd.Storage(), "no version"), version), "prerequisites")
+	if msg, code := recordCreateID(c, rec); msg != "" {
+		return refuse("The hard reset is not finished: "+msg, code)
 	}
-	// Only the marks this tool writes, on the CRD's toggles (fail closed,
-	// before anything is created).
-	if why := recordedMarksRefusal(rec.FieldOwners, rec.AnnotationMarks, togglesByKey(crd.Version(version).Spec)); why != "" {
-		return refuse("The hard reset is not finished: "+why+". Nothing was changed.", "validation")
-	}
-	op, err := components.ReadInstalledOperator(c)
-	if err != nil {
-		return refuse("Cannot read the installed operator: "+err.Error()+". Nothing was changed.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
-	}
-	if op.Name != rec.OperatorCSV {
-		return refuse(fmt.Sprintf("The installed operator is %s now, not %s, whose release default the reset planned, so the recorded object is not used. Create the DataScienceCluster again with Create DataScienceCluster. Nothing was changed.", op.Name, rec.OperatorCSV), "prerequisites")
-	}
-	if msg := managedPlatformRefusal(v.platformName(c)); msg != "" {
-		return refuse(msg, "managed_platform")
-	}
-	if why := OperatorDeploymentsBlocker(c); why != "" {
-		return refuse("The DataScienceCluster is not created now: "+why+". Nothing was changed.", "prerequisites")
-	}
-	uid, msg, code := createPlannedDSC(c, version, obj)
+	uid, msg, code := createPlannedDSC(c, version, obj, rec.CreateID)
 	if msg != "" {
 		return refuse("The hard reset is not finished: "+msg, code)
 	}
@@ -795,26 +854,79 @@ func FinishHardReset(c *kube.Client, req types.DSCFinishRequest) (*types.Operati
 	return &types.OperationResponse{Success: true, Message: message, Logs: logs}, nil
 }
 
-// finishMarks finishes a hard reset whose DataScienceCluster exists (the
-// one it created, rec.NewUID) and that stopped while it put back this
-// tool's marks: it puts back the recorded ones (each is written only where
-// it is missing, so again is the same), then clears the record.
-func finishMarks(c *kube.Client, rec *types.DSCHardResetRecord, version string, obj map[string]any) (*types.OperationResponse, error) {
+// finishGuards are the checks Finish the hard reset runs before it writes
+// anything, whether it creates the recorded DataScienceCluster or puts back
+// the marks on the one the reset created (exists): the CRD still stores the
+// recorded version, the record names only marks this tool writes, on the
+// CRD's toggles, the installed operator is still the one whose release
+// default the reset planned, the platform is self-managed, and the operator
+// runs. A read that fails refuses. It returns the refusal and its error
+// code ("" when every check passes).
+func finishGuards(c *kube.Client, v *dscView, rec *types.DSCHardResetRecord, version string, exists bool) (msg, code string) {
+	notUsed, notNow := " so the recorded object is not used. Create the DataScienceCluster again with Create DataScienceCluster.", "The DataScienceCluster is not created now: "
+	if exists {
+		notUsed, notNow = " so this tool's marks are not put back: the fields the reset kept keep their values, and Clean up treats them as set by someone else.", "This tool's marks are not put back now: "
+	}
 	crd, err := components.ReadDSCCRD(c)
 	if err != nil {
-		return &types.OperationResponse{Success: false, ErrorCode: kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"),
-			Message: "Cannot read the DataScienceCluster CRD: " + err.Error() + ". Nothing was changed."}, nil
+		return "Cannot read the DataScienceCluster CRD: " + err.Error() + ". Nothing was changed.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites")
 	}
-	spec := map[string]any(nil)
-	if ver := crd.Version(version); ver != nil {
-		spec = ver.Spec
+	if crd.Storage() != version || crd.Version(version) == nil {
+		return fmt.Sprintf("The DataScienceCluster CRD now stores %s, not %s, the version the reset planned,%s Nothing was changed.", kube.NonEmpty(crd.Storage(), "no version"), version, notUsed), "prerequisites"
 	}
-	if why := recordedMarksRefusal(rec.FieldOwners, rec.AnnotationMarks, togglesByKey(spec)); why != "" {
-		return &types.OperationResponse{Success: false, ErrorCode: "validation", Message: "The hard reset is not finished: " + why + ". Nothing was changed."}, nil
+	// Only the marks this tool writes, on the CRD's toggles (fail closed,
+	// before anything is written).
+	if why := recordedMarksRefusal(rec.FieldOwners, rec.AnnotationMarks, togglesByKey(crd.Version(version).Spec)); why != "" {
+		return "The hard reset is not finished: " + why + ". Nothing was changed.", "validation"
 	}
-	logs, warning := restoreAfterCreate(c, rec, "finish-hard-reset-dsc", dscObjectPath(version, rec.Name), rec.NewUID, obj)
+	op, err := components.ReadInstalledOperator(c)
+	if err != nil {
+		return "Cannot read the installed operator: " + err.Error() + ". Nothing was changed.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites")
+	}
+	if op.Name != rec.OperatorCSV {
+		return fmt.Sprintf("The installed operator is %s now, not %s, whose release default the reset planned,%s Nothing was changed.", op.Name, rec.OperatorCSV, notUsed), "prerequisites"
+	}
+	if msg := managedPlatformRefusal(v.platformName(c)); msg != "" {
+		if exists {
+			msg += " This tool's marks are not put back. Nothing was changed."
+		}
+		return msg, "managed_platform"
+	}
+	if why := OperatorDeploymentsBlocker(c); why != "" {
+		return notNow + why + ". Nothing was changed.", "prerequisites"
+	}
+	return "", ""
+}
+
+// finishMarks finishes a hard reset whose DataScienceCluster exists (v, the
+// one it created) and that stopped while it put back this tool's marks
+// (rec.NewUID), or before it recorded that it created it (adopt: the DSC
+// carries its create id, createdByReset). Behind finishGuards it records
+// an adopted DSC's UID and phase first (a record that cannot be written
+// refuses, with nothing written to the DSC), then puts back the recorded
+// marks (each is written only where it is missing, so again is the same)
+// and clears the record. A record without marks is only cleared.
+func finishMarks(c *kube.Client, v *dscView, rec *types.DSCHardResetRecord, version string, obj map[string]any, adopt bool) (*types.OperationResponse, error) {
+	if msg, code := finishGuards(c, v, rec, version, true); msg != "" {
+		return &types.OperationResponse{Success: false, ErrorCode: code, Message: msg}, nil
+	}
+	marks := len(rec.FieldOwners) + len(rec.AnnotationMarks)
+	if adopt && marks > 0 {
+		rec.Phase, rec.NewUID = types.DSCHardResetRestoring, v.uid
+		if err := record.SaveDSCHardResetRecord(c, rec); err != nil {
+			return &types.OperationResponse{Success: false, ErrorCode: kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal"),
+				Message: fmt.Sprintf("Cannot record that DataScienceCluster %s is the one this hard reset created (%s), so this tool's marks are not put back. Nothing was changed.", rec.Name, kube.FactReadProblem(err))}, nil
+		}
+	}
+	if adopt {
+		record.Action(c, "finish-hard-reset-dsc", rec.Name+": the DataScienceCluster this hard reset created (uid "+v.uid+") is taken as its own", true)
+	}
+	logs, warning := restoreAfterCreate(c, rec, "finish-hard-reset-dsc", dscObjectPath(version, rec.Name), v.uid, obj)
 	slog.Info("dsc hard reset marks finished", "dsc", rec.Name, "user", kube.GetUser(c))
 	message := fmt.Sprintf("Put back this tool's marks on the fields DataScienceCluster %s kept: the hard reset is finished.", rec.Name)
+	if marks == 0 {
+		message = fmt.Sprintf("DataScienceCluster %s is the one this hard reset created: the hard reset is finished.", rec.Name)
+	}
 	if warning != "" {
 		message = fmt.Sprintf("The hard reset of DataScienceCluster %s is finished. %s", rec.Name, warning)
 	}

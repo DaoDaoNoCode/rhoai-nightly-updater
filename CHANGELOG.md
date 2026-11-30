@@ -722,6 +722,30 @@ it is redeployed.
   turned back" now also name a hard reset of this tool as a cause, with the
   same manual steps. No new permission: the apply is the existing `patch` on
   DataScienceClusters with the signed-in user's token.
+- **Finish the hard reset finds the DataScienceCluster a reset created
+  before it recorded that.** The record got phase `restoring-marks` and the
+  new DataScienceCluster's UID only after the create, so a run stopped in
+  between left a record **Finish the hard reset** refused (the
+  DataScienceCluster exists), and the kept fields' owners and marks never
+  came back. Each create of the new DataScienceCluster (the reset's and
+  Finish's) now records a random create id and its start first (nothing is
+  created when that write fails) and sends the id as annotation
+  `rhoai-nightly-updater/create-id`, with `timeout=30s`. The Components
+  page offers Finish for a DataScienceCluster that carries the record's id
+  and was made during that create (from one minute before it to 90 seconds
+  after), and Finish takes it as the reset's: it records its UID and phase,
+  then puts back only the marks; it creates nothing. A DataScienceCluster
+  without that id, made outside that window, or a record of 5.0.0-alpha.4
+  or earlier (no id) is refused as before. While an earlier create of the
+  reset may still be stored, Finish creates nothing. The id is not logged
+  or returned by an API. No new permission.
+- **Finish the hard reset, marks only, runs the operation guards.** With
+  the DataScienceCluster the reset created present, Finish put back the
+  marks without the create path's checks. It now runs the same ones first
+  (the CRD's storage version, the marks the record names, the installed
+  CSV, self-managed RHOAI, the running operator), and a failed one refuses
+  with nothing written, in words about the marks rather than "Create the
+  DataScienceCluster again".
 - **No status or error quotes a kubelet's pull message any more.** A
   registry's answer can quote a redirect's signed URL, and since Kubernetes
   1.32 the kubelet's back-off message carries it too. Six more places
@@ -2111,19 +2135,6 @@ it is redeployed.
   removed with **Remove leftover keys** after a confirmation that lists
   them. The first Set up or Repair with this version restarts SeaweedFS once
   (its pod template gets a checksum of the admin keys). No RBAC change.
-
-### Known issues
-
-- **A hard reset stopped between its create and its record update.** The
-  record gets phase `restoring-marks` and the new DataScienceCluster's UID
-  only after the create; a run stopped between the two leaves the record
-  without them, so **Finish the hard reset** refuses (the DataScienceCluster
-  exists) and the kept fields' owners and marks are not put back. A
-  follow-up marks the created DataScienceCluster with the reset's id.
-- **Finish the hard reset, marks only, skips the operation guards.** With a
-  record in phase `restoring-marks` and its DataScienceCluster present,
-  Finish puts back the marks without the storage-version, installed-CSV,
-  Managed RHOAI and running-operator checks the create path runs.
 
 ## [4.0.1] - 2026-11-25
 

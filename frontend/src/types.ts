@@ -1016,6 +1016,11 @@ export interface DSCPendingHardReset {
   token: string;
   /** "restoring-marks": the DataScienceCluster exists; only this tool's marks on the fields it kept are left to put back. */
   phase?: string;
+  /**
+   * The DataScienceCluster exists and carries the reset's create id: the reset created it and stopped before it recorded
+   * that. Finish takes it as the reset's and puts back only this tool's marks; it creates nothing.
+   */
+  adopt?: boolean;
 }
 
 /** One change of a plan (pkg/types DSCChange). */
