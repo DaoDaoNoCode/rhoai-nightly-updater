@@ -493,6 +493,7 @@ The app's ServiceAccount has no right on OAuthClients or OAuth tokens (`TestServ
 | OperatorGroups, InstallPlans | `list` | read-only |
 | ClusterServiceVersions | `get list` | read-only |
 | Validating/Mutating webhook configurations, CRDs, DSCInitializations, Platforms, DSPAs, cert-manager Certificates, Gateways, Kuadrants, ImageDigestMirrorSets, ImageTagMirrorSets, ImageContentSourcePolicies | `list` | read-only; CRD `get` only the DSC's |
+| APIServices (`apiregistration.k8s.io`) | `list` | read-only: Diagnostics, "Aggregated APIs" ([Reading APIServices](#reading-apiservices-500)) |
 | DataScienceClusters | `get list` | read-only: the hard reset's `delete` (template revision 7 before 4.0.0) now runs with the user's token |
 | `components.platform.opendatahub.io/*`, `services.platform.opendatahub.io/*` (module CRs) | `list` | read-only; the kinds change between releases and are discovered: [the services group](#reading-module-crs-in-the-services-group-400) |
 | ClusterRoles, ClusterRoleBindings | `list` | read-only: [which operator cleans up a module](#reading-rbac-to-find-module-operators-400); also ClusterRoleBinding `argocd-manager-role-binding` by field selector ([Argo CD on another cluster](#reading-argo-cd-applications-400)) |
@@ -522,6 +523,16 @@ The image mirror of `registry.redhat.io/rhoai` can be an ImageContentSourcePolic
 | `operator.openshift.io` `imagecontentsourcepolicies`: `list` (`deploy/template.yaml`, `deploy/rbac-gitops.yaml`) | read the cluster's legacy digest mirror rules: source repositories and mirror locations | an attacker learns which registries the cluster mirrors and where to (internal mirror hostnames). The objects hold no credentials; the same kind of information as the ImageDigestMirrorSets and ImageTagMirrorSets the SA already lists |
 
 Kept narrow: `list` only (no `get`, `watch` or any write), one cluster-scoped resource; nothing else of `operator.openshift.io` beyond the existing `get` of objects named `cluster`. It fails closed: an unreadable list is an error (the status shows it, Update refuses), and only a 404 for the collection (the API is not served) counts as no policies. `rbac_coverage_test.go` and `rbac_gitops_test.go` check that the code needs the rule and that both RBAC files grant it. Check: `oc auth can-i list imagecontentsourcepolicies.operator.openshift.io --as=$SA` answers `yes`; `oc auth can-i create imagecontentsourcepolicies.operator.openshift.io --as=$SA` and `oc auth can-i get imagecontentsourcepolicies.operator.openshift.io/x --as=$SA` answer `no`.
+
+### Reading APIServices (5.0.0)
+
+Diagnostics' "Aggregated APIs" check reports the APIServices whose backing Service the API server says is unavailable (their `Available` condition, set by kube-aggregator), with who made each and what to do. A down aggregated API leaves API discovery incomplete: `oc api-resources` reports errors and a namespace being deleted stays Terminating. The check lists the APIServices once, reads no Service, and only for an unavailable APIService labelled `olm.owner` gets that CSV (the existing `get` on ClusterServiceVersions). It never deletes or changes anything. Owner-approved 2026-11-30.
+
+| Rule | What it allows | Worst case if the SA token leaks |
+|---|---|---|
+| `apiregistration.k8s.io` `apiservices`: `list` (`deploy/template.yaml`, `deploy/rbac-gitops.yaml`) | read every APIService: its group and version, priorities, the Service it names (namespace, name, port), its `caBundle` (the public CA certificate that verifies that Service), `insecureSkipTLSVerify`, labels and status conditions | an attacker learns which aggregated APIs the cluster has and which Services serve them, (the groups and versions every authenticated user already sees through discovery, `/apis`; the Service names and namespaces are what is new). No credential: a `caBundle` is a public certificate, not a key; the same kind of information as the CRDs and webhook configurations the SA already lists |
+
+Kept narrow: `list` only on one cluster-scoped resource; no `get`, `watch`, `create`, `update`, `patch` or `delete`, and nothing else in `apiregistration.k8s.io`. `list` cannot be turned into a change: registering, re-pointing or deleting an APIService needs `create`, `update`, `patch` or `delete`, and RBAC escalation checks apply only to writes of Roles and bindings, which the SA cannot make. The check fails closed: a list that fails, or one with no APIService at all, is "cannot evaluate", never a pass; a 403 says the ClusterRole lacks the rule and to redeploy from the current template. `rbac_coverage_test.go` and `rbac_gitops_test.go` check that the code needs the rule and that both RBAC files grant it. Check: `oc auth can-i list apiservices.apiregistration.k8s.io --as=$SA` answers `yes`; `get`, `watch`, `update` and `delete` answer `no`.
 
 ### Reading RBAC to find module operators (4.0.0)
 

@@ -32,6 +32,24 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   the CSV named in olm.owner is present, terminating or absent. A webhook
   with failurePolicy Ignore is listed as info. It only reads, with
   permissions the app already has, and deletes nothing.
+- **Diagnostics: aggregated APIs that are down.** A new check, Aggregated
+  APIs, lists every APIService served by a Service that the API server
+  reports unavailable (its `Available` condition is `False`): in plain words
+  keyed to the reason (the Service no longer exists, has no ready endpoints,
+  or cannot be reached; an unrecognised reason gets a generic text, and the
+  raw reason and message are never shown), since when, and who made it (the
+  CSV named in olm.owner and whether it is present, being deleted or gone;
+  otherwise its labels, Helm release or owner references), with
+  `oc get apiservice <name> -o yaml` and the commands for its Service, pods
+  and CSVs. A down aggregated API breaks API discovery and keeps namespaces
+  from finishing deletion. It suggests deleting an APIService only when its
+  Service is gone and its CSV is absent, never for one OpenShift manages.
+  `Available` `Unknown` or not set is listed as info. It deletes nothing. New
+  ServiceAccount rule (owner-approved 2026-11-30): `list` on
+  `apiregistration.k8s.io` `apiservices`, in `deploy/template.yaml` and the
+  gitops profile's RBAC; an install still on an older template gets "Cannot
+  evaluate" and is told to redeploy from the current template
+  ([SECURITY.md](SECURITY.md#reading-apiservices-500)).
 - **MaaS test sign-in (Keycloak).** On the MaaS tab, for cluster-admins
   once MaaS's tenant is Ready: a Red Hat build of Keycloak with three test
   users (`rnu-kc-org-admin`, `rnu-kc-org-member`, `rnu-kc-no-org`) connected
