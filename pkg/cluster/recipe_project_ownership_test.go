@@ -200,14 +200,14 @@ func TestRecipeProject_DeleteKeepsTheFirstCheckOwners(t *testing.T) {
 	f.deleteObject(tRecipeRSList + "/lsd-genai-playground-7f9b")
 
 	res, err := recipe.DeleteProject(c, "recipe-dev", uid, confirmed, nil)
-	if err != nil || res.Success || res.ErrorCode != recipe.ErrorCodeConfirmContents || !strings.Contains(res.Message, "PersistentVolumeClaim genai-pgvector-storage") {
+	if err != nil || res.Success || res.ErrorCode != recipe.ErrorCodeConfirmContents || !strings.Contains(res.Message, "Volume genai-pgvector-storage") {
 		t.Fatalf("without the first check's owners: %+v %v", res, err)
 	}
 	// An owner UID only: a server made again under the name is not the tool's.
 	f.putJSON(tOGXServer, `{"metadata":{"uid":"new-ogx-uid"}}`)
 	f.putJSON("/api/v1/namespaces/recipe-dev/persistentvolumeclaims/theirs", `{"metadata":{"ownerReferences":[{"kind":"OGXServer","name":"lsd-genai-playground","uid":"new-ogx-uid"}]}}`)
 	res, err = recipe.DeleteProject(c, "recipe-dev", uid, confirmed, owners)
-	if err != nil || res.Success || res.ErrorCode != recipe.ErrorCodeConfirmContents || res.Message != "Project recipe-dev still holds what this tool did not create: PersistentVolumeClaim theirs. Deleting the project deletes them too; confirm them to go ahead." {
+	if err != nil || res.Success || res.ErrorCode != recipe.ErrorCodeConfirmContents || res.Message != "Project recipe-dev still holds what this tool did not create: Volume theirs. Deleting the project deletes them too; confirm them to go ahead." {
 		t.Fatalf("a server made again: %+v %v", res, err)
 	}
 	if len(f.callsTo("DELETE", tRecipeNS)) != 0 {

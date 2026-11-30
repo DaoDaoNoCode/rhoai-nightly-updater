@@ -673,6 +673,16 @@ it is redeployed.
 
 ### Fixed
 
+- **Clean up dialogs say "volume", not "PersistentVolumeClaim".** Clean up
+  everything and a recipe project's Clean up listed what a project holds as
+  "PersistentVolumeClaim <name>", and a workbench's storage as
+  "PersistentVolumeClaim nightly-workbench-storage". They now read "Volume
+  <name>" and "Storage nightly-workbench-storage", as the rest of the app
+  does, with the names in code style; the refusal's message says the same.
+  What a confirmation sends back is unchanged. The S3 namespace's other
+  objects no longer quote the API server's error when a list fails (only
+  its HTTP status).
+
 - **Diagnostics, Aggregated APIs: a Service that no longer exists is not
   called "down".** For an APIService whose Service is gone and that has no
   `olm.owner`, Observed ended with "the backing service is down: check its

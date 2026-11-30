@@ -50,6 +50,18 @@ export function componentLabel(r: RestorableComponent): React.ReactNode {
   return <>Turn the model registry component (<code>{r.component}</code>) back to {r.previous || "Removed"}{line ? `; ${line}` : "."}</>;
 }
 
+/**
+ * One object a project or namespace holds, as the backend names it ("<Kind> <name>", pkg/cluster recipe
+ * projectLeftovers and storage s3OtherObjects): a PersistentVolumeClaim reads as a volume, as elsewhere in
+ * the UI, and the name is in code style. Text that is no object (a list that could not be read) stays as it is.
+ * Only the display changes: a confirmation sends the backend's entries back unchanged.
+ */
+export function objectLabel(entry: string): React.ReactNode {
+  const m = /^([A-Za-z]+) (\S+)$/.exec(entry);
+  if (!m) return entry;
+  return <>{m[1] === "PersistentVolumeClaim" ? "Volume" : m[1]} <code>{m[2]}</code></>;
+}
+
 /** This tool's pipeline servers: in the data science projects, and in projects that are no longer ones. */
 function toolServers(status: ResourcesStatus) {
   return [...(status.pipelineServers ?? []), ...(status.outsidePipelineServers ?? [])].filter((ps) => ps.managedByTool !== false);
@@ -385,7 +397,7 @@ export const CleanupModal: React.FC<{
                           description={offered.runningWorkbenches.includes(p) ? "Running: unsaved work in its session is lost." : undefined}
                           body={workbenches.includes(p) && offered.workbenchStorage.includes(p) ? (
                             <Checkbox id={`cleanup-workbench-storage-${p}`} label="Also delete its storage (files are lost)" isChecked={workbenchStorage.includes(p) && !st?.usedBy?.length} isDisabled={!!st?.usedBy?.length} onChange={(_e, v) => toggleWorkbenchStorage(p, v)}
-                              description={st?.usedBy?.length ? storageInUseText(st.usedBy) : <>PersistentVolumeClaim <code>nightly-workbench-storage</code>{st?.size ? `, ${st.size}` : ""}{st?.storageClass ? `, storage class ${st.storageClass}` : ""}</>} />
+                              description={st?.usedBy?.length ? storageInUseText(st.usedBy) : <>Storage <code>nightly-workbench-storage</code>{st?.size ? `, ${st.size}` : ""}{st?.storageClass ? `, storage class ${st.storageClass}` : ""}</>} />
                           ) : undefined} />
                       );
                     })}
@@ -393,7 +405,7 @@ export const CleanupModal: React.FC<{
                       const st = offered.storageOf(p);
                       return (
                         <Checkbox key={`kept-${p}`} id={`cleanup-workbench-kept-${p}`} label={<>Storage kept from the deleted workbench in {p} (files are lost)</>} isChecked={workbenchStorage.includes(p) && !st?.usedBy?.length} isDisabled={!!st?.usedBy?.length} onChange={(_e, v) => toggleWorkbenchStorage(p, v)}
-                          description={st?.usedBy?.length ? storageInUseText(st.usedBy) : <>PersistentVolumeClaim <code>nightly-workbench-storage</code>{st?.size ? `, ${st.size}` : ""}{st?.storageClass ? `, storage class ${st.storageClass}` : ""}</>} />
+                          description={st?.usedBy?.length ? storageInUseText(st.usedBy) : <>Storage <code>nightly-workbench-storage</code>{st?.size ? `, ${st.size}` : ""}{st?.storageClass ? `, storage class ${st.storageClass}` : ""}</>} />
                       );
                     })}
                   </FormGroup>
@@ -412,8 +424,8 @@ export const CleanupModal: React.FC<{
                       body={offered.namespace && storage ? (
                         <Checkbox id="cleanup-namespace" label={<>Also delete namespace <code>{S3_NAMESPACE}</code>, with everything in it</>} isChecked={namespace} onChange={(_e, v) => setNamespace(v)}
                           description={(status.minio?.otherObjects ?? []).length > 0
-                            ? <>Besides the storage, this tool sees there: {(status.minio?.otherObjects ?? []).join(", ")}.</>
-                            : <>Besides the storage, this tool sees no Deployments or PersistentVolumeClaims there; it cannot list every kind.</>} />
+                            ? <>Besides the storage, this tool sees there: {(status.minio?.otherObjects ?? []).map((o, i) => <React.Fragment key={o}>{i > 0 ? ", " : ""}{objectLabel(o)}</React.Fragment>)}.</>
+                            : <>Besides the storage, this tool sees no Deployments or volumes there; it cannot list every kind.</>} />
                       ) : undefined} />
                   </FormGroup>
                 )}
@@ -509,9 +521,9 @@ export const CleanupModal: React.FC<{
                 <Stack hasGutter>
                   <StackItem>Nothing was deleted yet. Deleting the project deletes these too:</StackItem>
                   <StackItem>
-                    <List>{retry!.contents[p].map((c) => <ListItem key={c}>{c}</ListItem>)}</List>
+                    <List>{retry!.contents[p].map((c) => <ListItem key={c}>{objectLabel(c)}</ListItem>)}</List>
                   </StackItem>
-                  <StackItem>Only Notebooks (workbenches), InferenceServices and LLMInferenceServices (models), PersistentVolumeClaims (volumes) and Pods are listed; anything else in the project is deleted with it.</StackItem>
+                  <StackItem>Only Notebooks (workbenches), InferenceServices and LLMInferenceServices (models), volumes and Pods are listed; anything else in the project is deleted with it.</StackItem>
                   <StackItem>
                     <Checkbox id={`cleanup-confirm-${p}`} label={`Delete ${retry!.contents[p].length === 1 ? "it" : "them"} with project ${p}`} isChecked={confirmedContents.includes(p)} onChange={(_e, v) => toggleConfirmedContents(p, v)} />
                   </StackItem>
