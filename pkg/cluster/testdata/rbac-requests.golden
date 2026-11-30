@@ -876,6 +876,7 @@ kueue_reads.go:readSample
 kueue_reads.go:v1beta2Served
 maas_keycloak_issuer.go:readKeycloakRoute
 maas_keycloak_reads.go:keycloakServedVersion
+maas_keycloak_reads.go:readKeycloakAccessPolicies
 maas_keycloak_reads.go:readKeycloakCR
 maas_keycloak_reads.go:readKeycloakCSVPhase
 maas_keycloak_reads.go:readKeycloakDB

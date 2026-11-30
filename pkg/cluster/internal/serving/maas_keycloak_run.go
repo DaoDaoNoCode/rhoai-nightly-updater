@@ -292,6 +292,12 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	if legacy {
 		return m.Fail("keycloak-check", "The legacy Tenant "+MaaSTenantNamespace+"/default-tenant has spec.externalOIDC, which MaaS migrates to the AITenant; this tool does not change another sign-in setup. Nothing was changed.", "not_managed", "legacy oidc")
 	}
+	switch n, err := readKeycloakAccessPolicies(c); {
+	case err != nil:
+		return m.Fail("keycloak-check", fmt.Sprintf("Cannot read MaaS's access policies, so this tool cannot tell whether MaaS would add the sign-in to its gateway: %v. Nothing was changed.", err), keycloakCode(err), "access policies read failed")
+	case n == 0:
+		return m.Fail("keycloak-check", keycloakNoAccessPolicy+" Nothing was changed.", "prerequisites", "no access policy")
+	}
 	tns := ten.Status.TenantNamespace
 	if !dnsLabel.MatchString(tns) {
 		return m.Fail("keycloak-check", fmt.Sprintf("The tenant reports no usable namespace (status.tenantNamespace %q) for the client secret's copy. Nothing was changed.", tns), "prerequisites", "no tenant namespace")
@@ -599,7 +605,11 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 		return has, err
 	})
 	if err != nil || !ok {
-		return m.Fail("keycloak-tenant", fmt.Sprintf("spec.oidc is set, but the MaaS gateway's AuthPolicy did not take the realm within %s%s. Check the tenant's conditions. %s", keycloakAuthTimeout, errSuffixText(err), next), "timeout", "authpolicy wait")
+		why := "Check the tenant's conditions."
+		if n, rerr := readKeycloakAccessPolicies(c); rerr == nil && n == 0 {
+			why = keycloakNoAccessPolicy
+		}
+		return m.Fail("keycloak-tenant", fmt.Sprintf("spec.oidc is set, but the MaaS gateway's AuthPolicy did not take the realm within %s%s. %s %s", keycloakAuthTimeout, errSuffixText(err), why, next), "timeout", "authpolicy wait")
 	}
 	m.Step("keycloak-tenant", "success", "The MaaS gateway accepts the realm's tokens next to OpenShift sign-in and API keys")
 	done := "The test sign-in is set up: realm " + keycloakRealm + " (issuer " + issuer + ") with users " + strings.Join(keycloakUserNames(), ", ") +
@@ -966,7 +976,11 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		evidence := wasPending || rec.WasConnected || len(rec.KeysUnverified) > 0
 		ok, drop, err := keycloakWaitGatewayDrop(c, rec, expected, issuers, evidence)
 		if err != nil || !ok {
-			return m.Fail("keycloak-tenant", drop.timeoutText(keycloakAuthTimeout, err)+" "+next, "timeout", "authpolicy wait")
+			msg := drop.timeoutText(keycloakAuthTimeout, err)
+			if n, rerr := readKeycloakAccessPolicies(c); rerr == nil && n == 0 {
+				msg += " MaaS has not re-applied its gateway policy: it does so when it reconciles an access policy (MaaSAuthPolicy), and it has none now. Publishing or unpublishing a model through MaaS makes it do so."
+			}
+			return m.Fail("keycloak-tenant", msg+" "+next, "timeout", "authpolicy wait")
 		}
 		droppedAt, dropNote = kube.Clock().Now(), drop.evidence()
 		if evidence && expected != "" && rec.DropVerified != expected {

@@ -401,6 +401,32 @@ func readKeycloakGatewayAuth(c *kube.Client, issuers []string) (keycloakGatewayA
 	return out, nil
 }
 
+// keycloakNoAccessPolicy says why MaaS's gateway does not change with the
+// tenant's spec.oidc while MaaS has no access policy: maas-controller
+// writes the gateway's AuthPolicy, oidc-identities included, when it
+// reconciles a MaaSAuthPolicy (models-as-a-service rhoai-3.7-ea.1
+// maasauthpolicy_controller.go Reconcile L557, reconcileGatewayAuthPolicyWithHeaders
+// L1730-1750); with none, only an IPP ExternalModel change syncs it
+// (L2685-2697, L2704-2727). Seen live on RHOAI 3.7.0-ea.1 (2026-11-30):
+// spec.oidc set, the AuthPolicy stayed at generation 1 without the realm
+// until a model was published through MaaS.
+const keycloakNoAccessPolicy = "MaaS adds a sign-in to its gateway only once it has an access policy: publish a model through MaaS first (Models as a Service tab), then Set up again."
+
+// readKeycloakAccessPolicies counts MaaS's access policies (MaaSAuthPolicy
+// in the tenant namespace), with the admin's own token.
+func readKeycloakAccessPolicies(c *kube.Client) (int, error) {
+	if err := keycloakUserOnly(c); err != nil {
+		return 0, err
+	}
+	var items []struct {
+		Metadata kube.ObjectMeta `json:"metadata"`
+	}
+	if err := c.ListInto(rhoai.NamespacedPath(MaaSAPI(c), "maasauthpolicies", MaaSTenantNamespace, ""), &items); err != nil {
+		return 0, fmt.Errorf("list the MaaSAuthPolicies in %s: %w", MaaSTenantNamespace, err)
+	}
+	return len(items), nil
+}
+
 // keycloakGatewayHost is the MaaS gateway's host name (its listener's), the
 // client's redirect host and where the models call goes.
 func keycloakGatewayHost(c *kube.Client) (string, error) {
