@@ -612,10 +612,41 @@ func TestRestoreComponents_ModelRegistryComponent(t *testing.T) {
 		if err != nil || !res.Success || !strings.Contains(res.Message, "modelregistry is Removed again") || componentState(pc.f, "modelregistry") != "Removed" {
 			t.Fatalf("%+v %v", res, err)
 		}
-		if lists := pc.f.callsTo(http.MethodGet, mrCollection); len(lists) != 1 {
+		// The preflight and the final check right before the PATCH.
+		if lists := pc.f.callsTo(http.MethodGet, mrCollection); len(lists) != 2 {
 			t.Fatalf("lists %+v", lists)
 		}
 	})
+	// The final check right before the PATCH uses the same reader as the
+	// preflight: a registry made after the preflight, or a list that fails
+	// then, prevents the PATCH.
+	for _, late := range []string{"a registry made after the preflight", "the final list fails"} {
+		t.Run(late+": kept on", func(t *testing.T) {
+			pc := setUp(t)
+			lists := 0
+			pc.f.beforeServe = func(method, path string) {
+				if method != http.MethodGet || path != mrCollection {
+					return
+				}
+				if lists++; lists == 2 {
+					if late == "the final list fails" {
+						pc.f.fail["GET "+mrCollection] = http.StatusInternalServerError
+					} else {
+						pc.f.putJSON(mrCollection+"/late", `{"metadata":{}}`)
+					}
+				}
+			}
+			n := len(pc.f.mutations())
+			res, _ := features.RestoreComponents(pc.c, []string{"modelregistry"})
+			want := "Not turned back: modelregistry (in use: model registry " + mrNS + "/late)"
+			if late == "the final list fails" {
+				want = "Cannot tell whether anything still uses modelregistry"
+			}
+			if !strings.Contains(res.Message, want) || componentState(pc.f, "modelregistry") != "Managed" || len(pc.f.mutations()) != n || lists != 2 {
+				t.Fatalf("%+v (lists %d, writes %d)", res, lists, len(pc.f.mutations())-n)
+			}
+		})
+	}
 	t.Run("another registry left: kept on", func(t *testing.T) {
 		pc := setUp(t)
 		pc.f.putJSON(mrCollection+"/theirs", `{"metadata":{}}`)

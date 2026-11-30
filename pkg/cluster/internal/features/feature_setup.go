@@ -239,11 +239,18 @@ func dscComponentManager(key string) string {
 // With a resourceVersion, the API server refuses the patch (409) when the
 // DataScienceCluster changed since it was read. It returns the object the
 // API server answered with.
-func patchDSCComponent(c *kube.Client, key, state, resourceVersion string, dryRun bool) (map[string]any, error) {
+func patchDSCComponent(c *kube.Client, key, state, resourceVersion string, dryRun bool) error {
 	path, err := rhoai.DataScienceClusterPath(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	_, err = patchDSCComponentAt(c, path, key, state, resourceVersion, dryRun)
+	return err
+}
+
+// patchDSCComponentAt is patchDSCComponent with the DataScienceCluster's
+// path already resolved.
+func patchDSCComponentAt(c *kube.Client, path, key, state, resourceVersion string, dryRun bool) (map[string]any, error) {
 	body := map[string]any{"spec": map[string]any{"components": map[string]any{key: map[string]any{"managementState": state}}}}
 	if resourceVersion != "" {
 		body["metadata"] = map[string]any{"resourceVersion": resourceVersion}
@@ -811,7 +818,7 @@ func RunPrerequisites(c *kube.Client, req types.PrerequisitesRequest, onStep fun
 		if !cp.turnOn {
 			continue
 		}
-		if _, err := patchDSCComponent(c, cp.key, cp.fc.OnState(), "", true); err != nil {
+		if err := patchDSCComponent(c, cp.key, cp.fc.OnState(), "", true); err != nil {
 			return m.Fail("prerequisites", fmt.Sprintf("The API server rejects setting %s to %s in the DataScienceCluster: %v. Nothing was changed.%s", cp.key, cp.fc.OnState(), err, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dry run failed")
 		}
 	}
@@ -922,7 +929,7 @@ func turnOnComponents(m *serving.Run, cps []componentPlan, dscName string, recor
 		if !cp.turnOn {
 			continue
 		}
-		if _, err := patchDSCComponent(m.Client, cp.key, cp.fc.OnState(), "", false); err != nil {
+		if err := patchDSCComponent(m.Client, cp.key, cp.fc.OnState(), "", false); err != nil {
 			return m.Fail("dsc", fmt.Sprintf("Failed to set %s to %s: %v.%s", cp.key, cp.fc.OnState(), err, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dsc patch failed")
 		}
 		m.Logs = append(m.Logs, fmt.Sprintf("OK: %s %s (was %s)", cp.key, cp.fc.OnState(), kube.FirstNonEmpty(cp.state, "not set")))
@@ -1312,6 +1319,17 @@ func restoreCheck(c *kube.Client, rec prereqRecord, dscRead rhoai.DSCRead, key s
 	if argoCD := argo.TrackingOf(c, dscRead.Object, rhoai.DSCGroup, "DataScienceCluster"); argoCD.ManagedBy() != "" {
 		return restoreVerdict{refusal: argo.GitOpsRefusal("The DataScienceCluster", argoCD.ManagedBy(), "turning "+key+" back to "+prev) + argoCD.UnconfirmedNote(), code: kube.ErrorCodeGitOpsManaged}
 	}
+	if v := restoreUsersVerdict(c, dscRead, key); !v.restore {
+		return v
+	}
+	return restoreVerdict{restore: true, prev: prev}
+}
+
+// restoreUsersVerdict reads what uses key now with the reader for that
+// component (Clean up's preflight and its final check right before the
+// write use the same one): restore when nothing does, kept when something
+// does or the namespace is unknown, a refusal when a read fails.
+func restoreUsersVerdict(c *kube.Client, dscRead rhoai.DSCRead, key string) restoreVerdict {
 	var users []string
 	var err error
 	if slices.Contains(envkit.ModelRegistryComponent.Keys, key) {
@@ -1342,7 +1360,7 @@ func restoreCheck(c *kube.Client, rec prereqRecord, dscRead rhoai.DSCRead, key s
 	if len(users) > 0 {
 		return restoreVerdict{kept: inUseKept(key, users)}
 	}
-	return restoreVerdict{restore: true, prev: prev}
+	return restoreVerdict{restore: true}
 }
 
 // inUseKept words a component kept because users use it.
@@ -1352,16 +1370,6 @@ func inUseKept(key string, users []string) string {
 		shown = append(append([]string{}, users[:3]...), fmt.Sprintf("%d more", len(users)-3))
 	}
 	return fmt.Sprintf("%s (in use: %s)", key, kube.JoinTitles(shown))
-}
-
-// removalUsersNow is dsc.RemovalUsers (RestoreReviewedComponents names its
-// DataScienceCluster dsc).
-func removalUsersNow(c *kube.Client, key string) ([]string, error) { return dsc.RemovalUsers(c, key) }
-
-// usesRemovalUsers: restoreCheck decides key's users with dsc.RemovalUsers
-// (not the model registry or Kueue keys, which have their own lists).
-func usesRemovalUsers(key string) bool {
-	return !slices.Contains(envkit.ModelRegistryComponent.Keys, key) && key != envkit.KueueComponent.Keys[0]
 }
 
 // RestoreComponents turns the given components back to what they were
@@ -1467,25 +1475,31 @@ func RestoreReviewedComponents(c *kube.Client, keys []string, reviewed map[strin
 				checkedOn[key] = reads
 				fresh = true
 			}
-			// What uses the component is read again right before its
-			// write when the checks above were made earlier: a model or a
-			// ModelExpressServer made since would hang the module's removal.
-			if v.restore && !fresh && usesRemovalUsers(key) {
-				users, err := removalUsersNow(c, key)
-				if err != nil {
-					return stop(fmt.Sprintf("Cannot tell whether anything still uses %s, so it stays %s: %v.%s", key, componentOnState(key), err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err))
-				}
-				if len(users) > 0 {
-					v = restoreVerdict{kept: inUseKept(key, users)}
-				}
-			}
 			if !v.restore {
 				apply(key, v)
 				break
 			}
+			// The write's target and precondition first, then the final
+			// read of what uses the component, with the reader its
+			// preflight used, when the checks above were made earlier: a
+			// model, ModelExpressServer, model registry or queue made since
+			// keeps it on, and nothing else is read between that check and
+			// the PATCH.
 			meta, _ := dsc.Object["metadata"].(map[string]any)
 			rv, _ := meta["resourceVersion"].(string)
-			answer, err := patchDSCComponent(c, key, v.prev, rv, false)
+			path, err := rhoai.DataScienceClusterPath(c)
+			if err != nil {
+				return stop(fmt.Sprintf("Cannot find the DataScienceCluster to turn %s back: %v.%s", key, err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err))
+			}
+			if !fresh {
+				if u := restoreUsersVerdict(c, dsc, key); u.refusal != "" {
+					return stop(u.refusal, u.code)
+				} else if !u.restore {
+					apply(key, u)
+					break
+				}
+			}
+			answer, err := patchDSCComponentAt(c, path, key, v.prev, rv, false)
 			if err == nil {
 				if answer != nil {
 					dsc.Object = answer
