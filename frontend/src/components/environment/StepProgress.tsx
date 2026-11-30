@@ -6,7 +6,17 @@ import type { UpdateStep } from "../../types";
 export interface StepState {
   status: UpdateStep["status"];
   message: string;
+  /** The step's errorCode, when it failed with one. */
+  errorCode?: string;
 }
+
+/**
+ * Failed steps that leave work to the admin rather than a fault: shown as a
+ * warning, as the run's outcome is (SetupRun runOutcome). keys_unverified:
+ * pkg/cluster serving keycloakTeardown, the test users' keys wait for the
+ * admin's check.
+ */
+const WARNING_CODES = new Set(["keys_unverified"]);
 
 /**
  * The ordered steps of a run as a vertical PatternFly ProgressStepper: one
@@ -30,7 +40,7 @@ export const StepProgress: React.FC<{
     {steps.map(({ id, title, pending }) => {
       const s = states[id];
       const current = running && s?.status === "running";
-      const variant = !s ? "pending" : s.status === "success" ? "success" : s.status === "failed" ? "danger" : s.status === "skipped" ? "default" : "info";
+      const variant = !s ? "pending" : s.status === "success" ? "success" : s.status === "failed" ? (WARNING_CODES.has(s.errorCode ?? "") ? "warning" : "danger") : s.status === "skipped" ? "default" : "info";
       const message = !s ? pending : !((s.status === "failed" || s.status === "success") && s.message === shownElsewhere) ? s.message : undefined;
       const description = message && formatMessage ? formatMessage(message) : message;
       return (

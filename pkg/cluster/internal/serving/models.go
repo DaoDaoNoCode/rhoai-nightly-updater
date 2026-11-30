@@ -2149,9 +2149,9 @@ func modelRuntimeContainer(name string, init bool) bool {
 func modelContainerWords(name string, init bool) string {
 	switch {
 	case modelRuntimeContainer(name, init):
-		return "container main (the model's runtime)"
+		return "the model server (container main)"
 	case name == "storage-initializer":
-		return "container storage-initializer (KServe's storage-initializer, which downloads the model)"
+		return "the model download step (container storage-initializer)"
 	}
 	return "container " + name
 }

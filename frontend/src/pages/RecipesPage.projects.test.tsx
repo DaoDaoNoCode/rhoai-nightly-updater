@@ -106,7 +106,7 @@ describe("Recipes page follow-ups", () => {
     await settle();
     // A claim appeared meanwhile: the backend lists the notebook (confirmed) and the claim.
     await refuse(streams[1], { "recipe-old": ["Notebook wb", "PersistentVolumeClaim data"] });
-    expect(listed(asked(dialog, "recipe-old"))).toEqual(["Notebook wb", "PersistentVolumeClaim data"]);
+    expect(listed(asked(dialog, "recipe-old"))).toEqual(["Notebook wb", "Volume data"]);
     expect(within(dialog).getByRole("button", { name: "Clean up" })).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(within(asked(dialog, "recipe-old")).getByRole("checkbox", { name: "Delete them with the project" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));

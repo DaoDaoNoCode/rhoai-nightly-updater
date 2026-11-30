@@ -93,7 +93,11 @@ func TestAPIServices_UnavailableAreReportedInPlainWords(t *testing.T) {
 	}
 	want := []string{
 		"APIService v1beta1.empty.example.io: its Service ops/empty-api has no ready endpoints (no pod serves it), since 2026-11-30T09:00:00Z (3h0m ago); Helm release ops/empty; the backing service is down: check its pods in ops",
-		"APIService v1beta1.gone.example.io: its Service ops/gone-api no longer exists, since 2026-11-30T09:00:00Z (3h0m ago); no label or owner reference says who made it; the backing service is down: check its pods in ops",
+		"APIService v1beta1.gone.example.io: its Service ops/gone-api no longer exists, since 2026-11-30T09:00:00Z (3h0m ago); no label or owner reference says who made it; " +
+			"find out which operator or install created it before removing anything (" +
+			`oc get apiservice v1beta1.gone.example.io -o jsonpath='{.metadata.uid}{"\n"}{.spec.service}{"\n"}{.metadata.ownerReferences}{"\n"}` +
+			`{.metadata.labels.olm\.owner}{"\n"}{.metadata.labels.olm\.owner\.namespace}{"\n"}'` +
+			" shows its uid, Service reference, owner references and olm.owner labels)",
 		"APIService v1beta1.odd.example.io: the API server reports it unavailable through its Service ops/odd-api, since 2026-11-30T09:00:00Z (3h0m ago); no label or owner reference says who made it; the backing service is down: check its pods in ops",
 		"APIService v1beta1.slow.example.io: the API server cannot reach it through its Service ops/slow-api, since 2026-11-30T09:00:00Z (3h0m ago); owned by Deployment slow-operator; the backing service is down: check its pods in ops",
 	}
@@ -124,6 +128,80 @@ func TestAPIServices_UnavailableAreReportedInPlainWords(t *testing.T) {
 	wantDetail := "4 of 5 APIServices served by a Service are unavailable; 1 APIService served by the API server itself is not checked"
 	if out.Check.Status != "fail" || out.Check.Detail != wantDetail {
 		t.Errorf("check = %+v\nwant detail %q", out.Check, wantDetail)
+	}
+}
+
+// A Service that no longer exists is not called down, also without
+// olm.owner: with nothing on the APIService saying who made it, the line
+// asks to find its creator first; with a label, Helm release or owner
+// reference, it asks to check that. Neither suggests a removal.
+func TestAPIServices_GoneServiceWithoutOLMOwner(t *testing.T) {
+	pinAPIServiceClock(t)
+	f, c := newFakeAPI(t)
+	serveAPIServices(f,
+		apiSvc{name: "v1.helmgone.example.io", svc: "ops/helmgone-api", status: "False", reason: "ServiceNotFound",
+			annotations: map[string]string{"meta.helm.sh/release-name": "helmgone", "meta.helm.sh/release-namespace": "ops"}},
+		apiSvc{name: "v1.ownedgone.example.io", svc: "ops/ownedgone-api", status: "False", reason: "ServiceNotFound",
+			owners: []map[string]any{{"kind": "Deployment", "name": "gone-operator"}}},
+		apiSvc{name: "V1.Bad_Name", svc: "ops/bad-api", status: "False", reason: "ServiceNotFound"},
+	)
+
+	out := diagnostics.CheckAPIServices(c)
+	assertWrites(t, f)
+	p := problemByID(out, "apiservice-unavailable")
+	if p == nil || len(p.Evidence) != 3 {
+		t.Fatalf("problems = %+v", out.Problems)
+	}
+	want := []string{
+		`APIService "V1.Bad_Name": its Service ops/bad-api no longer exists, since 2026-11-30T09:00:00Z (3h0m ago); no label or owner reference says who made it; ` +
+			"find out which operator or install created it before removing anything; its name is not a valid Kubernetes name, so no command is shown for it",
+		"APIService v1.helmgone.example.io: its Service ops/helmgone-api no longer exists, since 2026-11-30T09:00:00Z (3h0m ago); Helm release ops/helmgone; " +
+			"that may still manage it, so check it before removing anything",
+		"APIService v1.ownedgone.example.io: its Service ops/ownedgone-api no longer exists, since 2026-11-30T09:00:00Z (3h0m ago); owned by Deployment gone-operator; " +
+			"that may still manage it, so check it before removing anything",
+	}
+	if strings.Join(p.Evidence, "\n") != strings.Join(want, "\n") {
+		t.Errorf("evidence:\n%s\nwant:\n%s", strings.Join(p.Evidence, "\n"), strings.Join(want, "\n"))
+	}
+	if all := strings.Join(p.Evidence, ""); strings.Contains(all, "oc delete") || strings.Contains(all, "is down") {
+		t.Errorf("evidence: %q", p.Evidence)
+	}
+}
+
+// The "Service is gone" wording without olm.owner rests on the Service read
+// again now: one that exists again reads as possibly recovering, one that
+// cannot be read says so (without the API server's text), and neither asks
+// to find the creator.
+func TestAPIServices_GoneServiceWithoutOLMOwnerIsReadAgain(t *testing.T) {
+	pinAPIServiceClock(t)
+	f, c := newFakeAPI(t)
+	serveAPIServices(f,
+		apiSvc{name: "v1.back.example.io", svc: "ops/back-api", status: "False", reason: "ServiceNotFound"},
+		apiSvc{name: "v1.blind.example.io", svc: "ops/blind-api", status: "False", reason: "ServiceNotFound"},
+	)
+	f.json("GET", svcPath("ops", "back-api"), http.StatusOK, `{"metadata":{"name":"back-api"}}`)
+	f.json("GET", svcPath("ops", "blind-api"), http.StatusInternalServerError, `{"kind":"Status","status":"Failure","code":500,"message":"DISTINCT-SVC-BODY 10.9.9.9"}`)
+
+	out := diagnostics.CheckAPIServices(c)
+	assertWrites(t, f)
+	p := problemByID(out, "apiservice-unavailable")
+	if p == nil || len(p.Evidence) != 2 {
+		t.Fatalf("problems = %+v", out.Problems)
+	}
+	if !strings.HasSuffix(p.Evidence[0], "; its Service exists again, so the API server has not checked it since and it may be recovering: run Diagnostics again in a minute") {
+		t.Errorf("back: %q", p.Evidence[0])
+	}
+	if !strings.HasSuffix(p.Evidence[1], "; its Service could not be read just now, so this check cannot tell whether it is still gone: run Diagnostics again, and check its pods in ops") {
+		t.Errorf("blind: %q", p.Evidence[1])
+	}
+	all := strings.Join(p.Evidence, "")
+	if strings.Contains(all, "find out which operator") || strings.Contains(all, "DISTINCT-SVC-BODY") || strings.Contains(all, "oc delete") {
+		t.Errorf("evidence: %q", p.Evidence)
+	}
+	for _, svc := range []string{"back-api", "blind-api"} {
+		if n := len(f.requests("GET", svcPath("ops", svc))); n != 1 {
+			t.Errorf("Service %s read %d times", svc, n)
+		}
 	}
 }
 

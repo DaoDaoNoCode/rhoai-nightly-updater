@@ -673,6 +673,54 @@ it is redeployed.
 
 ### Fixed
 
+- **A model's failing container is named by its role in plain words.** The
+  setup, a project's model action and the Models tab said "container main
+  (the model's runtime)" and "container storage-initializer (KServe's
+  storage-initializer, which downloads the model)"; they now say "the model
+  server (container main)" and "the model download step (container
+  storage-initializer)". No kubelet or registry text is shown, as before.
+
+- **No blank band above Run recipe.** On a user's project page the recipe
+  card's Run recipe button sat in a form action group, whose extra top
+  margin left an empty band under the parts; the form's own spacing now
+  sets the gap.
+
+- **Clean up dialogs say "volume", not "PersistentVolumeClaim".** Clean up
+  everything and a recipe project's Clean up listed what a project holds as
+  "PersistentVolumeClaim <name>", and a workbench's storage as
+  "PersistentVolumeClaim nightly-workbench-storage". They now read "Volume
+  <name>" and "Storage nightly-workbench-storage", as the rest of the app
+  does, with the names in code style; the refusal's message says the same.
+  What a confirmation sends back is unchanged. The S3 namespace's other
+  objects no longer quote the API server's error when a list fails (only
+  its HTTP status).
+
+- **Diagnostics, Aggregated APIs: a Service that no longer exists is not
+  called "down".** For an APIService whose Service is gone and that has no
+  `olm.owner`, Observed ended with "the backing service is down: check its
+  pods", though there is no Service whose pods could be checked. With
+  nothing on the APIService saying who made it, it now asks to find the
+  operator or install that created it before removing anything, with the
+  command that shows its uid, Service reference, owner references and
+  olm.owner labels; with a label, Helm release or owner reference, it asks
+  to check that first. Both rest on the Service read again now: one that
+  exists again reads as possibly recovering, and one that cannot be read
+  says so. Neither suggests a removal.
+
+- **Test sign-in (Keycloak): a Clean up that leaves the keys to you says so
+  first.** When Clean up could not verify that the test users' MaaS API keys
+  are revoked, its final message began with "The test sign-in is cleaned up"
+  and what it kept, and the dialog read "stopped" in red. The message now
+  starts with the step left (confirm that the keys are revoked, with the
+  commands on the MaaS tab), then what this Clean up revoked, then what was
+  deleted and what stays; the dialog and its notification show a warning,
+  "Check the test users' MaaS API keys", and the keys step shows a warning
+  icon instead of a failure. When the commands that list the keys cannot be
+  given, the message starts with that and asks to run Clean up again, as the
+  MaaS tab offers. What it says was deleted lists only the objects this run
+  deleted (a same-name replacement it kept is not among them). The error
+  code (`keys_unverified`) and what Clean up does are unchanged.
+
 - **Release notes stay within what a GitHub release allows.** The GitHub
   Release of v5.0.0-alpha.4 failed with HTTP 422 "body is too long (maximum
   is 125000 characters)": the notes carry the whole [5.0.0] section, about

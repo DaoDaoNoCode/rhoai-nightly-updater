@@ -147,7 +147,7 @@ func TestCleanUp_ConsecutiveRefusalsListEverythingInTheProject(t *testing.T) {
 	if e.Detail != "Notebook wb\nPersistentVolumeClaim data" {
 		t.Fatalf("second refusal lists %q, want the confirmed notebook too", e.Detail)
 	}
-	if strings.Contains(e.Message, "Notebook wb") || !strings.Contains(e.Message, "PersistentVolumeClaim data") {
+	if strings.Contains(e.Message, "Notebook wb") || !strings.Contains(e.Message, "Volume data") {
 		t.Errorf("the message names what is left to confirm: %q", e.Message)
 	}
 	req.ConfirmProjectContents = map[string][]string{"recipe-dev": strings.Split(e.Detail, "\n")}

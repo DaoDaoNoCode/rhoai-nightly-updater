@@ -561,9 +561,10 @@ describe("Recipes page", () => {
     });
     await settle();
     const leftovers = within(dialog).getByText("Project recipe-dev holds what this tool did not create").closest(".pf-v6-c-alert") as HTMLElement;
-    expect(within(leftovers).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Notebook wb", "PersistentVolumeClaim wb-data"]);
+    expect(within(leftovers).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Notebook wb", "Volume wb-data"]);
+    expect(within(leftovers).getByText("wb-data").tagName).toBe("CODE");
     // The list's limits are visible: it names only the kinds the tool checks.
-    expect(leftovers).toHaveTextContent("Only Notebooks (workbenches), InferenceServices and LLMInferenceServices (models), PersistentVolumeClaims (volumes) and Pods are listed; anything else in the project is deleted with it.");
+    expect(leftovers).toHaveTextContent("Only Notebooks (workbenches), InferenceServices and LLMInferenceServices (models), volumes and Pods are listed; anything else in the project is deleted with it.");
     expect(within(dialog).getByRole("button", { name: "Clean up" })).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(within(leftovers).getByRole("checkbox", { name: "Delete them with the project" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
@@ -631,14 +632,24 @@ const Where: React.FC = () => <span data-testid="where">{useLocation().pathname}
 
 describe("Recipes elsewhere in the app", () => {
   it("the banner names a teammate's recipe run, its step and where to follow it", async () => {
-    stubApi({});
-    renderPage(<GlobalBanners />, "/components", { operation: async () => ({ ...RECIPE_OPERATION, operation: { ...RECIPE_OPERATION.operation!, user: "qa-user" } }) });
-    await settleApps();
-    const alert = (await screen.findByText(/qa-user is running "Environment recipe": step 4 of 8, What Pipelines needs \(1m 3\ds\)/)).closest(".pf-v6-c-alert") as HTMLElement;
-    expect(alert).toHaveTextContent("Recipe dev. Cluster changes from this tool are disabled until it finishes.");
-    expect(within(alert).getByRole("button", { name: "Open Recipes" })).toBeInTheDocument();
-    expect(alert).not.toHaveTextContent("Target:");
-    await settleApps();
+    // A fixed clock: the elapsed time is read from Date, so it is exactly 90 s whatever ran before
+    // (only Date is faked; the reads and testing-library's polling keep their real timers).
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const now = new Date("2026-11-30T12:00:00Z").getTime();
+      vi.setSystemTime(now);
+      stubApi({});
+      const operation = { ...RECIPE_OPERATION.operation!, user: "qa-user", startedAt: new Date(now - 90_000).toISOString() };
+      renderPage(<GlobalBanners />, "/components", { operation: async () => ({ ...RECIPE_OPERATION, operation }) });
+      await settleApps();
+      const alert = screen.getByText('qa-user is running "Environment recipe": step 4 of 8, What Pipelines needs (1m 30s)').closest(".pf-v6-c-alert") as HTMLElement;
+      expect(alert).toHaveTextContent("Recipe dev. Cluster changes from this tool are disabled until it finishes.");
+      expect(within(alert).getByRole("button", { name: "Open Recipes" })).toBeInTheDocument();
+      expect(alert).not.toHaveTextContent("Target:");
+      await settleApps();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the interrupted notice of a recipe run leads to Resume on the Recipes page", async () => {

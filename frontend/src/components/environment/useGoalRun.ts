@@ -223,7 +223,7 @@ export function useGoalRun(now: () => number = Date.now, sleep: (ms: number) => 
           finalMessage = step.message;
           return;
         }
-        setStep(step.step, { status: step.status, message: step.message });
+        setStep(step.step, { status: step.status, message: step.message, ...(step.errorCode ? { errorCode: step.errorCode } : {}) });
       },
       (success, error, apiError) => {
         controller.current = null;

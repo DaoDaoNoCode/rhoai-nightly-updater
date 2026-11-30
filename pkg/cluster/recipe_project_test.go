@@ -211,7 +211,7 @@ func TestRecipeProject_Teardown(t *testing.T) {
 		t.Fatalf("leftovers %v %v", left, err)
 	}
 	res, err := recipe.DeleteProject(c, "recipe-dev", uid, []string{"Notebook my-wb"}, nil)
-	if err != nil || res.Success || res.ErrorCode != recipe.ErrorCodeConfirmContents || !strings.Contains(res.Message, "PersistentVolumeClaim my-wb") || strings.Contains(res.Message, "Notebook my-wb") {
+	if err != nil || res.Success || res.ErrorCode != recipe.ErrorCodeConfirmContents || !strings.Contains(res.Message, "Volume my-wb") || strings.Contains(res.Message, "Notebook my-wb") {
 		t.Fatalf("unconfirmed: %+v %v", res, err)
 	}
 	if len(f.callsTo("DELETE", tRecipeNS)) != 0 {

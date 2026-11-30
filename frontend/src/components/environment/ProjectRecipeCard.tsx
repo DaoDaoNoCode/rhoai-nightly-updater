@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActionGroup,
   ActionList,
   ActionListItem,
   Alert,
@@ -538,20 +537,19 @@ export const ProjectRecipeCard: React.FC<{
                   )}
                 </FormGroup>
                 {actionError && !running && <Alert variant="danger" isInline title={actionError.title}><Content component="p">{actionError.message}</Content></Alert>}
-                <ActionGroup>
-                  <Flex gap={{ default: "gapMd" }} alignItems={{ default: "alignItemsCenter" }}>
+                {/* Not an ActionGroup: its extra top margin left a blank band under the parts; the form's gap spaces the button. */}
+                <Flex gap={{ default: "gapMd" }} alignItems={{ default: "alignItemsCenter" }}>
+                  <FlexItem>
+                    <Button variant="primary" type="submit" isLoading={acting === "run"} isAriaDisabled={!!lockedWhy || blockedByOther || !!acting}>
+                      Run recipe
+                    </Button>
+                  </FlexItem>
+                  {(lockedWhy || (takes && !blockedByOther)) && (
                     <FlexItem>
-                      <Button variant="primary" type="submit" isLoading={acting === "run"} isAriaDisabled={!!lockedWhy || blockedByOther || !!acting}>
-                        Run recipe
-                      </Button>
+                      <HelperText><HelperTextItem>{lockedWhy ?? takes}</HelperTextItem></HelperText>
                     </FlexItem>
-                    {(lockedWhy || (takes && !blockedByOther)) && (
-                      <FlexItem>
-                        <HelperText><HelperTextItem>{lockedWhy ?? takes}</HelperTextItem></HelperText>
-                      </FlexItem>
-                    )}
-                  </Flex>
-                </ActionGroup>
+                  )}
+                </Flex>
               </Form>
             </StackItem>
           )}

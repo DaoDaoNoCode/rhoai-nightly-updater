@@ -1891,7 +1891,7 @@ func s3OtherObjects(pvcs []PVC, pvcErr error, deploys []kube.ObjectMeta, deploys
 		}
 	}
 	if pvcErr != nil {
-		others = append(others, "(the PersistentVolumeClaims could not be listed: "+pvcErr.Error()+")")
+		others = append(others, "(the volumes could not be listed: "+kube.FactReadProblem(pvcErr)+")")
 	}
 	for _, d := range deploys {
 		if d.Name != S3Deployment {
@@ -1899,7 +1899,7 @@ func s3OtherObjects(pvcs []PVC, pvcErr error, deploys []kube.ObjectMeta, deploys
 		}
 	}
 	if deploysErr != nil {
-		others = append(others, "(the Deployments could not be listed: "+deploysErr.Error()+")")
+		others = append(others, "(the Deployments could not be listed: "+kube.FactReadProblem(deploysErr)+")")
 	}
 	sort.Strings(others)
 	return others

@@ -1049,6 +1049,9 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 	if err != nil {
 		return m.Fail("keycloak-server", err.Error()+". "+next, keycloakCode(err), "keycloak api read failed")
 	}
+	// deleted: what this step removed (its recorded object, not one of the
+	// same name made since), for the summaries.
+	var deleted []string
 	if api != "" {
 		gone, err := keycloakDelete(c, rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, keycloakImportCR), rec.RealmImportUID)
 		if err != nil {
@@ -1056,6 +1059,8 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		}
 		if !gone {
 			kept = append(kept, "KeycloakRealmImport "+KeycloakNamespace+"/"+keycloakImportCR+" (another object of that name now)")
+		} else if rec.RealmImportUID != "" {
+			deleted = append(deleted, "KeycloakRealmImport "+keycloakImportCR)
 		}
 		rec.RealmImportUID = ""
 		if rec.KeycloakUID != "" {
@@ -1072,6 +1077,7 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 				if err != nil || !ok {
 					return m.Fail("keycloak-server", fmt.Sprintf("Keycloak %s is still being deleted after %s%s; its database stays until it is gone. %s", keycloakCRName, keycloakGoneTimeout, errSuffixText(err), next), "timeout", "keycloak gone wait")
 				}
+				deleted = append(deleted, "Keycloak "+keycloakCRName)
 			} else {
 				kept = append(kept, "Keycloak "+KeycloakNamespace+"/"+keycloakCRName+" (another object of that name now)")
 			}
@@ -1096,6 +1102,8 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		}
 		if !gone {
 			kept = append(kept, o.desc+" in "+KeycloakNamespace+" (another object of that name now)")
+		} else if *o.uid != "" {
+			deleted = append(deleted, o.desc)
 		}
 		*o.uid = ""
 		if err := writeKeycloakRecord(c, rec); err != nil {
@@ -1111,36 +1119,51 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 	if err := writeKeycloakRecord(c, rec); err != nil {
 		return m.Fail("keycloak-server", err.Error(), keycloakCode(err), "record write failed")
 	}
-	m.Step("keycloak-server", "success", "Deleted Keycloak, its database with its volume, and the Secrets")
-	done := "The test sign-in is cleaned up. Kept: namespace " + KeycloakNamespace + " with the RHBK operator (like this tool's other prerequisite operators), and the Keycloak CRDs with OLM's ClusterRoles, which OLM always leaves."
-	if len(kept) > 0 {
-		done += " Also left: " + strings.Join(kept, ". ") + "."
+	removed := "Nothing of Keycloak was left to delete"
+	if len(deleted) > 0 {
+		removed = "Deleted " + strings.Join(deleted, ", ")
 	}
-	done += " To remove the operator by hand: oc delete namespace " + KeycloakNamespace + "."
+	m.Step("keycloak-server", "success", removed)
+	left := "Kept: namespace " + KeycloakNamespace + " with the RHBK operator (like this tool's other prerequisite operators), and the Keycloak CRDs with OLM's ClusterRoles, which OLM always leaves."
+	if len(kept) > 0 {
+		left += " Also left: " + strings.Join(kept, ". ") + "."
+	}
+	left += " To remove the operator by hand: oc delete namespace " + KeycloakNamespace + "."
 	if len(rec.KeysUnverified) > 0 {
-		why := "the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " may still work (keys outlive the realm)"
-		if !sweptAt.IsZero() {
-			when := "before MaaS stopped accepting the realm"
-			if !droppedAt.IsZero() {
-				when = fmt.Sprintf("in the %s between that and MaaS no longer accepting the realm", droppedAt.Sub(sweptAt).Round(time.Second))
-			}
-			why = keyLines + "; a key made " + when + " cannot be ruled out, and keys outlive the realm"
-		}
+		// What the admin still has to do comes first, then what this run
+		// revoked, then what stays.
 		cmds, noCmds := keycloakKeyCommands(c, rec.KeysUnverified)
-		msg := done + " Not verified: " + why + ". The MaaS gateway no longer accepts the realm: list their keys with the commands in the log (they do not cross the MaaS gateway, and page through more than 100), revoke only keys you can attribute to the test user (made after the realm was connected), then choose that you revoked them on the MaaS tab."
+		users := strings.Join(rec.KeysUnverified, ", ")
+		var msg string
 		if noCmds != "" {
-			msg = done + " Not verified: " + why + ". The commands that list their keys cannot be given: " + noCmds + "."
+			// Without the commands the confirmation is not offered (the
+			// MaaS tab enables only Run Clean up again): say the blocker.
+			msg = "Not finished: the MaaS API keys of " + users + " may still work (keys outlive the realm), and the commands that list them cannot be given: " + noCmds + ". Run Clean up again once that is fixed: it gives the commands, and you then confirm that the keys are revoked."
+		} else {
+			msg = "One step left: confirm that the MaaS API keys of " + users + " are revoked, because keys outlive the realm."
+			msg += " The MaaS gateway no longer accepts the realm: list their keys with the commands on the MaaS tab, under Test sign-in (they do not cross the MaaS gateway, and page through more than 100), revoke only keys you can attribute to the test user (made after the realm was connected), then choose \"I revoked them, finish clean-up\" there."
 		}
 		if caution := keycloakLegacyCaution(rec.KeysUnverified); caution != "" {
 			msg += " " + caution
 		}
+		if !sweptAt.IsZero() {
+			when := "before MaaS stopped accepting the realm"
+			if !droppedAt.IsZero() {
+				when = fmt.Sprintf("in the %s between these revocations and MaaS no longer accepting the realm", droppedAt.Sub(sweptAt).Round(time.Second))
+			}
+			msg += " So far: " + keyLines + ". A key made " + when + " cannot be ruled out."
+		}
+		if len(deleted) > 0 {
+			msg += " Deleted: " + strings.Join(deleted, ", ") + "."
+		}
+		msg += " " + left
 		res, _ := m.Fail("keycloak-keys", msg, "keys_unverified", "keys not verified")
 		if cmds != "" {
 			res.Logs = append(res.Logs, cmds)
 		}
 		return res, nil
 	}
-	return m.Done(done)
+	return m.Done("The test sign-in is cleaned up. " + left)
 }
 
 // keycloakConfirmRefusal says why the admin's confirmation that the test

@@ -591,9 +591,24 @@ func ProjectTeardownProblem(c *kube.Client, name, uid string, confirmed, known [
 		}
 	}
 	if len(unconfirmed) > 0 {
-		return fmt.Sprintf("Project %s still holds what this tool did not create: %s. Deleting the project deletes them too; confirm them to go ahead.", name, strings.Join(unconfirmed, ", ")), ErrorCodeConfirmContents, left, owners, nil
+		shownLeft := make([]string, len(unconfirmed))
+		for i, l := range unconfirmed {
+			shownLeft[i] = leftoverText(l)
+		}
+		return fmt.Sprintf("Project %s still holds what this tool did not create: %s. Deleting the project deletes them too; confirm them to go ahead.", name, strings.Join(shownLeft, ", ")), ErrorCodeConfirmContents, left, owners, nil
 	}
 	return "", "", left, owners, nil
+}
+
+// leftoverText words one of projectLeftovers' entries ("<Kind> <name>")
+// for a message: a PersistentVolumeClaim reads as a volume, as the UI says
+// elsewhere. The entries themselves stay as they are: a confirmation
+// names them exactly.
+func leftoverText(entry string) string {
+	if name, ok := strings.CutPrefix(entry, "PersistentVolumeClaim "); ok {
+		return "Volume " + name
+	}
+	return entry
 }
 
 // projectLeftovers names what is in project ns (with UID nsUID) that this
