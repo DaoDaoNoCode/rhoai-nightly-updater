@@ -271,7 +271,9 @@ export const FinishHardReset: React.FC<{
     setDismissing(null);
     onDone(res);
   };
-  const dismissReason = disabledReason ?? (waiting ? "An earlier create may still be stored. Check again in about 90 seconds." : null);
+  // The server says whether Dismiss is allowed now (the hold of an earlier create, a running operation).
+  const dismissBlocked = pending && !pending.canDismiss ? pending.dismissBlocked || "The hard reset cannot be dismissed now." : null;
+  const dismissReason = disabledReason ?? dismissBlocked;
   const open = () => {
     if (!pending) return;
     setChangedWhileOpen(false);
@@ -383,7 +385,7 @@ export const FinishHardReset: React.FC<{
           changes={[
             <>Forgets the recorded hard reset of DataScienceCluster <code>{dismissing.name}</code>. Nothing on the cluster changes.</>,
             ...(dismissing.fieldMarks > 0
-              ? [<>The fields this reset kept ({dismissing.fieldMarks} {dismissing.fieldMarks === 1 ? "mark" : "marks"} of this tool) will count as set by someone else, so Clean up and later changes leave them alone.</>]
+              ? [<>This tool stops putting back the marks this reset recorded ({dismissing.fieldMarks}) that are not back on the DataScienceCluster yet: those fields count as set by someone else, so Clean up and later changes leave them alone. Marks already back stay and still apply.</>]
               : []),
             ...(!dismissing.phase && !dismissing.adopt && !dismissing.blocked
               ? [<>Finish is no longer offered: Create DataScienceCluster creates the release default, without the old name and namespaces.</>]
@@ -392,7 +394,7 @@ export const FinishHardReset: React.FC<{
           changesOpen
           confirmLabel="Dismiss"
           isLoading={busy}
-          confirmDisabled={busy || !!disabledReason}
+          confirmDisabled={busy || !!dismissReason}
           onConfirm={() => void dismiss()}
           onCancel={() => !busy && setDismissing(null)}
         />

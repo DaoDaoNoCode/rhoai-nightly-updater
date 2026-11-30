@@ -389,15 +389,19 @@ it is redeployed.
   (`POST /api/components/dsc/hard-reset/dismiss`, cluster-admins, under
   the operation lock): it clears only the record in ConfigMap
   `rhoai-nightly-updater-operation` (key `dscHardReset`), and nothing on
-  the cluster changes. Its confirmation says what that gives up: the fields
-  the reset kept count as set by someone else, so Clean up and later
-  changes leave them alone. Its review token is its own (a token reviewed
-  for Finish never dismisses, and the other way round), a record changed
-  since the review is refused, and it waits, as Finish does, while an
-  earlier create of the reset may still be stored. A record Finish cannot
-  act on (a DataScienceCluster that is not the reset's, or one being
-  deleted) is now shown with only this action. No new permission: the
-  record write is the existing one.
+  the cluster changes. Its confirmation says what that gives up: the tool
+  stops putting back the marks the reset had not put back yet, so those
+  fields count as set by someone else; marks already back stay and still
+  apply. Its review token covers the record exactly as stored and is its
+  own (a token reviewed for Finish never dismisses, and the other way
+  round), and the clear is a JSON Patch that tests that stored value, so a
+  record edited or replaced since the review is kept. The page offers it
+  only when the server would allow it: not while an earlier create of the
+  reset may still be stored, nor while an operation runs. A record Finish
+  cannot act on (a DataScienceCluster that is not the reset's, or one being
+  deleted) and one of a reset stopped before its delete are now shown with
+  only this action. No new permission: the record write is the existing
+  `patch` on that ConfigMap.
 
 ### Changed
 
@@ -2166,8 +2170,8 @@ it is redeployed.
   id, so **Finish the hard reset** refuses its DataScienceCluster; and
   Finish refuses for good once the installed CSV or the CRD's storage
   version changed since the reset. **Dismiss this hard reset** forgets the
-  record; the kept fields then keep no mark of this tool (Clean up treats
-  them as set by someone else).
+  record; the marks it had not put back stay missing (Clean up treats those
+  fields as set by someone else).
 
 ## [4.0.1] - 2026-11-25
 

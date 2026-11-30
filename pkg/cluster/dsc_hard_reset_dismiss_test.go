@@ -1,11 +1,14 @@
 package cluster
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dsc"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
@@ -75,7 +78,8 @@ func TestDismissClearsOnlyTheRecord(t *testing.T) {
 			}
 			from := callCount(f)
 			res := dismiss(t, c, m.PendingHardReset.DismissToken)
-			if !res.Success || !strings.Contains(res.Message, "Nothing on the cluster changed") || !strings.Contains(res.Message, "4 field marks it kept count as set by someone else") {
+			if !res.Success || !strings.Contains(res.Message, "Nothing on the cluster changed") ||
+				!strings.Contains(res.Message, "no longer puts back the marks of the 4 it recorded that are not back yet; marks already on the DataScienceCluster stay and still apply") {
 				t.Fatalf("dismiss = %+v", res)
 			}
 			if w := nonRecordWrites(f, from); len(w) != 0 {
@@ -120,8 +124,8 @@ func TestDismissNeedsItsOwnToken(t *testing.T) {
 	if writesTo(f) != before || hardResetRecordOf(t, f) != recBefore {
 		t.Fatal("wrote after a refusal")
 	}
-	if m, _ := GetDSCManager(c); m.PendingHardReset.DismissToken != dsc.PendingHardResetToken(&rec, dsc.FinishDismiss, "") {
-		t.Fatal("the dismiss token is not bound to the record")
+	if m, _ := GetDSCManager(c); m.PendingHardReset.DismissToken == p.DismissToken {
+		t.Fatal("the dismiss token did not change with the record")
 	}
 }
 
@@ -154,5 +158,110 @@ func TestDismissReportsAFailedClear(t *testing.T) {
 	}
 	if w := nonRecordWrites(f, from); len(w) != 0 {
 		t.Fatalf("wrote besides the record: %v", w)
+	}
+}
+
+// The dismiss token covers the record exactly as stored: a change to a
+// field Finish's token leaves out is refused too.
+func TestDismissRefusesAnyChangeToTheRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(rec *types.DSCHardResetRecord)
+	}{
+		{"the operator", func(rec *types.DSCHardResetRecord) { rec.OperatorCSV = "rhods-operator.3.7.0" }},
+		{"the start", func(rec *types.DSCHardResetRecord) { rec.StartedAt = "2026-11-30T09:00:00Z" }},
+		{"the user", func(rec *types.DSCHardResetRecord) { rec.User = "someone-else" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := stoppedWhileRestoring(t)
+			m, _ := GetDSCManager(c)
+			rec := readHardResetRecord(t, f)
+			tc.edit(&rec)
+			writeRecord(t, f, rec)
+			before, recBefore := writesTo(f), hardResetRecordOf(t, f)
+			if res := dismiss(t, c, m.PendingHardReset.DismissToken); res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "changed since you reviewed it") {
+				t.Fatalf("dismiss = %+v", res)
+			}
+			if writesTo(f) != before || hardResetRecordOf(t, f) != recBefore {
+				t.Fatal("wrote after a refusal")
+			}
+		})
+	}
+}
+
+// A record replaced between Dismiss's read and its write is kept: the
+// write tests the value reviewed, and the API server refuses the patch.
+func TestDismissKeepsARecordReplacedBeforeItsWrite(t *testing.T) {
+	f, c := stoppedWhileRestoring(t)
+	m, _ := GetDSCManager(c)
+	rec := readHardResetRecord(t, f)
+	rec.User = "the-next-reset"
+	replacement, _ := json.Marshal(rec)
+	f.beforeRequest = func(r *http.Request) {
+		if r.Method == http.MethodPatch && r.URL.Path == operationRecordPath() && strings.HasPrefix(r.Header.Get("Content-Type"), "application/json-patch") {
+			f.beforeRequest = nil
+			writeRecordJSON(t, f, string(replacement))
+		}
+	}
+	res := dismiss(t, c, m.PendingHardReset.DismissToken)
+	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "changed since you reviewed it") {
+		t.Fatalf("dismiss = %+v", res)
+	}
+	if hardResetRecordOf(t, f) != string(replacement) {
+		t.Fatalf("the replacement is gone: %q", hardResetRecordOf(t, f))
+	}
+}
+
+// With the DSC there and the create's window open (the reset stopped right
+// after its create), Dismiss is not offered and its endpoint refuses.
+func TestDismissWaitsForTheCreateWindowWithADSC(t *testing.T) {
+	f, c := stoppedAfterCreate(t)
+	m, _ := GetDSCManager(c)
+	p := m.PendingHardReset
+	if p == nil || !m.Exists || p.CanDismiss || !strings.Contains(p.DismissBlocked, "may still store it") {
+		t.Fatalf("pending = %+v", p)
+	}
+	before := writesTo(f)
+	if res := dismiss(t, c, p.DismissToken); res.Success || !strings.Contains(res.Message, "may still store it") {
+		t.Fatalf("dismiss = %+v", res)
+	}
+	if writesTo(f) != before {
+		t.Fatal("wrote during the hold")
+	}
+}
+
+// A reset stopped after its record and before its delete: the DSC it
+// reviewed is still there and nothing runs. The record is shown, with
+// only Dismiss, and saying the reset changed nothing; while an operation
+// holds the lock (the reset still running), nothing is shown.
+func TestARecordLeftBeforeTheDeleteCanBeDismissed(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	rec := types.DSCHardResetRecord{Name: "default-dsc", OldUID: liveDSCUID, APIVersion: "datasciencecluster.opendatahub.io/v3",
+		Object: `{"apiVersion":"datasciencecluster.opendatahub.io/v3","kind":"DataScienceCluster","metadata":{"name":"default-dsc"},"spec":{}}`,
+		YAML:   "kind: DataScienceCluster\n", OperatorCSV: "rhods-operator.3.6.0", StartedAt: "2026-11-30T10:00:00Z"}
+	f.put(operationRecordPath(), map[string]any{"data": map[string]any{}})
+	writeRecord(t, f, rec)
+	lease, _ := json.Marshal(types.OperationLease{ID: "op", BootID: "b", User: "admin", Type: "hard-reset-dsc", Label: "Hard reset",
+		StartedAt: kube.Clock().Now().UTC().Format(time.RFC3339), HeartbeatAt: kube.Clock().Now().UTC().Format(time.RFC3339)})
+	cm := f.get(operationRecordPath())
+	ensureMap(cm, "data")[record.LeaseKey] = string(lease)
+	f.put(operationRecordPath(), cm)
+	if m, _ := GetDSCManager(c); m.PendingHardReset != nil {
+		t.Fatalf("shown while the reset runs: %+v", m.PendingHardReset)
+	}
+	cm = f.get(operationRecordPath())
+	ensureMap(cm, "data")[record.LeaseKey] = ""
+	f.put(operationRecordPath(), cm)
+	m, _ := GetDSCManager(c)
+	p := m.PendingHardReset
+	if p == nil || p.Token != "" || !p.CanDismiss || !strings.Contains(p.Blocked, "stopped before it deleted DataScienceCluster default-dsc, so it changed nothing") {
+		t.Fatalf("pending = %+v", p)
+	}
+	from := callCount(f)
+	if res := dismiss(t, c, p.DismissToken); !res.Success {
+		t.Fatalf("dismiss = %+v", res)
+	}
+	if w := nonRecordWrites(f, from); len(w) != 0 || hardResetRecordOf(t, f) != "" {
+		t.Fatalf("writes %v, record %q", w, hardResetRecordOf(t, f))
 	}
 }

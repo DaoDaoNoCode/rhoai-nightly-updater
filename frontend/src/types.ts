@@ -1030,8 +1030,11 @@ export interface DSCPendingHardReset {
   blocked?: string;
   /** Binds "Dismiss this hard reset" to this record; never the Finish token. */
   dismissToken: string;
-  /** How many of this tool's marks on kept fields dismissing the record gives up. */
+  /** How many of this tool's marks on kept fields the record names (those not back yet are what dismissing gives up). */
   fieldMarks: number;
+  /** Whether Dismiss is allowed now (the server's own checks), and why not. */
+  canDismiss: boolean;
+  dismissBlocked?: string;
 }
 
 /** One change of a plan (pkg/types DSCChange). */
