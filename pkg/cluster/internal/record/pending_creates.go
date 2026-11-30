@@ -439,12 +439,16 @@ func resolveAfter(after func(func(*kube.Client) error) error, kind PendingKind, 
 // or PendingCreateBound passed since it started); a failed read, adopt or
 // drop keeps e. It never deletes anything.
 func resolveOne(c *kube.Client, kind PendingKind, e PendingCreate, settled bool) resolution {
+	// Whether the create can still store its object is decided before the
+	// read: a 404 drops the entry only when the read began after the
+	// create's bound (a read from before it may predate a late commit).
+	over := settled || boundPassed(e)
 	meta, found, err := kind.Read(c, e.Project, e.Name)
 	if err != nil {
 		logPendingStays("the object of a pending create cannot be read", e, err)
 		return resolution{kept: true}
 	}
-	if !found && !settled && !boundPassed(e) {
+	if !found && !over {
 		// The create may still store it.
 		return resolution{kept: true}
 	}

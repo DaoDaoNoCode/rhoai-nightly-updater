@@ -575,6 +575,42 @@ func TestPendingCreateTimeoutKeepsTheEntryUntilItsBound(t *testing.T) {
 	}
 }
 
+// The create's bound passes while the object is read (the read began
+// before it, answered 404, and the create may have committed after that
+// read): the entry is kept, since only a read begun after the bound says
+// the create stored nothing. The next resolution, whose read begins after
+// the bound, drops it.
+func TestPendingCreateBoundPassingDuringTheReadKeepsTheEntry(t *testing.T) {
+	clk := clocktest.NewFake()
+	t.Cleanup(kube.SetClockForTest(clk))
+	_, c := newResourceFake(t)
+	k := newFakeKind()
+	k.readErr = nil
+	kind := k.kind("")
+	if res := record.CreateTracked(c, k.create(kind, "proj", "late", false, errTimeout)); !res.Kept {
+		t.Fatalf("timed out: %+v", res)
+	}
+	clk.Advance(record.PendingCreateBound - time.Second)
+	read := kind.Read
+	crossing := true
+	kind.Read = func(c *kube.Client, project, name string) (kube.ObjectMeta, bool, error) {
+		meta, found, err := read(c, project, name)
+		if crossing {
+			crossing = false
+			clk.Advance(2 * time.Second) // the bound passes while the GET is under way
+		}
+		return meta, found, err
+	}
+	record.ResolvePending(c, "proj", kind)
+	if len(pendingEntries(t, c)) != 1 {
+		t.Fatal("dropped on a 404 read that began before the create's bound")
+	}
+	record.ResolvePending(c, "proj", kind)
+	if len(pendingEntries(t, c)) != 0 {
+		t.Fatal("kept after a 404 read begun after the bound")
+	}
+}
+
 // The record's change fails: a fresh read of the record decides. The
 // object it does not hold is deleted again; while it cannot be read the
 // object stays, not deleted, and the entry with it. The entry's removal
