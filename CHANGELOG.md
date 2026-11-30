@@ -673,6 +673,13 @@ it is redeployed.
 
 ### Fixed
 
+- **A model's failing container is named by its role in plain words.** The
+  setup, a project's model action and the Models tab said "container main
+  (the model's runtime)" and "container storage-initializer (KServe's
+  storage-initializer, which downloads the model)"; they now say "the model
+  server (container main)" and "the model download step (container
+  storage-initializer)". No kubelet or registry text is shown, as before.
+
 - **No blank band above Run recipe.** On a user's project page the recipe
   card's Run recipe button sat in a form action group, whose extra top
   margin left an empty band under the parts; the form's own spacing now
