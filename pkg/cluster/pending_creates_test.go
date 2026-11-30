@@ -611,6 +611,35 @@ func TestPendingCreateBoundPassingDuringTheReadKeepsTheEntry(t *testing.T) {
 	}
 }
 
+// A project recipe's Clean up removal (WithoutPendingResolution) leaves
+// every pending create alone: the Clean up resolved its own run's before
+// it began, and a part's removal must not adopt or drop another run's (a
+// model's teardown resolves every model of the project otherwise).
+func TestPendingCreateResolutionSkippedForARecipeCleanup(t *testing.T) {
+	_, c := newResourceFake(t)
+	k := newFakeKind() // its object cannot be read: the create's entry is kept
+	kind := k.kind("")
+	if res := record.CreateTracked(c, k.create(kind, "proj", "theirs", true, errTimeout)); !res.Kept {
+		t.Fatalf("%+v", res)
+	}
+	k.readErr = nil
+	reads := 0
+	read := kind.Read
+	kind.Read = func(c *kube.Client, project, name string) (kube.ObjectMeta, bool, error) {
+		reads++
+		return read(c, project, name)
+	}
+	skip := c.WithContext(record.WithoutPendingResolution(context.Background()))
+	record.ResolvePending(skip, "proj", kind)
+	if reads != 0 || len(k.recorded) != 0 || len(pendingEntries(t, c)) != 1 {
+		t.Fatalf("%d reads, recorded %v, pending %v", reads, k.recorded, pendingEntries(t, c))
+	}
+	record.ResolvePending(c, "proj", kind)
+	if reads != 1 || len(pendingEntries(t, c)) != 0 {
+		t.Fatalf("an action of its own: %d reads, pending %v", reads, pendingEntries(t, c))
+	}
+}
+
 // The record's change fails: a fresh read of the record decides. The
 // object it does not hold is deleted again; while it cannot be read the
 // object stays, not deleted, and the entry with it. The entry's removal

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/storage"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
@@ -148,6 +149,9 @@ type projectSeams struct {
 	samplesIn map[string]bool
 	// identity is each sample's identity now (SampleStatus Identity).
 	identity map[string]string
+	// skipped: the model action's client leaves pending creates alone
+	// (record.WithoutPendingResolution).
+	skipped bool
 }
 
 func installProjectSeams(t *testing.T) *projectSeams {
@@ -223,7 +227,8 @@ func installProjectSeams(t *testing.T) *projectSeams {
 		}
 		return serving.ModelsRecord{}, nil
 	}
-	runProjectModel = func(_ *kube.Client, r types.ProjectModelRequest, _ func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+	runProjectModel = func(c *kube.Client, r types.ProjectModelRequest, _ func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+		f.skipped = record.PendingResolutionSkipped(c)
 		return ran(r), nil
 	}
 	toolPlayground = func(*kube.Client, string) (string, error) {
@@ -297,7 +302,7 @@ func TestProjectRecipe_RequestBodies(t *testing.T) {
 				t.Errorf("workbench removal %+v", r)
 			}
 		case types.ProjectModelRequest:
-			if r.Action != serving.ProjectModelTeardown || r.Model != "qwen3-1-7b" {
+			if r.Action != serving.ProjectModelTeardown || r.Model != "qwen3-1-7b" || !f.skipped {
 				t.Errorf("model removal %+v", r)
 			}
 		case types.MLflowSamplesRequest:

@@ -383,7 +383,14 @@ func projectStepFuncs(id string, spec types.ProjectRecipe) (checkFunc, runFunc) 
 			return nil, nil
 		}
 		return removalCheck(probe, partUID(spec, id)), func(c *kube.Client, _ *State, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-			return remove(c, emit)
+			// The Clean up resolved its run's pending creates before it
+			// began (ResolvePendingParts, by the run's create-ids): the
+			// part's removal resolves none itself, never another run's.
+			ctx := c.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			return remove(c.WithContext(record.WithoutPendingResolution(ctx)), emit)
 		}
 	}
 	switch id {

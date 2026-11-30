@@ -532,7 +532,30 @@ func logPendingStays(msg string, e PendingCreate, err error) {
 // logged, and the part's own steps go on (a create of that object is
 // refused while its entry stays).
 func ResolvePending(c *kube.Client, project string, kinds ...PendingKind) {
+	if PendingResolutionSkipped(c) {
+		return
+	}
 	resolvePendingOf(c, project, nil, kinds...)
+}
+
+type skipResolutionKey struct{}
+
+// WithoutPendingResolution is ctx whose actions leave the pending creates
+// to their caller (ResolvePending does nothing): a project recipe's Clean
+// up resolved its own run's before it began, and its removals must not
+// adopt or drop another run's.
+func WithoutPendingResolution(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipResolutionKey{}, true)
+}
+
+// PendingResolutionSkipped reports whether c's context is
+// WithoutPendingResolution.
+func PendingResolutionSkipped(c *kube.Client) bool {
+	if c == nil || c.Context() == nil {
+		return false
+	}
+	skip, _ := c.Context().Value(skipResolutionKey{}).(bool)
+	return skip
 }
 
 // ResolvePendingOf is ResolvePending of only the entries whose nonce is
