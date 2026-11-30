@@ -20,7 +20,10 @@ own. See [CONTRIBUTING.md](CONTRIBUTING.md#releases).
 
 ## [5.0.0] - unreleased
 
-Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-to-v500)).
+Template revision 9: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-to-v500)). Revision 9
+(from 8, which the 5.0.0 pre-releases up to alpha.3 have) adds the ServiceAccount
+rules for APIServices and ModelExpressServers; an alpha install shows "deployment
+is out of date" until it is redeployed.
 
 ### Added
 
