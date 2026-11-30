@@ -313,6 +313,20 @@ cmd_check() {
 
 # --- notes ------------------------------------------------------------------
 
+# GitHub refuses a release body over 125000 characters ("body is too long",
+# HTTP 422; v5.0.0-alpha.4, when the [5.0.0] section had grown to 144k).
+# A byte is never fewer than a character, so a byte budget below that limit
+# holds; the margin leaves room for the line the GitHub workflow may append
+# (a draft's note). NOTES_MAX_BYTES overrides it, within NOTES_MIN_BYTES and
+# NOTES_MAX_BYTES_CAP (the tests use a small one).
+NOTES_MAX_BYTES_DEFAULT=120000
+NOTES_MIN_BYTES=2000
+NOTES_MAX_BYTES_CAP=124000
+
+# bytes TEXT: the bytes TEXT takes when printed with its final newline
+# (what cmd_notes prints; $(...) drops that newline).
+bytes() { printf '%s\n' "$1" | wc -c | tr -d ' '; }
+
 cmd_notes() {
 	version=$1
 	ref=${2:-HEAD}
@@ -320,6 +334,76 @@ cmd_notes() {
 	final=$(final_of "$version")
 	body=$(changelog_section "$ref" "${final#v}")
 	[ -n "$body" ] || die "CHANGELOG.md at $ref has no section [${final#v}]."
+	max=${NOTES_MAX_BYTES:-$NOTES_MAX_BYTES_DEFAULT}
+	case $max in '' | *[!0-9]*) die "NOTES_MAX_BYTES must be a number of bytes (got '$max')." ;; esac
+	# Decimal, whatever its leading zeros (dash reads 08 as bad octal).
+	max=$(printf '%s' "$max" | sed 's/^0*//')
+	max=${max:-0}
+	[ "$max" -ge "$NOTES_MIN_BYTES" ] && [ "$max" -le "$NOTES_MAX_BYTES_CAP" ] ||
+		die "NOTES_MAX_BYTES must be between $NOTES_MIN_BYTES and $NOTES_MAX_BYTES_CAP (got $max)."
+	# The head ends with the --- separator; $(...) drops its trailing
+	# newlines, put back when it is printed.
+	head=$(notes_head "$version" "$ref" "$final") || exit 1
+	notes=$(printf '%s\n\n%s\n' "$head" "$body")
+	if [ "$(bytes "$notes")" -gt "$max" ]; then
+		# Too long for a release page: keep the head whole, the sections a
+		# reader must not miss (Security, Known issues), and link the full
+		# section.
+		url=${NOTES_CHANGELOG_URL:-${MIRROR_RELEASES_URL%/releases}/blob/$version/CHANGELOG.md}
+		kept=$(printf '%s\n' "$body" | awk '
+			/^### / { keep = ($0 == "### Security" || $0 == "### Known issues") }
+			keep { print }')
+		intro=$(notes_intro "${final#v}" "$url" "$kept")
+		footer="(The rest is cut here; it is in [CHANGELOG.md of this tag]($url).)"
+		notes=$(printf '%s\n\n%s\n' "$head" "$intro")
+		[ -z "$kept" ] || notes=$(printf '%s\n\n%s\n' "$notes" "$kept")
+		if [ "$(bytes "$notes")" -gt "$max" ]; then
+			# Still too long: cut the kept sections (never the head) at the
+			# last whole line outside a code block that fits, then the link.
+			room=$((max - $(bytes "$head") - $(bytes "$intro") - $(bytes "$footer") - 16))
+			[ "$room" -gt 0 ] || die "The notes' head alone exceeds NOTES_MAX_BYTES ($max)."
+			# A code block opens with 3+ backticks or tildes and closes
+			# with the same character, at least as many, and nothing else
+			# (CommonMark fenced code blocks); a cut inside one would show
+			# the closing link as code.
+			kept=$(printf '%s\n' "$kept" | LC_ALL=C awk -v room="$room" '
+				{ used += length($0) + 1; if (used > room) exit; lines[++n] = $0
+				  # A fence has at most 3 leading spaces; more (or a tab) is code.
+				  ind = match($0, /[^ ]/) - 1; line = (ind >= 0 && ind <= 3) ? substr($0, ind + 1) : ""
+				  if (open == "") {
+					if (match(line, /^(```+|~~~+)/)) { open = substr(line, 1, 1); olen = RLENGTH }
+				  } else if (match(line, /^(```+|~~~+)[ \t]*$/) && substr(line, 1, 1) == open) {
+					f = line; sub(/[ \t]*$/, "", f)
+					if (length(f) >= olen) open = ""
+				  }
+				  if (open == "") safe = n }
+				END { for (i = 1; i <= safe; i++) print lines[i] }')
+			intro=$(notes_intro "${final#v}" "$url" "$kept")
+			notes=$(printf '%s\n\n%s\n' "$head" "$intro")
+			[ -z "$kept" ] || notes=$(printf '%s\n\n%s\n' "$notes" "$kept")
+			notes=$(printf '%s\n\n%s\n' "$notes" "$footer")
+		fi
+	fi
+	[ "$(bytes "$notes")" -le "$max" ] || die "The release notes are $(bytes "$notes") bytes, over NOTES_MAX_BYTES ($max)."
+	printf '%s\n' "$notes"
+}
+
+# notes_intro X.Y.Z URL KEPT: the line that replaces the section, naming the
+# kept sections that are printed.
+notes_intro() {
+	names=$(printf '%s\n' "$3" | sed -n 's/^### //p' | awk 'NR > 1 { printf " and " } { printf "%s", $0 }')
+	printf 'The notes of %s so far are longer than a release page allows: the whole section is in [CHANGELOG.md of this tag](%s).' "$1" "$2"
+	[ -z "$names" ] || printf ' %s follow.' "$names"
+	printf '\n'
+}
+
+# notes_head VERSION REF FINAL: the notes up to the CHANGELOG section: the
+# pre-release line, the install block, the clone, template, chart and image
+# lines, and the --- separator.
+notes_head() {
+	version=$1
+	ref=$2
+	final=$3
 	rev=$(template_revision "$ref")
 	# A pre-release says so first: its notes are its release's section so far.
 	if is_prerelease "$version"; then
@@ -345,7 +429,7 @@ cmd_notes() {
 	if [ -n "${IMAGE:-}" ]; then
 		printf 'Image: `%s:%s`\n' "$IMAGE" "$version"
 	fi
-	printf '\n---\n\n%s\n' "$body"
+	printf '\n---\n\n'
 }
 
 sha256() {

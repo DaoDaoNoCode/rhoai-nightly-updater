@@ -673,6 +673,19 @@ it is redeployed.
 
 ### Fixed
 
+- **Release notes stay within what a GitHub release allows.** The GitHub
+  Release of v5.0.0-alpha.4 failed with HTTP 422 "body is too long (maximum
+  is 125000 characters)": the notes carry the whole [5.0.0] section, about
+  144k by then (the release was then created by hand from the tag, with the
+  same assets). `release.sh notes` now keeps the notes under 120000 bytes
+  (`NOTES_MAX_BYTES`): above that, the install block and the head stay, Added,
+  Changed and Fixed become a link to CHANGELOG.md of the tag
+  (`NOTES_CHANGELOG_URL`, the public mirror by default), and Security and
+  Known issues follow; if they are still too long they are cut at a whole
+  line outside a code block, with the link. The budget must be between
+  2000 and 124000 bytes, and the notes are measured again before they are
+  printed.
+
 - **A hard reset keeps this tool's mark on the fields it keeps.** Live on
   recipe-e2e4: a hard reset with "Keep the components you turned on" kept
   `aigateway`, `aigateway.modelsAsAService` and `kueue`, and hours later
