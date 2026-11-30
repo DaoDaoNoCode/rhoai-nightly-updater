@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { ResetModal } from "./ResetModal";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { FinishHardReset, ResetModal } from "./ResetModal";
 import { durationText } from "./planText";
 import { stubApi } from "../../test/apiStub";
 import { jsonResponse } from "../../test/utils";
-import type { DSCPlan } from "../../types";
+import type { DSCPendingHardReset, DSCPlan } from "../../types";
 
 const isOff = (el: HTMLElement) => el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true";
 
@@ -109,5 +109,30 @@ describe("ResetModal", () => {
 describe("durationText", () => {
   it.each([[600, "10 minutes"], [60, "1 minute"], [90, "1 minute 30 seconds"], [45, "45 seconds"], [1, "1 second"]])("%i seconds is %s", (s, want) => {
     expect(durationText(s)).toBe(want);
+  });
+});
+
+describe("FinishHardReset", () => {
+  const reviewed: DSCPendingHardReset = { name: "default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", startedAt: "2026-11-30T10:00:00Z", token: "aaaaaaaaaaaaaaaaaaaaaaaa", adopt: true };
+  const replaced: DSCPendingHardReset = { ...reviewed, adopt: false, token: "bbbbbbbbbbbbbbbbbbbbbbbb" };
+
+  it("sends the token of the hard reset the dialog showed", async () => {
+    const api = stubApi({ "POST /api/components/dsc/hard-reset/finish": { success: true, message: "done", logs: [] } });
+    render(<FinishHardReset pending={reviewed} disabledReason={null} onDone={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Finish the hard reset" }));
+    const dialog = await screen.findByRole("dialog", { name: "Finish the hard reset?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Put the marks back" }));
+    await waitFor(() => expect(api.bodies["POST /api/components/dsc/hard-reset/finish"]).toEqual([{ name: "default-dsc", token: reviewed.token }]));
+  });
+
+  it("closes the dialog when a refresh changes the hard reset, and never sends the new token", async () => {
+    const api = stubApi({ "POST /api/components/dsc/hard-reset/finish": { success: true, message: "done", logs: [] } });
+    const { rerender } = render(<FinishHardReset pending={reviewed} disabledReason={null} onDone={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Finish the hard reset" }));
+    await screen.findByRole("dialog", { name: "Finish the hard reset?" });
+    rerender(<FinishHardReset pending={replaced} disabledReason={null} onDone={() => {}} />);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Finish the hard reset?" })).not.toBeInTheDocument());
+    expect(screen.getByText("The hard reset changed while you were reviewing it")).toBeInTheDocument();
+    expect(api.bodies["POST /api/components/dsc/hard-reset/finish"] ?? []).toEqual([]);
   });
 });

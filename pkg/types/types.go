@@ -674,6 +674,15 @@ type DSCHardResetRecord struct {
 	// back what is left on that DSC. The record is cleared once that is done.
 	Phase  string `json:"phase,omitempty"`
 	NewUID string `json:"newUID,omitempty"`
+	// CreateID is the create id (a random nonce) the create of the new DSC
+	// sends as its annotation rhoai-nightly-updater/create-id, and
+	// CreateStartedAt when that create started: both are recorded before
+	// the create, so Finish the hard reset can tell the DSC this reset
+	// created (its create id, made within the create's time window) when
+	// the run stopped before the phase above was recorded. Never logged or
+	// returned by an API. A record from before they were kept has neither.
+	CreateID        string `json:"createID,omitempty"`
+	CreateStartedAt string `json:"createStartedAt,omitempty"`
 }
 
 // DSCHardResetRestoring is DSCHardResetRecord.Phase once the new DSC exists
@@ -713,6 +722,16 @@ type DSCPendingHardReset struct {
 	// Phase is DSCHardResetRestoring when the DataScienceCluster exists (the
 	// one the reset created) and only this tool's marks are left to put back.
 	Phase string `json:"phase,omitempty"`
+	// Adopt: the DataScienceCluster exists and carries this reset's create
+	// id, so the reset created it and stopped before it recorded that.
+	// Finish takes it as the reset's and puts back only this tool's marks;
+	// it creates nothing.
+	Adopt bool `json:"adopt,omitempty"`
+	// EarlierCreatePending: no DataScienceCluster exists, but the reset's
+	// last create of it got an answer that does not say whether it was
+	// stored, and the API server may still store it (up to 90 seconds after
+	// it started). Finish creates nothing until then.
+	EarlierCreatePending bool `json:"earlierCreatePending,omitempty"`
 }
 
 // DSCFinishRequest is the body of POST /api/components/dsc/hard-reset/finish.

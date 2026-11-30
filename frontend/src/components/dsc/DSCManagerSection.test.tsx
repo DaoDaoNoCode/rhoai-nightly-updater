@@ -475,6 +475,36 @@ describe("DSCManagerSection", () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
+  it("waits while an earlier create of the hard reset may still be stored", async () => {
+    const pending = { name: "my-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", operatorVersion: "3.6.0", user: "admin", startedAt: "2026-11-30T10:00:00Z", token: "dddddddddddddddddddddddd", earlierCreatePending: true };
+    stubApi({ "GET /api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [], pendingHardReset: pending } });
+    renderSection();
+    expect(await screen.findByText("An earlier create may still be stored")).toBeInTheDocument();
+    expect(screen.getByText(/Check again in about 90 seconds/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Finish the hard reset" })).not.toBeInTheDocument();
+  });
+
+  it("offers to take the DataScienceCluster a hard reset created before it recorded the create", async () => {
+    const pending = { name: "default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", operatorVersion: "3.6.0", user: "admin", startedAt: "2026-11-30T10:00:00Z", token: "cccccccccccccccccccccccc", adopt: true };
+    const api = stubApi({
+      "GET /api/components/dsc": { ...manager, pendingHardReset: pending },
+      "POST /api/components/dsc/hard-reset/finish": { success: true, message: "Put back this tool's marks on the fields DataScienceCluster default-dsc kept: the hard reset is finished.", logs: [] },
+    });
+    const onChanged = renderSection();
+    expect(await screen.findByText("A hard reset did not put back this tool's marks")).toBeInTheDocument();
+    expect(screen.getByText(/stopped before it recorded that/)).toBeInTheDocument();
+    expect(screen.getByText(/It creates nothing, and no value changes/)).toBeInTheDocument();
+    expect(await screen.findByRole("treegrid")).toBeInTheDocument();
+    expect(screen.queryByText("The DataScienceCluster it creates")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Finish the hard reset" }));
+    const dialog = await screen.findByRole("dialog", { name: "Finish the hard reset?" });
+    expect(within(dialog).getByText(/as the one the hard reset created/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Creates nothing; no value changes/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Put the marks back" }));
+    await waitFor(() => expect(api.bodies["POST /api/components/dsc/hard-reset/finish"]).toEqual([{ name: "default-dsc", token: pending.token }]));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
+
   it("shows nothing without a DataScienceCluster or a hard reset to finish", async () => {
     const api = stubApi({ "GET /api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [] } });
     const { container } = render(<DSCManagerSection refreshKey={1} mutateReason={null} onResult={() => {}} onChanged={() => {}} />);

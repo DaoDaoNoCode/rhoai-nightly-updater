@@ -770,6 +770,38 @@ it is redeployed.
   turned back" now also name a hard reset of this tool as a cause, with the
   same manual steps. No new permission: the apply is the existing `patch` on
   DataScienceClusters with the signed-in user's token.
+- **Finish the hard reset finds the DataScienceCluster a reset created
+  before it recorded that.** The record got phase `restoring-marks` and the
+  new DataScienceCluster's UID only after the create, so a run stopped in
+  between left a record **Finish the hard reset** refused (the
+  DataScienceCluster exists), and the kept fields' owners and marks never
+  came back. Each create of the new DataScienceCluster (the reset's and
+  Finish's) now records a random create id and its start right before it
+  is sent (after the list and the dry run; nothing is created when that
+  write fails or takes too long for the create's window) and sends the id
+  as annotation `rhoai-nightly-updater/create-id`, with `timeout=30s`. The
+  Components page offers Finish for a DataScienceCluster that carries the
+  record's id and was made during that create (from one minute before it
+  to 90 seconds after), and Finish takes it as the reset's: it records its
+  UID and phase, then puts back only the marks; it creates nothing. A
+  DataScienceCluster without that id, made outside that window, being
+  deleted, or a record of 5.0.0-alpha.4 or earlier (no id) is refused. The
+  review binds the action (create, marks, or taking the DataScienceCluster)
+  and the DataScienceCluster's UID, so a confirmed "creates nothing" never
+  creates one and a confirmed create never takes one. While an earlier
+  create of the reset may still be stored, the Components page says so,
+  and neither Finish nor Create DataScienceCluster creates anything (both
+  refuse on the server; the page also holds Create while it cannot tell);
+  a create refused outright (4xx) does not hold them. The Finish dialog
+  sends the token of what it showed, and closes when a refresh changes it.
+  The id is not logged or returned by an API. No new permission.
+- **Finish the hard reset, marks only, runs the operation guards.** With
+  the DataScienceCluster the reset created present, Finish put back the
+  marks without the create path's checks. It now runs the same ones first
+  (the CRD's storage version, the marks the record names, the installed
+  CSV, self-managed RHOAI, the running operator), and a failed one refuses
+  with nothing written, in words about the marks rather than "Create the
+  DataScienceCluster again".
 - **No status or error quotes a kubelet's pull message any more.** A
   registry's answer can quote a redirect's signed URL, and since Kubernetes
   1.32 the kubelet's back-off message carries it too. Six more places
@@ -2162,16 +2194,13 @@ it is redeployed.
 
 ### Known issues
 
-- **A hard reset stopped between its create and its record update.** The
-  record gets phase `restoring-marks` and the new DataScienceCluster's UID
-  only after the create; a run stopped between the two leaves the record
-  without them, so **Finish the hard reset** refuses (the DataScienceCluster
-  exists) and the kept fields' owners and marks are not put back. A
-  follow-up marks the created DataScienceCluster with the reset's id.
-- **Finish the hard reset, marks only, skips the operation guards.** With a
-  record in phase `restoring-marks` and its DataScienceCluster present,
-  Finish puts back the marks without the storage-version, installed-CSV,
-  Managed RHOAI and running-operator checks the create path runs.
+- **Some stopped hard resets can only be cleared by another hard reset.**
+  A reset of 5.0.0-alpha.4 or earlier that stopped after its create has no
+  create id, so **Finish the hard reset** refuses its DataScienceCluster;
+  and Finish refuses for good once the installed CSV or the CRD's storage
+  version changed since the reset. The record stays and the kept fields
+  keep no mark of this tool (Clean up treats them as set by someone else)
+  until another hard reset replaces the record.
 
 ## [4.0.1] - 2026-11-25
 

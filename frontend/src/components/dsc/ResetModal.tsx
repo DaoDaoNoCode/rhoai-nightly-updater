@@ -221,7 +221,8 @@ export const RESTORING_MARKS = "restoring-marks";
 
 /**
  * A hard reset to finish: one that deleted the DataScienceCluster and did not create its replacement (while none
- * exists), or one that created it and stopped before it put back this tool's marks (phase RESTORING_MARKS).
+ * exists), or one that created it and stopped before it put back this tool's marks (phase RESTORING_MARKS, or adopt
+ * when it stopped before it recorded the create).
  */
 export const FinishHardReset: React.FC<{
   pending?: DSCPendingHardReset;
@@ -229,29 +230,47 @@ export const FinishHardReset: React.FC<{
   disabledReason: string | null;
   onDone: (res: OperationResponse) => void;
 }> = ({ pending, error, disabledReason, onDone }) => {
-  const [confirming, setConfirming] = useState(false);
+  // The hard reset the dialog shows, as it was when the dialog opened: its token is the one sent, never a newer one.
+  const [reviewed, setReviewed] = useState<DSCPendingHardReset | null>(null);
+  const [changedWhileOpen, setChangedWhileOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [yamlOpen, setYamlOpen] = useState(false);
-  const marksOnly = pending?.phase === RESTORING_MARKS;
-  const finish = async () => {
+  const adopt = !!pending?.adopt;
+  const marksOnly = pending?.phase === RESTORING_MARKS || adopt;
+  const waiting = !marksOnly && !!pending?.earlierCreatePending;
+  // A refresh that changes the hard reset while the dialog is open closes it: what it showed is no longer what Finish would do.
+  useEffect(() => {
+    if (reviewed && !busy && pending?.token !== reviewed.token) {
+      setReviewed(null);
+      setChangedWhileOpen(true);
+    }
+  }, [pending, reviewed, busy]);
+  const open = () => {
     if (!pending) return;
+    setChangedWhileOpen(false);
+    setReviewed(pending);
+  };
+  const finish = async () => {
+    if (!reviewed) return;
     setBusy(true);
     let res: OperationResponse;
     try {
-      res = await finishDSCHardReset(pending.name, pending.token);
+      res = await finishDSCHardReset(reviewed.name, reviewed.token);
     } catch (e) {
       res = errorResult(e, "Could not finish the hard reset");
     }
     setBusy(false);
-    setConfirming(false);
+    setReviewed(null);
     onDone(res);
   };
+  const rAdopt = !!reviewed?.adopt;
+  const rMarksOnly = reviewed?.phase === RESTORING_MARKS || rAdopt;
   return (
     <PageSection>
       <Card>
-        <CardHeader actions={pending ? {
+        <CardHeader actions={pending && !waiting ? {
           actions: (
-            <TooltipButton variant="primary" onClick={() => setConfirming(true)} isDisabled={!!disabledReason || busy} disabledReason={disabledReason}>
+            <TooltipButton variant="primary" onClick={open} isDisabled={!!disabledReason || busy} disabledReason={disabledReason}>
               Finish the hard reset
             </TooltipButton>
           ),
@@ -262,7 +281,23 @@ export const FinishHardReset: React.FC<{
         <CardBody>
           <Stack hasGutter>
             {error && <StackItem><Alert component="p" variant="danger" isInline title="Could not read the recorded hard reset">{error}</Alert></StackItem>}
-            {pending && marksOnly && (
+            {changedWhileOpen && (
+              <StackItem>
+                <Alert component="p" variant="warning" isInline title="The hard reset changed while you were reviewing it">
+                  Nothing was sent. Review it again below.
+                </Alert>
+              </StackItem>
+            )}
+            {pending && adopt && (
+              <StackItem>
+                <Content component="p">
+                  A hard reset{pending.user ? <> by {pending.user}</> : null} at {pending.startedAt} created DataScienceCluster <code>{pending.name}</code> and
+                  stopped before it recorded that. The DataScienceCluster carries the reset&apos;s create id, so Finish takes it as the one the reset
+                  created and marks the fields it kept as this tool&apos;s again. It creates nothing, and no value changes.
+                </Content>
+              </StackItem>
+            )}
+            {pending && marksOnly && !adopt && (
               <StackItem>
                 <Content component="p">
                   A hard reset{pending.user ? <> by {pending.user}</> : null} at {pending.startedAt} created DataScienceCluster <code>{pending.name}</code> and
@@ -271,15 +306,23 @@ export const FinishHardReset: React.FC<{
                 </Content>
               </StackItem>
             )}
+            {pending && waiting && (
+              <StackItem>
+                <Alert component="p" variant="info" isInline title="An earlier create may still be stored">
+                  The hard reset&apos;s last create of DataScienceCluster <code>{pending.name}</code> got no clear answer, and the API server may
+                  still store it. Check again in about 90 seconds: reload this page. Until then, do not create a DataScienceCluster yourself.
+                </Alert>
+              </StackItem>
+            )}
             {pending && !marksOnly && (
               <>
-                <StackItem>
+                {!waiting && <StackItem>
                   <Content component="p">
                     A hard reset{pending.user ? <> by {pending.user}</> : null} at {pending.startedAt} deleted DataScienceCluster <code>{pending.name}</code> and did not create its replacement.
                     Finish it to create exactly the object it planned: the release default of operator {pending.operatorVersion || "(unknown)"}, with the old name and namespaces.
                     Create DataScienceCluster would create the release default without the old name and namespaces instead.
                   </Content>
-                </StackItem>
+                </StackItem>}
                 <StackItem>
                   <ExpandableSection toggleText="The DataScienceCluster it creates" isExpanded={yamlOpen} onToggle={(_e, v) => setYamlOpen(v)}>
                     <CodeBlock><CodeBlockCode>{pending.newObject}</CodeBlockCode></CodeBlock>
@@ -290,23 +333,25 @@ export const FinishHardReset: React.FC<{
           </Stack>
         </CardBody>
       </Card>
-      {pending && confirming && (
+      {reviewed && (
         <ConfirmActionModal
           isOpen
           title="Finish the hard reset?"
-          changes={[marksOnly
-            ? <>Marks the fields DataScienceCluster <code>{pending.name}</code> kept as this tool&apos;s again, as the hard reset recorded them. No value changes.</>
-            : <>Creates DataScienceCluster <code>{pending.name}</code> ({pending.apiVersion}) exactly as the hard reset planned it.</>]}
+          changes={[rAdopt
+            ? <>Takes DataScienceCluster <code>{reviewed.name}</code> as the one the hard reset created and marks the fields it kept as this tool&apos;s again, as the hard reset recorded them. Creates nothing; no value changes.</>
+            : rMarksOnly
+            ? <>Marks the fields DataScienceCluster <code>{reviewed.name}</code> kept as this tool&apos;s again, as the hard reset recorded them. No value changes.</>
+            : <>Creates DataScienceCluster <code>{reviewed.name}</code> ({reviewed.apiVersion}) exactly as the hard reset planned it.</>]}
           changesOpen
-          confirmLabel={marksOnly ? "Put the marks back" : `Create ${pending.name}`}
+          confirmLabel={rMarksOnly ? "Put the marks back" : `Create ${reviewed.name}`}
           isLoading={busy}
           confirmDisabled={busy || !!disabledReason}
           onConfirm={() => void finish()}
-          onCancel={() => !busy && setConfirming(false)}
+          onCancel={() => !busy && setReviewed(null)}
         >
           <Content component="p" className="pf-v6-u-text-color-subtle">
-            {marksOnly
-              ? "The server checks again that the DataScienceCluster is the one the reset created, and writes a mark only where it is missing and the field still has the value the reset created."
+            {rMarksOnly
+              ? "The server checks again that the DataScienceCluster is the one the reset created and that the operator is the one the reset ran with and is running, and writes a mark only where it is missing and the field still has the value the reset created."
               : "The server checks again that no DataScienceCluster exists and that the operator is the one the reset planned for, then runs a dry run first."}
           </Content>
         </ConfirmActionModal>

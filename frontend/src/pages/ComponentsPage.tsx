@@ -48,7 +48,17 @@ import { StatusLabel, TagLabel, type StatusKind } from "../components/StatusLabe
 import { TechnicalDetails, TruncatedText, firstClause } from "../components/LongText";
 import { DeploymentsTable } from "../components/DeploymentsTable";
 import { DSCEmptyState } from "../components/DSCEmptyState";
-import { DSCManagerSection } from "../components/dsc/DSCManagerSection";
+import { DSCManagerSection, type HardResetRecovery } from "../components/dsc/DSCManagerSection";
+
+/** Why Create DataScienceCluster waits for a hard reset's earlier create, or null when it need not. */
+function recoveryBlocker(recovery: HardResetRecovery): string | null {
+  switch (recovery) {
+    case "loading": return "Checking whether a hard reset's earlier create is still pending.";
+    case "failed": return "Cannot check whether a hard reset's earlier create is still pending; try again.";
+    case "waiting": return "A hard reset's create of the DataScienceCluster may still be stored. Check again in about 90 seconds.";
+    default: return null;
+  }
+}
 import { TooltipButton } from "../components/TooltipButton";
 import { useComponentsData } from "../hooks/useComponentsData";
 import { useClusterBusyHandler, useGitOpsProfile, useMutationBlocker } from "../state/AppInfo";
@@ -125,6 +135,8 @@ export const ComponentsPage: React.FC = () => {
   const [repairResult, setRepairResult] = useState<OperationResponse | null>(null);
   // The create's result: the empty state that shows it is gone once the DSC exists.
   const [createResult, setCreateResult] = useState<OperationResponse | null>(null);
+  // A hard reset's create that may still be stored: no other create until it cannot be, nor while that is unknown.
+  const [recovery, setRecovery] = useState<HardResetRecovery>("loading");
   const [defaultsPreview, setDefaultsPreview] = useState("");
   const [previewVersion, setPreviewVersion] = useState("");
   const [previewAPIVersion, setPreviewAPIVersion] = useState("");
@@ -232,7 +244,7 @@ export const ComponentsPage: React.FC = () => {
 
       {/* A hard reset that deleted the DSC and did not create its replacement: "Finish the hard reset". */}
       {data && dscState === "no-dsc" && !gitOpsProfile && (
-        <DSCManagerSection refreshKey={lastRefreshed} mutateReason={mutateReason ?? dscGitOpsReason} onResult={onResult} onChanged={handleRefresh} />
+        <DSCManagerSection refreshKey={lastRefreshed} mutateReason={mutateReason ?? dscGitOpsReason} onResult={onResult} onChanged={handleRefresh} onRecovery={setRecovery} />
       )}
 
       {data && noDSC && dscState && (
@@ -240,7 +252,7 @@ export const ComponentsPage: React.FC = () => {
           dscState={dscState}
           operatorVersion={data.operatorVersion}
           operatorPhase={data.operatorPhase}
-          mutateBlocker={mutateReason ?? gitOpsCreateDSCReason(status)}
+          mutateBlocker={mutateReason ?? gitOpsCreateDSCReason(status) ?? (dscState === "no-dsc" && !gitOpsProfile ? recoveryBlocker(recovery) : null)}
           onResult={(res) => { onResult(res); setCreateResult(res); }}
           onCreated={handleRefresh}
         />
