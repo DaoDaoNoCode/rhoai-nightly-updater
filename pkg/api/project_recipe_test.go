@@ -1138,7 +1138,7 @@ func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 		if unreadable.Load() {
 			return map[string]string{"workbench": "whether the run made it cannot be checked now (HTTP 500); try again"}, nil
 		}
-		spec.Parts = append(spec.Parts, types.RecipeCreatedPart{Part: "workbench", UID: made})
+		spec.Parts = append(slices.DeleteFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == "workbench" }), types.RecipeCreatedPart{Part: "workbench", UID: made})
 		if notRecorded.Load() && !adopt {
 			// Made by the run, its record does not hold it yet.
 			return nil, []string{"workbench"}
@@ -1162,9 +1162,18 @@ func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || decodeError(t, w)["errorCode"] != "unknown" || !strings.Contains(w.Body.String(), "cannot be checked now") {
 		t.Fatalf("clean up while unreadable: %d %s", w.Code, w.Body.String())
 	}
-	if run := f.record(t); run.ID != setup.ID || run.ProjectRecipe.Cleanup || len(run.PendingParts) != 1 || locks.projectOp("uid-team-a") != "" {
-		t.Fatalf("the refused clean up changed the record (%s %+v) or kept the lock", run.ID, run.ProjectRecipe)
+	if run := f.record(t); run.ID != setup.ID || run.ProjectRecipe.Cleanup || len(run.PendingParts) != 1 || locks.projectOp("uid-team-a") != "" || adopted.Load() != 0 {
+		t.Fatalf("the refused clean up changed the record (%s %+v), kept the lock or recorded parts (%d)", run.ID, run.ProjectRecipe, adopted.Load())
 	}
+	// A Clean up refused for another reason (the role revoked: a step's
+	// action may not run) writes nothing either: no part is recorded.
+	unreadable.Store(false)
+	f.revoked.Store(true)
+	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", cleanup); w.Code == http.StatusAccepted || adopted.Load() != 0 {
+		t.Fatalf("clean up with the role revoked: %d %s; parts recorded %d times", w.Code, w.Body.String(), adopted.Load())
+	}
+	f.revoked.Store(false)
+	unreadable.Store(true)
 	unreadable.Store(false)
 	if p := preview(); !slices.Equal(p.Remove, []string{"workbench"}) || len(p.Unresolved) != 0 {
 		t.Fatalf("preview %+v", p)
@@ -1190,7 +1199,7 @@ func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 	}
 	f.wait(t)
 	run := f.record(t)
-	if calls.Load() != 5 || adopted.Load() != 2 || run.State != types.RecipeRunSucceeded || !run.ProjectRecipe.Cleanup || !slices.Equal(run.ProjectRecipe.Parts, []types.RecipeCreatedPart{{Part: "workbench", UID: made}}) {
+	if calls.Load() != 7 || adopted.Load() != 1 || run.State != types.RecipeRunSucceeded || !run.ProjectRecipe.Cleanup || !slices.Equal(run.ProjectRecipe.Parts, []types.RecipeCreatedPart{{Part: "workbench", UID: made}}) {
 		t.Fatalf("clean up %s: parts %v (resolved %d times)", run.State, run.ProjectRecipe.Parts, calls.Load())
 	}
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench", "workbench"}) {

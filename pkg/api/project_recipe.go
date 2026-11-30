@@ -494,7 +494,12 @@ func endedWellBefore(prior *types.RecipeRun, id string) bool {
 // owner is who the run belongs to: the caller of a new run, the recorded
 // owner of a resume or a Clean up (a cluster-admin's runs with their token
 // and is recorded as RunBy, the owner keeps the run).
-func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec types.ProjectRecipe, prior *types.RecipeRun, owner string) {
+//
+// adopt, for a Clean up, records the creates its run left pending as this
+// tool's (ResolvePendingParts with adopt), on spec, once every other
+// refusal passed and before anything else is written; what it cannot tell
+// refuses the Clean up (only those records may have changed then).
+func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec types.ProjectRecipe, prior *types.RecipeRun, owner string, adopt func(*types.ProjectRecipe) map[string]string) {
 	spec.Project, spec.ProjectUID = st.project, st.uid
 	steps := projectRecipeSteps(spec)
 	if len(steps) == 0 {
@@ -556,6 +561,14 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		return
 	}
 	st.slot = true
+	if adopt != nil {
+		if unresolved := adopt(&spec); len(unresolved) > 0 {
+			st.abandon()
+			w.Header().Set("Retry-After", "30")
+			writeRecipeRefusal(w, http.StatusServiceUnavailable, "unknown", fmt.Sprintf("Cannot take on now some parts the last project recipe run in %s made. Nothing was removed; try again.", st.project), unresolvedProblems(spec, unresolved), nil)
+			return
+		}
+	}
 	name := "project recipe in " + st.project
 	if spec.Cleanup {
 		name = "Clean up of the project recipe in " + st.project
@@ -611,6 +624,18 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w, types.RecipeRunAccepted{RunID: run.ID}, "project-recipe-run")
+}
+
+// unresolvedProblems are the steps of spec whose part cannot be told now,
+// each with why (ResolvePendingParts).
+func unresolvedProblems(spec types.ProjectRecipe, unresolved map[string]string) []types.RecipeProblem {
+	var problems []types.RecipeProblem
+	for _, s := range projectRecipeSteps(spec) {
+		if why := unresolved[s.ID]; why != "" {
+			problems = append(problems, types.RecipeProblem{Field: "steps", Message: s.Title + ": " + why + "."})
+		}
+	}
+	return problems
 }
 
 // decodeProjectRecipeRun reads the body of a request that names a
@@ -679,7 +704,7 @@ var HandleProjectRecipeRun = withProjectRecipeAuth(func(w http.ResponseWriter, r
 		return
 	}
 	slog.Info("mutation", "op", "project-recipe-run", "project", req.Project, "steps", spec.Steps)
-	beginProjectRecipe(w, st, spec, nil, caller.user)
+	beginProjectRecipe(w, st, spec, nil, caller.user, nil)
 })
 
 // priorProjectRun reads the project's recorded run for a resume or a
@@ -776,7 +801,7 @@ var HandleProjectRecipeResume = withProjectRecipeAuth(func(w http.ResponseWriter
 		return
 	}
 	slog.Info("mutation", "op", "project-recipe-resume", "project", req.Project, "run", prior.ID)
-	beginProjectRecipe(w, st, spec, prior, prior.User)
+	beginProjectRecipe(w, st, spec, prior, prior.User, nil)
 })
 
 // HandleProjectRecipeCleanup removes what the project's recorded run
@@ -814,33 +839,34 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 		writeError(w, fmt.Sprintf("The last project recipe run in %s recorded nothing it created that Clean up removes. Nothing was changed.", req.Project), http.StatusConflict, "nothing_to_clean")
 		return
 	}
-	// The parts a step left pending that it made after all: resolved under
-	// the lock (a create the run's record names, whose object the part's
-	// record does not hold yet, is adopted first), then read as the steps
-	// read them. One that cannot be told now refuses the Clean up, so the
-	// run's record (its evidence) stays for a Clean up again.
-	if unresolved, _ := resolveProjectRecipePending(cleanupReadClient(st.runCtx, st.scope, st.caller.admin), prior, &cleanup, true); len(unresolved) > 0 {
-		var problems []types.RecipeProblem
-		for _, s := range projectRecipeSteps(cleanup) {
-			if why := unresolved[s.ID]; why != "" {
-				problems = append(problems, types.RecipeProblem{Field: "steps", Message: s.Title + ": " + why + "."})
-			}
-		}
-		w.Header().Set("Retry-After", "30")
-		writeRecipeRefusal(w, http.StatusServiceUnavailable, "unknown", fmt.Sprintf("Cannot check now whether the last project recipe run in %s made some of its parts. Nothing was changed; try again.", req.Project), problems, nil)
-		return
-	}
+	// The recorded Clean up is checked first, then the parts a step left
+	// pending that it made after all are read (the run's create-ids, the
+	// objects as the steps read them); one that cannot be told now refuses
+	// the Clean up, so the run's record (its evidence) stays for a Clean up
+	// again. Nothing is written before every refusal: the creates are
+	// recorded as this tool's (the run's own only, adopt) once the run is
+	// about to begin.
 	spec, problems := recordedSpec(cleanup)
 	if len(problems) > 0 {
 		writeRecipeRefusal(w, http.StatusUnprocessableEntity, "validation", "The recorded project recipe is not valid for this updater. Nothing was changed.", problems, nil)
 		return
+	}
+	client := cleanupReadClient(st.runCtx, st.scope, st.caller.admin)
+	if unresolved, _ := resolveProjectRecipePending(client, prior, &spec, false); len(unresolved) > 0 {
+		w.Header().Set("Retry-After", "30")
+		writeRecipeRefusal(w, http.StatusServiceUnavailable, "unknown", fmt.Sprintf("Cannot check now whether the last project recipe run in %s made some of its parts. Nothing was changed; try again.", req.Project), unresolvedProblems(spec, unresolved), nil)
+		return
+	}
+	adopt := func(spec *types.ProjectRecipe) map[string]string {
+		unresolved, _ := resolveProjectRecipePending(client, prior, spec, true)
+		return unresolved
 	}
 	resumed := prior
 	if !prior.ProjectRecipe.Cleanup {
 		resumed = nil // a new run: the Clean up of prior
 	}
 	slog.Info("mutation", "op", "project-recipe-cleanup", "project", req.Project, "of", prior.ID, "steps", spec.Steps)
-	beginProjectRecipe(w, st, spec, resumed, prior.User)
+	beginProjectRecipe(w, st, spec, resumed, prior.User, adopt)
 })
 
 // projectRecipeCleanupPreview answers what Clean up of the project's

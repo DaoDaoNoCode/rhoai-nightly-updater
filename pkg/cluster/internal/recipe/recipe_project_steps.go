@@ -630,7 +630,7 @@ func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.Proje
 			continue
 		}
 		if adopt {
-			resolvePartPending(c, id, spec.Project)
+			resolvePartPending(c, id, spec.Project, nonces[id])
 		}
 		meta, found, recorded, err := reads[id](c)
 		if err != nil {
@@ -703,18 +703,19 @@ func runPendingCreate(c *kube.Client, id, project string, nonces []string) (reco
 }
 
 // resolvePartPending resolves the pending creates of tracked part id in
-// project, as the part's own Set up and Delete do at their start
-// (record.ResolvePending: it adopts, drops or keeps, never deletes);
+// project whose create-id is one of nonces (the run's: never another run's
+// or user's), as the part's own Set up and Delete do at their start
+// (record.ResolvePendingOf: it adopts, drops or keeps, never deletes);
 // pendingCreates reads the pending entries. Tests replace them.
 var (
-	resolvePartPending = func(c *kube.Client, id, project string) {
+	resolvePartPending = func(c *kube.Client, id, project string, nonces []string) {
 		switch id {
 		case StepProjectS3:
-			storage.ResolveProjectS3Pending(c, project)
+			storage.ResolveProjectS3PendingOf(c, project, nonces)
 		case StepWorkbench:
-			workbench.ResolvePendingIn(c, project)
+			workbench.ResolvePendingOf(c, project, nonces)
 		case StepModel:
-			serving.ResolveModelsPending(c, project)
+			serving.ResolveModelsPendingOf(c, project, nonces)
 		}
 	}
 	pendingCreates = record.ReadPendingCreates

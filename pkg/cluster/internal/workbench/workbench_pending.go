@@ -69,14 +69,15 @@ func recordPending(tc *kube.Client, p record.PendingCreate, set func(e *Recorded
 // storage (record.ResolvePending), at the start of each action that
 // changes them.
 func (r *run) resolvePending(project string) {
-	ResolvePendingIn(r.c, project)
+	record.ResolvePending(r.c, project, storagePending(), notebookPending())
 }
 
-// ResolvePendingIn resolves the pending creates of project's workbench and
-// storage with c (record.ResolvePending), under the project's lock: a
-// project recipe's Clean up before it reads what its run made.
-func ResolvePendingIn(c *kube.Client, project string) {
-	record.ResolvePending(c, project, storagePending(), notebookPending())
+// ResolvePendingOf resolves, with c, the pending creates of project's
+// workbench and storage whose create-id is one of nonces
+// (record.ResolvePendingOf), under the project's lock: a project recipe's
+// Clean up, for what its run may have made.
+func ResolvePendingOf(c *kube.Client, project string, nonces []string) {
+	record.ResolvePendingOf(c, project, nonces, storagePending(), notebookPending())
 }
 
 // createTracked creates obj (send: its create) through

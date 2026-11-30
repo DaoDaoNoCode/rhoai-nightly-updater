@@ -144,11 +144,12 @@ func projectS3PendingKinds() []record.PendingKind {
 	return out
 }
 
-// ResolveProjectS3Pending resolves the pending creates of project's S3
-// storage with c (record.ResolvePending), under the project's lock: a
-// project recipe's Clean up before it reads what its run made.
-func ResolveProjectS3Pending(c *kube.Client, project string) {
-	record.ResolvePending(c, project, projectS3PendingKinds()...)
+// ResolveProjectS3PendingOf resolves, with c, the pending creates of
+// project's S3 storage whose create-id is one of nonces
+// (record.ResolvePendingOf), under the project's lock: a project recipe's
+// Clean up, for what its run may have made.
+func ResolveProjectS3PendingOf(c *kube.Client, project string, nonces []string) {
+	record.ResolvePendingOf(c, project, nonces, projectS3PendingKinds()...)
 }
 
 // AdminCannotCreateProjectStorage is why a cluster-admin's Set up of

@@ -528,6 +528,22 @@ func logPendingStays(msg string, e PendingCreate, err error) {
 // logged, and the part's own steps go on (a create of that object is
 // refused while its entry stays).
 func ResolvePending(c *kube.Client, project string, kinds ...PendingKind) {
+	resolvePendingOf(c, project, nil, kinds...)
+}
+
+// ResolvePendingOf is ResolvePending of only the entries whose nonce is
+// one of nonces (a project recipe run's create-ids: its Clean up resolves
+// what that run may have made, never another run's or another user's
+// pending creates). No nonce: nothing.
+func ResolvePendingOf(c *kube.Client, project string, nonces []string, kinds ...PendingKind) {
+	if len(nonces) > 0 {
+		resolvePendingOf(c, project, nonces, kinds...)
+	}
+}
+
+// resolvePendingOf resolves the entries of kinds in project, only those
+// whose nonce is one of nonces when it is not nil.
+func resolvePendingOf(c *kube.Client, project string, nonces []string, kinds ...PendingKind) {
 	pending, err := ReadPendingCreates(c)
 	if err != nil {
 		kube.LogFactReadFailure("cannot read this tool's pending creates", "snapshot", err)
@@ -535,7 +551,7 @@ func ResolvePending(c *kube.Client, project string, kinds ...PendingKind) {
 	}
 	for _, slot := range slices.Sorted(maps.Keys(pending)) {
 		e := pending[slot]
-		if project != "" && e.Project != project {
+		if project != "" && e.Project != project || nonces != nil && !slices.Contains(nonces, e.Nonce) {
 			continue
 		}
 		i := slices.IndexFunc(kinds, func(k PendingKind) bool { return k.Part == e.Part && k.Kind == e.Kind })

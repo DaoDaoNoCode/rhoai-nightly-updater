@@ -36,6 +36,7 @@ type partWorld struct {
 	// create that commits after them).
 	hidden   int
 	resolved []string
+	nonces   []string // the create-ids each resolution was given
 	adopts   bool
 }
 
@@ -49,14 +50,15 @@ func installPartWorld(t *testing.T) *partWorld {
 	pendingCreates = func(*kube.Client) (map[string]record.PendingCreate, error) {
 		return maps.Clone(w.entries), w.entriesErr
 	}
-	resolvePartPending = func(_ *kube.Client, id, project string) {
+	resolvePartPending = func(_ *kube.Client, id, project string, nonces []string) {
 		w.resolved = append(w.resolved, id)
+		w.nonces = append(w.nonces, nonces...)
 		if !w.adopts || w.entriesErr != nil {
 			return
 		}
 		want := trackedObjects[id]
 		for slot, e := range w.entries {
-			if e.Part != want.part || e.Kind != want.kind || e.Project != project {
+			if e.Part != want.part || e.Kind != want.kind || e.Project != project || !slices.Contains(nonces, e.Nonce) {
 				continue
 			}
 			meta, found, _ := w.object(id)
@@ -384,7 +386,7 @@ func TestProjectRecipe_CleanupAdoptsTheRunsPendingCreate(t *testing.T) {
 		w := world(true)
 		spec, _ := ProjectCleanup(run)
 		unresolved, adoptable := ResolvePendingParts(c, run, &spec, true)
-		if len(unresolved) != 0 || len(adoptable) != 0 || !slices.Equal(spec.Parts, []types.RecipeCreatedPart{{Part: id, UID: "made"}}) || !slices.Equal(w.resolved, []string{id}) || len(w.entries) != 0 {
+		if len(unresolved) != 0 || len(adoptable) != 0 || !slices.Equal(spec.Parts, []types.RecipeCreatedPart{{Part: id, UID: "made"}}) || !slices.Equal(w.resolved, []string{id}) || !slices.Equal(w.nonces, []string{"run-nonce"}) || len(w.entries) != 0 {
 			t.Fatalf("%s: clean up: unresolved %v, adoptable %v, parts %v, resolved %v, entries %v", id, unresolved, adoptable, spec.Parts, w.resolved, w.entries)
 		}
 

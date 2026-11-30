@@ -937,6 +937,9 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   create-id, or made outside the window, is never adopted or removed. When it
   cannot be told yet (a read fails, the object cannot be recorded now, or the
   create may still be under way), Clean up refuses and keeps the run's record.
+  Clean up resolves only the pending creates that carry the run's own
+  create-ids, never another run's, and only once every other check passed:
+  a refused Clean up writes nothing.
   Once the create's time bound has passed, the object is read again before
   it counts as never made: a read that came just before the bound and a
   create that committed right after it leave the part unresolved.

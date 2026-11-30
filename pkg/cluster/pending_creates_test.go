@@ -973,6 +973,14 @@ func TestProjectRecipePendingWorkbenchResolvedByCreateID(t *testing.T) {
 	}
 	uid := nb["metadata"].(map[string]any)["uid"].(string)
 	want := []types.RecipeCreatedPart{{Part: recipeStepWorkbench, UID: uid}}
+	// Another run's Clean up (another create-id) resolves only its own
+	// pending creates: this one stays pending, its workbench not adopted.
+	other := &types.RecipeRun{ID: "r0", User: "alice", ProjectRecipe: &types.ProjectRecipe{Project: "proj", Steps: []string{recipeStepWorkbench}},
+		PendingParts: []types.RecipePendingPart{{Part: recipeStepWorkbench, Nonce: "0123456789abcdef0123456789abcdef"}}}
+	otherSpec, _ := ProjectRecipeCleanup(other)
+	if unresolved, _ := ProjectRecipeResolvePending(u, other, &otherSpec, true); len(unresolved) != 0 || len(otherSpec.Parts) != 0 || len(pendingEntries(t, c)) != 1 {
+		t.Fatalf("another run's clean up: unresolved %v, parts %v, pending %v", unresolved, otherSpec.Parts, pendingEntries(t, c))
+	}
 	patches := len(f.callsTo(http.MethodPatch, snapshot))
 	if spec, adoptable := resolve(false); !slices.Equal(spec.Parts, want) || !slices.Equal(adoptable, []string{recipeStepWorkbench}) {
 		t.Fatalf("preview: parts %v, adoptable %v", spec.Parts, adoptable)
