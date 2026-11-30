@@ -994,17 +994,6 @@ func removable(s types.SampleStatus, ids []string) bool {
 	return slices.Contains(ids, s.ID) && slices.Contains(s.Actions, "remove")
 }
 
-// removableSamples are the samples of ids whose state allows Remove.
-func removableSamples(st *types.MLflowSamplesStatus, ids []string) []string {
-	var out []string
-	for _, s := range st.Samples {
-		if removable(s, ids) {
-			out = append(out, s.ID)
-		}
-	}
-	return out
-}
-
 // verifiedSamples splits the removable samples of ids into those whose
 // objects there now are still the ones the run added (mlflow.AsAdded
 // against the identity the run recorded, identities; each object on its

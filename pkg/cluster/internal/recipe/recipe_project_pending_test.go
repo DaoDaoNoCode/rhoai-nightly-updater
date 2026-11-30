@@ -502,17 +502,16 @@ func TestProjectRecipe_PendingCreateAtItsBoundIsReadAgain(t *testing.T) {
 				if tc.readErr {
 					// The first read answers 404, the next one fails.
 					reads := 0
-					read := func() (kube.ObjectMeta, bool, error) {
+					read := func() error {
 						if reads++; reads == 1 {
-							return kube.ObjectMeta{}, false, nil
+							return nil
 						}
-						return kube.ObjectMeta{}, false, &kube.K8sError{Status: 503}
+						return &kube.K8sError{Status: 503}
 					}
-					projectS3Deployment = func(*kube.Client, string) (kube.ObjectMeta, bool, error) { return read() }
-					notebookMeta = func(*kube.Client, string) (kube.ObjectMeta, bool, error) { return read() }
+					projectS3Deployment = func(*kube.Client, string) (kube.ObjectMeta, bool, error) { return kube.ObjectMeta{}, false, read() }
+					notebookMeta = func(*kube.Client, string) (kube.ObjectMeta, bool, error) { return kube.ObjectMeta{}, false, read() }
 					toolModel = func(*kube.Client, string, string) (serving.LLMISvcObject, bool, error) {
-						meta, found, err := read()
-						return serving.LLMISvcObject{Metadata: meta}, found, err
+						return serving.LLMISvcObject{}, false, read()
 					}
 				}
 				spec, _ := ProjectCleanup(run)
