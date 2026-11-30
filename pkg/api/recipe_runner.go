@@ -93,9 +93,11 @@ var (
 )
 
 // recipeRecordTimeout bounds one write of the run record. The last one
-// runs at the same time as the marker clear (cluster.MarkerClearTimeout,
-// which is longer), so a draining pod's last step and its bookkeeping
-// still fit cluster.ShutdownDrainTimeout.
+// runs before the lock is given back, then the activity entry runs beside
+// the marker clear (cluster.MarkerClearTimeout, which is longer): a
+// draining pod's last step and its bookkeeping still fit
+// cluster.ShutdownDrainTimeout, and the lease (renewed until the release)
+// outlasts the write by far (leaseLossAfter).
 const recipeRecordTimeout = 5 * time.Second
 
 // recipeRunCap bounds a whole run: the sum of its steps' budgets. A safety
@@ -1233,6 +1235,14 @@ func (x *recipeExec) write(run *types.RecipeRun) error {
 // why the run may go on without it.
 func (x *recipeExec) save(run *types.RecipeRun) { _ = x.write(run) }
 
+// capitalize is s with its first letter upper-case (ASCII).
+func capitalize(s string) string {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return s
+	}
+	return string(s[0]-'a'+'A') + s[1:]
+}
+
 // recordUnwritten says, in plain words, why the run's record could not be
 // written (no API server text).
 func recordUnwritten(err error) string {
@@ -1254,10 +1264,16 @@ func (x *recipeExec) activity(action, detail string, success bool) {
 	recordRecipeActivity(c, action, fmt.Sprintf("%s=%s %s", kubeFirst(x.kind, "recipe"), x.runName(), detail), success)
 }
 
-// finish ends the run: its outcome becomes the operation's, the record's
-// last write and the activity entry run while the lock is released (the
-// marker clear, which is longer, bounds all three), then the run's
-// mutation slot is given back.
+// finish ends the run: the record's last write runs while the run still
+// holds its lock (a Resume or Clean up that takes the lock next reads this
+// attempt, never the one before it), bounded by recipeRecordTimeout. Then
+// its outcome becomes the operation's, and the activity entry runs while
+// the lock is released (the marker clear, which is longer, bounds both),
+// then the run's mutation slot is given back. A last write that fails
+// does not keep the lock: the outcome and the activity say the record
+// keeps an earlier state, and the next Resume or Clean up goes by what that
+// record holds (the create-ids written before each step started) and by
+// the cluster.
 func (x *recipeExec) finish(end recipeEnd) {
 	// The outcome and not running any more in one change, so no status
 	// read sees a running run that ended. Before the lock is free: a run
@@ -1272,12 +1288,15 @@ func (x *recipeExec) finish(end recipeEnd) {
 	if end.state == types.RecipeRunSucceeded {
 		status = "success"
 	}
-	inflight.recordStep(x.opID, UpdateStep{Step: "operation_complete", Status: status, Message: end.reason, ErrorCode: end.code})
+	reason := end.reason
+	if err := x.write(run); err != nil {
+		reason += " " + capitalize(recordUnwritten(err)) + ": it keeps an earlier state of this run, which Resume and Clean up go by."
+	}
+	inflight.recordStep(x.opID, UpdateStep{Step: "operation_complete", Status: status, Message: reason, ErrorCode: end.code})
 	slog.Info("recipe run ended", "run", run.ID, "state", end.state, "code", end.code)
 	var wg sync.WaitGroup
-	wg.Go(func() { x.save(run) })
 	wg.Go(func() {
-		x.activity(kubeFirst(x.kind, "recipe"), end.state+": "+end.reason, end.state == types.RecipeRunSucceeded)
+		x.activity(kubeFirst(x.kind, "recipe"), end.state+": "+reason, end.state == types.RecipeRunSucceeded)
 	})
 	if x.release != nil {
 		x.release()

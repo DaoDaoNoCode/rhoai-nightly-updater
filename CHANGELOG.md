@@ -945,6 +945,14 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   record could not be written (HTTP ...), so no step started" (errorCode
   `record_unavailable`, ending `record` while other steps finish), the lock
   is given back, and Resume continues with them.
+- **A recipe run writes its outcome before it gives its lock back.** The run's
+  last record write ran beside the lock's release, so a Resume or Clean up
+  could take the lock, read the attempt before, and replace it; the late
+  write was then refused and the outcome and the run's latest parts were
+  lost. The last write now runs under the lock (at most 5 seconds; the
+  lease outlasts it). When it fails, the lock is still given back, and the
+  operation's outcome and the activity entry say the record keeps an earlier
+  state, which Resume and Clean up go by.
 - **A failed access review refuses only what needs it.** On a project's
   page (users who are not cluster-admins), one SelfSubjectAccessReview
   that fails no longer makes every action unknown: only the actions, and

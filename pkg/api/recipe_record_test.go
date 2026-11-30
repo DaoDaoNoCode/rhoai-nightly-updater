@@ -78,3 +78,71 @@ func TestProjectRecipeStartWriteFailureRunsNoAction(t *testing.T) {
 		t.Fatalf("resume: %s, ran %v, pending %v", again.State, f.ranSteps(), again.PendingParts)
 	}
 }
+
+// The run's last write runs while the run holds the project's lock: a
+// Resume or Clean up that takes the lock next reads the finished attempt,
+// never the one before it (whose replacement would refuse this write).
+func TestProjectRecipeLastWriteHoldsTheLock(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	var held, seen atomic.Bool
+	origSave := saveProjectRecipeRun
+	saveProjectRecipeRun = func(c *cluster.Client, run *types.RecipeRun, replace bool) error {
+		if !replace && run.State != types.RecipeRunRunning {
+			seen.Store(true)
+			held.Store(locks.projectOp("uid-team-a") != "")
+		}
+		return origSave(c, run, replace)
+	}
+	startProjectRecipe(t, "workbench")
+	f.wait(t)
+	if !seen.Load() || !held.Load() {
+		t.Fatalf("the last write ran (%v) without the project's lock", seen.Load())
+	}
+	if run := f.record(t); run.State != types.RecipeRunSucceeded || locks.projectOp("uid-team-a") != "" {
+		t.Fatalf("record %s, lock %q", run.State, locks.projectOp("uid-team-a"))
+	}
+}
+
+// A last write that fails does not keep the lock: it is given back, the
+// operation's outcome and the activity say the record keeps an earlier
+// state (no API server text), and that record (running, with the
+// create-ids written before the step) is what the next Resume goes by.
+func TestRecipeRun_LastWriteFailureFreesTheLockAndSaysSo(t *testing.T) {
+	captureLog(t)
+	f, rec := installRecipeFake(t)
+	s1 := f.addStep("one")
+	close(s1.release)
+	var details []string
+	recordRecipeActivity = func(_ *cluster.Client, _, detail string, _ bool) { details = append(details, detail) }
+	origSave := saveRecipeRun
+	saveRecipeRun = func(cl *cluster.Client, run *types.RecipeRun, replace bool) error {
+		if !replace && run.State != types.RecipeRunRunning {
+			return &cluster.K8sError{Status: 500, K8sMessage: "etcdserver: leader changed"}
+		}
+		return origSave(cl, run, replace)
+	}
+	_, done := startRun(t)
+	waitDone(t, done)
+	assertReleased(t, rec)
+	const note = "The run's record could not be written (HTTP 500): it keeps an earlier state of this run, which Resume and Clean up go by."
+	rec.mu.Lock()
+	last := rec.last
+	rec.mu.Unlock()
+	if last == nil || !strings.HasSuffix(last.Message, note) || strings.Contains(last.Message, "etcdserver") {
+		t.Errorf("the operation's outcome %+v", last)
+	}
+	if len(details) != 2 || !strings.HasSuffix(details[1], note) {
+		t.Errorf("activity %q", details)
+	}
+	if run := f.saved(); run.State != types.RecipeRunRunning || stepStatuses(run) != "one=running" {
+		t.Errorf("the record keeps %s %s", run.State, stepStatuses(run))
+	}
+}
+
+// The lease, renewed until the lock is given back, outlasts the last write
+// by far: the run never writes its record without holding the lock.
+func TestRecipeRun_LeaseOutlastsTheLastWrite(t *testing.T) {
+	if recipeRecordTimeout >= leaseLossAfter() || recipeRecordTimeout >= leaseHeartbeatInterval {
+		t.Fatalf("record write %v, lease lost after %v, heartbeat every %v", recipeRecordTimeout, leaseLossAfter(), leaseHeartbeatInterval)
+	}
+}

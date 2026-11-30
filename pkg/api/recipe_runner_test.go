@@ -819,8 +819,8 @@ func TestRecipeRun_DrainDuringTheGateStopsBeforeTheStep(t *testing.T) {
 
 // Each step's context ends OperationDeadline after the step starts at the
 // latest: the budget a draining pod waits for (ShutdownDrainTimeout covers
-// one operation); the run's last record write is shorter than the marker
-// clear it runs beside.
+// one operation); the run's last record write, then the marker clear (the
+// activity entry, shorter, runs beside it) fit what is left.
 func TestRecipeRun_StepBudgetFitsTheDrain(t *testing.T) {
 	f, _ := installRecipeFake(t)
 	s1 := f.addStep("one")
@@ -833,31 +833,25 @@ func TestRecipeRun_StepBudgetFitsTheDrain(t *testing.T) {
 	if !ok || dl.Sub(began) > cluster.OperationDeadline || cluster.OperationDeadline-dl.Sub(began) > time.Minute {
 		t.Errorf("step deadline %v, %v after the step began; want OperationDeadline %v", dl, dl.Sub(began), cluster.OperationDeadline)
 	}
-	if recipeRecordTimeout > cluster.MarkerClearTimeout || cluster.ShutdownDrainTimeout() < cluster.OperationDeadline+cluster.RecoveryTimeout+cluster.MarkerClearTimeout {
+	if recipeRecordTimeout > cluster.MarkerClearTimeout || cluster.ShutdownDrainTimeout() < cluster.OperationDeadline+cluster.RecoveryTimeout+recipeRecordTimeout+cluster.MarkerClearTimeout {
 		t.Errorf("record write %v, drain %v", recipeRecordTimeout, cluster.ShutdownDrainTimeout())
 	}
 }
 
 // A run admitted as soon as the previous run frees the lock, while that
-// run's bookkeeping still runs, stays running: the old run's end does not
-// mark it idle, and Stop reaches it.
+// run's bookkeeping (its activity entry) still runs, stays running: the
+// old run's end does not mark it idle, and Stop reaches it.
 func TestRecipeRun_EndingRunDoesNotIdleTheNextOne(t *testing.T) {
 	f, rec := installRecipeFake(t)
 	s1 := f.addStep("one")
 	close(s1.release)
 	finalSave := make(chan struct{})
 	released := make(chan struct{}, 1) // buffered: the signal is kept if the run gets there first
-	origSave := saveRecipeRun
-	saveRecipeRun = func(c *cluster.Client, run *types.RecipeRun, replace bool) error {
-		if run.State != types.RecipeRunRunning && run.OperationID != "" {
-			f.mu.Lock()
-			first := len(f.steps) == 1
-			f.mu.Unlock()
-			if first {
-				<-finalSave // the first run's last write waits
-			}
+	var once sync.Once
+	recordRecipeActivity = func(_ *cluster.Client, action, _ string, _ bool) {
+		if action == "recipe" {
+			once.Do(func() { <-finalSave }) // the first run's last activity entry waits
 		}
-		return origSave(c, run, replace)
 	}
 	// The first run released the lock once its slot is free, which comes
 	// after its completion write (releaseClusterMutationLock frees the
