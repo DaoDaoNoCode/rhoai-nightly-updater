@@ -506,6 +506,7 @@ The app's ServiceAccount has no right on OAuthClients or OAuth tokens (`TestServ
 | LLMInferenceServices | `get list` | no (the models that use a gateway, the tool's catalog models) |
 | InferenceServices | `list` | no (the models that use a component; `get` removed in 5.0.0) |
 | LLMInferenceServiceConfigs | `get` | no (the CPU preset's name is found at run time) |
+| ModelExpressServers (`modelexpress.opendatahub.io`) | `list` | no; metadata only (the ones that hold the Kserve module CR: [Reading ModelExpressServers](#reading-modelexpressservers-500)) |
 | OGXServers | `list`; `get` | `get` only `lsd-genai-playground` (the playground's UID; since 5.0.0 read with users' tokens, kept by the coverage scan's over-approximation) |
 | CloudNativePG Clusters, Authorinos, AITenants, MaaSTenantConfigs | `get` | only `maas-db`, `authorino`, `models-as-a-service`, `default-tenant` |
 | HTTPRoutes | `get` | only the three chat models' `<model>-kserve-route` |
@@ -533,6 +534,16 @@ Diagnostics' "Aggregated APIs" check reports the APIServices whose backing Servi
 | `apiregistration.k8s.io` `apiservices`: `list` (`deploy/template.yaml`, `deploy/rbac-gitops.yaml`) | read every APIService: its group and version, priorities, the Service it names (namespace, name, port), its `caBundle` (the public CA certificate that verifies that Service), `insecureSkipTLSVerify`, labels and status conditions | an attacker learns which aggregated APIs the cluster has and which Services serve them, (the groups and versions every authenticated user already sees through discovery, `/apis`; the Service names and namespaces are what is new). No credential: a `caBundle` is a public certificate, not a key; the same kind of information as the CRDs and webhook configurations the SA already lists |
 
 Kept narrow: `list` only on one cluster-scoped resource; no `get`, `watch`, `create`, `update`, `patch` or `delete`, and nothing else in `apiregistration.k8s.io`. `list` cannot be turned into a change: registering, re-pointing or deleting an APIService needs `create`, `update`, `patch` or `delete`, and RBAC escalation checks apply only to writes of Roles and bindings, which the SA cannot make. The check fails closed: a list that fails, or one with no APIService at all, is "cannot evaluate", never a pass; a 403 says the ClusterRole lacks the rule and to redeploy from the current template. `rbac_coverage_test.go` and `rbac_gitops_test.go` check that the code needs the rule and that both RBAC files grant it. Check: `oc auth can-i list apiservices.apiregistration.k8s.io --as=$SA` answers `yes`; `get`, `watch`, `update` and `delete` answer `no`.
+
+### Reading ModelExpressServers (5.0.0)
+
+The Kserve module operator keeps the Kserve module CR's finalizer while any ModelExpressServer carries its `modelexpress.opendatahub.io/auth-delegator` finalizer, one being deleted included (red-hat-data-services/kserve rhoai-3.7-ea.1 `kserve-module/pkg/kservemodule/reconciler.go:195-211`, `modelexpress.go:13-38`). So before anything removes kserve's module (the hard reset, setting kserve to Removed, the repair, Clean up turning kserve back) the tool counts them as holders, as it counts LLMInferenceServices: the plan (read with the ServiceAccount, `GET /api/components/dsc/plan`) blocks, and the change checks again with the user's token right before its write or delete. A group discovery does not serve means none; any other failure blocks (fail closed). Owner-approved 2026-11-30.
+
+| Rule | What it allows | Worst case if the SA token leaks |
+|---|---|---|
+| `modelexpress.opendatahub.io` `modelexpressservers`: `list` (`deploy/template.yaml` only) | read every ModelExpressServer in every namespace | an attacker reads their specs: image, replicas, scheduling, cache storage, network policy, TLS Secret name, and Secret *references* for the HuggingFace token, NGC key and Redis URL. **One field can hold a credential:** `spec.metadataBackend.redis.url` is a free string that may embed a Redis password (the CRD tells authors to use `urlSecret` instead, but does not forbid it). Status holds conditions and the server's endpoint |
+
+The tool asks for metadata only (`PartialObjectMetadataList`), so no spec, and so no Redis URL, enters its memory, logs or answers (`TestKServeRemovalBlockedByAModelExpressServer` checks the request); RBAC cannot restrict a `list` to metadata, so a leaked token could still read the specs. Kept narrow otherwise: `list` only (no `get`, `watch` or write) on one resource. The gitops profile does not reach these reads and `deploy/rbac-gitops.yaml` does not grant it (`TestGitOpsRBACGrantsNothingTheProfileDoesNotReach`). Check: `oc auth can-i list modelexpressservers.modelexpress.opendatahub.io --as=$SA` answers `yes`; `get`, `watch`, `update` and `delete` answer `no`.
 
 ### Reading RBAC to find module operators (4.0.0)
 

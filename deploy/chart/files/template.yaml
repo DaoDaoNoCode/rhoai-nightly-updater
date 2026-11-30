@@ -317,6 +317,13 @@ objects:
       - apiGroups: ["serving.kserve.io"]
         resources: ["llminferenceserviceconfigs"]
         verbs: ["get"]
+      # The ModelExpressServers that hold the Kserve module CR (the
+      # hard reset, removing kserve, Diagnostics). List only, metadata
+      # only: the spec can hold a Redis URL with credentials (SECURITY.md,
+      # "Reading ModelExpressServers").
+      - apiGroups: ["modelexpress.opendatahub.io"]
+        resources: ["modelexpressservers"]
+        verbs: ["list"]
       # The OGX servers that use a component (Diagnostics, the hard reset),
       # and the playground server (its UID marks the one the tool
       # requested). Since 5.0.0 the Playground status reads the latter

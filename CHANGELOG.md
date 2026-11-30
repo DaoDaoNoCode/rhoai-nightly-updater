@@ -50,6 +50,16 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   gitops profile's RBAC; an install still on an older template gets "Cannot
   evaluate" and is told to redeploy from the current template
   ([SECURITY.md](SECURITY.md#reading-apiservices-500)).
+- **ModelExpressServers hold kserve like models do.** The Kserve module
+  waits for every ModelExpressServer that carries its auth-delegator
+  finalizer, one being deleted included, so the hard reset, setting kserve
+  to Removed, the repair and Clean up now count them as they count
+  LLMInferenceServices: the plan blocks, the change checks again right
+  before its write or delete, and one stuck terminating is called so. No
+  ModelExpressServer API means none; any other failed read blocks. New
+  ServiceAccount rule (owner-approved 2026-11-30): `list` on
+  `modelexpress.opendatahub.io` `modelexpressservers`, read as metadata only
+  ([SECURITY.md](SECURITY.md#reading-modelexpressservers-500)).
 - **MaaS test sign-in (Keycloak).** On the MaaS tab, for cluster-admins
   once MaaS's tenant is Ready: a Red Hat build of Keycloak with three test
   users (`rnu-kc-org-admin`, `rnu-kc-org-member`, `rnu-kc-no-org`) connected

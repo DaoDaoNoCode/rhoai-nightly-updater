@@ -1,0 +1,294 @@
+package cluster
+
+import (
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dsc"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/features"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
+)
+
+// ModelExpressServers hold the Kserve module CR as LLMInferenceServices do
+// (component_users.go listModelExpressServers: kserve-module
+// reconciler.go:195-211, modelexpress.go:13-38). Each caller of the holder
+// check is covered here: the plan (dsc_manager.go removalBlocks), the
+// re-check right before a write or the delete (holdersAppeared), the hard
+// reset's owned module CRs (addOwnedHolderChecks), the repair, Clean up
+// (features.RestoreComponents) and dsc.ComponentUsers (Diagnostics'
+// leftovers).
+
+const (
+	mesGroupPath = "/apis/modelexpress.opendatahub.io"
+	mesListPath  = "/apis/modelexpress.opendatahub.io/v1alpha1/modelexpressservers"
+	mesGroupDoc  = `{"kind":"APIGroup","name":"modelexpress.opendatahub.io","versions":[{"groupVersion":"modelexpress.opendatahub.io/v1alpha1","version":"v1alpha1"}],` +
+		`"preferredVersion":{"groupVersion":"modelexpress.opendatahub.io/v1alpha1","version":"v1alpha1"}}`
+	mesHangText   = "in use by ModelExpressServer team/mx, so its removal would hang; delete those ModelExpressServers first"
+	mesStuckText  = "ModelExpressServer team/mx (stuck terminating: its modelexpress.opendatahub.io/auth-delegator finalizer is still set, which the ModelExpress operator removes)"
+	mesFinalizer  = "modelexpress.opendatahub.io/auth-delegator"
+	mesDeletedAt  = "2026-11-30T10:00:00Z"
+	mesNamespace  = "team"
+	mesServerName = "mx"
+)
+
+// serveMES makes discovery serve the ModelExpressServer API.
+func serveMES(f *resourceFake) {
+	if f.groups == nil {
+		f.groups = map[string]string{}
+	}
+	f.groups[mesGroupPath] = mesGroupDoc
+}
+
+// putMES stores ModelExpressServer team/mx (and serves its API): deleting
+// sets its deletionTimestamp; finalizer its auth-delegator finalizer.
+func putMES(f *resourceFake, deleting, finalizer bool) {
+	serveMES(f)
+	meta := map[string]any{"name": mesServerName, "namespace": mesNamespace}
+	if deleting {
+		meta["deletionTimestamp"] = mesDeletedAt
+	}
+	if finalizer {
+		meta["finalizers"] = []any{mesFinalizer}
+	}
+	f.put(rhoai.NamespacedPath("modelexpress.opendatahub.io/v1alpha1", "modelexpressservers", mesNamespace, mesServerName), map[string]any{
+		"metadata": meta, "spec": map[string]any{"metadataBackend": map[string]any{"redis": map[string]any{"url": "redis://user:hunter2@redis:6379"}}}})
+}
+
+// The plan (the preview, with the ServiceAccount) blocks every removal of
+// kserve while a ModelExpressServer exists: the hard reset and the toggle.
+func TestKServeRemovalBlockedByAModelExpressServer(t *testing.T) {
+	for _, tc := range []struct{ action, path, to string }{{"hard-reset", "", ""}, {"toggle", "kserve", "Removed"}} {
+		f, c := managerWorld(t, nil)
+		putMES(f, false, true)
+		plan := mustPlan(t, c, tc.action, tc.path, tc.to, false)
+		if got := blockOf(plan, "kserve"); !slices.Contains(got, mesHangText) {
+			t.Fatalf("%s: kserve blocked for %q (all %+v)", tc.action, got, plan.Blocked)
+		}
+		// The list asks for metadata only: the spec (a Redis URL with
+		// credentials, here) never reaches the tool.
+		calls := f.callsTo(http.MethodGet, mesListPath)
+		if len(calls) == 0 || !strings.Contains(calls[0].Accept, "as=PartialObjectMetadataList") {
+			t.Fatalf("%s: list calls %+v", tc.action, calls)
+		}
+	}
+}
+
+// Models and ModelExpressServers together: the hint names both.
+func TestKServeHoldHintNamesModelsAndModelExpressServers(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	putMES(f, false, true)
+	putLLMISvc(f, false)
+	plan := mustPlan(t, c, "hard-reset", "", "", true)
+	want := []string{"in use by LLMInferenceService recipe-dev/qwen25-05b-instruct, ModelExpressServer team/mx, so its removal would hang; delete those models and ModelExpressServers first"}
+	if got := blockOf(plan, "kserve"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("kserve blocked for %q", got)
+	}
+}
+
+// A ModelExpressServer being deleted that keeps the auth-delegator
+// finalizer still holds the module (the operator lists it): it blocks and
+// is called stuck terminating. One being deleted without it holds nothing.
+func TestKServeHoldStuckTerminatingModelExpressServer(t *testing.T) {
+	t.Run("stuck", func(t *testing.T) {
+		f, c := managerWorld(t, nil)
+		putMES(f, true, true)
+		plan := mustPlan(t, c, "hard-reset", "", "", true)
+		want := []string{"in use by " + mesStuckText + ", so its removal would hang; delete those ModelExpressServers first"}
+		if got := blockOf(plan, "kserve"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("kserve blocked for %q", got)
+		}
+		// What only needs the component ignores objects being deleted.
+		if users, err := dsc.ComponentUsers(c, "kserve"); err != nil || len(users) != 0 {
+			t.Fatalf("users = %v, %v", users, err)
+		}
+	})
+	t.Run("finalizer gone", func(t *testing.T) {
+		f, c := managerWorld(t, nil)
+		putMES(f, true, false)
+		if got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve"); got != nil {
+			t.Fatalf("kserve blocked for %q", got)
+		}
+	})
+}
+
+// dsc.ComponentUsers (Diagnostics' leftovers) names a live one.
+func TestComponentUsersNamesALiveModelExpressServer(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	putMES(f, false, false)
+	users, err := dsc.ComponentUsers(c, "kserve")
+	if err != nil || !reflect.DeepEqual(users, []string{"ModelExpressServer team/mx"}) {
+		t.Fatalf("users = %v, %v", users, err)
+	}
+}
+
+// No ModelExpressServer API (discovery does not serve the group): no
+// holder, and no list is made.
+func TestKServeNotBlockedWithoutTheModelExpressServerAPI(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	if got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve"); got != nil {
+		t.Fatalf("kserve blocked for %q", got)
+	}
+	if n := len(f.callsTo(http.MethodGet, mesListPath)); n != 0 {
+		t.Fatalf("listed ModelExpressServers %d times", n)
+	}
+}
+
+// Any other failure blocks (fail closed): a list answered 403 or 500, a
+// discovery that fails, a served group whose list answers 404, and an
+// answer without items.
+func TestKServeModelExpressServerReadsFailClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(f *resourceFake)
+		want string
+	}{
+		{"list 403", func(f *resourceFake) {
+			serveMES(f)
+			f.fail = map[string]int{"GET " + mesListPath: http.StatusForbidden}
+		}, "list ModelExpressServers:"},
+		{"list 500", func(f *resourceFake) {
+			serveMES(f)
+			f.fail = map[string]int{"GET " + mesListPath: http.StatusInternalServerError}
+		}, "list ModelExpressServers:"},
+		{"discovery 500", func(f *resourceFake) { f.fail = map[string]int{"GET " + mesGroupPath: http.StatusInternalServerError} }, "discovery of modelexpress.opendatahub.io failed"},
+		{"served but 404", func(f *resourceFake) { serveMES(f); f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound} }, "discovery serves modelexpress.opendatahub.io, but no version lists them"},
+		{"no items", func(f *resourceFake) {
+			serveMES(f)
+			f.intercept = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+				if r.Method == http.MethodGet && r.URL.Path == mesListPath {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"kind":"PartialObjectMetadataList"}`))
+					return true
+				}
+				return false
+			}
+		}, "the answer has no items"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := managerWorld(t, nil)
+			tc.set(f)
+			got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve")
+			if len(got) != 1 || !strings.HasPrefix(got[0], "could not check what still uses kserve: ") || !strings.Contains(got[0], tc.want) {
+				t.Fatalf("kserve blocked for %q", got)
+			}
+		})
+	}
+}
+
+// The hard reset checks again right before its delete (holdersAppeared):
+// a ModelExpressServer made while the Dashboard Dev session ended refuses
+// it, and the DSC is not deleted.
+func TestHardResetRechecksModelExpressServersRightBeforeTheDelete(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	serveMES(f)
+	t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) (string, error) {
+		putMES(f, false, true)
+		return "", nil
+	}))
+	res, _ := runHardReset(t, c, nil)
+	if res.Success || res.ErrorCode != "prerequisites" || !strings.Contains(res.Message, mesHangText) {
+		t.Fatalf("result = %+v", res)
+	}
+	for _, d := range f.callsTo(http.MethodDelete, dscV3Path) {
+		if !d.dryRun() {
+			t.Fatal("deleted the DSC")
+		}
+	}
+}
+
+// Setting kserve to Removed with the reviewed token: a ModelExpressServer
+// made at the dry run is caught right before the write.
+func TestKServeToggleRechecksModelExpressServersBeforeTheWrite(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	serveMES(f)
+	plan := mustPlan(t, c, "toggle", "kserve", "Removed", false)
+	if len(plan.Blocked) != 0 {
+		t.Fatalf("blocked = %+v", plan.Blocked)
+	}
+	added := false
+	f.beforeServe = func(method, path string) {
+		if method == http.MethodPatch && path == dscV3Path && !added {
+			added = true
+			putMES(f, false, true)
+		}
+	}
+	res, _ := SetDSCManagementState(c, types.DSCToggleRequest{Name: "default-dsc", Path: "kserve", From: "Managed", To: "Removed", UID: plan.UID, Token: plan.Token})
+	if res.Success || res.ErrorCode != "prerequisites" || !strings.Contains(res.Message, mesHangText) {
+		t.Fatalf("result = %+v", res)
+	}
+	assertNoRealDSCPatch(t, f)
+}
+
+// The hard reset checks the holders of module CRs the DSC still owns
+// (addOwnedHolderChecks): kserve Removed in the spec, its Kserve CR still
+// deleting, and a ModelExpressServer holding it.
+func TestHardResetChecksModelExpressServersOfModuleCRsTheDSCStillOwns(t *testing.T) {
+	f, c := managerWorld(t, func(obj map[string]any) {
+		setPath(t, obj, "spec.components.kserve.managementState", "Removed")
+	})
+	f.groups["/apis/"+rhoai.ComponentAPIGroup] = `{"kind":"APIGroup","name":"components.platform.opendatahub.io","preferredVersion":{"groupVersion":"components.platform.opendatahub.io/v1alpha1","version":"v1alpha1"}}`
+	f.groups["/apis/components.platform.opendatahub.io/v1alpha1"] = `{"resources":[{"name":"kserves","kind":"Kserve","verbs":["list","get","patch"]}]}`
+	f.put("/apis/components.platform.opendatahub.io/v1alpha1/kserves/default-kserve", map[string]any{"metadata": map[string]any{
+		"name": "default-kserve", "deletionTimestamp": "2026-11-27T10:00:00Z", "finalizers": []any{"kserve-module.opendatahub.io/finalizer"},
+		"ownerReferences": []any{map[string]any{"apiVersion": "datasciencecluster.opendatahub.io/v2", "kind": "DataScienceCluster", "name": "default-dsc", "uid": liveDSCUID}}}})
+	putMES(f, false, true)
+	plan := mustPlan(t, c, "hard-reset", "", "", true)
+	if got := blockOf(plan, "kserve"); !slices.Contains(got, mesHangText) {
+		t.Fatalf("kserve blocked for %q (all %+v)", got, plan.Blocked)
+	}
+}
+
+// The version-matched repair that would set kserve to Removed refuses
+// while a ModelExpressServer exists, before any PATCH.
+func TestRepairRefusesRemovingKServeWhileAModelExpressServerExists(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	releaseDefaultWithKServeRemoved(t, f)
+	compat := checkDSCCompatibility(c, f.get(dscV3Path))
+	if !slices.Contains(compat.ResetRemovals, "kserve") {
+		t.Fatalf("removals = %v", compat.ResetRemovals)
+	}
+	putMES(f, false, true)
+	res, err := RepairDSC(c, "default-dsc", "reset-defaults", "3.6.0", "datasciencecluster.opendatahub.io/v3", nil, compat.ResetRemovals)
+	if err != nil || res.Success || res.ErrorCode != "prerequisites" || !strings.Contains(res.Message, mesHangText) {
+		t.Fatalf("repair = %+v, %v", res, err)
+	}
+	assertNoDSCPatch(t, f)
+}
+
+// Clean up keeps kserve while a ModelExpressServer is stuck terminating
+// (dsc.RemovalUsers), and when the list fails (fail closed).
+func TestRestoreComponentsKeepsKServeForModelExpressServers(t *testing.T) {
+	setUp := func(t *testing.T) *prereqCluster {
+		pc := newPrereqCluster(t)
+		if res, _ := runPrereqs(t, pc.c, "models"); !res.Success {
+			t.Fatalf("setup: %+v", res)
+		}
+		return pc
+	}
+	t.Run("stuck terminating", func(t *testing.T) {
+		pc := setUp(t)
+		putMES(pc.f, true, true)
+		n := len(pc.f.mutations())
+		res, err := features.RestoreComponents(pc.c, []string{"kserve"})
+		if err != nil || !res.Success || !strings.Contains(res.Message, "Not turned back: kserve (in use: "+mesStuckText+")") {
+			t.Fatalf("restore: %+v %v", res, err)
+		}
+		if len(pc.f.mutations()) != n || componentState(pc.f, "kserve") == "Removed" {
+			t.Fatal("kserve turned back while a ModelExpressServer holds it")
+		}
+	})
+	t.Run("list fails", func(t *testing.T) {
+		pc := setUp(t)
+		serveMES(pc.f)
+		pc.f.fail = map[string]int{"GET " + mesListPath: http.StatusInternalServerError}
+		res, err := features.RestoreComponents(pc.c, []string{"kserve"})
+		if err != nil || componentState(pc.f, "kserve") == "Removed" || !strings.Contains(res.Message, "Cannot tell whether anything still uses kserve") {
+			t.Fatalf("restore: %+v %v", res, err)
+		}
+	})
+}

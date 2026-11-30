@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -44,6 +45,8 @@ func RemovalUsers(c *kube.Client, key string) ([]string, error) {
 	var out []string
 	for _, u := range users {
 		switch {
+		case u.stuck:
+			out = append(out, u.text+" "+stuckNote)
 		case u.holdsModule && u.deleting:
 			out = append(out, u.text+" (being deleted)")
 		case !u.deleting:
@@ -62,7 +65,14 @@ type componentUser struct {
 	// to Removed, or torn down by a hard reset) hangs until it is gone.
 	// An object being deleted holds it too until it is gone.
 	holdsModule bool
+	// stuck: a ModelExpressServer being deleted that still has the
+	// auth-delegator finalizer (stuckNote).
+	stuck bool
 }
+
+// stuckNote words a ModelExpressServer that is being deleted but keeps
+// its finalizer, which the module waits for.
+const stuckNote = "(stuck terminating: its " + modelExpressFinalizer + " finalizer is still set, which the ModelExpress operator removes)"
 
 // moduleHoldHint says what to do about users that hold a component's
 // module (componentUser.holdsModule).
@@ -73,6 +83,9 @@ var moduleHoldHint = map[string]string{
 
 // holdText words a user that holds a module for a removal block.
 func (u componentUser) holdText() string {
+	if u.stuck {
+		return u.text + " " + stuckNote
+	}
 	if u.deleting {
 		return u.text + " (being deleted; wait until it is gone)"
 	}
@@ -81,7 +94,22 @@ func (u componentUser) holdText() string {
 
 // holdReason is the block of a component whose module the users holds hold.
 func holdReason(component string, holds []string) string {
-	return fmt.Sprintf("in use by %s, so its removal would hang; %s", strings.Join(holds, ", "), moduleHoldHint[component])
+	hint := moduleHoldHint[component]
+	if component == "kserve" {
+		servers := 0
+		for _, h := range holds {
+			if strings.HasPrefix(h, modelExpressKind+" ") {
+				servers++
+			}
+		}
+		switch {
+		case servers == len(holds):
+			hint = "delete those ModelExpressServers first"
+		case servers > 0:
+			hint = "delete those models and ModelExpressServers first"
+		}
+	}
+	return fmt.Sprintf("in use by %s, so its removal would hang; %s", strings.Join(holds, ", "), hint)
 }
 
 // moduleHoldBlocker is why component's module CR could not finish
@@ -130,6 +158,65 @@ func llmISvcAPIServed(c *kube.Client) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// The ModelExpressServers the Kserve module's teardown waits for.
+// Evidence, red-hat-data-services/kserve rhoai-3.7-ea.1 (e6033523):
+// kserve-module/pkg/kservemodule/reconciler.go:195-211, Reconcile of a
+// Kserve CR being deleted keeps its finalizer (Degraded, DeletionBlocked)
+// while any component's removalBlockers names something, for every
+// component whatever its managementState; modelexpress.go:13-38,
+// modelExpressRemovalBlockers lists every ModelExpressServer
+// (modelexpress.opendatahub.io/v1alpha1, namespaced:
+// prefetched-manifests-rhoai/modelexpress/crd) and names each one that
+// carries the modelexpress.opendatahub.io/auth-delegator finalizer, being
+// deleted or not; an API that is not served (NoMatch) names none.
+const (
+	modelExpressGroup     = "modelexpress.opendatahub.io"
+	modelExpressKind      = "ModelExpressServer"
+	modelExpressFinalizer = "modelexpress.opendatahub.io/auth-delegator"
+)
+
+// listModelExpressServers lists every ModelExpressServer's metadata (not
+// its spec, which may hold a Redis URL with credentials) at the versions
+// discovery serves. A group discovery does not serve has none (nil, nil);
+// a discovery or list that fails, an unusable version, or a served group
+// whose every version answers 404 is an error (fail closed).
+func listModelExpressServers(c *kube.Client) ([]kube.ObjectMeta, error) {
+	body, found, err := c.GetOptional("/apis/" + modelExpressGroup)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("list ModelExpressServers: discovery of %s failed: %w", modelExpressGroup, err)
+	case !found:
+		return nil, nil
+	}
+	versions := rhoai.ParseGroupVersions(body)
+	if len(versions) == 0 {
+		return nil, fmt.Errorf("list ModelExpressServers: discovery of %s names no version", modelExpressGroup)
+	}
+	for _, v := range versions {
+		if !rhoai.KubeVersionPattern.MatchString(v) {
+			return nil, fmt.Errorf("list ModelExpressServers: discovery of %s names an unusable version", modelExpressGroup)
+		}
+		var list itemsList
+		err := c.MetadataOnly().GetInto(rhoai.ClusterPath(modelExpressGroup+"/"+v, "modelexpressservers", ""), &list)
+		switch {
+		case kube.IsK8sNotFound(err):
+			continue
+		case kube.IsDecodeError(err):
+			return nil, fmt.Errorf("parse ModelExpressServers: %w", err)
+		case err != nil:
+			return nil, fmt.Errorf("list ModelExpressServers: %w", err)
+		case list.Items == nil:
+			return nil, errors.New("parse ModelExpressServers: the answer has no items")
+		}
+		out := make([]kube.ObjectMeta, 0, len(*list.Items))
+		for _, it := range *list.Items {
+			out = append(out, it.Metadata)
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("list ModelExpressServers: discovery serves %s, but no version lists them", modelExpressGroup)
 }
 
 // itemsList is a list answer whose items must be present: an answer without
@@ -229,10 +316,24 @@ func componentUsers(c *kube.Client, key string) ([]componentUser, error) {
 		// deleting for the whole hard reset. The tool counts the
 		// LLMInferenceServices themselves, which it already lists, rather
 		// than the configs' status. The same Reconcile also waits for
-		// ModelExpressServers that carry its auth-delegator finalizer,
-		// which this tool does not read.
+		// ModelExpressServers (listModelExpressServers).
 		for _, m := range models {
 			add(m.Metadata, "LLMInferenceService", true)
+		}
+		// Every ModelExpressServer holds the module: one being deleted
+		// while the auth-delegator finalizer is set (stuck), and a live
+		// one, which has it or gets it from its operator. One being
+		// deleted without it is about to be gone.
+		servers, err := listModelExpressServers(c)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range servers {
+			deleting := m.DeletionTimestamp != ""
+			if deleting && !slices.Contains(m.Finalizers, modelExpressFinalizer) {
+				continue
+			}
+			out = append(out, componentUser{text: modelExpressKind + " " + m.Namespace + "/" + m.Name, deleting: deleting, stuck: deleting, holdsModule: true})
 		}
 		body, found, err := c.GetOptional(rhoai.ClusterPath("serving.kserve.io/v1beta1", "inferenceservices", ""))
 		if err != nil {
