@@ -368,7 +368,8 @@ cmd_notes() {
 			# the closing link as code.
 			kept=$(printf '%s\n' "$kept" | LC_ALL=C awk -v room="$room" '
 				{ used += length($0) + 1; if (used > room) exit; lines[++n] = $0
-				  line = $0; sub(/^[ \t]*/, "", line)
+				  # A fence has at most 3 leading spaces; more (or a tab) is code.
+				  ind = match($0, /[^ ]/) - 1; line = (ind >= 0 && ind <= 3) ? substr($0, ind + 1) : ""
 				  if (open == "") {
 					if (match(line, /^(```+|~~~+)/)) { open = substr(line, 1, 1); olen = RLENGTH }
 				  } else if (match(line, /^(```+|~~~+)[ \t]*$/) && substr(line, 1, 1) == open) {

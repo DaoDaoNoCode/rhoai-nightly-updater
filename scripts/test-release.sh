@@ -341,7 +341,7 @@ printf '%s\n' "$url" | grep -qF '(https://example.com/c.md)' && pass || fail "no
 			printf -- '- Security item %s, long enough to fill the budget quickly.\n\n' $i
 			case $((i % 3)) in
 			0) printf '%s\n' '```sh' 'oc get secret example -o yaml' '```' '' ;;
-			1) printf '%s\n' '~~~' 'oc get route example' '~~~' '' ;;
+			1) printf '%s\n' '~~~' 'oc get route example' '    ~~~' 'still code' '~~~' '' ;;
 			2) printf '%s\n' '````md' '```' 'inner' '```' '````' '' ;;
 			esac
 			i=$((i + 1))
@@ -352,12 +352,14 @@ printf '%s\n' "$url" | grep -qF '(https://example.com/c.md)' && pass || fail "no
 )
 # open_fence: whether the text ends inside a fenced code block (CommonMark).
 open_fence() {
-	awk '{ l = $0; sub(/^[ \t]*/, "", l)
+	awk '{ i = match($0, /[^ ]/) - 1; l = (i >= 0 && i <= 3) ? substr($0, i + 1) : ""
 		if (o == "") { if (match(l, /^(```+|~~~+)/)) { o = substr(l, 1, 1); n = RLENGTH } }
 		else if (match(l, /^(```+|~~~+)[ \t]*$/) && substr(l, 1, 1) == o) { f = l; sub(/[ \t]*$/, "", f); if (length(f) >= n) o = "" } }
 		END { print (o == "" ? "closed" : "open") }'
 }
-for budget in 2500 2600 2700 2800 3000 3300; do
+budget=2400
+while [ $budget -le 3400 ]; do
+	budget=$((budget + 25))
 	cut=$(inlong "INSTALLER='$WORK/install.sh' INSTALLER_URL=https://example.com/i.sh IMAGE=x NOTES_MAX_BYTES=$budget $SH '$RELEASE' notes v1.3.0 HEAD")
 	[ "$(printf '%s\n' "$cut" | wc -c)" -le $budget ] && pass || fail "notes cut at $budget: $(printf '%s\n' "$cut" | wc -c) bytes"
 	expect_eq "notes cut at $budget: no open code block before the link" closed \
