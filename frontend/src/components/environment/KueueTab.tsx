@@ -237,6 +237,11 @@ export const KueueTab: React.FC<KueueTabProps> = (props) => {
             <Content component="p">
               Off by default. Turning it on makes every new dashboard project a Kueue project (<code>disableKueue: false</code>) and adds hardware profile {KUEUE_PROFILE} for LocalQueue {KUEUE_LOCAL_QUEUE}, so that workbenches and models can start in {shownProject ?? "the project"}.
             </Content>
+            {optIn?.profile.outdated && (
+              <Alert variant="warning" isInline component="p" title={`Hardware profile ${KUEUE_PROFILE} was made by an earlier version of this tool`}>
+                {`${optIn.profile.outdated[0].toUpperCase()}${optIn.profile.outdated.slice(1)}.`}
+              </Alert>
+            )}
             {optIn && <Content component="p">{optIn.disableKueue === false ? "Kueue is on in the dashboard." : optIn.disableKueue === undefined ? "Kueue is off in the dashboard (the default)." : "Kueue is off in the dashboard."}{optIn.on && !optIn.setByTool ? " Someone changed it after this tool turned it on, so Clean up leaves it as it is." : ""}</Content>}
           </PartItem>
         </PartList>

@@ -155,19 +155,19 @@ func TestMaaSAudience_OwnerAndText(t *testing.T) {
 
 func TestMaaSSubscriptionDescription(t *testing.T) {
 	free := serving.MaaSLimit{Rates: []serving.MaaSRate{{Limit: 100, Window: "1m"}}}
-	pubs := []serving.MaaSPub{{Project: "proj", Model: "qwen25-05b-instruct"}, {Project: "proj", Model: "smollm2-135m-instruct"}}
+	pubs := []serving.MaaSPub{{Project: "proj", Model: "qwen35-0-8b"}, {Project: "proj", Model: "smollm2-135m-instruct"}}
 	everyone := serving.MaaSAudience{Everyone: true}
-	if got := serving.MaaSSubscriptionDescription(pubs, map[string]serving.MaaSLimit{"proj/qwen25-05b-instruct": free, "proj/smollm2-135m-instruct": free}, everyone); got != "100 tokens a minute for every signed-in user" {
+	if got := serving.MaaSSubscriptionDescription(pubs, map[string]serving.MaaSLimit{"proj/qwen35-0-8b": free, "proj/smollm2-135m-instruct": free}, everyone); got != "100 tokens a minute for every signed-in user" {
 		t.Errorf("one limit: %q (the text the dashboard's API-key dialog showed before)", got)
 	}
-	mixed := serving.MaaSSubscriptionDescription(pubs, map[string]serving.MaaSLimit{"proj/qwen25-05b-instruct": free, "proj/smollm2-135m-instruct": {Unlimited: true}}, serving.MaaSAudience{Groups: []string{"ml"}})
-	for _, want := range []string{"Qwen2.5 0.5B Instruct (CPU): 100 tokens a minute", "SmolLM2 135M Instruct (CPU): unlimited (usage still metered)", "for group ml"} {
+	mixed := serving.MaaSSubscriptionDescription(pubs, map[string]serving.MaaSLimit{"proj/qwen35-0-8b": free, "proj/smollm2-135m-instruct": {Unlimited: true}}, serving.MaaSAudience{Groups: []string{"ml"}})
+	for _, want := range []string{"Qwen3.5 0.8B (CPU): 100 tokens a minute", "SmolLM2 135M Instruct (CPU): unlimited (usage still metered)", "for group ml"} {
 		if !strings.Contains(mixed, want) {
 			t.Errorf("mixed: %q lacks %q", mixed, want)
 		}
 	}
-	twoProjects := serving.MaaSSubscriptionDescription([]serving.MaaSPub{{Project: "a", Model: "qwen25-05b-instruct"}, {Project: "b", Model: "qwen25-05b-instruct"}}, map[string]serving.MaaSLimit{"a/qwen25-05b-instruct": free, "b/qwen25-05b-instruct": {Unlimited: true}}, everyone)
-	if !strings.Contains(twoProjects, "Qwen2.5 0.5B Instruct (CPU) in a: 100 tokens a minute") || !strings.Contains(twoProjects, "Qwen2.5 0.5B Instruct (CPU) in b: unlimited") {
+	twoProjects := serving.MaaSSubscriptionDescription([]serving.MaaSPub{{Project: "a", Model: "qwen35-0-8b"}, {Project: "b", Model: "qwen35-0-8b"}}, map[string]serving.MaaSLimit{"a/qwen35-0-8b": free, "b/qwen35-0-8b": {Unlimited: true}}, everyone)
+	if !strings.Contains(twoProjects, "Qwen3.5 0.8B (CPU) in a: 100 tokens a minute") || !strings.Contains(twoProjects, "Qwen3.5 0.8B (CPU) in b: unlimited") {
 		t.Errorf("the same model in two projects: %q", twoProjects)
 	}
 }

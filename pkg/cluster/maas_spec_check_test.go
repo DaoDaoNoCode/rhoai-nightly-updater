@@ -51,7 +51,7 @@ func TestMaaSPublish_PublishesAModelKServeDefaulted(t *testing.T) {
 				}}}},
 		}
 	})
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 }
@@ -105,7 +105,7 @@ func TestMaaSPublish_RefusesAChangedModelSpec(t *testing.T) {
 			mc := modelReadyForMaaS(t)
 			editModel(mc, func(spec, _ map[string]any) { tc.edit(spec) })
 			mc.f.requests = nil
-			res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+			res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 			if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "was changed since this tool set it up: "+tc.field) ||
 				!strings.Contains(res.Message, "set it up again") || !strings.Contains(res.Message, "Nothing was changed") {
 				t.Fatalf("publish = %+v", res)
@@ -148,7 +148,7 @@ func TestMaaSStatus_WarnsAboutAModelWithoutTheUsageFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, i := range st.Items {
-			if i.Name == "qwen25-05b-instruct" {
+			if i.Name == "qwen35-0-8b" {
 				return i
 			}
 		}

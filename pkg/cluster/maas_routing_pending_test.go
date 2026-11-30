@@ -147,7 +147,7 @@ func TestMaaS_ARefDeletedOutsideWhileTheModelRoutesThroughMaaS(t *testing.T) {
 		t.Fatalf("refs after the restore = %v, before publishing %v", after, before)
 	}
 	labels, ann := modelMetaOf(mc)
-	if labels["opendatahub.io/genai-asset"] != "true" || ann["opendatahub.io/genai-use-case"] != "Chat" {
+	if labels["opendatahub.io/genai-asset"] != "true" || ann["opendatahub.io/genai-use-case"] != "Chat, Basic tool calling" {
 		t.Fatalf("Gen AI metadata not restored: %v %v", labels, ann)
 	}
 	rec, _ = serving.ReadMaaSRecord(mc.c)

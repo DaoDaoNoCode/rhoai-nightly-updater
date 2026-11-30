@@ -86,7 +86,7 @@ func TestEditorModelWithoutTokenAllowed(t *testing.T) {
 	mc := newModelsCluster(t)
 	refuseFactsToTheUser(mc)
 	u := projectModelUser(mc)
-	res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("setup failed: %+v", res)
 	}
@@ -115,7 +115,7 @@ func TestEditorModelWithoutTokenAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e := rec[serving.ModelRecordKey("proj", "qwen25-05b-instruct")]; e.ActorRole != record.ActorRoleUser || e.ProjectUID != "uid-proj" || e.By != "alice" || e.UID == "" {
+	if e := rec[serving.ModelRecordKey("proj", "qwen35-0-8b")]; e.ActorRole != record.ActorRoleUser || e.ProjectUID != "uid-proj" || e.By != "alice" || e.UID == "" {
 		t.Errorf("record entry: %+v", e)
 	}
 }
@@ -137,9 +137,9 @@ func TestProjectModelCancelDuringTheCallCheck(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}, Request: r}, nil
 	})}))
 	// The model's Service, for its port (the check's address).
-	mc.f.putJSON("/api/v1/namespaces/proj/services/qwen25-05b-instruct-kserve-workload-svc", `{"metadata":{"name":"qwen25-05b-instruct-kserve-workload-svc"},"spec":{"ports":[{"name":"https","port":8000}]}}`)
+	mc.f.putJSON("/api/v1/namespaces/proj/services/qwen35-0-8b-kserve-workload-svc", `{"metadata":{"name":"qwen35-0-8b-kserve-workload-svc"},"spec":{"ports":[{"name":"https","port":8000}]}}`)
 	u := withCancel(projectModelUser(mc), &sw)
-	res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != serving.CancelledCode || calls != 1 ||
 		res.Message != "Cancelled by the user who started it: stopped during the call check. The model stays set up but was not checked. This tool still manages it: Delete removes it." {
 		t.Fatalf("got %+v after %d calls", res, calls)
@@ -148,10 +148,10 @@ func TestProjectModelCancelDuringTheCallCheck(t *testing.T) {
 		t.Fatalf("steps: %s", got)
 	}
 	rec, err := serving.ReadModelsRecord(mc.c)
-	if err != nil || rec[serving.ModelRecordKey("proj", "qwen25-05b-instruct")].UID == "" || mc.f.get(testModelPath) == nil {
+	if err != nil || rec[serving.ModelRecordKey("proj", "qwen35-0-8b")].UID == "" || mc.f.get(testModelPath) == nil {
 		t.Fatalf("the model or its record went: %+v %v", rec, err)
 	}
-	if st := serving.LastCallCheckForTest(mc.c, "proj", "qwen25-05b-instruct"); st != nil {
+	if st := serving.LastCallCheckForTest(mc.c, "proj", "qwen35-0-8b"); st != nil {
 		t.Fatalf("a check was remembered: %+v", st)
 	}
 }
@@ -164,13 +164,13 @@ func TestCapacityFactHasNoNames(t *testing.T) {
 	u := projectModelUser(mc)
 	mc.f.putJSON("/api/v1/nodes/worker-secret-node", `{"metadata":{"name":"worker-secret-node","labels":{"kubernetes.io/arch":"amd64"}},"status":{"allocatable":{"cpu":"8","memory":"32Gi"}}}`)
 	mc.f.putJSON("/api/v1/namespaces/other-tenant/pods/hog", `{"metadata":{"name":"hog","namespace":"other-tenant"},"spec":{"nodeName":"worker-secret-node","containers":[{"resources":{"requests":{"cpu":"7","memory":"30Gi"}}}]},"status":{"phase":"Running"}}`)
-	entry, _ := serving.CatalogEntry("qwen25-05b-instruct")
+	entry, _ := serving.CatalogEntry("qwen35-0-8b")
 	fact := serving.ModelCapacityFact(u, entry, "proj")
 	if fact != serving.CapacityMayNotFit {
 		t.Fatalf("fact %q", fact)
 	}
 	words := serving.CapacityFactWords(entry, fact)
-	ex, _, _ := ProjectModelExposures(u, "proj", "qwen25-05b-instruct")
+	ex, _, _ := ProjectModelExposures(u, "proj", "qwen35-0-8b")
 	answer, _ := json.Marshal(ex)
 	for _, name := range []string{"worker-secret-node", "other-tenant", "hog"} {
 		if strings.Contains(words, name) || strings.Contains(string(answer), name) {
@@ -191,9 +191,9 @@ func TestUserCannotReachTheGatewayOrMakeTokens(t *testing.T) {
 	mc := newModelsCluster(t)
 	u := projectModelUser(mc)
 	for _, req := range []types.ProjectModelRequest{
-		{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct", TokenAuth: true},
-		{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct", Exposure: "default-gateway"},
-		{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct", Exposure: "gateway"},
+		{Action: "setup", Project: "proj", Model: "qwen35-0-8b", TokenAuth: true},
+		{Action: "setup", Project: "proj", Model: "qwen35-0-8b", Exposure: "default-gateway"},
+		{Action: "setup", Project: "proj", Model: "qwen35-0-8b", Exposure: "gateway"},
 	} {
 		before := len(mc.f.calls)
 		res, _ := runProjectModelForTest(t, u, req)
@@ -206,7 +206,7 @@ func TestUserCannotReachTheGatewayOrMakeTokens(t *testing.T) {
 			}
 		}
 	}
-	ex, msg, _ := ProjectModelExposures(u, "proj", "qwen25-05b-instruct")
+	ex, msg, _ := ProjectModelExposures(u, "proj", "qwen35-0-8b")
 	if msg != "" || len(ex.Options) != 1 || ex.Options[0].Key != serving.ExposureInternal || ex.Default != serving.ExposureInternal {
 		t.Fatalf("exposures: %q %+v", msg, ex)
 	}
@@ -224,13 +224,13 @@ func TestUserCannotPublishToMaaS(t *testing.T) {
 	}
 	mc := newModelsCluster(t)
 	u := projectModelUser(mc)
-	if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"}); !res.Success {
+	if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("setup: %+v", res)
 	}
 	model := mc.f.get(testModelPath)
 	model["spec"].(map[string]any)["router"] = map[string]any{"route": map[string]any{}, "gateway": map[string]any{"refs": []any{map[string]any{"name": serving.MaaSGatewayName, "namespace": "openshift-ingress"}}}}
 	mc.f.put(testModelPath, model)
-	for _, req := range []types.ProjectModelRequest{{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"}, {Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"}} {
+	for _, req := range []types.ProjectModelRequest{{Action: "setup", Project: "proj", Model: "qwen35-0-8b"}, {Action: "teardown", Project: "proj", Model: "qwen35-0-8b"}} {
 		res, _ := runProjectModelForTest(t, u, req)
 		if res.Success || res.ErrorCode != "in_use" || !strings.Contains(res.Message, "A cluster-admin") && !strings.Contains(res.Message, "a cluster-admin") {
 			t.Errorf("%s of a published model: %+v", req.Action, res)
@@ -254,7 +254,7 @@ func TestEditorSetupAgainKeepsTokenAuth(t *testing.T) {
 		t.Fatalf("a cluster-admin's setup: %+v", res)
 	}
 	before := mc.f.get(testModelPath)
-	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || !strings.Contains(res.Message, "has token authentication") || !strings.Contains(res.Message, "Nothing was changed") {
 		t.Fatalf("%+v", res)
 	}
@@ -275,7 +275,7 @@ func TestProjectModelRollbackPerWrite(t *testing.T) {
 			mc.f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = http.StatusInternalServerError
 			mc.f.failMessage["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = "serviceaccount words"
 		})
-		res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+		res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 		if res.Success || !strings.Contains(res.Message, "deleted again") || strings.Contains(res.Message, "serviceaccount words") {
 			t.Fatalf("%+v", res)
 		}
@@ -292,7 +292,7 @@ func TestProjectModelRollbackPerWrite(t *testing.T) {
 			mc.f.fail["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = http.StatusInternalServerError
 			mc.f.failMessage["PATCH /api/v1/namespaces/"+record.GetActivityNamespace()+testSnapshotPath] = "serviceaccount words"
 		})
-		res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+		res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 		if res.Success || !strings.Contains(res.Message, "deleted again") || strings.Contains(res.Message, "serviceaccount words") {
 			t.Fatalf("%+v", res)
 		}
@@ -307,10 +307,10 @@ func TestProjectModelRollbackPerWrite(t *testing.T) {
 		for i := range record.MaxUserRecordProjectsPerUser {
 			p := "alice-" + string(rune('a'+i))
 			mc.f.putJSON("/api/v1/namespaces/"+p, `{"metadata":{"name":"`+p+`","uid":"uid-`+p+`"}}`)
-			full[serving.ModelRecordKey(p, "qwen3-1-7b")] = serving.RecordedModel{UID: "x", By: "alice", ActorRole: record.ActorRoleUser, ProjectUID: "uid-" + p}
+			full[serving.ModelRecordKey(p, "qwen35-2b")] = serving.RecordedModel{UID: "x", By: "alice", ActorRole: record.ActorRoleUser, ProjectUID: "uid-" + p}
 		}
 		putModelRecord(t, mc.f, full)
-		res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+		res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 		if res.Success || res.ErrorCode != record.ErrorCodeRecordsFull || len(modelWritesOf(mc)) != 0 {
 			t.Fatalf("%+v %v", res, modelWritesOf(mc))
 		}
@@ -325,7 +325,7 @@ func TestProjectModelSetupCancelAtEverySafePoint(t *testing.T) {
 		mc := newModelsCluster(t)
 		u := projectModelUser(mc)
 		u = u.WithContext(record.WithCancelCheck(u.Context(), func() *record.ActionCancelledError { return cancel }))
-		res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+		res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 		if res.Success || res.ErrorCode != serving.CancelledCode || !strings.Contains(res.Message, "Nothing was changed") || len(modelWritesOf(mc)) != 0 {
 			t.Fatalf("%+v %v", res, modelWritesOf(mc))
 		}
@@ -342,7 +342,7 @@ func TestProjectModelSetupCancelAtEverySafePoint(t *testing.T) {
 			}
 			return nil
 		}))
-		res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+		res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 		if !asked || res.Success || res.ErrorCode != serving.CancelledCode || finalSteps(events) != "check=success model=success model-ready=failed" {
 			t.Fatalf("%+v %s", res, finalSteps(events))
 		}
@@ -358,11 +358,11 @@ func TestProjectModelSetupCancelAtEverySafePoint(t *testing.T) {
 func TestProjectModelTeardown(t *testing.T) {
 	mc := newModelsCluster(t)
 	u := projectModelUser(mc)
-	if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"}); !res.Success {
+	if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("setup: %+v", res)
 	}
 	before := len(mc.f.calls)
-	res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success || mc.f.has(testModelPath) {
 		t.Fatalf("%+v", res)
 	}
@@ -378,11 +378,11 @@ func TestProjectModelTeardown(t *testing.T) {
 		}
 	}
 	rec, _ := serving.ReadModelsRecord(mc.c)
-	if _, ok := rec[serving.ModelRecordKey("proj", "qwen25-05b-instruct")]; ok {
+	if _, ok := rec[serving.ModelRecordKey("proj", "qwen35-0-8b")]; ok {
 		t.Error("the entry stays")
 	}
-	mc.f.putJSON(testModelPath, `{"metadata":{"name":"qwen25-05b-instruct","namespace":"proj","uid":"someone-elses"}}`)
-	res, _ = runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"})
+	mc.f.putJSON(testModelPath, `{"metadata":{"name":"qwen35-0-8b","namespace":"proj","uid":"someone-elses"}}`)
+	res, _ = runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "not_managed" || !mc.f.has(testModelPath) {
 		t.Fatalf("someone else's model: %+v", res)
 	}
@@ -402,7 +402,7 @@ func TestAdminModelsFlowUnchanged(t *testing.T) {
 		t.Errorf("the admin's setup did not list the project on its gateway: %s", gw)
 	}
 	rec, _ := serving.ReadModelsRecord(mc.c)
-	if e := rec[serving.ModelRecordKey("proj", "qwen25-05b-instruct")]; e.ActorRole != record.ActorRoleAdmin || e.ProjectUID != "" {
+	if e := rec[serving.ModelRecordKey("proj", "qwen35-0-8b")]; e.ActorRole != record.ActorRoleAdmin || e.ProjectUID != "" {
 		t.Errorf("an admin's entry: %+v", e)
 	}
 }
@@ -418,23 +418,23 @@ func TestProjectModelDeleteRefusedForAForeignMaaSRef(t *testing.T) {
 		set        func(mc *modelsCluster)
 	}{
 		{"targets the model", "in_use", func(mc *modelsCluster) {
-			mc.f.putJSON(refs+"/someones-secret-ref", `{"metadata":{"name":"someones-secret-ref","namespace":"proj"},"spec":{"modelRef":{"kind":"LLMInferenceService","name":"qwen25-05b-instruct"}}}`)
+			mc.f.putJSON(refs+"/someones-secret-ref", `{"metadata":{"name":"someones-secret-ref","namespace":"proj"},"spec":{"modelRef":{"kind":"LLMInferenceService","name":"qwen35-0-8b"}}}`)
 		}},
 		{"unreadable", "prerequisites_unknown", func(mc *modelsCluster) {
 			mc.f.fail["GET "+refs] = http.StatusInternalServerError
 		}},
 		{"targets another model", "", func(mc *modelsCluster) {
-			mc.f.putJSON(refs+"/other", `{"metadata":{"name":"other","namespace":"proj"},"spec":{"modelRef":{"kind":"LLMInferenceService","name":"qwen3-1-7b"}}}`)
+			mc.f.putJSON(refs+"/other", `{"metadata":{"name":"other","namespace":"proj"},"spec":{"modelRef":{"kind":"LLMInferenceService","name":"qwen35-2b"}}}`)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mc := newModelsCluster(t)
 			u := projectModelUser(mc)
-			if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"}); !res.Success {
+			if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 				t.Fatalf("setup: %+v", res)
 			}
 			tc.set(mc)
-			res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"})
+			res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 			if tc.code == "" {
 				if !res.Success || mc.f.has(testModelPath) {
 					t.Fatalf("%+v", res)
@@ -467,7 +467,7 @@ func TestUserStreamCarriesNoServiceAccountText(t *testing.T) {
 		mc.f.putJSON("/apis/serving.kserve.io/v1alpha2/namespaces/redhat-ods-applications/llminferenceserviceconfigs/"+testPresetName, `{
 			"spec":{"template":{"containers":[{"name":"main","image":"`+testPresetImage+`"}]}},
 			"status":{"conditions":[{"type":"Ready","status":"False","message":"`+secret+`"}]}}`)
-		res, events := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+		res, events := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 		if text := eventsText(res, events); res.Success || strings.Contains(text, secret) || !strings.Contains(res.Message, "KServe's CPU preset is not ready") {
 			t.Fatalf("user: %s", text)
 		}
@@ -491,7 +491,7 @@ func TestUserStreamCarriesNoServiceAccountText(t *testing.T) {
 				}
 			}
 		}
-		res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+		res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 		if text := eventsText(res, events); res.Success || strings.Contains(text, secret) || !strings.Contains(text, "HTTP 500") {
 			t.Fatalf("user: %s", text)
 		}
@@ -550,7 +550,7 @@ func TestProjectModelRollbackEveryWrite(t *testing.T) {
 				putModelRecord(t, mc.f, serving.ModelsRecord{})
 			}
 			mc.f.fail[tc.fail] = http.StatusForbidden
-			res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+			res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 			if res.Success {
 				t.Fatalf("a failed write succeeded: %+v", res)
 			}
@@ -572,7 +572,7 @@ func TestUserImagePlanIsKindAndFixedWords(t *testing.T) {
 	mc.f.putJSON(testSubscription, `{"spec":{"source":"`+rhoai.CatalogName+`"}}`)
 	refuseFactsToTheUser(mc)
 	mc.f.failAs[fakeUserToken+" GET "+testSubscription] = http.StatusForbidden
-	ex, msg, _ := ProjectModelExposures(projectModelUser(mc), "proj", "qwen25-05b-instruct")
+	ex, msg, _ := ProjectModelExposures(projectModelUser(mc), "proj", "qwen35-0-8b")
 	if msg != "" || ex.ImagePlan != "released" || ex.ImagePlanReason != "This cluster's preset image is not published yet." {
 		t.Fatalf("exposures: %q %+v", msg, ex)
 	}
@@ -599,11 +599,11 @@ func TestProjectModelWaitFailureIsNeutral(t *testing.T) {
 			created = true
 			mc.f.mu.Lock()
 			mc.f.failAs[fakeUserToken+" GET "+testModelPath] = http.StatusForbidden
-			mc.f.failMessage[fakeUserToken+" GET "+testModelPath] = `llminferenceservices.serving.kserve.io "qwen25-05b-instruct" is forbidden: User "rhoai-user1" cannot get resource`
+			mc.f.failMessage[fakeUserToken+" GET "+testModelPath] = `llminferenceservices.serving.kserve.io "qwen35-0-8b" is forbidden: User "rhoai-user1" cannot get resource`
 			mc.f.mu.Unlock()
 		}
 	}
-	res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, events := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || !created {
 		t.Fatalf("setup: %+v (created %v)", res, created)
 	}

@@ -379,11 +379,11 @@ func TestPendingCreateProfileBaseline(t *testing.T) {
 func TestPendingCreateModelKeptThenAdopted(t *testing.T) {
 	mc := newModelsCluster(t)
 	u := projectModelUser(mc)
-	armAfterCreate(mc.f, strings.TrimSuffix(testModelPath, "/qwen25-05b-instruct"), func() {
+	armAfterCreate(mc.f, strings.TrimSuffix(testModelPath, "/qwen35-0-8b"), func() {
 		mc.f.fail["PATCH "+snapshotPathForTest()] = http.StatusInternalServerError
 		mc.f.fail["DELETE "+testModelPath] = http.StatusInternalServerError
 	})
-	req := types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen25-05b-instruct"}
+	req := types.ProjectModelRequest{Action: "setup", Project: "proj", Model: "qwen35-0-8b"}
 	if res, _ := runProjectModelForTest(t, u, req); res.Success || !strings.Contains(res.Message, "remembered as a pending create") {
 		t.Fatalf("%+v", res)
 	}
@@ -395,7 +395,7 @@ func TestPendingCreateModelKeptThenAdopted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e := rec[serving.ModelRecordKey("proj", "qwen25-05b-instruct")]; e.UID == "" || e.UID != mc.f.get(testModelPath)["metadata"].(map[string]any)["uid"] {
+	if e := rec[serving.ModelRecordKey("proj", "qwen35-0-8b")]; e.UID == "" || e.UID != mc.f.get(testModelPath)["metadata"].(map[string]any)["uid"] {
 		t.Fatalf("record %+v", e)
 	}
 	if p := pendingEntries(t, u); len(p) != 0 {

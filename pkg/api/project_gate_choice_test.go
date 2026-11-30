@@ -65,9 +65,9 @@ func serveAs(t *testing.T, user, path, body string) *httptest.ResponseRecorder {
 func TestFailedReviewRefusesOnlyWhatNeedsIt(t *testing.T) {
 	env := newProjectGateEnv(t, roleEditor)
 	// The review of "list pods" fails (the workbench's teardown and setup,
-	// a model's deploy send it), and the one of patch on model qwen3-1-7b.
+	// a model's deploy send it), and the one of patch on model qwen35-2b.
 	fakeReviews(env, nil, func(r cluster.ProjectRequest) string {
-		if r.Verb == "list" && r.Resource == "pods" || r.Verb == "patch" && r.Name == "qwen3-1-7b" {
+		if r.Verb == "list" && r.Resource == "pods" || r.Verb == "patch" && r.Name == "qwen35-2b" {
 			return "HTTP 500"
 		}
 		return ""
@@ -79,7 +79,7 @@ func TestFailedReviewRefusesOnlyWhatNeedsIt(t *testing.T) {
 	for id, cp := range caps.Actions {
 		a, _ := cluster.ProjectActionByID(id)
 		needs := slices.ContainsFunc(a.Requests, func(r cluster.ProjectRequest) bool {
-			return r.Verb == "list" && r.Resource == "pods" || r.Verb == "patch" && r.Name == "qwen3-1-7b"
+			return r.Verb == "list" && r.Resource == "pods" || r.Verb == "patch" && r.Name == "qwen35-2b"
 		})
 		switch {
 		case !a.ForUsers:
@@ -119,20 +119,20 @@ func TestFailedReviewRefusesOnlyWhatNeedsIt(t *testing.T) {
 
 	// Per target: only the model whose review failed is not told.
 	fakeReviews(env, nil, func(r cluster.ProjectRequest) string {
-		if r.Verb == "delete" && r.Name == "qwen3-1-7b" {
+		if r.Verb == "delete" && r.Name == "qwen35-2b" {
 			return "HTTP 500"
 		}
 		return ""
 	})
 	_, caps = getCapabilities(t, "team-a")
 	cp := caps.Actions["models.teardown"]
-	if cp.Allowed || cp.Code != "authorization_unavailable" || !cp.Targets["smollm2-135m-instruct"].Allowed || cp.Targets["qwen3-1-7b"].Code != "authorization_unavailable" {
+	if cp.Allowed || cp.Code != "authorization_unavailable" || !cp.Targets["smollm2-135m-instruct"].Allowed || cp.Targets["qwen35-2b"].Code != "authorization_unavailable" {
 		t.Fatalf("per model: %+v", cp)
 	}
 	if w := serveAs(t, "u3", "/api/resources/models/project/stream", `{"action":"teardown","project":"team-a","model":"smollm2-135m-instruct"}`); w.Code != http.StatusOK {
 		t.Fatalf("another model's delete: %d %s", w.Code, w.Body.String())
 	}
-	if w := serveAs(t, "u4", "/api/resources/models/project/stream", `{"action":"teardown","project":"team-a","model":"qwen3-1-7b"}`); w.Code != http.StatusServiceUnavailable {
+	if w := serveAs(t, "u4", "/api/resources/models/project/stream", `{"action":"teardown","project":"team-a","model":"qwen35-2b"}`); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("the model's delete: %d %s", w.Code, w.Body.String())
 	}
 }

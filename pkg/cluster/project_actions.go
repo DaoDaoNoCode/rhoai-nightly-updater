@@ -214,8 +214,12 @@ var playgroundScanned = []ProjectRequest{
 	scanned("list", "serving.kserve.io", "llminferenceservices", "", ScopeProject),
 	playgroundServer,
 	scanned("get", "serving.kserve.io", "llminferenceservices", "granite-embedding-125m-english", ScopeProject),
+	scanned("get", "serving.kserve.io", "llminferenceservices", "granite-embedding-english-r2", ScopeProject),
 	scanned("get", "serving.kserve.io", "llminferenceservices", "qwen25-05b-instruct", ScopeProject),
 	scanned("get", "serving.kserve.io", "llminferenceservices", "qwen3-1-7b", ScopeProject),
+	scanned("get", "serving.kserve.io", "llminferenceservices", "qwen35-0-8b", ScopeProject),
+	scanned("get", "serving.kserve.io", "llminferenceservices", "qwen35-2b", ScopeProject),
+	scanned("get", "serving.kserve.io", "llminferenceservices", "qwen35-4b", ScopeProject),
 	scanned("get", "serving.kserve.io", "llminferenceservices", "smollm2-135m-instruct", ScopeProject),
 }
 
@@ -683,7 +687,9 @@ func ProjectActionTargets(id string) []string {
 	}
 	var out []string
 	for _, r := range a.Requests {
-		if r.Target != "" && !slices.Contains(out, r.Target) {
+		// A setup is refused for a retired model before any request
+		// (serving.RetiredModelRefusal): it is not a choice there.
+		if r.Target != "" && !slices.Contains(out, r.Target) && (id != "models.setup" || !serving.RetiredModelName(r.Target)) {
 			out = append(out, r.Target)
 		}
 	}

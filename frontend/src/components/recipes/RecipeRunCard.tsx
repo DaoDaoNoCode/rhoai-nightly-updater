@@ -411,6 +411,7 @@ export const RecipeRunCard: React.FC<{
                 up stays and is not done again.
               </Content>
             </StackItem>
+            {status.retiredModel && <StackItem><Content component="p">This run sets up {status.retiredModel}, which is retired from the catalog: Resume finishes only where this tool already has that model in the run&apos;s project, and leaves it as it was set up.</Content></StackItem>}
             <StackItem><Content component="p">Teammates cannot change this cluster until the run ends.</Content></StackItem>
           </Stack>
         }

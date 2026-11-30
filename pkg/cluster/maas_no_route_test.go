@@ -57,7 +57,7 @@ func TestMaaSOnlyPublishStopped_UnpublishRemovesTheRoute(t *testing.T) {
 	if items := toolModelItems(t, mc); len(items) != 1 || !items[0].MaaSOnlySetup {
 		t.Fatalf("models status = %+v", items)
 	}
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -76,7 +76,7 @@ func TestMaaSOnlyPublishStopped_UnpublishRemovesTheRoute(t *testing.T) {
 // to refuse: the record did not say the model had no route).
 func TestMaaSOnlyPublishStopped_DeleteUnpublishesFirst(t *testing.T) {
 	mc := maasOnlyPublishStopped(t)
-	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success || finalSteps(events) != "unpublish=success model=success" {
 		t.Fatalf("teardown: %+v %s", res, finalSteps(events))
 	}
@@ -92,10 +92,10 @@ func TestMaaSOnlyPublishStopped_SetUpAgainThenUnpublish(t *testing.T) {
 	if res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Exposure: serving.ExposureMaaS}); !res.Success {
 		t.Fatalf("set up again: %+v %s", res, finalSteps(events))
 	}
-	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"proj/qwen25-05b-instruct":{"noRoute":true}`) {
+	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"proj/qwen35-0-8b":{"noRoute":true}`) {
 		t.Fatalf("record = %s", rec)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	if _, ok := modelSpec(t, mc)["router"]; ok || !routeGone(t, mc) {
@@ -131,14 +131,14 @@ func TestMaaSPublish_InternalModelGetsARouteAndLosesItAgain(t *testing.T) {
 	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG}); !res.Success {
 		t.Fatalf("maas setup: %+v", res)
 	}
-	mc.f.put("/api/v1/namespaces/proj/services/qwen25-05b-instruct-kserve-workload-svc", map[string]any{
+	mc.f.put("/api/v1/namespaces/proj/services/qwen35-0-8b-kserve-workload-svc", map[string]any{
 		"spec": map[string]any{"ports": []any{map[string]any{"name": "https", "appProtocol": "https", "port": 8000}}},
 	})
 	if res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj", Exposure: serving.ExposureInternal}); !res.Success {
 		t.Fatalf("internal setup: %+v %s", res, finalSteps(events))
 	}
 	for round := 1; round <= 2; round++ {
-		res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+		res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 		if !res.Success {
 			t.Fatalf("round %d publish: %+v %s", round, res, finalSteps(events))
 		}
@@ -148,10 +148,10 @@ func TestMaaSPublish_InternalModelGetsARouteAndLosesItAgain(t *testing.T) {
 		if got := routeParents(t, mc); got != serving.MaaSGatewayName {
 			t.Fatalf("round %d route = %s", round, got)
 		}
-		if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"proj/qwen25-05b-instruct":{"noRoute":true}`) {
+		if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"proj/qwen35-0-8b":{"noRoute":true}`) {
 			t.Fatalf("round %d record = %s", round, rec)
 		}
-		res, events = runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+		res, events = runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 		if !res.Success {
 			t.Fatalf("round %d unpublish: %+v", round, res)
 		}
@@ -168,16 +168,16 @@ func TestMaaSPublish_InternalModelGetsARouteAndLosesItAgain(t *testing.T) {
 // tab and Unpublish again: the route comes back and goes again.
 func TestMaaSOnlySetup_UnpublishPublishUnpublish(t *testing.T) {
 	mc := maasOnlyModel(t)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
-	if res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v %s", res, finalSteps(events))
 	}
 	if got := routeParents(t, mc); got != serving.MaaSGatewayName {
 		t.Fatalf("route = %s", got)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish again: %+v", res)
 	}
 	if _, ok := modelSpec(t, mc)["router"]; ok || !routeGone(t, mc) {
@@ -196,7 +196,7 @@ func TestMaaSOnlySetup_RestoreAfterTheRouteIsGone(t *testing.T) {
 	mc.f.requests = nil
 	var said []string
 	run := &serving.Run{Client: mc.c}
-	msg, code := run.RestoreModelRoute("proj", "qwen25-05b-instruct", serving.MaaSModelRefs{NoRoute: true}, true, func(_, _, m string) { said = append(said, m) })
+	msg, code := run.RestoreModelRoute("proj", "qwen35-0-8b", serving.MaaSModelRefs{NoRoute: true}, true, func(_, _, m string) { said = append(said, m) })
 	if msg != "" || code != "" {
 		t.Fatalf("restore = %q, %q", msg, code)
 	}
@@ -223,13 +223,13 @@ func TestModels_InnerMaaSRunsKeepTheirLogs(t *testing.T) {
 		t.Fatalf("setup: %+v", res)
 	}
 	logs := strings.Join(res.Logs, "\n")
-	if !strings.Contains(logs, "OK: MaaSModelRef proj/qwen25-05b-instruct") {
+	if !strings.Contains(logs, "OK: MaaSModelRef proj/qwen35-0-8b") {
 		t.Fatalf("setup logs lack the publish's lines:\n%s", logs)
 	}
 	if n := strings.Count(logs, "Checking the platform and the model"); n != 1 {
 		t.Fatalf("publish check line %d times:\n%s", n, logs)
 	}
-	res, _ = runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, _ = runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("teardown: %+v", res)
 	}

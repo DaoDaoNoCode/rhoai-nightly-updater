@@ -94,7 +94,7 @@ func installPartWorld(t *testing.T) *partWorld {
 		return workbench.Record{"p/" + workbench.Name: {UID: w.recorded[StepWorkbench]}}, w.recordErr[StepWorkbench]
 	}
 	modelsRecord = func(*kube.Client) (serving.ModelsRecord, error) {
-		return serving.ModelsRecord{"p/qwen3-1-7b": {UID: w.recorded[StepModel]}}, w.recordErr[StepModel]
+		return serving.ModelsRecord{"p/qwen35-2b": {UID: w.recorded[StepModel]}}, w.recordErr[StepModel]
 	}
 	return w
 }
@@ -145,7 +145,7 @@ func TestProjectRecipe_PlansCreateIDs(t *testing.T) {
 	}
 	t.Cleanup(func() { runWorkbench, runProjectModel, runPlayground = fakeWorkbench, fakeModel, fakePlayground })
 	f.result = &types.OperationResponse{Success: false, Message: "The workbench could not be recorded.", ErrorCode: "internal"}
-	steps := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{"workbench", "model", "playground"}, Model: "qwen3-1-7b"})
+	steps := ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{"workbench", "model", "playground"}, Model: "qwen35-2b"})
 	st := &State{}
 	for _, s := range steps {
 		if (s.Prepare != nil) == (s.ID == StepPlayground) {
@@ -201,7 +201,7 @@ func TestProjectRecipe_ResumeClaimsByCreateID(t *testing.T) {
 	w := installPartWorld(t)
 	c := testClient()
 	for _, id := range []string{StepProjectS3, StepWorkbench, StepModel} {
-		step := projectStepOf(t, ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{id}, Model: "qwen3-1-7b"}), id)
+		step := projectStepOf(t, ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{id}, Model: "qwen35-2b"}), id)
 		for _, tc := range []struct {
 			name, createID, owned string
 			done, blocked, claim  bool
@@ -239,7 +239,7 @@ func TestProjectRecipe_CleanupResolvesPendingByCreateID(t *testing.T) {
 	w := installPartWorld(t)
 	c := testClient()
 	for _, id := range []string{StepProjectS3, StepWorkbench, StepModel} {
-		run := &types.RecipeRun{ID: "r1", User: "alice", ProjectRecipe: &types.ProjectRecipe{Project: "p", ProjectUID: "u", Steps: []string{id, StepPlayground}, Model: "qwen3-1-7b"},
+		run := &types.RecipeRun{ID: "r1", User: "alice", ProjectRecipe: &types.ProjectRecipe{Project: "p", ProjectUID: "u", Steps: []string{id, StepPlayground}, Model: "qwen35-2b"},
 			PendingParts: []types.RecipePendingPart{{Part: id, Nonce: "run-nonce"}}}
 		if got := ProjectCreatedSteps(run); !slices.Equal(got, []string{id}) {
 			t.Fatalf("%s: clean up offers %v", id, got)
@@ -373,7 +373,7 @@ func TestProjectRecipe_CleanupAdoptsTheRunsPendingCreate(t *testing.T) {
 	c := testClient()
 	now := time.Now()
 	for _, id := range []string{StepProjectS3, StepWorkbench, StepModel} {
-		run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{id}, Model: "qwen3-1-7b"},
+		run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{id}, Model: "qwen35-2b"},
 			PendingParts: []types.RecipePendingPart{{Part: id, Nonce: "run-nonce"}}}
 		world := func(adopts bool) *partWorld {
 			w := installPartWorld(t)
@@ -440,7 +440,7 @@ func TestProjectRecipe_CleanupLeavesWhatTheRunDidNotMake(t *testing.T) {
 	c := testClient()
 	now := time.Now()
 	for _, id := range []string{StepProjectS3, StepWorkbench, StepModel} {
-		run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{id}, Model: "qwen3-1-7b"},
+		run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{id}, Model: "qwen35-2b"},
 			PendingParts: []types.RecipePendingPart{{Part: id, Nonce: "run-nonce"}}}
 		for _, tc := range []struct {
 			name, createID, entryNonce string
@@ -482,7 +482,7 @@ func TestProjectRecipe_PendingCreateAtItsBoundIsReadAgain(t *testing.T) {
 	c := testClient()
 	start := time.Now().Add(-record.PendingCreateBound - time.Second)
 	for _, id := range []string{StepProjectS3, StepWorkbench, StepModel} {
-		run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{id}, Model: "qwen3-1-7b"},
+		run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{id}, Model: "qwen35-2b"},
 			PendingParts: []types.RecipePendingPart{{Part: id, Nonce: "run-nonce"}}}
 		for _, tc := range []struct {
 			name    string

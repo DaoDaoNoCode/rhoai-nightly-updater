@@ -413,6 +413,16 @@ describe("Recipes page", () => {
     expect(list).not.toHaveTextContent(failedSteps[0].title);
   });
 
+  it("Resume of a run whose model was retired since says so in its confirmation", async () => {
+    const status = runStatus({ state: "failed", finishedAt: new Date().toISOString(), steps: steps(5, "failed", "The model did not start.") }, { retiredModel: "Qwen2.5 0.5B Instruct (CPU)" });
+    stubApi({ ...editorReads, "GET /api/recipes/run": () => jsonResponse(status) });
+    renderPage(<RecipesPage />, "/recipes");
+    await settleApps();
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(screen.getByRole("dialog", { name: "Resume recipe dev?" })).toHaveTextContent("This run sets up Qwen2.5 0.5B Instruct (CPU), which is retired from the catalog: Resume finishes only where this tool already has that model");
+  });
+
   it("failed: the step's message and Resume, which continues where it stopped", async () => {
     let status = runStatus({
       state: "failed", errorCode: "timeout", finishedAt: new Date().toISOString(),

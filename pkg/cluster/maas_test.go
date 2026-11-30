@@ -20,7 +20,7 @@ const (
 	tMaaSClass    = "/apis/gateway.networking.k8s.io/v1/gatewayclasses/openshift-default"
 	tMaaSDB       = "/apis/postgresql.cnpg.io/v1/namespaces/redhat-ai-gateway-infra/clusters/maas-db"
 	tMaaSDBConfig = "/api/v1/namespaces/redhat-ai-gateway-infra/secrets/maas-db-config"
-	tMaaSRef      = "/apis/maas.opendatahub.io/v1alpha1/namespaces/proj/maasmodelrefs/qwen25-05b-instruct"
+	tMaaSRef      = "/apis/maas.opendatahub.io/v1alpha1/namespaces/proj/maasmodelrefs/qwen35-0-8b"
 	tMaaSSub      = "/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions/rhoai-nightly-updater-subscription"
 	tMaaSAuth     = "/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maasauthpolicies/rhoai-nightly-updater-access"
 	tMaaSPassword = "s3cr:t/p@ss"
@@ -75,7 +75,7 @@ func newMaaSCluster(t *testing.T) *modelsCluster {
 				}
 			}
 		case "maasmodelrefs":
-			obj["status"] = map[string]any{"phase": "Ready", "endpoint": "https://maas.apps.example.com/proj/qwen25-05b-instruct"}
+			obj["status"] = map[string]any{"phase": "Ready", "endpoint": "https://maas.apps.example.com/proj/qwen35-0-8b"}
 		case "maassubscriptions", "maasauthpolicies":
 			obj["status"] = map[string]any{"phase": "Active"}
 		case "llminferenceservices":
@@ -367,7 +367,7 @@ func TestMaaSPublishAndUnpublish(t *testing.T) {
 		t.Fatalf("model: %+v", res)
 	}
 	mc.f.requests = nil
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
@@ -398,7 +398,7 @@ func TestMaaSPublishAndUnpublish(t *testing.T) {
 	if res, _ := serving.TeardownModels(mc.c, "proj"); res.Success || res.ErrorCode != "in_use" {
 		t.Fatalf("model teardown while published: %+v", res)
 	}
-	res, events = runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, events = runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -433,7 +433,7 @@ func TestMaaSPublishAndUnpublish(t *testing.T) {
 // back.
 func TestMaaSTeardown_UnpublishesFirst(t *testing.T) {
 	mc := maasClusterWithModel(t)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "teardown"})
@@ -467,16 +467,17 @@ func TestCleanUp_UnpublishesFirstAndRemovesThePlatformLast(t *testing.T) {
 
 func TestValidateMaaSRequest(t *testing.T) {
 	for req, want := range map[types.MaaSRequest]string{
-		{Action: "setup"}:                            "",
-		{Action: "setup", Project: "p"}:              "the platform takes no project",
-		{Action: "publish"}:                          "a valid project is required",
-		{Action: "publish", Project: "Bad_Name"}:     "a valid project is required",
-		{Action: "unpublish", Project: "p"}:          "",
-		{Action: "nope"}:                             "action must be setup, teardown, publish, unpublish, restore-routing, change-limit, change-access, change-database, subscription-priority, upgrade-rhcl, rhcl-memory, rhcl-deny-on-failure, authorino-tls or remove-tier-policies",
-		{Action: "upgrade-rhcl"}:                     "",
-		{Action: "restore-routing", Project: "p"}:    "",
-		{Action: "restore-routing"}:                  "a valid project is required",
-		{Action: "remove-tier-policies", Model: "m"}: "the platform takes no model",
+		{Action: "setup"}:                                                 "",
+		{Action: "setup", Project: "p"}:                                   "the platform takes no project",
+		{Action: "publish"}:                                               "a valid project is required",
+		{Action: "publish", Project: "Bad_Name"}:                          "a valid project is required",
+		{Action: "unpublish", Project: "p"}:                               serving.ModelRequiredRefusal,
+		{Action: "unpublish", Project: "p", Model: "qwen25-05b-instruct"}: "",
+		{Action: "nope"}:                                                  "action must be setup, teardown, publish, unpublish, restore-routing, change-limit, change-access, change-database, subscription-priority, upgrade-rhcl, rhcl-memory, rhcl-deny-on-failure, authorino-tls or remove-tier-policies",
+		{Action: "upgrade-rhcl"}:                                          "",
+		{Action: "restore-routing", Project: "p"}:                         serving.ModelRequiredRefusal,
+		{Action: "restore-routing"}:                                       "a valid project is required",
+		{Action: "remove-tier-policies", Model: "m"}:                      "the platform takes no model",
 	} {
 		if got := ValidateMaaSRequest(req); got != want {
 			t.Errorf("%+v: %q, want %q", req, got, want)
@@ -541,17 +542,17 @@ func TestMaaSUnpublish_FinishesAHalfUndonePublication(t *testing.T) {
 	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"}); !res.Success {
 		t.Fatalf("model: %+v", res)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	mc.f.mu.Lock()
-	delete(mc.f.objects, fakeKey{gv: "maas.opendatahub.io/v1alpha1", ns: "proj", plural: "maasmodelrefs", name: "qwen25-05b-instruct"})
+	delete(mc.f.objects, fakeKey{gv: "maas.opendatahub.io/v1alpha1", ns: "proj", plural: "maasmodelrefs", name: "qwen35-0-8b"})
 	mc.f.mu.Unlock()
 	st, err := GetMaaSStatus(mc.c)
 	if err != nil || len(st.Items) != 1 || st.Items[0].Published || !st.Items[0].RoutingPending {
 		t.Fatalf("status = %+v, %v", st.Items, err)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	router := mc.f.get(testModelPath)["spec"].(map[string]any)["router"].(map[string]any)

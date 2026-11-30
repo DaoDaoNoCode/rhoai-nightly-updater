@@ -71,11 +71,14 @@ func ValidateProjectModelRequest(req types.ProjectModelRequest) string {
 	if !ProjectNameRegex.MatchString(req.Project) {
 		return "a valid project is required"
 	}
-	if !ValidModelName(req.Model) {
+	if !KnownModelName(req.Model) {
 		return "unknown model"
 	}
 	switch req.Action {
 	case ProjectModelSetup:
+		if RetiredModelName(req.Model) {
+			return RetiredModelRefusal(req.Model)
+		}
 		// Asked for, they are refused (never set up without them).
 		if req.Exposure != "" && req.Exposure != ExposureInternal || req.TokenAuth {
 			return "a model is set up here only inside the cluster, without token authentication. " + ClusterAdminModelWords
@@ -83,6 +86,9 @@ func ValidateProjectModelRequest(req types.ProjectModelRequest) string {
 	case ProjectModelTeardown:
 		if req.Exposure != "" || req.TokenAuth || req.ReleasedImage {
 			return "teardown takes a project and a model only"
+		}
+		if req.Model == "" {
+			return ModelRequiredRefusal
 		}
 	default:
 		return "action must be setup or teardown"

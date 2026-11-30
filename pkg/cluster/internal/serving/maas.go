@@ -239,11 +239,10 @@ func ReadMaaSRecord(c *kube.Client) (MaaSRecord, error) {
 	}
 	rec.Published = keys
 	if len(rec.ModelRefs) > 0 {
-		def, _ := CatalogEntry("")
 		refs := map[string]MaaSModelRefs{}
 		for k, v := range rec.ModelRefs {
 			if !strings.Contains(k, "/") {
-				k = MaaSPub{k, def.Name}.Key()
+				k = MaaSPub{k, LegacyDefaultModel}.Key()
 				if _, named := rec.ModelRefs[k]; named {
 					continue
 				}
@@ -285,16 +284,16 @@ type MaaSPub struct{ Project, Model string }
 
 func (p MaaSPub) Key() string { return p.Project + "/" + p.Model }
 
-// Pubs are the recorded publications; an entry of a project only is the
-// default model's.
+// Pubs are the recorded publications; an entry of a project only, from
+// before models were named, is LegacyDefaultModel's (the default then, not
+// today's).
 func (r MaaSRecord) Pubs() []MaaSPub {
-	def, _ := CatalogEntry("")
 	var out []MaaSPub
 	seen := map[string]bool{}
 	for _, e := range r.Published {
 		project, model, found := strings.Cut(e, "/")
 		if !found {
-			model = def.Name
+			model = LegacyDefaultModel
 		}
 		p := MaaSPub{project, model}
 		if !seen[p.Key()] {
@@ -1962,6 +1961,12 @@ func maasModelRefPath(c *kube.Client, project, name string) (string, bool) {
 	switch name {
 	case "smollm2-135m-instruct":
 		return rhoai.NamespacedPath(MaaSAPI(c), "maasmodelrefs", project, "smollm2-135m-instruct"), true
+	case "qwen35-0-8b":
+		return rhoai.NamespacedPath(MaaSAPI(c), "maasmodelrefs", project, "qwen35-0-8b"), true
+	case "qwen35-2b":
+		return rhoai.NamespacedPath(MaaSAPI(c), "maasmodelrefs", project, "qwen35-2b"), true
+	case "qwen35-4b":
+		return rhoai.NamespacedPath(MaaSAPI(c), "maasmodelrefs", project, "qwen35-4b"), true
 	case "qwen25-05b-instruct":
 		return rhoai.NamespacedPath(MaaSAPI(c), "maasmodelrefs", project, "qwen25-05b-instruct"), true
 	case "qwen3-1-7b":

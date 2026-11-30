@@ -21,11 +21,11 @@ const (
 	testGatewayPath   = "/apis/gateway.networking.k8s.io/v1/namespaces/openshift-ingress/gateways/openshift-ai-inference"
 	testGatewayClass  = "/apis/gateway.networking.k8s.io/v1/gatewayclasses/openshift-ai-inference"
 	testGatewayCM     = "/api/v1/namespaces/openshift-ingress/configmaps/openshift-ai-inference-options"
-	testModelPath     = "/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/qwen25-05b-instruct"
+	testModelPath     = "/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/qwen35-0-8b"
 	testPresetImage   = "registry.redhat.io/rhaii/vllm-cpu-rhel9@sha256:978a7c7b"
 	testPresetName    = "v3-6-0-kserve-config-llm-template-cpu"
 	testSubscription  = "/apis/operators.coreos.com/v1alpha1/namespaces/redhat-ods-operator/subscriptions/rhods-operator"
-	testModelPodsPath = "/api/v1/namespaces/proj/pods/qwen25-05b-instruct-kserve-abc"
+	testModelPodsPath = "/api/v1/namespaces/proj/pods/qwen35-0-8b-kserve-abc"
 )
 
 // modelsCluster is a fake cluster with what a model setup needs: KServe
@@ -133,7 +133,7 @@ func TestModelsSetup_CreatesTheGatewayThenTheModel(t *testing.T) {
 		t.Fatalf("steps: %s", got)
 	}
 	// The summary: each part, in order.
-	if !strings.HasPrefix(res.Message, "The inference gateway is set up. Qwen2.5 0.5B Instruct (CPU) is ready in proj.") {
+	if !strings.HasPrefix(res.Message, "The inference gateway is set up. Qwen3.5 0.8B (CPU) is ready in proj.") {
 		t.Errorf("message: %q", res.Message)
 	}
 
@@ -174,7 +174,7 @@ func TestModelsSetup_CreatesTheGatewayThenTheModel(t *testing.T) {
 	if ms["baseRefs"].([]any)[0].(map[string]any)["name"] != testPresetName {
 		t.Errorf("baseRefs: %v", ms["baseRefs"])
 	}
-	if m := ms["model"].(map[string]any); m["name"] != "qwen25-05b-instruct" || m["uri"] != "hf://Qwen/Qwen2.5-0.5B-Instruct:7ae557604adf67be50417f59c2c2f167def9a775" {
+	if m := ms["model"].(map[string]any); m["name"] != "qwen35-0-8b" || m["uri"] != "hf://Qwen/Qwen3.5-0.8B:2fc06364715b967f1860aea9cf38778875588b17" {
 		t.Errorf("model: %v", m)
 	}
 	main := ms["template"].(map[string]any)["containers"].([]any)[0].(map[string]any)
@@ -213,7 +213,7 @@ func TestModelsSetup_UsesAForeignGatewayWithoutTouchingIt(t *testing.T) {
 	if !strings.Contains(finalSteps(events), "gateway=success") || !mc.f.has(testModelPath) {
 		t.Fatalf("steps %s, model created %v", finalSteps(events), mc.f.has(testModelPath))
 	}
-	if !strings.HasPrefix(res.Message, "The existing inference gateway is used. Qwen2.5 0.5B Instruct (CPU) is ready in proj.") {
+	if !strings.HasPrefix(res.Message, "The existing inference gateway is used. Qwen3.5 0.8B (CPU) is ready in proj.") {
 		t.Errorf("message: %q", res.Message)
 	}
 }
@@ -299,7 +299,7 @@ func TestModelsSetup_DryRunRefusalWritesNothing(t *testing.T) {
 	mc := newModelsCluster(t)
 	mc.f.failDryRun["POST /apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices"] = 422
 	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
-	if res.Success || !strings.Contains(res.Message, "The API server rejects LLMInferenceService proj/qwen25-05b-instruct") {
+	if res.Success || !strings.Contains(res.Message, "The API server rejects LLMInferenceService proj/qwen35-0-8b") {
 		t.Fatalf("got %+v", res)
 	}
 	if m := mc.f.mutations(); len(m) != 0 {
@@ -379,7 +379,7 @@ func TestModelsSetup_PresetImageMissingStopsWithItsFix(t *testing.T) {
 	mc := newModelsCluster(t)
 	mc.readyAfter = 0
 	mc.f.putJSON(testGatewayPath, `{"metadata":{"labels":{}},"spec":{"listeners":[{"allowedRoutes":{"namespaces":{"from":"All"}}}]}}`)
-	mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON(testModelPodsPath, `{"metadata":{"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"status":{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"ErrImagePull","message":"reading manifest sha256:978a in registry.redhat.io/rhaii/vllm-cpu-rhel9: manifest unknown"}}}]}}`)
 	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Project: "proj"})
 	if res.Success || res.ErrorCode != "image_unavailable" || !strings.Contains(res.Message, "newest released Red Hat image") {
@@ -408,7 +408,7 @@ func TestModelsSetup_MaybeMissingPresetImageOffersItsFixAfterTheWindow(t *testin
 	mixed := `(Mirrors also failed: [quay.io/rhoai/vllm-cpu@sha256:a: unauthorized: access to the requested resource is not authorized]): registry.redhat.io/rhaii/vllm-cpu@sha256:a: reading manifest sha256:a in registry.redhat.io/rhaii/vllm-cpu: manifest unknown`
 	mc.f.putJSON("/api/v1/nodes/node-a", `{"metadata":{"creationTimestamp":"`+kube.Clock().Now().Add(-3*time.Hour).UTC().Format(time.RFC3339)+`"}}`)
 	pod := map[string]any{
-		"metadata": map[string]any{"labels": map[string]any{"app.kubernetes.io/name": "qwen25-05b-instruct", "app.kubernetes.io/component": "llminferenceservice-workload"}},
+		"metadata": map[string]any{"labels": map[string]any{"app.kubernetes.io/name": "qwen35-0-8b", "app.kubernetes.io/component": "llminferenceservice-workload"}},
 		"spec":     map[string]any{"nodeName": "node-a"},
 		"status": map[string]any{"containerStatuses": []any{map[string]any{"name": "main",
 			"state": map[string]any{"waiting": map[string]any{"reason": "ImagePullBackOff", "message": mixed}}}}},
@@ -478,9 +478,9 @@ func TestModelsTeardown_DeletesTheModelThenTheGateway(t *testing.T) {
 	}
 	// A foreign model of the same name elsewhere is never touched; it
 	// uses another gateway, so it does not block.
-	mc.f.putJSON("/apis/serving.kserve.io/v1alpha2/namespaces/other/llminferenceservices/qwen25-05b-instruct", `{"spec":{"router":{"gateway":{"refs":[{"name":"maas-default-gateway","namespace":"openshift-ingress"}]}}}}`)
+	mc.f.putJSON("/apis/serving.kserve.io/v1alpha2/namespaces/other/llminferenceservices/qwen35-0-8b", `{"spec":{"router":{"gateway":{"refs":[{"name":"maas-default-gateway","namespace":"openshift-ingress"}]}}}}`)
 	before := len(mc.f.mutations())
-	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Gateway: true, Project: "proj"})
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Gateway: true, Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("teardown: %+v", res)
 	}
@@ -496,15 +496,15 @@ func TestModelsTeardown_DeletesTheModelThenTheGateway(t *testing.T) {
 	// (mutations leaves ConfigMaps out: the activity log writes them.)
 	// The model's token objects go first (garbage collection would take
 	// them with it too), then the model, then the gateway.
-	tokens := []string{"/api/v1/namespaces/proj/serviceaccounts/qwen25-05b-instruct-sa", "/apis/rbac.authorization.k8s.io/v1/namespaces/proj/roles/qwen25-05b-instruct-view-role",
-		"/apis/rbac.authorization.k8s.io/v1/namespaces/proj/rolebindings/qwen25-05b-instruct-view", "/api/v1/namespaces/proj/secrets/default-name-qwen25-05b-instruct-sa"}
+	tokens := []string{"/api/v1/namespaces/proj/serviceaccounts/qwen35-0-8b-sa", "/apis/rbac.authorization.k8s.io/v1/namespaces/proj/roles/qwen35-0-8b-view-role",
+		"/apis/rbac.authorization.k8s.io/v1/namespaces/proj/rolebindings/qwen35-0-8b-view", "/api/v1/namespaces/proj/secrets/default-name-qwen35-0-8b-sa"}
 	if want := append(tokens, testModelPath, testGatewayPath, testGatewayClass); strings.Join(deletes, " ") != strings.Join(want, " ") {
 		t.Fatalf("deleted %v, want %v", deletes, want)
 	}
 	if mc.f.has(testGatewayCM) {
 		t.Error("the options ConfigMap is left")
 	}
-	if !mc.f.has("/apis/serving.kserve.io/v1alpha2/namespaces/other/llminferenceservices/qwen25-05b-instruct") {
+	if !mc.f.has("/apis/serving.kserve.io/v1alpha2/namespaces/other/llminferenceservices/qwen35-0-8b") {
 		t.Error("deleted someone else's model")
 	}
 }
@@ -627,7 +627,7 @@ func TestModelsStatus_UnknownAndForeign(t *testing.T) {
 	if st.Models.Preset != testPresetName || st.Models.ImagePlan != "preset" || st.Models.Dependencies != "True" || st.Models.Blocked != nil {
 		t.Errorf("models: %+v", st.Models)
 	}
-	if len(st.Models.Catalog) != 4 || st.Models.Catalog[1].Name != "qwen25-05b-instruct" {
+	if len(st.Models.Catalog) != len(serving.ModelCatalog) || st.Models.Catalog[1].Name != "qwen35-0-8b" {
 		t.Errorf("catalog: %+v", st.Models.Catalog)
 	}
 }
@@ -647,13 +647,13 @@ func TestInferenceGatewayStatus_WarnsWithoutItsAuthPolicy(t *testing.T) {
 	mc.f.putJSON("/api/v1/namespaces/openshift-ingress/services/openshift-ai-inference-openshift-ai-inference", `{"metadata":{"labels":{"gateway.networking.k8s.io/gateway-name":"openshift-ai-inference"}}}`)
 	// The status lists the models (a list is not changed by onGet).
 	model := mc.f.get(testModelPath)
-	model["status"] = map[string]any{"url": "https://inference.apps.example.com/proj/qwen25-05b-instruct", "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+	model["status"] = map[string]any{"url": "https://inference.apps.example.com/proj/qwen35-0-8b", "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 	mc.f.put(testModelPath, model)
 	st, _ = GetResourcesStatus(mc.c)
 	if st.InferenceGateway.AuthPolicy != "enforced" || st.InferenceGateway.Warning != "" {
 		t.Fatalf("gateway: %+v", st.InferenceGateway)
 	}
-	if len(st.Models.Items) != 1 || !st.Models.Items[0].Ready || st.Models.Items[0].URL != "https://inference.apps.example.com/proj/qwen25-05b-instruct" {
+	if len(st.Models.Items) != 1 || !st.Models.Items[0].Ready || st.Models.Items[0].URL != "https://inference.apps.example.com/proj/qwen35-0-8b" {
 		t.Fatalf("models: %+v", st.Models.Items)
 	}
 }
@@ -741,7 +741,7 @@ func TestValidateModelsRequest(t *testing.T) {
 		"action must be setup, teardown, allow, disallow or check": {Action: "delete", Gateway: true},
 		"nothing to do: name the gateway, a project, or both":      {Action: "setup"},
 		"unknown model":                     {Action: "setup", Project: "p", Model: "llama"},
-		"releasedImage needs a model setup": {Action: "teardown", Project: "p", ReleasedImage: true},
+		"releasedImage needs a model setup": {Action: "teardown", Project: "p", Model: "qwen35-0-8b", ReleasedImage: true},
 		"allow takes a project only":        {Action: "allow", Gateway: true, Project: "p"},
 		"":                                  {Action: "setup", Gateway: true, Project: "p", ReleasedImage: true},
 	}
@@ -1002,8 +1002,8 @@ func hwProfile(name, cpuMax, memMax string, extra string) string {
 
 // The model is recorded under the first enabled CPU-only profile without
 // scheduling whose ranges hold its requests and limits, as the dashboard's
-// wizard records it; the model's memory stays within RHOAI 3.6's
-// default-profile (live: it measured 7.6 GiB with the preset's 4 GiB KV cache).
+// wizard records it. The default model (8-10 GiB) does not fit RHOAI 3.6's
+// default-profile (up to 8 GiB), which comes after the one that fits.
 func TestModelsSetup_RecordsAFittingHardwareProfile(t *testing.T) {
 	mc := newModelsCluster(t)
 	putProfiles(mc,
@@ -1011,19 +1011,20 @@ func TestModelsSetup_RecordsAFittingHardwareProfile(t *testing.T) {
 		hwProfile("b-small", "4", "4Gi", ""),
 		`{"metadata":{"name":"c-gpu"},"spec":{"identifiers":[{"identifier":"cpu","minCount":1,"maxCount":8},{"identifier":"memory","minCount":"2Gi","maxCount":"64Gi"},{"identifier":"nvidia.com/gpu","minCount":1,"maxCount":1}]}}`,
 		`{"metadata":{"name":"d-pinned"},"spec":{"identifiers":[{"identifier":"cpu","minCount":1,"maxCount":8},{"identifier":"memory","minCount":"2Gi","maxCount":"64Gi"}],"scheduling":{"type":"Node","node":{"nodeSelector":{"pool":"x"}}}}}`,
-		hwProfile("default-profile", "4", "8Gi", ""))
+		hwProfile("default-profile", "4", "8Gi", ""),
+		hwProfile("e-medium", "4", "12Gi", ""))
 	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
 	if !res.Success {
 		t.Fatalf("setup failed: %+v", res)
 	}
-	model := mc.f.get("/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/qwen25-05b-instruct")
+	model := mc.f.get("/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/qwen35-0-8b")
 	ann := model["metadata"].(map[string]any)["annotations"].(map[string]any)
-	if ann[serving.HardwareProfileNameAnnotation] != "default-profile" || ann[serving.HardwareProfileNamespaceAnnotation] != "redhat-ods-applications" || ann[serving.HardwareProfileVersionAnnotation] != "41" {
+	if ann[serving.HardwareProfileNameAnnotation] != "e-medium" || ann[serving.HardwareProfileNamespaceAnnotation] != "redhat-ods-applications" || ann[serving.HardwareProfileVersionAnnotation] != "41" {
 		t.Errorf("hardware profile annotations: %v", ann)
 	}
 	main := model["spec"].(map[string]any)["template"].(map[string]any)["containers"].([]any)[0].(map[string]any)
 	res2, _ := json.Marshal(main["resources"])
-	if string(res2) != `{"limits":{"cpu":"4","memory":"8Gi"},"requests":{"cpu":"4","ephemeral-storage":"1.5G","memory":"6Gi"}}` {
+	if string(res2) != `{"limits":{"cpu":"4","memory":"10Gi"},"requests":{"cpu":"4","ephemeral-storage":"2.7G","memory":"8Gi"}}` {
 		t.Errorf("resources: %s", res2)
 	}
 	if env, _ := json.Marshal(main["env"]); !strings.Contains(string(env), `{"name":"VLLM_CPU_KVCACHE_SPACE","value":"2"}`) {
@@ -1031,13 +1032,13 @@ func TestModelsSetup_RecordsAFittingHardwareProfile(t *testing.T) {
 	}
 	said := false
 	for _, e := range events {
-		said = said || strings.Contains(e.Message, "Hardware profile: redhat-ods-applications/default-profile")
+		said = said || strings.Contains(e.Message, "Hardware profile: redhat-ods-applications/e-medium")
 	}
 	if !said {
 		t.Error("the run does not name the hardware profile")
 	}
 	st := serving.ModelState(mc.c, readModelForTest(t, mc), false, serving.ModelsRecord{}, nil)
-	if st.HardwareProfile != "redhat-ods-applications/default-profile" {
+	if st.HardwareProfile != "redhat-ods-applications/e-medium" {
 		t.Errorf("status hardware profile = %q", st.HardwareProfile)
 	}
 }
@@ -1050,7 +1051,7 @@ func TestModelsSetup_NoFittingHardwareProfileSaysWhy(t *testing.T) {
 	if !res.Success {
 		t.Fatalf("setup failed: %+v", res)
 	}
-	model := mc.f.get("/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/qwen25-05b-instruct")
+	model := mc.f.get("/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/qwen35-0-8b")
 	if _, set := model["metadata"].(map[string]any)["annotations"].(map[string]any)[serving.HardwareProfileNameAnnotation]; set {
 		t.Error("a profile was recorded although none fits")
 	}
@@ -1071,7 +1072,7 @@ func TestModelsSetup_NoFittingHardwareProfileSaysWhy(t *testing.T) {
 
 func readModelForTest(t *testing.T, mc *modelsCluster) serving.LLMISvcObject {
 	t.Helper()
-	m, found, err := serving.ReadToolModel(mc.c, "proj", "qwen25-05b-instruct")
+	m, found, err := serving.ReadToolModel(mc.c, "proj", "qwen35-0-8b")
 	if err != nil || !found {
 		t.Fatalf("read model: %v %v", found, err)
 	}
@@ -1089,13 +1090,13 @@ func putProfiles(mc *modelsCluster, profiles ...string) {
 	}
 }
 
-const testModelDeployment = "/apis/apps/v1/namespaces/proj/deployments/qwen25-05b-instruct-kserve"
+const testModelDeployment = "/apis/apps/v1/namespaces/proj/deployments/qwen35-0-8b-kserve"
 
 // putModelDeployment stores the model's workload Deployment as KServe makes
 // it (its pods' labels) with the given replica counts.
 func putModelDeployment(mc *modelsCluster, replicas, updated, available int) {
-	mc.f.putJSON(testModelDeployment, fmt.Sprintf(`{"metadata":{"name":"qwen25-05b-instruct-kserve","generation":2,
-		"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON(testModelDeployment, fmt.Sprintf(`{"metadata":{"name":"qwen35-0-8b-kserve","generation":2,
+		"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"replicas":1},
 		"status":{"observedGeneration":2,"replicas":%d,"updatedReplicas":%d,"availableReplicas":%d}}`, replicas, updated, available))
 }
@@ -1142,7 +1143,7 @@ func TestModelsSetup_ReadyMustBeForTheAppliedGeneration(t *testing.T) {
 		ensureMap(obj, "metadata")["generation"] = 3.0
 		st := ensureMap(obj, "status")
 		st["conditions"] = []any{map[string]any{"type": "Ready", "status": "True"}}
-		st["url"] = "https://inference.apps.example.com/proj/qwen25-05b-instruct"
+		st["url"] = "https://inference.apps.example.com/proj/qwen35-0-8b"
 		if n <= 4 {
 			st["observedGeneration"] = 2.0
 		} else {
@@ -1161,7 +1162,7 @@ func TestModelsSetup_ReadyMustBeForTheAppliedGeneration(t *testing.T) {
 // putModelPod stores a pod of the model, its main container on image, with
 // the given status.
 func putModelPod(mc *modelsCluster, name, image, status string) {
-	mc.f.putJSON("/api/v1/namespaces/proj/pods/"+name, `{"metadata":{"name":"`+name+`","labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON("/api/v1/namespaces/proj/pods/"+name, `{"metadata":{"name":"`+name+`","labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"containers":[{"name":"main","image":"`+image+`"}]},"status":`+status+`}`)
 }
 
@@ -1171,8 +1172,8 @@ func putModelPod(mc *modelsCluster, name, image, status string) {
 func putModelDeploymentImage(mc *modelsCluster, generation, observed, replicas, available int) {
 	updated := 1
 	image := "quay.io/new/vllm:1"
-	mc.f.putJSON(testModelDeployment, fmt.Sprintf(`{"metadata":{"name":"qwen25-05b-instruct-kserve","generation":%d,
-		"labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},
+	mc.f.putJSON(testModelDeployment, fmt.Sprintf(`{"metadata":{"name":"qwen35-0-8b-kserve","generation":%d,
+		"labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},
 		"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"main","image":%q}]}}},
 		"status":{"observedGeneration":%d,"replicas":%d,"updatedReplicas":%d,"availableReplicas":%d}}`, generation, image, observed, replicas, updated, available))
 }
@@ -1182,7 +1183,7 @@ const testOldPullFailure = `{"containerStatuses":[{"name":"main","state":{"waiti
 // onModelRead runs fn(n) before the n-th GET of the model.
 func onModelRead(mc *modelsCluster, fn func(n int)) {
 	mc.f.beforeServe = func(method, path string) {
-		if method == "GET" && strings.HasSuffix(path, "/llminferenceservices/qwen25-05b-instruct") {
+		if method == "GET" && strings.HasSuffix(path, "/llminferenceservices/qwen35-0-8b") {
 			mc.mu.Lock()
 			n := mc.modelReads + 1
 			mc.mu.Unlock()
@@ -1197,8 +1198,8 @@ func TestModelsSetup_OldRevisionPodDoesNotFailTheChange(t *testing.T) {
 	mc := newModelsCluster(t)
 	mc.readyAfter = 8
 	putModelDeploymentImage(mc, 3, 3, 2, 0)
-	putModelPod(mc, "qwen25-05b-instruct-kserve-old", testPresetImage, testOldPullFailure)
-	putModelPod(mc, "qwen25-05b-instruct-kserve-new", "quay.io/new/vllm:1", `{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"ContainerCreating"}}}]}`)
+	putModelPod(mc, "qwen35-0-8b-kserve-old", testPresetImage, testOldPullFailure)
+	putModelPod(mc, "qwen35-0-8b-kserve-new", "quay.io/new/vllm:1", `{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"ContainerCreating"}}}]}`)
 	onModelRead(mc, func(n int) {
 		if n == 8 {
 			putModelDeploymentImage(mc, 3, 3, 1, 1)
@@ -1216,11 +1217,11 @@ func TestModelsSetup_PodProblemsWaitForTheObservedGeneration(t *testing.T) {
 	mc := newModelsCluster(t)
 	mc.readyAfter = 8
 	putModelDeploymentImage(mc, 4, 3, 1, 0)
-	putModelPod(mc, "qwen25-05b-instruct-kserve-old", "quay.io/new/vllm:1", testOldPullFailure)
+	putModelPod(mc, "qwen35-0-8b-kserve-old", "quay.io/new/vllm:1", testOldPullFailure)
 	onModelRead(mc, func(n int) {
 		if n == 8 {
 			mc.f.mu.Lock()
-			delete(mc.f.objects, fakeKey{gv: "v1", ns: "proj", plural: "pods", name: "qwen25-05b-instruct-kserve-old"})
+			delete(mc.f.objects, fakeKey{gv: "v1", ns: "proj", plural: "pods", name: "qwen35-0-8b-kserve-old"})
 			mc.f.mu.Unlock()
 			putModelDeploymentImage(mc, 4, 4, 1, 1)
 		}
@@ -1244,8 +1245,8 @@ func TestModelsSetup_RolloutStopsOnAFailingNewPod(t *testing.T) {
 	mc := newModelsCluster(t)
 	mc.readyAfter = 1
 	putModelDeploymentImage(mc, 3, 3, 2, 1)
-	putModelPod(mc, "qwen25-05b-instruct-kserve-old", testPresetImage, `{"containerStatuses":[{"name":"main","ready":true,"state":{"running":{}}}]}`)
-	putModelPod(mc, "qwen25-05b-instruct-kserve-new", "quay.io/new/vllm:1", `{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}`)
+	putModelPod(mc, "qwen35-0-8b-kserve-old", testPresetImage, `{"containerStatuses":[{"name":"main","ready":true,"state":{"running":{}}}]}`)
+	putModelPod(mc, "qwen35-0-8b-kserve-new", "quay.io/new/vllm:1", `{"containerStatuses":[{"name":"main","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}`)
 	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
 	if res.Success || res.ErrorCode != "not_ready" || !strings.Contains(res.Message, "keeps crashing") {
 		t.Fatalf("the rollout did not stop on the new pod's crash loop: %+v", res)
@@ -1320,7 +1321,7 @@ func TestGatewayTeardown_WaitsForRoutesOfModelsJustDeleted(t *testing.T) {
 			ensureMap(obj, "status")["listeners"] = []any{map[string]any{"name": "https-external", "attachedRoutes": attached}}
 		}
 	}
-	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Gateway: true, Project: "proj"})
+	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Gateway: true, Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success || mc.f.has(testGatewayPath) {
 		t.Fatalf("got %+v", res)
 	}
@@ -1382,7 +1383,7 @@ func TestModelCapacityWarning_IgnoresTheModelsOwnPod(t *testing.T) {
 	mc := newModelsCluster(t)
 	mc.f.putJSON("/api/v1/nodes/w1", `{"metadata":{"labels":{"kubernetes.io/arch":"amd64"}},"status":{"allocatable":{"cpu":"15500m","memory":"61Gi"}}}`)
 	mc.f.putJSON("/api/v1/namespaces/a/pods/busy", `{"metadata":{"namespace":"a"},"spec":{"nodeName":"w1","containers":[{"resources":{"requests":{"cpu":"10","memory":"8Gi"}}}]},"status":{"phase":"Running"}}`)
-	mc.f.putJSON("/api/v1/namespaces/proj/pods/qwen", `{"metadata":{"namespace":"proj","labels":{"app.kubernetes.io/name":"qwen25-05b-instruct","app.kubernetes.io/component":"llminferenceservice-workload"}},"spec":{"nodeName":"w1","containers":[{"resources":{"requests":{"cpu":"4","memory":"6Gi"}}}]},"status":{"phase":"Running"}}`)
+	mc.f.putJSON("/api/v1/namespaces/proj/pods/qwen", `{"metadata":{"namespace":"proj","labels":{"app.kubernetes.io/name":"qwen35-0-8b","app.kubernetes.io/component":"llminferenceservice-workload"}},"spec":{"nodeName":"w1","containers":[{"resources":{"requests":{"cpu":"4","memory":"6Gi"}}}]},"status":{"phase":"Running"}}`)
 	if w := serving.ModelCapacityWarning(mc.c, defaultEntry(), "proj"); w != "" {
 		t.Fatalf("its own pod was counted: %q", w)
 	}

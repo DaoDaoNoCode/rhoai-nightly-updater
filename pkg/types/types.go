@@ -1419,6 +1419,9 @@ type CatalogModel struct {
 	DownloadSize string `json:"downloadSize"`
 	// Default: the model a request that names none sets up.
 	Default bool `json:"default,omitempty"`
+	// Retired: no longer offered for a new setup; models of it already set
+	// up are still shown, used and deleted.
+	Retired bool `json:"retired,omitempty"`
 	// CapacityWarning says that no worker seems to have room for this model
 	// now, or is "" (room found, or unknown).
 	CapacityWarning string `json:"capacityWarning,omitempty"`
@@ -1514,7 +1517,7 @@ type ModelsRequest struct {
 	// or the project Allow adds.
 	Project string `json:"project,omitempty"`
 	// Model is the catalog name; "" means the catalog's default
-	// (qwen25-05b-instruct). Setup and teardown act on that model only.
+	// (qwen35-0-8b). Setup and teardown act on that model only.
 	Model string `json:"model,omitempty"`
 	// ReleasedImage (setup only): run the newest released Red Hat vLLM CPU
 	// image instead of the preset's.
@@ -1981,7 +1984,7 @@ type MaaSRequest struct {
 	Action  string `json:"action"`
 	Project string `json:"project,omitempty"`
 	// Model is the catalog name of a chat model (publish and unpublish
-	// only); "" means the catalog's default (qwen25-05b-instruct).
+	// only); "" means the catalog's default (qwen35-0-8b).
 	Model string `json:"model,omitempty"`
 	// Database, Access, Limit and ConfirmKeysLost: MaaSDatabaseRequest and
 	// MaaSAudience below (the database choice and the subscription's

@@ -174,7 +174,7 @@ type playgroundEnv struct {
 const testReaderToken = "status-reader-token"
 
 const (
-	testQwenModels = `{"data":[{"model_name":"qwen25-05b-instruct","model_id":"qwen25-05b-instruct","serving_runtime":"Distributed inference with llm-d","api_protocol":"REST","usecase":"chat","endpoints":["internal: https://x.svc.cluster.local/"],"status":"Running","display_name":"Qwen2.5 0.5B Instruct (CPU)","model_source_type":"namespace","capabilities":["text-generation"]}]}`
+	testQwenModels = `{"data":[{"model_name":"qwen35-0-8b","model_id":"qwen35-0-8b","serving_runtime":"Distributed inference with llm-d","api_protocol":"REST","usecase":"chat","endpoints":["internal: https://x.svc.cluster.local/"],"status":"Running","display_name":"Qwen3.5 0.8B (CPU)","model_source_type":"namespace","capabilities":["text-generation"]}]}`
 	testRecordPath = "/api/v1/namespaces/rhoai-nightly-updater/configmaps/rhoai-nightly-updater-snapshot"
 )
 
@@ -282,7 +282,7 @@ func TestPlayground_SetupInstallsThroughTheDashboardAndWaitsForReady(t *testing.
 		t.Fatalf("installs: %d", len(e.g.installs))
 	}
 	body, _ := json.Marshal(e.g.installs[0])
-	if want := `{"enable_guardrails":false,"enable_tracing":false,"models":[{"model_name":"qwen25-05b-instruct","model_source_type":"namespace","model_type":"llm"}],"vector_stores":[]}`; string(body) != want {
+	if want := `{"enable_guardrails":false,"enable_tracing":false,"models":[{"model_name":"qwen35-0-8b","model_source_type":"namespace","model_type":"llm"}],"vector_stores":[]}`; string(body) != want {
 		t.Errorf("install body\n got %s\nwant %s", body, want)
 	}
 	for _, a := range e.g.auth {
@@ -312,7 +312,7 @@ func TestPlayground_SetupWithTheServiceAccountNeverAddsAMaaSModel(t *testing.T) 
 	e := newPlaygroundEnv(t)
 	e.putMaaSModels()
 	req := setup()
-	req.Models = []types.PlaygroundModelRef{{Name: "qwen25-05b-instruct", Source: "namespace"}, {Name: "gpt-oss-20b", Source: "maas"}}
+	req.Models = []types.PlaygroundModelRef{{Name: "qwen35-0-8b", Source: "namespace"}, {Name: "gpt-oss-20b", Source: "maas"}}
 	res, _ := e.run(t, req)
 	if res.Success || res.ErrorCode != "validation" || !strings.Contains(res.Message, "does not offer model gpt-oss-20b") {
 		t.Fatalf("got %+v", res)
@@ -346,14 +346,14 @@ func TestPlayground_SetupWithTheUsersTokenAddsAMaaSModel(t *testing.T) {
 	const userToken = "sha256~user-own-token"
 	uc := e.userPlaygroundClient(userToken)
 	req := setup()
-	req.Models = []types.PlaygroundModelRef{{Name: "qwen25-05b-instruct", Source: "namespace"}, {Name: "gpt-oss-20b", Source: "maas"}}
+	req.Models = []types.PlaygroundModelRef{{Name: "qwen35-0-8b", Source: "namespace"}, {Name: "gpt-oss-20b", Source: "maas"}}
 	var steps []UpdateStepEvent
 	res, err := RunPlayground(uc, req, func(s UpdateStepEvent) { steps = append(steps, s) })
 	if err != nil || !res.Success {
 		t.Fatalf("got %+v, %v", res, err)
 	}
 	body, _ := json.Marshal(e.g.installs[0])
-	if want := `{"enable_guardrails":false,"enable_tracing":false,"models":[{"model_name":"qwen25-05b-instruct","model_source_type":"namespace","model_type":"llm"},{"model_name":"gpt-oss-20b","model_source_type":"maas","model_type":"llm"}],"vector_stores":[]}`; string(body) != want {
+	if want := `{"enable_guardrails":false,"enable_tracing":false,"models":[{"model_name":"qwen35-0-8b","model_source_type":"namespace","model_type":"llm"},{"model_name":"gpt-oss-20b","model_source_type":"maas","model_type":"llm"}],"vector_stores":[]}`; string(body) != want {
 		t.Errorf("install body\n got %s\nwant %s", body, want)
 	}
 	// The record keeps the models the request asked for, and the check
@@ -362,7 +362,7 @@ func TestPlayground_SetupWithTheUsersTokenAddsAMaaSModel(t *testing.T) {
 		t.Errorf("recorded models %+v", got)
 	}
 	if !slices.ContainsFunc(steps, func(s UpdateStepEvent) bool {
-		return s.Step == "check" && strings.Contains(s.Message, "with qwen25-05b-instruct, GPT OSS 20B (Models as a Service, gpt-oss-20b).")
+		return s.Step == "check" && strings.Contains(s.Message, "with qwen35-0-8b, GPT OSS 20B (Models as a Service, gpt-oss-20b).")
 	}) {
 		t.Errorf("check step %+v", steps)
 	}
@@ -403,7 +403,7 @@ func TestPlayground_SetupWithTheUsersTokenAddsAMaaSModel(t *testing.T) {
 // a route. Choosing no models (the project's ready chat models) is the same.
 func TestPlayground_SetupWithProjectModelsOnlyNeverReachesMaaS(t *testing.T) {
 	for name, models := range map[string][]types.PlaygroundModelRef{
-		"project models chosen": {{Name: "qwen25-05b-instruct", Source: "namespace"}},
+		"project models chosen": {{Name: "qwen35-0-8b", Source: "namespace"}},
 		"no models chosen":      nil,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -536,7 +536,7 @@ func TestPlayground_SetupUsesTheReadyModelsOnly(t *testing.T) {
 		t.Fatalf("got %+v", res)
 	}
 	models, _ := e.g.installs[0]["models"].([]any)
-	if m, _ := models[0].(map[string]any); len(models) != 1 || m["model_name"] != "qwen25-05b-instruct" {
+	if m, _ := models[0].(map[string]any); len(models) != 1 || m["model_name"] != "qwen35-0-8b" {
 		t.Errorf("models %v", models)
 	}
 	if !strings.Contains(steps[0].Message, "deepseek") {
@@ -816,7 +816,7 @@ func TestPlayground_Status(t *testing.T) {
 	if proj.Namespace != "proj" || !proj.ManagedByTool || !proj.Ready || proj.Name != "lsd-genai-playground" {
 		t.Errorf("proj %+v", proj)
 	}
-	if len(st.Models) != 1 || st.Models[0].Name != "qwen25-05b-instruct" || !st.Models[0].Ready || !st.Models[0].Chat || st.Models[0].DisplayName != "Qwen2.5 0.5B Instruct (CPU)" {
+	if len(st.Models) != 1 || st.Models[0].Name != "qwen35-0-8b" || !st.Models[0].Ready || !st.Models[0].Chat || st.Models[0].DisplayName != "Qwen3.5 0.8B (CPU)" {
 		t.Errorf("models %+v", st.Models)
 	}
 	// Cached: a second read makes no call.
@@ -936,7 +936,7 @@ func TestPlayground_StatusListsMaaSModelsFromTheirModelRefs(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s %s ready=%t chat=%t %q %v", m.Source, m.Name, m.Ready, m.Chat, m.DisplayName, m.Subscriptions))
 	}
 	want := []string{
-		`namespace qwen25-05b-instruct ready=true chat=true "Qwen2.5 0.5B Instruct (CPU)" []`,
+		`namespace qwen35-0-8b ready=true chat=true "Qwen3.5 0.8B (CPU)" []`,
 		`maas gpt-oss-20b ready=true chat=true "" [rhoai-nightly-updater-subscription team-sub]`,
 		`maas publishers/llm/models/facebook/opt-125m ready=false chat=true "Facebook OPT 125M (Simulated)" [team-sub]`,
 	}
@@ -1009,7 +1009,7 @@ func TestPlayground_StatusShowsTheRecordedModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Items) != 1 || !st.Items[0].ManagedByTool || fmt.Sprint(st.Items[0].Models) != fmt.Sprint([]types.PlaygroundModelRef{{Name: "qwen25-05b-instruct", Source: "namespace"}}) {
+	if len(st.Items) != 1 || !st.Items[0].ManagedByTool || fmt.Sprint(st.Items[0].Models) != fmt.Sprint([]types.PlaygroundModelRef{{Name: "qwen35-0-8b", Source: "namespace"}}) {
 		t.Fatalf("items %+v", st.Items)
 	}
 }

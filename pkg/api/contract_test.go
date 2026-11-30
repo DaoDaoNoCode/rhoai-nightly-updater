@@ -207,8 +207,8 @@ func stubContractData(t *testing.T) {
 		return &types.ModelRegistryStatus{
 			Name: "nightly-registry", Namespace: "rhoai-model-registries", Component: "aiHub", State: "ready", ManagedByTool: true,
 			Address: "https://rh-ai.apps.example.com/model-registry/nightly-registry", DashboardURL: "https://rh-ai.apps.example.com",
-			Sample: &types.ModelRegistrySample{Model: "qwen25-05b-instruct", Version: "v1", Registered: true, Complete: true, State: "LIVE", ID: "1",
-				URI: "hf://Qwen/Qwen2.5-0.5B-Instruct:7ae557604adf67be50417f59c2c2f167def9a775"},
+			Sample: &types.ModelRegistrySample{Model: "qwen35-0-8b", Version: "v1", Registered: true, Complete: true, State: "LIVE", ID: "1",
+				URI: "hf://Qwen/Qwen3.5-0.8B:2fc06364715b967f1860aea9cf38778875588b17"},
 		}, nil
 	}
 	getWorkbenchStatus = func(_, _ *cluster.Client, project string) (*types.WorkbenchStatus, error) {
@@ -270,8 +270,8 @@ func stubContractData(t *testing.T) {
 			PipelineServers: []types.ResourceState{{Deployed: true, Ready: true, Namespace: project, Name: "dspa",
 				APIRoute: "https://ds-pipeline-dspa-team-a.apps.example.com", UIRoute: "https://rh-ai.apps.example.com/develop-train/pipelines/definitions/team-a", Message: "Running",
 				ManagedByTool: true, ConnectionState: cluster.ConnectionPresent}},
-			Models: []types.ModelState{{ResourceState: types.ResourceState{Deployed: true, Ready: true, Namespace: project, Name: "qwen25-05b-instruct", Message: "Running", ManagedByTool: true},
-				DisplayName: "Qwen2.5 0.5B Instruct (CPU)", URL: "https://qwen.apps.example.com", ImageKind: "preset"}},
+			Models: []types.ModelState{{ResourceState: types.ResourceState{Deployed: true, Ready: true, Namespace: project, Name: "qwen35-0-8b", Message: "Running", ManagedByTool: true},
+				DisplayName: "Qwen3.5 0.8B (CPU)", URL: "https://qwen.apps.example.com", ImageKind: "preset"}},
 			InferenceServices: []types.ProjectInferenceService{{Name: "iris", Ready: false, Message: "Loading", URL: "https://iris.apps.example.com"}},
 		}, nil
 	}
@@ -282,8 +282,8 @@ func stubContractData(t *testing.T) {
 			return st, nil
 		}
 		st.Items = []types.PlaygroundState{{ResourceState: types.ResourceState{Deployed: true, Ready: true, Namespace: project, Name: "lsd-genai-playground", Message: "Ready", ManagedByTool: true}, Phase: "Ready", Requested: true,
-			Models: []types.PlaygroundModelRef{{Name: "qwen25-05b-instruct", Source: "namespace"}}}}
-		st.Models = []types.PlaygroundModel{{Name: "qwen25-05b-instruct", DisplayName: "Qwen2.5 0.5B Instruct (CPU)", Source: "namespace", Status: "Running", Ready: true, Chat: true}}
+			Models: []types.PlaygroundModelRef{{Name: "qwen35-0-8b", Source: "namespace"}}}}
+		st.Models = []types.PlaygroundModel{{Name: "qwen35-0-8b", DisplayName: "Qwen3.5 0.8B (CPU)", Source: "namespace", Status: "Running", Ready: true, Chat: true}}
 		return st, nil
 	}
 	getMLflowSamplesStatus = func(_, _ *cluster.Client, project string) (*types.MLflowSamplesStatus, error) {
@@ -435,7 +435,7 @@ func stubEndedRecipeRun(t *testing.T) {
 // testRecipeFeatures is a recipe with every feature of recipes phase 2.
 const testRecipeFeatures = `{"apiVersion":"rhoai-nightly-updater/v1alpha1","kind":"EnvironmentRecipe","metadata":{"name":"full"},
 "spec":{"rhoai":{"build":"latest"},"dataScienceCluster":{"create":true},"project":{"mode":"create","name":"recipe-full"},
-"features":{"pipelines":{"enabled":true},"mlflow":{"enabled":true,"samples":true},"models":{"enabled":true,"model":"qwen3-1-7b"},
+"features":{"pipelines":{"enabled":true},"mlflow":{"enabled":true,"samples":true},"models":{"enabled":true,"model":"qwen35-2b"},
 "playground":{"enabled":true},"maas":{"enabled":true,"database":"development","publish":true},"modelRegistry":{"enabled":true,"sample":true},"workbench":{"enabled":true},
 "kueue":{"enabled":true,"rayCluster":true,"dashboardOptIn":true}},
 "dashboardDev":{"deploy":"pr","pr":4321}}}`

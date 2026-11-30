@@ -48,15 +48,19 @@
       "label": "Deploy a model",
       "missing": [],
       "targets": {
-        "granite-embedding-125m-english": {
+        "granite-embedding-english-r2": {
           "allowed": true,
           "missing": []
         },
-        "qwen25-05b-instruct": {
+        "qwen35-0-8b": {
           "allowed": true,
           "missing": []
         },
-        "qwen3-1-7b": {
+        "qwen35-2b": {
+          "allowed": true,
+          "missing": []
+        },
+        "qwen35-4b": {
           "allowed": true,
           "missing": []
         },
@@ -76,11 +80,27 @@
           "allowed": true,
           "missing": []
         },
+        "granite-embedding-english-r2": {
+          "allowed": true,
+          "missing": []
+        },
         "qwen25-05b-instruct": {
           "allowed": true,
           "missing": []
         },
         "qwen3-1-7b": {
+          "allowed": true,
+          "missing": []
+        },
+        "qwen35-0-8b": {
+          "allowed": true,
+          "missing": []
+        },
+        "qwen35-2b": {
+          "allowed": true,
+          "missing": []
+        },
+        "qwen35-4b": {
           "allowed": true,
           "missing": []
         },

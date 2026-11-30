@@ -108,7 +108,7 @@
           },
           "models": {
             "enabled": true,
-            "model": "qwen3-1-7b"
+            "model": "qwen35-2b"
           },
           "pipelines": {
             "enabled": true
@@ -262,10 +262,10 @@
         "finishedAt": "2026-11-20T15:38:00Z",
         "id": "model",
         "maxSeconds": 900,
-        "message": "Model Qwen3 1.7B (CPU, tool calling) is set up.",
+        "message": "Model Qwen3.5 2B (CPU, tool calling) is set up.",
         "startedAt": "2026-11-20T15:36:00Z",
         "status": "success",
-        "title": "Model Qwen3 1.7B (CPU, tool calling)",
+        "title": "Model Qwen3.5 2B (CPU, tool calling)",
         "typicalSeconds": 300
       },
       {

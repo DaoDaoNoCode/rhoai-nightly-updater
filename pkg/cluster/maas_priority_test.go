@@ -52,7 +52,7 @@ func TestMaaSPriority_EveryWriteSetsZero(t *testing.T) {
 		mc := maasClusterWithModel(t)
 		mc.f.putJSON(tMaaSSubs+"premium", `{"spec":{"priority":10}}`)
 		mc.f.putJSON(tMaaSSubs+"free", `{"spec":{"priority":-3}}`)
-		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 			t.Fatalf("publish: %+v", res)
 		}
 		if got := subPriority(t, mc); got != "0" {
@@ -60,8 +60,8 @@ func TestMaaSPriority_EveryWriteSetsZero(t *testing.T) {
 		}
 	})
 	t.Run("publish another model", func(t *testing.T) {
-		mc := maasWithModels(t, "qwen25-05b-instruct", "smollm2-135m-instruct")
-		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen25-05b-instruct"}); !res.Success {
+		mc := maasWithModels(t, "qwen35-0-8b", "smollm2-135m-instruct")
+		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 			t.Fatalf("publish: %+v", res)
 		}
 		setSubPriority(t, mc, 10)
@@ -75,7 +75,7 @@ func TestMaaSPriority_EveryWriteSetsZero(t *testing.T) {
 	t.Run("change limit", func(t *testing.T) {
 		mc := publishedCluster(t)
 		setSubPriority(t, mc, 10)
-		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "change-limit", Project: "proj", Model: "qwen25-05b-instruct", Limit: &types.MaaSLimit{Preset: "premium"}}); !res.Success {
+		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "change-limit", Project: "proj", Model: "qwen35-0-8b", Limit: &types.MaaSLimit{Preset: "premium"}}); !res.Success {
 			t.Fatalf("change limit: %+v", res)
 		}
 		if got := subPriority(t, mc); got != "0" {
@@ -93,8 +93,8 @@ func TestMaaSPriority_EveryWriteSetsZero(t *testing.T) {
 		}
 	})
 	t.Run("unpublish one of two", func(t *testing.T) {
-		mc := maasWithModels(t, "qwen25-05b-instruct", "smollm2-135m-instruct")
-		for _, m := range []string{"qwen25-05b-instruct", "smollm2-135m-instruct"} {
+		mc := maasWithModels(t, "qwen35-0-8b", "smollm2-135m-instruct")
+		for _, m := range []string{"qwen35-0-8b", "smollm2-135m-instruct"} {
 			if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: m}); !res.Success {
 				t.Fatalf("publish %s: %+v", m, res)
 			}
@@ -108,8 +108,8 @@ func TestMaaSPriority_EveryWriteSetsZero(t *testing.T) {
 		}
 	})
 	t.Run("prune", func(t *testing.T) {
-		mc := maasWithModels(t, "qwen25-05b-instruct", "smollm2-135m-instruct")
-		for _, m := range []string{"qwen25-05b-instruct", "smollm2-135m-instruct"} {
+		mc := maasWithModels(t, "qwen35-0-8b", "smollm2-135m-instruct")
+		for _, m := range []string{"qwen35-0-8b", "smollm2-135m-instruct"} {
 			if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: m}); !res.Success {
 				t.Fatalf("publish %s: %+v", m, res)
 			}
@@ -117,7 +117,7 @@ func TestMaaSPriority_EveryWriteSetsZero(t *testing.T) {
 		setSubPriority(t, mc, 10)
 		// smollm2 is made again by someone else: its publication is gone.
 		mc.f.mu.Lock()
-		k, _ := parseFakePath(strings.Replace(testModelPath, "qwen25-05b-instruct", "smollm2-135m-instruct", 1))
+		k, _ := parseFakePath(strings.Replace(testModelPath, "qwen35-0-8b", "smollm2-135m-instruct", 1))
 		ensureMap(mc.f.objects[k], "metadata")["uid"] = "someone-elses-uid"
 		mc.f.mu.Unlock()
 		if changed, _, err := serving.PruneGoneMaaSPublications(mc.c); err != nil || !changed {

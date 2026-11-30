@@ -1406,6 +1406,7 @@ func recipeRunStatus(c, u *cluster.Client) types.RecipeRunStatus {
 		run.PendingParts = nil
 		st.Run = run
 	}
+	st.RetiredModel = cluster.RecipeRetiredModel(st.Run.Recipe)
 	created := map[string]bool{}
 	if !st.Running {
 		created, st.Cleanup = recipeOwnership(c, u, st.Run)

@@ -11,7 +11,7 @@ import (
 
 const (
 	noPortSvc  = "https://smollm2-135m-instruct-kserve-workload-svc.proj.svc.cluster.local"
-	gatewayMdl = "https://openshift-ai-inference-openshift-ai-inference.openshift-ingress.svc.cluster.local/proj/qwen25-05b-instruct"
+	gatewayMdl = "https://openshift-ai-inference-openshift-ai-inference.openshift-ingress.svc.cluster.local/proj/qwen35-0-8b"
 )
 
 // A model's address "does not connect as reported" only when the address
@@ -66,7 +66,7 @@ var testQwenAndSmol = `{"data":[` + strings.TrimSuffix(strings.TrimPrefix(testQw
 func TestPlaygroundSetupLeavesOutModelsWithoutPort(t *testing.T) {
 	e := newPlaygroundEnv(t)
 	e.g.models["proj"] = testQwenAndSmol
-	e.putGatewayModel("qwen25-05b-instruct")
+	e.putGatewayModel("qwen35-0-8b")
 	e.putNoPortModel("smollm2-135m-instruct")
 
 	res, steps := e.run(t, setup())
@@ -77,7 +77,7 @@ func TestPlaygroundSetupLeavesOutModelsWithoutPort(t *testing.T) {
 	if len(models) != 1 {
 		t.Fatalf("installed models %v", models)
 	}
-	if m, _ := models[0].(map[string]any); m["model_name"] != "qwen25-05b-instruct" {
+	if m, _ := models[0].(map[string]any); m["model_name"] != "qwen35-0-8b" {
 		t.Errorf("installed models %v", models)
 	}
 	if !strings.Contains(steps[0].Message, "left out smollm2-135m-instruct ("+strings.TrimSuffix(serving.PlaygroundNoPortNote, ".")+")") {
@@ -89,7 +89,7 @@ func TestPlaygroundSetupLeavesOutModelsWithoutPort(t *testing.T) {
 	delete(e.g.servers, "proj")
 	installs := len(e.g.installs)
 	req := setup()
-	req.Models = []types.PlaygroundModelRef{{Name: "qwen25-05b-instruct", Source: "namespace"}, {Name: "smollm2-135m-instruct", Source: "namespace"}}
+	req.Models = []types.PlaygroundModelRef{{Name: "qwen35-0-8b", Source: "namespace"}, {Name: "smollm2-135m-instruct", Source: "namespace"}}
 	res, _ = e.run(t, req)
 	if res.Success || res.ErrorCode != "validation" || len(e.g.installs) != installs ||
 		!strings.Contains(res.Message, "Model smollm2-135m-instruct cannot be chosen. "+serving.PlaygroundNoPortNote) || !strings.Contains(res.Message, features.PlaygroundAlternatives) {
@@ -124,7 +124,7 @@ func TestPlaygroundSetupKeepsModelsReportedWithTheirPort(t *testing.T) {
 func TestPlaygroundStatusMarksModelsWithoutPort(t *testing.T) {
 	e := newPlaygroundEnv(t)
 	e.g.models["proj"] = testQwenAndSmol
-	e.putGatewayModel("qwen25-05b-instruct")
+	e.putGatewayModel("qwen35-0-8b")
 	e.putNoPortModel("smollm2-135m-instruct")
 	st, err := GetPlaygroundStatus(e.c, e.reader, "proj")
 	if err != nil {
@@ -134,7 +134,7 @@ func TestPlaygroundStatusMarksModelsWithoutPort(t *testing.T) {
 	for _, m := range st.Models {
 		got[m.Name] = m.Unusable
 	}
-	if got["smollm2-135m-instruct"] != serving.PlaygroundNoPortNote || got["qwen25-05b-instruct"] != "" {
+	if got["smollm2-135m-instruct"] != serving.PlaygroundNoPortNote || got["qwen35-0-8b"] != "" {
 		t.Fatalf("models %+v", st.Models)
 	}
 	for _, call := range e.k8s.calls {

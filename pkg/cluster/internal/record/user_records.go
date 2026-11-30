@@ -155,15 +155,15 @@ const SweepInterval = 5 * time.Minute
 //     most MaxUserRecordEntryBytes (2 KiB) each;
 //   - projectStorages: 100 (one per project), at most
 //     MaxUserProjectStorageEntryBytes (1 KiB) each;
-//   - models: 400 (the four catalog models in each project), at most
-//     MaxUserModelEntryBytes (1 KiB) each.
+//   - models: 800 (the eight catalog models, retired ones included, in
+//     each project), at most MaxUserModelEntryBytes (1 KiB) each.
 const (
 	MaxUserRecordEntryBytes         = 2048
 	MaxUserRecordEntries            = 200
 	MaxUserProjectStorageEntryBytes = 1024
 	MaxUserProjectStorageEntries    = 100
 	MaxUserModelEntryBytes          = 1024
-	MaxUserModelEntries             = 400
+	MaxUserModelEntries             = 800
 	MaxUserRecordBytes              = 500 << 10
 )
 

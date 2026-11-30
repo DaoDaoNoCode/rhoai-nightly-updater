@@ -20,7 +20,7 @@ import { ImageRef } from "../ImageRef";
 import { ExternalLink, ProblemAlerts, StartingNote, isTerminating, terminalReason } from "./resourceRow";
 import { PartItem, type PartMenuItem } from "./FeatureLayout";
 import { notManaged } from "./resourceStatus";
-import { callCheckFailed, catalogModel, dashboardProjectHref, modelIn, modelStatus, modelsBlockedReason, shortModelName } from "./featureState";
+import { RETIRED_NOTE, callCheckFailed, catalogModel, dashboardProjectHref, modelIn, modelStatus, modelsBlockedReason, retiredReason, shortModelName } from "./featureState";
 import type { ModelsTabProps } from "./ModelsTab";
 import { AUTH_WORDS } from "./GatewayPart";
 import { modelNeeds, modelUseWords } from "./ModelPicker";
@@ -117,6 +117,7 @@ export const ModelPart: React.FC<ModelsTabProps> = ({ status, project, model: na
           <Content component="p">{model.callCheck?.message}</Content>
         </Alert>
       )}
+      {c?.retired && <Content component="p">{model ? RETIRED_NOTE : retiredReason(c)}</Content>}
       {unmanaged
         ? <Content component="p">A model named <code>{model?.name}</code> was created outside this tool (for example in the dashboard); this tool leaves it alone.</Content>
         : model

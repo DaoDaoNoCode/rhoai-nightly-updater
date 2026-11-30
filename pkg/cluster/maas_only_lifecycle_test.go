@@ -82,7 +82,7 @@ func firstRequest(mc *modelsCluster, method, part string) int {
 func toolModelItems(t *testing.T, mc *modelsCluster) []types.ModelState {
 	t.Helper()
 	var models []serving.LLMISvcObject
-	if m, found, err := serving.ReadToolModel(mc.c, "proj", "qwen25-05b-instruct"); err != nil {
+	if m, found, err := serving.ReadToolModel(mc.c, "proj", "qwen35-0-8b"); err != nil {
 		t.Fatal(err)
 	} else if found {
 		models = append(models, m)
@@ -98,14 +98,14 @@ func toolModelItems(t *testing.T, mc *modelsCluster) []types.ModelState {
 // route; a publication from the MaaS tab still records the refs.
 func TestMaaSOnlySetup_PublishRecordsNoRoute(t *testing.T) {
 	mc := maasOnlyModel(t)
-	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"modelRefs":{"proj/qwen25-05b-instruct":{"noRoute":true}}`) {
+	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"modelRefs":{"proj/qwen35-0-8b":{"noRoute":true}}`) {
 		t.Fatalf("record = %s", rec)
 	}
 	rec, err := serving.ReadMaaSRecord(mc.c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refs, ok := rec.ModelRefsOf("proj", "qwen25-05b-instruct"); !ok || !refs.NoRoute || len(refs.Refs) != 0 {
+	if refs, ok := rec.ModelRefsOf("proj", "qwen35-0-8b"); !ok || !refs.NoRoute || len(refs.Refs) != 0 {
 		t.Fatalf("recorded = %+v, %v", refs, ok)
 	}
 	// The status says so, on both tabs.
@@ -141,7 +141,7 @@ func TestMaaSOnlySetup_UnpublishRemovesTheRoute(t *testing.T) {
 		}
 	}
 	mc.f.requests = nil
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -199,11 +199,11 @@ func TestMaaSOnlySetup_UnpublishWithoutConnectivityLinkTurnsTokenAuthOff(t *test
 	delete(mc.f.groups, "/apis/kuadrant.io")
 	mc.f.mu.Unlock()
 	rhoai.APIVersionsCache.Purge()
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
-	model, _, err := serving.ReadToolModel(mc.c, "proj", "qwen25-05b-instruct")
+	model, _, err := serving.ReadToolModel(mc.c, "proj", "qwen35-0-8b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestMaaSOnlySetup_ModelChangedMeanwhileIsAConflict(t *testing.T) {
 			mc.f.mu.Unlock()
 		}
 	}
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "Failed to remove the model's route") {
 		t.Fatalf("unpublish = %+v", res)
 	}
@@ -251,7 +251,7 @@ func TestMaaSOnlySetup_UnpublishRefusesWhenSomeoneAddedAGateway(t *testing.T) {
 	mc := maasOnlyModel(t)
 	setModelRefs(mc, []any{tMaaSGatewayRef, tTeamGatewayRef})
 	mc.f.requests = nil
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "team/team-gateway") ||
 		!strings.Contains(res.Message, "no route") || !strings.Contains(res.Message, "Nothing was changed") {
 		t.Fatalf("unpublish = %+v", res)
@@ -271,7 +271,7 @@ func TestMaaSOnlySetup_RestoreRefusesWhenTheRefsChangedMeanwhile(t *testing.T) {
 	run := &serving.Run{Client: mc.c}
 	setModelRefs(mc, []any{tMaaSGatewayRef, tTeamGatewayRef})
 	mc.f.requests = nil
-	msg, code := run.RestoreModelRoute("proj", "qwen25-05b-instruct", serving.MaaSModelRefs{NoRoute: true}, true, func(string, string, string) {})
+	msg, code := run.RestoreModelRoute("proj", "qwen35-0-8b", serving.MaaSModelRefs{NoRoute: true}, true, func(string, string, string) {})
 	if code != "conflict" || !strings.Contains(msg, "team/team-gateway") {
 		t.Fatalf("restore = %q, %q", msg, code)
 	}
@@ -285,18 +285,18 @@ func TestMaaSOnlySetup_RestoreRefusesWhenTheRefsChangedMeanwhile(t *testing.T) {
 func TestModelsTeardown_MaaSOnlyModelIsUnpublishedThenDeleted(t *testing.T) {
 	mc := maasOnlyModel(t)
 	mc.f.requests = nil
-	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("teardown: %+v\n%s", res, finalSteps(events))
 	}
 	if got := finalSteps(events); got != "unpublish=success model=success" {
 		t.Fatalf("steps = %s", got)
 	}
-	unpub, del := firstRequest(mc, "DELETE", "/maasmodelrefs/qwen25-05b-instruct"), firstRequest(mc, "DELETE", "/llminferenceservices/qwen25-05b-instruct")
+	unpub, del := firstRequest(mc, "DELETE", "/maasmodelrefs/qwen35-0-8b"), firstRequest(mc, "DELETE", "/llminferenceservices/qwen35-0-8b")
 	if unpub < 0 || del < 0 || unpub > del {
 		t.Fatalf("MaaSModelRef delete at %d, model delete at %d", unpub, del)
 	}
-	if router := firstRequest(mc, "PATCH", "/llminferenceservices/qwen25-05b-instruct"); router < 0 || router > del {
+	if router := firstRequest(mc, "PATCH", "/llminferenceservices/qwen35-0-8b"); router < 0 || router > del {
 		t.Fatalf("route removal at %d, model delete at %d", router, del)
 	}
 	if mc.f.has(tMaaSRef) || mc.f.has(testModelPath) {
@@ -322,7 +322,7 @@ func TestModelsTeardown_MaaSCheckThatFailsDeletesNothing(t *testing.T) {
 	mc := maasOnlyModel(t)
 	mc.f.fail["GET "+tMaaSRef] = http.StatusInternalServerError
 	mc.f.requests = nil
-	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || !strings.Contains(res.Message, "nothing was deleted") {
 		t.Fatalf("teardown = %+v", res)
 	}
@@ -343,7 +343,7 @@ func TestModelsTeardown_RefusedUnpublishDeletesNothing(t *testing.T) {
 	mc := maasOnlyModel(t)
 	setModelRefs(mc, []any{tMaaSGatewayRef, tTeamGatewayRef})
 	mc.f.requests = nil
-	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "The model was not deleted.") || !strings.Contains(res.Message, "team/team-gateway") {
 		t.Fatalf("teardown = %+v", res)
 	}
@@ -363,7 +363,7 @@ func TestModelsTeardown_RefusedUnpublishDeletesNothing(t *testing.T) {
 func TestModelsTeardown_UnpublishThatFailsDeletesNothing(t *testing.T) {
 	mc := maasOnlyModel(t)
 	mc.f.fail["GET "+tMaaSSub] = http.StatusInternalServerError
-	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || !strings.Contains(res.Message, "The model was not deleted.") {
 		t.Fatalf("teardown = %+v", res)
 	}
@@ -380,7 +380,7 @@ func TestModelsTeardown_UnpublishThatFailsDeletesNothing(t *testing.T) {
 func TestModelsTeardown_ModelPublishedOnTheMaaSTabStillRefuses(t *testing.T) {
 	mc := publishedMaaSCluster(t)
 	mc.f.requests = nil
-	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen25-05b-instruct"})
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "in_use" || !strings.Contains(res.Message, "Unpublish it on the MaaS tab first; nothing was deleted.") {
 		t.Fatalf("teardown = %+v", res)
 	}
@@ -400,10 +400,10 @@ func TestModelsTeardown_ModelPublishedOnTheMaaSTabStillRefuses(t *testing.T) {
 // publication by an earlier build (nothing recorded) to what it replaced.
 func TestMaaSUnpublish_OtherRecordsAreUnaffected(t *testing.T) {
 	mc := publishedMaaSCluster(t)
-	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"modelRefs":{"proj/qwen25-05b-instruct":{}}`) {
+	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"modelRefs":{"proj/qwen35-0-8b":{}}`) {
 		t.Fatalf("record = %s", rec)
 	}
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -429,7 +429,7 @@ func TestMaaSUnpublish_OtherRecordsAreUnaffected(t *testing.T) {
 	if err := serving.WriteMaaSRecord(mc.c, rec); err != nil {
 		t.Fatal(err)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish of an earlier build's publication: %+v", res)
 	}
 	if gw := modelGateway(t, mc); len(gw) != 0 {

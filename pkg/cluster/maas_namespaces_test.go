@@ -37,7 +37,7 @@ func TestMaaSPublish_RefusesANamespaceAUserRequested(t *testing.T) {
 	mc := modelReadyForMaaS(t)
 	mc.f.putJSON("/api/v1/namespaces/"+serving.MaaSTenantNamespace, tUserProject)
 	before := len(mc.f.mutations())
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "not_managed" || !strings.Contains(res.Message, serving.MaaSTenantNamespace) {
 		t.Fatalf("publish = %+v", res)
 	}

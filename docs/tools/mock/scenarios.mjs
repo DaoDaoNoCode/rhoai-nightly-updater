@@ -416,37 +416,37 @@ export const scenarios = {
   "env-samples-rate-limited": (w) => { scenarios["env-samples-new"](w); w.samplesRateLimited = true; },
   // Models: every state of the gateway and the model, one scenario each.
   "env-models-ready": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen25-05b-instruct"]);
+    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen35-0-8b"]);
     w.resources.models = F.modelsStatus({ items: [F.modelStates.released("dev-project")] });
   },
-  // Several catalog models in one project: Qwen2.5, Qwen3 and the embedding model.
+  // Several catalog models in one project: Qwen3.5 0.8B, Qwen3 and the embedding model.
   "env-models-several": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/granite-embedding-125m-english", "dev-project/qwen25-05b-instruct", "dev-project/qwen3-1-7b"]);
-    w.resources.models = F.modelsStatus({ items: [F.modelStates.released("dev-project"), F.modelStates.readyAs("qwen3-1-7b"), F.modelStates.readyAs("granite-embedding-125m-english")] });
+    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/granite-embedding-english-r2", "dev-project/qwen35-0-8b", "dev-project/qwen35-2b"]);
+    w.resources.models = F.modelsStatus({ items: [F.modelStates.released("dev-project"), F.modelStates.readyAs("qwen35-2b"), F.modelStates.readyAs("granite-embedding-english-r2")] });
   },
   "env-models-starting": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen25-05b-instruct"]);
+    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen35-0-8b"]);
     w.resources.models = F.modelsStatus({ items: [F.modelStates.starting("dev-project")] });
   },
   "env-models-image-missing": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen25-05b-instruct"]);
+    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen35-0-8b"]);
     w.resources.models = F.modelsStatus({ imagePlan: "preset", imagePlanReason: undefined, items: [F.modelStates.imageMissing("dev-project")] });
   },
   "env-models-foreign": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.foreign(["llm-eval/qwen25-05b-instruct"]);
+    w.resources.inferenceGateway = F.gatewayStates.foreign(["llm-eval/qwen35-0-8b"]);
     w.resources.models = F.modelsStatus({ imagePlan: "preset", imagePlanReason: undefined, items: [F.modelStates.foreign("llm-eval")] });
   },
   // A model deployed from the dashboard in a project the gateway does not
   // list: its route is rejected; Allow adds the project.
   "env-models-not-allowed": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.notAllowed(F.gatewayStates.ready(["dev-project/qwen25-05b-instruct"]), ["fraud-detection/fraud-assistant"]);
+    w.resources.inferenceGateway = F.gatewayStates.notAllowed(F.gatewayStates.ready(["dev-project/qwen35-0-8b"]), ["fraud-detection/fraud-assistant"]);
     w.resources.models = F.modelsStatus({ items: [F.modelStates.released("dev-project")] });
   },
   "env-models-unknown": (w) => { w.resources.inferenceGateway = F.gatewayStates.unknown; },
   "env-models-gateway-starting": (w) => { w.resources.inferenceGateway = F.gatewayStates.starting; },
   // The room check: no worker has room for Qwen3 now, so the picker disables it.
   "env-models-capacity": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen25-05b-instruct"]);
+    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen35-0-8b"]);
     w.resources.models = F.modelsStatus({ catalog: F.catalogWithoutRoom(), items: [F.modelStates.released("dev-project")] });
   },
   "env-models-blocked": (w) => {
@@ -456,22 +456,22 @@ export const scenarios = {
   "env-models-reader": (w) => { scenarios["env-models-ready"](w); w.canMutate = false; },
   // Models routing: how a new model is reached, and whether a ready one can be called.
   "env-models-choose": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen25-05b-instruct"]);
+    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen35-0-8b"]);
     w.resources.models = F.modelsStatus({ items: [F.routed(F.modelStates.released("dev-project"))] });
     w.routing = { maasReady: true, otherGateway: true };
   },
   "env-models-choose-none": (w) => { w.resources.inferenceGateway = F.gatewayStates.none; w.resources.models = F.modelsStatus(); w.routing = {}; },
   "env-models-routed": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen25-05b-instruct"]);
+    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen35-0-8b"]);
     w.resources.models = F.modelsStatus({ items: [F.routed(F.modelStates.released("dev-project"))] });
   },
   "env-models-not-callable": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen25-05b-instruct"]);
+    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen35-0-8b"]);
     w.resources.models = F.modelsStatus({ items: [F.routed(F.modelStates.released("dev-project"), { check: "route" })] });
   },
   // The gateway answers a call without a token: the check fails as unauthenticated.
   "env-models-unauthenticated": (w) => {
-    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen25-05b-instruct"]);
+    w.resources.inferenceGateway = F.gatewayStates.ready(["dev-project/qwen35-0-8b"]);
     w.resources.models = F.modelsStatus({ items: [F.routed(F.modelStates.released("dev-project"), { check: "unauthenticated" })] });
   },
   // A fresh cluster: the Overview's Models row needs cluster setup (planned for the recommended gateway).
@@ -484,11 +484,11 @@ export const scenarios = {
   "env-models-maas-only": (w) => {
     w.resources.inferenceGateway = F.gatewayStates.none;
     w.resources.models = F.modelsStatus({ items: [F.routed(F.modelStates.released("dev-project"), { exposure: "maas", check: undefined })] });
-    F.setMaaSPublished(w.resources, "dev-project", "qwen25-05b-instruct", true, { maasOnlySetup: true });
+    F.setMaaSPublished(w.resources, "dev-project", "qwen35-0-8b", true, { maasOnlySetup: true });
     w.maas = F.maasWorld("ready", { items: [F.maasModel(true, { maasOnlySetup: true })] });
   },
   "env-models-stale-projects": (w) => {
-    w.resources.inferenceGateway = { ...F.gatewayStates.ready(["dev-project/qwen25-05b-instruct"]), allowedProjects: ["openshift-ingress", "dev-project", "e2e-v300", "llm-eval"], unusedProjects: ["e2e-v300", "llm-eval"], goneProjects: ["e2e-v300"] };
+    w.resources.inferenceGateway = { ...F.gatewayStates.ready(["dev-project/qwen35-0-8b"]), allowedProjects: ["openshift-ingress", "dev-project", "e2e-v300", "llm-eval"], unusedProjects: ["e2e-v300", "llm-eval"], goneProjects: ["e2e-v300"] };
     w.resources.models = F.modelsStatus({ items: [F.routed(F.modelStates.released("dev-project"))] });
   },
   "env-models-prereq": (w) => { w.resources.inferenceGateway = F.gatewayStates.ready([]); w.resources.models = F.modelsStatus(); w.prereq = { models: "missing" }; w.routing = { authReady: false }; },
@@ -524,17 +524,17 @@ export const scenarios = {
   "env-maas-tls-invalid": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready", { tls: "invalid-secret", items: [F.maasModel(false)] }); },
   "env-maas-ready": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready", { items: [F.maasModel(false)] }); },
   "env-maas-publishing": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready", { items: [F.maasModel(true, { ready: false })] }); },
-  // Three models in dev-project: Qwen2.5 published, Qwen3 not, the embedding model never offered.
+  // Three models in dev-project: Qwen3.5 0.8B published, Qwen3 not, the embedding model never offered.
   // This tool's subscription at an earlier version's priority 10: the Subscription row warns and offers Set to the lowest priority (0).
   "env-maas-old-priority": (w) => { scenarios["env-maas-published"](w); w.maas = { ...w.maas, subscriptionPriority: F.maasOldPriority(10) }; },
-  "env-maas-published": (w) => { scenarios["env-models-several"](w); w.maas = F.maasWorld("ready", { items: F.maasSeveral() }); F.setMaaSPublished(w.resources, "dev-project", "qwen25-05b-instruct", true); },
+  "env-maas-published": (w) => { scenarios["env-models-several"](w); w.maas = F.maasWorld("ready", { items: F.maasSeveral() }); F.setMaaSPublished(w.resources, "dev-project", "qwen35-0-8b", true); },
   // Two published models with different limits, for two groups (one without an OpenShift Group).
   "env-maas-limits": (w) => {
     scenarios["env-models-several"](w);
     w.maas = F.maasWorld("ready", { access: { everyone: false, groups: ["ml-team", "data-science"], groupProblems: F.maasGroupProblems(["ml-team", "data-science"]) },
-      items: F.maasSeveral({ ...F.maasModel(true), limit: F.maasLimit("premium") }, { ...F.maasModel(true, { name: "qwen3-1-7b" }), limit: F.maasLimit("unlimited") }) });
-    F.setMaaSPublished(w.resources, "dev-project", "qwen25-05b-instruct", true);
-    F.setMaaSPublished(w.resources, "dev-project", "qwen3-1-7b", true);
+      items: F.maasSeveral({ ...F.maasModel(true), limit: F.maasLimit("premium") }, { ...F.maasModel(true, { name: "qwen35-2b" }), limit: F.maasLimit("unlimited") }) });
+    F.setMaaSPublished(w.resources, "dev-project", "qwen35-0-8b", true);
+    F.setMaaSPublished(w.resources, "dev-project", "qwen35-2b", true);
   },
   // Ready on the MaaS docs' development database: Change database from it (to CloudNativePG or yours).
   "env-maas-dev-db": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready", { dbCurrent: "development", items: [F.maasModel(false)] }); },
@@ -542,16 +542,16 @@ export const scenarios = {
   "env-maas-your-db": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready", { dbCurrent: "external", items: [F.maasModel(false)] }); },
   // The cluster's MaaSSubscription API has no unlimited: Publish shows it disabled.
   "env-maas-no-unlimited": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready", { noUnlimited: true, items: [F.maasModel(false)] }); },
-  // The same, on the Models tab: Use it of Qwen2.5 points at the MaaS tab's commands; Qwen3's keeps its curl.
+  // The same, on the Models tab: Use it of Qwen3.5 0.8B points at the MaaS tab's commands; Qwen3's keeps its curl.
   "env-models-published": (w) => { scenarios["env-maas-published"](w); },
   // A publication by an earlier build (the model also on the inference gateway): partly published.
-  "env-maas-earlier-build": (w) => { scenarios["env-models-several"](w); w.maas = F.maasWorld("ready", { items: F.maasSeveral(F.maasEarlierBuildPublication()) }); F.setMaaSPublished(w.resources, "dev-project", "qwen25-05b-instruct", true); },
+  "env-maas-earlier-build": (w) => { scenarios["env-models-several"](w); w.maas = F.maasWorld("ready", { items: F.maasSeveral(F.maasEarlierBuildPublication()) }); F.setMaaSPublished(w.resources, "dev-project", "qwen35-0-8b", true); },
   // Qwen3 published by this build, then someone added the inference gateway to it: partly published, set the refs, then Unpublish.
   "env-maas-someone-added": (w) => {
     scenarios["env-models-several"](w);
-    w.maas = F.maasWorld("ready", { items: F.maasSeveral(F.maasModel(true), F.maasSomeoneAddedPublication({ name: "qwen3-1-7b" })) });
-    F.setMaaSPublished(w.resources, "dev-project", "qwen25-05b-instruct", true);
-    F.setMaaSPublished(w.resources, "dev-project", "qwen3-1-7b", true);
+    w.maas = F.maasWorld("ready", { items: F.maasSeveral(F.maasModel(true), F.maasSomeoneAddedPublication({ name: "qwen35-2b" })) });
+    F.setMaaSPublished(w.resources, "dev-project", "qwen35-0-8b", true);
+    F.setMaaSPublished(w.resources, "dev-project", "qwen35-2b", true);
   },
   "env-maas-foreign": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("foreign", { items: [F.maasModel(false)] }); },
   "env-maas-no-model": (w) => { scenarios["env-models-ready"](w); w.maas = F.maasWorld("ready"); },
@@ -570,7 +570,7 @@ export const scenarios = {
     w.resources.minio = { ...F.s3States.running, usedBy: ["dev-project/dspa", "old-team/dspa"], teardownBlockedReason: "2 pipeline servers use this S3 storage: dev-project/dspa, old-team/dspa. Delete them first." };
     w.resources.models = F.modelsStatus({ items: [F.modelStates.released("dev-project")], outside: [F.modelStates.released("old-team")] });
     w.resources.inferenceGateway = { ...w.resources.inferenceGateway, allowedProjects: ["openshift-ingress", "dev-project", "e2e-old", "team-x"], unusedProjects: ["e2e-old", "team-x"], goneProjects: ["e2e-old"], addedProjects: ["dev-project", "e2e-old"] };
-    w.maas = { ...F.maasWorld("ready", { items: [F.maasModel(false)] }), removing: [{ namespace: "dev-project", name: "qwen25-05b-instruct", reason: "the MaaSModelRef of model qwen25-05b-instruct in dev-project no longer exists" }] };
+    w.maas = { ...F.maasWorld("ready", { items: [F.maasModel(false)] }), removing: [{ namespace: "dev-project", name: "qwen35-0-8b", reason: "the MaaSModelRef of model qwen35-0-8b in dev-project no longer exists" }] };
   },
   // F6 and F2 (live, 2026-11-23): a model whose MaaSModelRef was deleted
   // outside this tool while it still routes through the MaaS gateway, and a
@@ -614,7 +614,7 @@ export const scenarios = {
   "env-kueue-outdated": (w) => {
     w.kueue = F.kueueWorld("ready", { samples: true });
     w.kueue.quota = "6 CPUs, 11Gi of memory and no ephemeral storage";
-    w.kueue.objects = w.kueue.objects.map((o) => (o.kind === "ClusterQueue" ? { ...o, outdated: "its quota is 6 CPUs, 11Gi of memory and no ephemeral storage; this version sets 14 CPUs, 44Gi of memory and 12Gi of ephemeral storage" } : o));
+    w.kueue.objects = w.kueue.objects.map((o) => (o.kind === "ClusterQueue" ? { ...o, outdated: "its quota is 6 CPUs, 11Gi of memory and no ephemeral storage; this version sets 14 CPUs, 60Gi of memory and 27Gi of ephemeral storage" } : o));
     w.kueue.samples = w.kueue.samples.map((s) => (s.kind === "raycluster" ? { ...s, state: "Admitted", rayState: "failed", outdated: "its head and worker have other CPU and memory than this version sets (head 1 CPU and 5Gi requested, up to 2 CPUs and 8Gi; worker 1 CPU and 3Gi requested, up to 1 CPU and 6Gi)" } : s));
   },
   "env-kueue-optin": (w) => { w.kueue = F.kueueWorld("ready", { samples: true, optIn: true }); },
@@ -653,7 +653,7 @@ export const scenarios = {
   "env-overview-three": (w) => {
     w.resources.mlflow = F.mlflowStates.running;
     w.resources.pipelineServers = F.projects.map((ns) => F.pipelineServerIn(ns));
-    w.resources.inferenceGateway = F.gatewayStates.ready(F.projects.map((ns) => `${ns}/qwen25-05b-instruct`));
+    w.resources.inferenceGateway = F.gatewayStates.ready(F.projects.map((ns) => `${ns}/qwen35-0-8b`));
     w.resources.models = F.modelsStatus({ items: F.projects.map((ns) => F.modelStates.released(ns)) });
     w.playground.items = F.projects.map((ns) => F.playgroundStates.ready(ns));
     w.maas = F.maasWorld("ready", { items: [F.maasModel(true)] });
@@ -671,7 +671,7 @@ export const scenarios = {
     w.projects = [long, ...F.projects];
     w.resources.mlflow = F.mlflowStates.foreign;
     w.resources.pipelineServers = [F.pipelineServerIn(long)];
-    w.resources.inferenceGateway = F.gatewayStates.ready([`${long}/qwen25-05b-instruct`, "dev-project/qwen25-05b-instruct"]);
+    w.resources.inferenceGateway = F.gatewayStates.ready([`${long}/qwen35-0-8b`, "dev-project/qwen35-0-8b"]);
     w.resources.models = F.modelsStatus({ imagePlan: "preset", imagePlanReason: undefined, items: [F.modelStates.imageMissing(long), F.modelStates.released("dev-project")] });
     w.playground.items = [F.playgroundStates.ready(long)];
     w.maas = F.maasWorld("foreign", { items: [F.maasModel(false)] });
@@ -754,8 +754,8 @@ scenarios["user-project-recipe-cancelled"] = (w) => {
   scenarios.user(w);
   const run = F.projectRecipeRun("dev-project", ["workbench", "model", "playground"], "stopped", 1);
   run.errorCode = "cancelled";
-  run.stopReason = "Cancelled during Model Qwen2.5 0.5B Instruct (CPU), as asked. What the run set up by then stays: Clean up removes it, or Resume continues with Model Qwen2.5 0.5B Instruct (CPU).";
-  run.steps[1] = { ...run.steps[1], title: "Model Qwen2.5 0.5B Instruct (CPU)", status: "failed", errorCode: "cancelled", message: "Cancelled by the user who started it during this step. The model stays set up, and this tool still manages it: Delete removes it. The recipe's Clean up removes what this step set up, as the part's Delete does." };
+  run.stopReason = "Cancelled during Model Qwen3.5 0.8B (CPU), as asked. What the run set up by then stays: Clean up removes it, or Resume continues with Model Qwen3.5 0.8B (CPU).";
+  run.steps[1] = { ...run.steps[1], title: "Model Qwen3.5 0.8B (CPU)", status: "failed", errorCode: "cancelled", message: "Cancelled by the user who started it during this step. The model stays set up, and this tool still manages it: Delete removes it. The recipe's Clean up removes what this step set up, as the part's Delete does." };
   run.createdParts = [{ part: "workbench" }, { part: "model" }];
   w.projectRecipes = { "dev-project": { run } };
 };
@@ -834,7 +834,7 @@ scenarios["recipe-full-running"] = (w) => {
   const steps = F.recipeSteps(rcp);
   const at = steps.findIndex(([id]) => id === "model");
   w.recipeRun = { run: F.recipeRun({ rcp, done: at }), running: true, pod: "rhoai-nightly-updater-6f7b8c9d5-x2k4p",
-    step: { step: "model-ready", status: "running", message: "Waiting for Qwen3 1.7B to serve: pulling its image on worker-2" } };
+    step: { step: "model-ready", status: "running", message: "Waiting for Qwen3.5 2B to serve: pulling its image on worker-2" } };
   RECIPE_OPERATION(w, at, [steps[at][1]], "full", steps.length);
 };
 // Steps of independent lanes run side by side (at most 3): the full

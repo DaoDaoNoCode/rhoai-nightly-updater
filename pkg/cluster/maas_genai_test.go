@@ -33,7 +33,7 @@ func TestMaaSPublish_TakesTheModelOutOfGenAIAssetsAndUnpublishRestores(t *testin
 		t.Errorf("dashboard label lost: %v", labels)
 	}
 	rec, _ := serving.ReadMaaSRecord(mc.c)
-	if g := rec.GenAI["proj/qwen25-05b-instruct"]; g.Asset != "true" || g.UseCase != "Chat" || !g.HadAsset || !g.HadUseCase {
+	if g := rec.GenAI["proj/qwen35-0-8b"]; g.Asset != "true" || g.UseCase != "Chat, Basic tool calling" || !g.HadAsset || !g.HadUseCase {
 		t.Errorf("record %+v", rec.GenAI)
 	}
 	// Setting it up again while it is published does not bring them back.
@@ -43,11 +43,11 @@ func TestMaaSPublish_TakesTheModelOutOfGenAIAssetsAndUnpublishRestores(t *testin
 	if labels, _ := modelMetaOf(mc); labels["opendatahub.io/genai-asset"] != nil {
 		t.Errorf("setup put genai-asset back while published: %v", labels)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	labels, ann = modelMetaOf(mc)
-	if labels["opendatahub.io/genai-asset"] != "true" || ann["opendatahub.io/genai-use-case"] != "Chat" {
+	if labels["opendatahub.io/genai-asset"] != "true" || ann["opendatahub.io/genai-use-case"] != "Chat, Basic tool calling" {
 		t.Errorf("not restored: %v %v", labels, ann)
 	}
 	if rec, _ := serving.ReadMaaSRecord(mc.c); len(rec.GenAI) != 0 {
@@ -64,7 +64,7 @@ func TestMaaSPublish_TheModelRefIsOwnedByTheModelAndCarriesItsDescription(t *tes
 	mc := publishedMaaSCluster(t)
 	uid := mc.f.get(testModelPath)["metadata"].(map[string]any)["uid"].(string)
 	meta := mc.f.get(tMaaSRef)["metadata"].(map[string]any)
-	want := `[{"apiVersion":"serving.kserve.io/v1alpha2","blockOwnerDeletion":false,"kind":"LLMInferenceService","name":"qwen25-05b-instruct","uid":"` + uid + `"}]`
+	want := `[{"apiVersion":"serving.kserve.io/v1alpha2","blockOwnerDeletion":false,"kind":"LLMInferenceService","name":"qwen35-0-8b","uid":"` + uid + `"}]`
 	if got := jsonOf(meta["ownerReferences"]); got != want {
 		t.Errorf("ownerReferences %s, want %s", got, want)
 	}
@@ -82,7 +82,7 @@ func TestMaaSUnpublish_InAProjectTheGatewayDoesNotListSaysSo(t *testing.T) {
 	mc := publishedMaaSCluster(t)
 	setListeners(t, mc, namesList("openshift-ingress"))
 	before := len(mc.f.mutations())
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -96,7 +96,7 @@ func TestMaaSUnpublish_InAProjectTheGatewayDoesNotListSaysSo(t *testing.T) {
 	}
 	// A listed project needs no word.
 	mc2 := publishedMaaSCluster(t)
-	res, _ = runMaaSOp(t, mc2.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ = runMaaSOp(t, mc2.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if strings.Contains(res.Message, "direct address") {
 		t.Errorf("listed project: %q", res.Message)
 	}
@@ -111,10 +111,10 @@ func TestMaaSUnpublish_AfterGarbageCollectionTookTheModelRef(t *testing.T) {
 	deleteFakeObject(mc, testModelPath)
 	deleteFakeObject(mc, tMaaSRef)
 	st, _ := GetMaaSStatus(mc.c)
-	if len(st.Items) != 0 || len(st.Removing) != 1 || st.Removing[0].Reason != "model qwen25-05b-instruct in proj no longer exists" {
+	if len(st.Items) != 0 || len(st.Removing) != 1 || st.Removing[0].Reason != "model qwen35-0-8b in proj no longer exists" {
 		t.Fatalf("items %+v, removing %+v", st.Items, st.Removing)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	if rec, _ := serving.ReadMaaSRecord(mc.c); len(rec.Published) != 0 || len(rec.GenAI) != 0 || len(rec.ModelRefs) != 0 {

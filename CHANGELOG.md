@@ -20,10 +20,10 @@ own. See [CONTRIBUTING.md](CONTRIBUTING.md#releases).
 
 ## [5.0.0] - unreleased
 
-Template revision 9: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-to-v500)). Revision 9
-(from 8, which the 5.0.0 pre-releases up to alpha.3 have) adds the ServiceAccount
-rule for APIServices; an alpha install shows "deployment is out of date" until
-it is redeployed.
+Template revision 10: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-to-v500)). Revision 10
+(from 9, which 5.0.0-alpha.4 has; 8 up to alpha.3) adds the new chat models'
+names to the ServiceAccount's HTTPRoute and MaaSModelRef rules; a pre-release
+install shows "deployment is out of date" until it is redeployed.
 
 ### Added
 
@@ -385,6 +385,38 @@ it is redeployed.
   registry's Service); the ServiceAccount's RBAC is unchanged.
 
 ### Changed
+
+- **The CPU model catalog moves to Qwen3.5 and Granite Embedding R2.** New:
+  `qwen35-0-8b` (Qwen3.5 0.8B, the new default chat model; it can call
+  tools, but not reliably), `qwen35-2b` (Qwen3.5 2B, the model for tool
+  calling and MCP, thinking off by default), `qwen35-4b` (Qwen3.5 4B, more
+  reliable tool calling for larger workers) and
+  `granite-embedding-english-r2` (768 dimensions, texts up to 8192 tokens).
+  Retired: `qwen25-05b-instruct`, `qwen3-1-7b` and
+  `granite-embedding-125m-english` are no longer offered on the Models tab,
+  in new recipe runs or for a project's models (a new run naming one is
+  refused, never switched to another model), but models of them this tool
+  set up stay manageable: listed with a "retired from the catalog" note,
+  checked, published, unpublished, deleted, cleaned up, and set up again in
+  place exactly as their entry says (which gives a model set up by 4.0.1 or
+  earlier `--enable-force-include-usage` and its token, so it can be
+  published). A recorded recipe run that sets one up resumes only where
+  this tool already has it in the project, checked before any step. A
+  recipe with no model now sets up Qwen3.5 0.8B; runs and MaaS records
+  written by 5.0.0-alpha.4 or earlier that name no model keep meaning
+  Qwen2.5. API requests that delete, unpublish or check a model must name
+  it. To use Granite R2 for data embedded with Granite 125M, embed it again
+  (the same 768 dimensions, other vectors); the dashboard playground's own
+  built-in embedding model does not change, and R2's 8192 tokens take the
+  playground's 800-token chunks, which 125M's 512 refused. The new models
+  need a vLLM CPU image of Red Hat AI Inference 3.5.0 or later (RHOAI 3.6
+  GA and 3.7 presets); their memory sizes are provisional until measured
+  again. The Kueue setup's quota grows with the largest model to 14 CPUs,
+  60Gi and 27Gi of ephemeral storage; a ClusterQueue or hardware profile an
+  earlier version made reads outdated only when it is too small for a model
+  offered, naming them. A registry with the sample of before 5.0.0
+  (Qwen2.5) shows it as the sample; a new registry's sample is Qwen3.5
+  0.8B.
 
 - **User Environment: the project recipe card is easier to use.** It sits at
   the top of the project, right under the project picker, and has two
@@ -2194,6 +2226,11 @@ it is redeployed.
 
 ### Known issues
 
+- **Qwen3.5 on an older CPU preset image.** Qwen3.5 needs a vLLM CPU image of
+  Red Hat AI Inference 3.5.0 or later. Choosing an older CPU preset image (or
+  a `VLLM_CPU_IMAGE` that old) makes the model restart over and over; use the
+  newest released Red Hat image instead (**Use the newest released Red Hat
+  image** when setting it up again).
 - **Some stopped hard resets can only be cleared by another hard reset.**
   A reset of 5.0.0-alpha.4 or earlier that stopped after its create has no
   create id, so **Finish the hard reset** refuses its DataScienceCluster;

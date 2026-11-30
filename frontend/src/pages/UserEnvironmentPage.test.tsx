@@ -37,7 +37,7 @@ describe("Environment for a user who is not a cluster-admin", () => {
     expect(await screen.findByRole("link", { name: "Download sample-artifact-check.yaml" })).toBeInTheDocument();
     // Models, playground, MLflow sample data.
     // The models and InferenceServices of the generated contract fixture (pkg/api TestFrontendContract).
-    expect(within(part("Models")).getByRole("grid", { name: "Models in dev-project" })).toHaveTextContent("Qwen2.5 0.5B Instruct (CPU)");
+    expect(within(part("Models")).getByRole("grid", { name: "Models in dev-project" })).toHaveTextContent("Qwen3.5 0.8B (CPU)");
     const isvcs = within(part("Models")).getByRole("grid", { name: "InferenceServices in dev-project" });
     expect(isvcs).toHaveTextContent("iris");
     expect(isvcs).toHaveTextContent("Loading");

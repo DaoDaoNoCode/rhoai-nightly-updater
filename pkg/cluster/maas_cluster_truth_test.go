@@ -16,7 +16,7 @@ import (
 // action buttons solely from this tool's persisted record; publications
 // whose project or model no longer exist are pruned without manual steps.
 
-const tModel = "qwen25-05b-instruct"
+const tModel = "qwen35-0-8b"
 
 // deleteProject clears the project's namespace and all resources under it,
 // mirroring what happens after a project delete completes on the cluster.
@@ -93,7 +93,7 @@ func TestMaaSStatus_AFailedRemovalIsAProblemWithItsError(t *testing.T) {
 func staleRecordCluster(t *testing.T) *modelsCluster {
 	t.Helper()
 	mc := publishedCluster(t)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	rec, err := serving.ReadMaaSRecord(mc.c)
