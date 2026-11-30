@@ -399,7 +399,7 @@ export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, k
                   <Content component="p">
                     Clean up could not verify that the keys of {unverified.join(", ")} are revoked, and keys outlive the realm.{" "}
                     {k.keysCommands
-                      ? `List them with these commands and ${k.keysCaution ? "revoke only keys you can attribute to the test user (made after the realm was connected)" : "revoke any listed"}: they reach maas-api through a port-forward, never through the MaaS gateway, and send no token. Then finish the clean-up.`
+                      ? `List them with these commands and revoke only keys you can attribute to the test user (made after the realm was connected): they reach maas-api through a port-forward, never through the MaaS gateway, and send no token. Then finish the clean-up.`
                       : "Clean up has not yet seen the MaaS gateway stop accepting the realm, so a listing now would prove nothing. Run Clean up again: it gives the commands once the gateway no longer accepts the realm."}
                   </Content>
                 </StackItem>

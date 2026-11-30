@@ -294,7 +294,7 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	}
 	switch n, err := readKeycloakAccessPolicies(c); {
 	case err != nil:
-		return m.Fail("keycloak-check", fmt.Sprintf("Cannot read MaaS's access policies, so this tool cannot tell whether MaaS would add the sign-in to its gateway: %v. Nothing was changed.", err), keycloakCode(err), "access policies read failed")
+		return m.Fail("keycloak-check", "Cannot read MaaS's access policies ("+kube.FactReadProblem(err)+"), so this tool cannot tell whether MaaS would add the sign-in to its gateway. Nothing was changed.", keycloakCode(err), "access policies read failed")
 	case n == 0:
 		return m.Fail("keycloak-check", keycloakNoAccessPolicy+" Nothing was changed.", "prerequisites", "no access policy")
 	}
@@ -812,6 +812,9 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 	var keyLines string
 	// sweptAt: when a sweep ended while the tenant accepted the realm.
 	var sweptAt time.Time
+	// probeBaseline: the gateway accepted the probe user's token in this
+	// run's sweep, so its later refusals mean the realm was dropped.
+	probeBaseline := false
 	tenantNames := tenFound && expected != "" && len(ten.Spec.OIDC) > 0 && ten.issuer() == expected
 	confirmWhy := ""
 	if req.ConfirmKeysRevoked {
@@ -872,6 +875,9 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 			default:
 				left = revokeKeycloakUserKeys(c.Context(), host, issuer, data[keycloakClientSecretKey], name, data[u.Key], legacy)
 			}
+			if u.Kind == keycloakUsers[0].Kind && left.accepted {
+				probeBaseline = true
+			}
 			line := fmt.Sprintf("%s: %d revoked", name, left.revoked)
 			if left.problem != "" {
 				line += "; not verified (" + left.problem + ")"
@@ -916,6 +922,9 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		} else {
 			m.Step("keycloak-keys", "success", keyLines)
 		}
+	}
+	if len(rec.KeysUnverified) > 0 && expected == "" {
+		return m.Fail("keycloak-tenant", "The test users' MaaS API keys are not verified, and no issuer of the realm is recorded or marked on the tenant, so this tool cannot check whether MaaS still accepts the realm. Keycloak and the rest are kept, and no key commands are given: a listing could not be trusted. "+next, "keys_unverified", "no issuer")
 	}
 	if res, stop := keycloakStopped(m, "keycloak-tenant", next); stop {
 		return res, nil
@@ -974,7 +983,7 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 	wasPending := rec.AuthIssuerPending != ""
 	if len(issuers) > 0 {
 		evidence := wasPending || rec.WasConnected || len(rec.KeysUnverified) > 0
-		ok, drop, err := keycloakWaitGatewayDrop(c, rec, expected, issuers, evidence)
+		ok, drop, err := keycloakWaitGatewayDrop(c, rec, expected, issuers, evidence, probeBaseline)
 		if err != nil || !ok {
 			msg := drop.timeoutText(keycloakAuthTimeout, err)
 			if n, rerr := readKeycloakAccessPolicies(c); rerr == nil && n == 0 {
@@ -1117,18 +1126,18 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 			}
 			why = keyLines + "; a key made " + when + " cannot be ruled out, and keys outlive the realm"
 		}
-		revoke := "revoke any listed"
-		caution := keycloakLegacyCaution(rec.KeysUnverified)
-		if caution != "" {
-			revoke = "revoke only keys you can attribute to the test user (made after the realm was connected)"
+		cmds, noCmds := keycloakKeyCommands(c, rec.KeysUnverified)
+		msg := done + " Not verified: " + why + ". The MaaS gateway no longer accepts the realm: list their keys with the commands in the log (they do not cross the MaaS gateway, and page through more than 100), revoke only keys you can attribute to the test user (made after the realm was connected), then choose that you revoked them on the MaaS tab."
+		if noCmds != "" {
+			msg = done + " Not verified: " + why + ". The commands that list their keys cannot be given: " + noCmds + "."
 		}
-		msg := done + " Not verified: " + why + ". The MaaS gateway no longer accepts the realm: list their keys with the commands in the log (they do not cross the MaaS gateway), " + revoke + ", then choose that you revoked them on the MaaS tab."
-		if caution != "" {
+		if caution := keycloakLegacyCaution(rec.KeysUnverified); caution != "" {
 			msg += " " + caution
 		}
 		res, _ := m.Fail("keycloak-keys", msg, "keys_unverified", "keys not verified")
-		infra, _ := MaaSInfraNamespace(c)
-		res.Logs = append(res.Logs, KeycloakAdminKeyCommands(infra, rec.KeysUnverified))
+		if cmds != "" {
+			res.Logs = append(res.Logs, cmds)
+		}
 		return res, nil
 	}
 	return m.Done(done)
@@ -1185,7 +1194,11 @@ func (d keycloakGatewayDrop) evidence() string {
 func (d keycloakGatewayDrop) timeoutText(timeout time.Duration, err error) string {
 	switch {
 	case err != nil || d.auth.names:
-		return fmt.Sprintf("The MaaS gateway's AuthPolicy still names the realm after %s%s, so Keycloak is kept (MaaS would still trust it).", timeout, errSuffixText(err))
+		read := ""
+		if err != nil {
+			read = " (or cannot be read: " + kube.FactReadProblem(err) + ")"
+		}
+		return fmt.Sprintf("The MaaS gateway's AuthPolicy still names the realm after %s%s, so Keycloak is kept (MaaS would still trust it).", timeout, read)
 	case d.probe.state == "accepted":
 		return fmt.Sprintf("The MaaS gateway's AuthPolicy no longer names the realm, but after %s the gateway still accepts a test user's token (%s), so Keycloak is kept (MaaS still trusts it).", timeout, d.probe.why)
 	}
@@ -1208,7 +1221,11 @@ func (d keycloakGatewayDrop) timeoutText(timeout time.Duration, err error) strin
 // wait, from the live and admitted issuer only (keycloakLiveIssuer), and
 // goes only to the read-only GET /maas-api/v1/api-keys/config: no key is
 // ever made.
-func keycloakWaitGatewayDrop(c *kube.Client, rec KeycloakRecord, expected string, issuers []string, evidence bool) (bool, keycloakGatewayDrop, error) {
+//
+// baseline: the gateway accepted the probe user's token in this run's
+// sweep. Without it the refusals may be the gateway's answer to that token
+// from before the removal, so only Kuadrant's status can verify the drop.
+func keycloakWaitGatewayDrop(c *kube.Client, rec KeycloakRecord, expected string, issuers []string, evidence, baseline bool) (bool, keycloakGatewayDrop, error) {
 	var last keycloakGatewayDrop
 	var host, token string
 	tried := false
@@ -1246,7 +1263,7 @@ func keycloakWaitGatewayDrop(c *kube.Client, rec KeycloakRecord, expected string
 		if auth.enforced {
 			return true, nil
 		}
-		if last.rejections < 2 {
+		if !baseline || last.rejections < 2 {
 			return false, nil
 		}
 		again, err := readKeycloakGatewayAuth(cc, issuers)

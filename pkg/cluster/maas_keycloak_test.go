@@ -1577,8 +1577,13 @@ func TestKeycloakCleanupOneRefusalIsNotProof(t *testing.T) {
 	if st, _ := GetKeycloakStatus(k.u); st.KeysCommands != "" || !strings.HasPrefix(st.CleanupPlan[0], "Run Clean up again: it waits") {
 		t.Fatalf("status: %+v", st)
 	}
-	// Two refusals in a row and the AuthPolicy read again: verified.
+	// A retry has no baseline (this run's sweep never saw the gateway
+	// accept the token): only Kuadrant's status verifies the drop.
 	k.idp.detachedConfig = []int{http.StatusUnauthorized}
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "timeout" || !k.f.has(kcCR) {
+		t.Fatalf("retry without a baseline: %+v", res)
+	}
+	k.authNotEnforced = false
 	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" || k.f.has(kcCR) || !strings.Contains(res.Message, "no longer accepts the realm") {
 		t.Fatalf("%+v", res)
 	}
@@ -1745,7 +1750,27 @@ func TestKeycloakStatusHidesKeyCommandsWithoutAGatewayRead(t *testing.T) {
 // with or without a read of the AuthPolicy; the run refuses a confirmation.
 // An issuer Clean up recovers from the tenant's mark is recorded.
 func TestKeycloakNoIssuerNoKeyCommands(t *testing.T) {
+	// Keycloak still there, the tenant detached without the mark, no
+	// issuer recorded: Clean up stops before it deletes anything, gives no
+	// commands and does not say MaaS dropped the realm.
 	k := newKCCluster(t)
+	k.setUp(t)
+	rec0 := k.record(t)
+	rec0.Issuer, rec0.KeysUnverified = "", []string{"rnu-kc:org-admin"}
+	data0, _ := json.Marshal(rec0)
+	if err := serving.WriteKeycloakRecordForTest(k.u, string(data0)); err != nil {
+		t.Fatal(err)
+	}
+	k.f.putJSON(kcTenant, `{"metadata":{"name":"models-as-a-service","resourceVersion":"9"},"spec":{},"status":{"tenantNamespace":"models-as-a-service","conditions":[{"type":"Ready","status":"True"}]}}`)
+	before := len(k.f.mutations())
+	res0, _ := k.run(t, "teardown")
+	out0, _ := json.Marshal(res0)
+	if res0.ErrorCode != "keys_unverified" || strings.Contains(string(out0), "X-MaaS-Username") || strings.Contains(res0.Message, "no longer accepts the realm") || !k.f.has(kcCR) ||
+		slices.ContainsFunc(k.f.mutations()[before:], func(m string) bool { return strings.HasPrefix(m, "DELETE ") }) {
+		t.Fatalf("no issuer: %+v %v", res0, k.f.mutations()[before:])
+	}
+
+	k = newKCCluster(t)
 	k.setUp(t)
 	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" {
 		t.Fatalf("%+v", res)
@@ -1878,5 +1903,63 @@ func TestKeycloakGatewayAuthRuleShapes(t *testing.T) {
 		if err != nil || st.GatewayNamesRealm != (shape != "none") {
 			t.Fatalf("%s: %v %v", shape, st.GatewayNamesRealm, err)
 		}
+	}
+}
+
+// maas-api's namespace goes into the manual commands: one that is not a
+// DNS-1123 label, or cannot be read, gives no commands, in the Clean up
+// result and in the status, and says so.
+func TestKeycloakKeyCommandsNeedAUsableInfraNamespace(t *testing.T) {
+	const tc = "/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maastenantconfigs/default-tenant"
+	for name, setBad := range map[string]func(k *kcCluster){
+		"invalid":    func(k *kcCluster) { k.f.putJSON(tc, `{"status":{"infraNamespace":"x; touch /tmp/pwned"}}`) },
+		"unreadable": func(k *kcCluster) { k.f.fail["GET "+tc] = http.StatusForbidden },
+	} {
+		k := newKCCluster(t)
+		k.setUp(t)
+		setBad(k)
+		res, _ := k.run(t, "teardown")
+		out, _ := json.Marshal(res)
+		if res.ErrorCode != "keys_unverified" || strings.Contains(string(out), "pwned") || strings.Contains(string(out), "port-forward") || !strings.Contains(res.Message, "The commands that list their keys cannot be given") {
+			t.Fatalf("%s result: %+v", name, res)
+		}
+		st, _ := GetKeycloakStatus(k.u)
+		if st.KeysCommands != "" || !strings.Contains(st.CleanupPlan[0], "cannot be shown") {
+			t.Fatalf("%s status: %+v", name, st)
+		}
+	}
+}
+
+// A refused read of the access policies is said by its status only: the
+// API server's text (a user name, anything it quotes) stays out of the
+// result and the stream, and the error still classifies.
+func TestKeycloakAccessPolicyReadErrorIsNotEchoed(t *testing.T) {
+	k := newKCCluster(t)
+	const path = "GET /apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maasauthpolicies"
+	k.f.fail[path] = http.StatusForbidden
+	k.f.failMessage[path] = `maasauthpolicies is forbidden: User "alice-secret-user" cannot list MARKER-7f3a`
+	res, events := k.run(t, "setup")
+	out, _ := json.Marshal([]any{res, events})
+	if res.Success || res.ErrorCode == "" || strings.Contains(string(out), "alice-secret-user") || strings.Contains(string(out), "MARKER-7f3a") || !strings.Contains(res.Message, "HTTP 403") {
+		t.Fatalf("%s", out)
+	}
+	st, _ := GetKeycloakStatus(k.u)
+	if so, _ := json.Marshal(st); strings.Contains(string(so), "alice-secret-user") || strings.Contains(string(so), "MARKER-7f3a") {
+		t.Fatalf("status: %s", so)
+	}
+}
+
+// The two-refusal fallback needs a baseline: the gateway already refused
+// the probe user's token before the realm was removed, so refusals after
+// it prove nothing and the drop stays unverified.
+func TestKeycloakRefusalsNeedABaseline(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.authNotEnforced = true
+	k.idp.configStatus = http.StatusUnauthorized
+	k.idp.detachedConfig = []int{http.StatusUnauthorized}
+	res, _ := k.run(t, "teardown")
+	if res.ErrorCode != "timeout" || k.record(t).DropVerified != "" || !k.f.has(kcCR) {
+		t.Fatalf("%+v %+v", res, k.record(t))
 	}
 }
