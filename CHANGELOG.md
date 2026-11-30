@@ -384,6 +384,25 @@ install shows "deployment is out of date" until it is redeployed.
   (create, get, delete and, for that check, list ModelRegistries; get the
   registry's Service); the ServiceAccount's RBAC is unchanged.
 
+- **Dismiss this hard reset.** The Components page's card of a stopped
+  hard reset has a second action that forgets the recorded hard reset
+  (`POST /api/components/dsc/hard-reset/dismiss`, cluster-admins, under
+  the operation lock): it clears only the record in ConfigMap
+  `rhoai-nightly-updater-operation` (key `dscHardReset`), and nothing on
+  the cluster changes. Its confirmation says what that gives up: the tool
+  stops putting back the marks the reset had not put back yet, so those
+  fields count as set by someone else; marks already back stay and still
+  apply. Its review token covers the record exactly as stored and is its
+  own (a token reviewed for Finish never dismisses, and the other way
+  round), and the clear is a JSON Patch that tests that stored value, so a
+  record edited or replaced since the review is kept. The page offers it
+  only when the server would allow it: not while an earlier create of the
+  reset may still be stored, nor while an operation runs. A record Finish
+  cannot act on (a DataScienceCluster that is not the reset's, or one being
+  deleted) and one of a reset stopped before its delete are now shown with
+  only this action. No new permission: the record write is the existing
+  `patch` on that ConfigMap.
+
 ### Changed
 
 - **The CPU model catalog moves to Qwen3.5 and Granite Embedding R2.** New:
@@ -2231,13 +2250,13 @@ install shows "deployment is out of date" until it is redeployed.
   a `VLLM_CPU_IMAGE` that old) makes the model restart over and over; use the
   newest released Red Hat image instead (**Use the newest released Red Hat
   image** when setting it up again).
-- **Some stopped hard resets can only be cleared by another hard reset.**
-  A reset of 5.0.0-alpha.4 or earlier that stopped after its create has no
-  create id, so **Finish the hard reset** refuses its DataScienceCluster;
-  and Finish refuses for good once the installed CSV or the CRD's storage
-  version changed since the reset. The record stays and the kept fields
-  keep no mark of this tool (Clean up treats them as set by someone else)
-  until another hard reset replaces the record.
+- **Some stopped hard resets cannot be finished, only dismissed.** A reset
+  of 5.0.0-alpha.4 or earlier that stopped after its create has no create
+  id, so **Finish the hard reset** refuses its DataScienceCluster; and
+  Finish refuses for good once the installed CSV or the CRD's storage
+  version changed since the reset. **Dismiss this hard reset** forgets the
+  record; the marks it had not put back stay missing (Clean up treats those
+  fields as set by someone else).
 
 ## [4.0.1] - 2026-11-25
 

@@ -1026,6 +1026,15 @@ export interface DSCPendingHardReset {
    * (up to 90 seconds after it started): Finish creates nothing until then.
    */
   earlierCreatePending?: boolean;
+  /** Why Finish cannot act on the DataScienceCluster that exists: only Dismiss is offered, and token is "". */
+  blocked?: string;
+  /** Binds "Dismiss this hard reset" to this record; never the Finish token. */
+  dismissToken: string;
+  /** How many of this tool's marks on kept fields the record names (those not back yet are what dismissing gives up). */
+  fieldMarks: number;
+  /** Whether Dismiss is allowed now (the server's own checks), and why not. */
+  canDismiss: boolean;
+  dismissBlocked?: string;
 }
 
 /** One change of a plan (pkg/types DSCChange). */

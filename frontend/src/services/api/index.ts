@@ -7,7 +7,7 @@ export { STREAM_IDLE_TIMEOUT_MS, streamSSE } from './stream';
 export type { StreamDetachReason, StreamDoneHandler, StreamDetachHandler, StreamOptions } from './stream';
 export { getStatus, getOperation, cancelOperation, isUserOperation, getSummary, getVersion, getUpdateCheck, updateOperator, testPullSecret, verifyNodes, checkNodePull, createPullSecret, copyPullSecretForRegistry, removeRegistryPullCopy, planNodeSetup, streamNodeSetup, fetchLatestNightly, fetchNightlyTags, trackPageView, trackFeature, getUserPermissions, streamUpdate, streamReinstall, streamRefresh } from './operator';
 export type { OperatorOperationOptions } from './operator';
-export { getComponents, getComponentsWithLabels, getDSCPreview, createDSC, repairDSC, getDSCManager, getDSCPlan, setDSCManagementState, finishDSCHardReset, runDSCPlan, streamDSCHardReset, assistRolloutFor } from './components';
+export { getComponents, getComponentsWithLabels, getDSCPreview, createDSC, repairDSC, getDSCManager, getDSCPlan, setDSCManagementState, finishDSCHardReset, dismissDSCHardReset, runDSCPlan, streamDSCHardReset, assistRolloutFor } from './components';
 export type { DSCPreviewResponse } from './components';
 export { getBuildExplorerTags, getBuildExplorerContent, getBuildContains } from './buildExplorer';
 export type { ContainsQuery } from './buildExplorer';

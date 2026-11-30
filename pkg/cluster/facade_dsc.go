@@ -43,6 +43,11 @@ func FinishDSCHardReset(c *Client, req types.DSCFinishRequest) (*types.Operation
 	return dsc.FinishHardReset(c, req)
 }
 
+// DismissDSCHardReset is dsc.DismissHardReset.
+func DismissDSCHardReset(c *Client, req types.DSCFinishRequest) (*types.OperationResponse, error) {
+	return dsc.DismissHardReset(c, req)
+}
+
 // CreateDefaultDSC is dsc.CreateDefault.
 func CreateDefaultDSC(c *Client) (*types.OperationResponse, error) {
 	return dsc.CreateDefault(c)

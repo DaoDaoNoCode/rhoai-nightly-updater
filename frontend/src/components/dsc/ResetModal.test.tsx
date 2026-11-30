@@ -113,8 +113,8 @@ describe("durationText", () => {
 });
 
 describe("FinishHardReset", () => {
-  const reviewed: DSCPendingHardReset = { name: "default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", startedAt: "2026-11-30T10:00:00Z", token: "aaaaaaaaaaaaaaaaaaaaaaaa", adopt: true };
-  const replaced: DSCPendingHardReset = { ...reviewed, adopt: false, token: "bbbbbbbbbbbbbbbbbbbbbbbb" };
+  const reviewed: DSCPendingHardReset = { name: "default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", startedAt: "2026-11-30T10:00:00Z", token: "aaaaaaaaaaaaaaaaaaaaaaaa", adopt: true, dismissToken: "cccccccccccccccccccccccc", fieldMarks: 3, canDismiss: true };
+  const replaced: DSCPendingHardReset = { ...reviewed, adopt: false, token: "bbbbbbbbbbbbbbbbbbbbbbbb", dismissToken: "dddddddddddddddddddddddd" };
 
   it("sends the token of the hard reset the dialog showed", async () => {
     const api = stubApi({ "POST /api/components/dsc/hard-reset/finish": { success: true, message: "done", logs: [] } });
@@ -134,5 +134,46 @@ describe("FinishHardReset", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Finish the hard reset?" })).not.toBeInTheDocument());
     expect(screen.getByText("The hard reset changed while you were reviewing it")).toBeInTheDocument();
     expect(api.bodies["POST /api/components/dsc/hard-reset/finish"] ?? []).toEqual([]);
+  });
+});
+
+describe("Dismiss this hard reset", () => {
+  const stuck: DSCPendingHardReset = { name: "default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", startedAt: "2026-11-30T10:00:00Z", token: "", dismissToken: "eeeeeeeeeeeeeeeeeeeeeeee", fieldMarks: 3, canDismiss: true,
+    blocked: "DataScienceCluster default-dsc now exists, so there is nothing to finish." };
+
+  it("says what dismissing gives up and sends the dismiss token it opened with", async () => {
+    const api = stubApi({ "POST /api/components/dsc/hard-reset/dismiss": { success: true, message: "done", logs: [] } });
+    render(<FinishHardReset pending={stuck} disabledReason={null} onDone={() => {}} />);
+    expect(screen.getByText("A hard reset left its record behind")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Finish the hard reset" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss this hard reset" }));
+    const dialog = await screen.findByRole("dialog", { name: "Dismiss this hard reset?" });
+    expect(within(dialog).getByText(/Nothing on the cluster changes/)).toBeInTheDocument();
+    expect(within(dialog).getByText("This changes only this tool's own record:")).toBeInTheDocument();
+    expect(within(dialog).getByText(/stops putting back the marks this reset recorded \(3\) that are not back on the DataScienceCluster yet/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Marks already back stay and still apply/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(api.bodies["POST /api/components/dsc/hard-reset/dismiss"]).toEqual([{ name: "default-dsc", token: stuck.dismissToken }]));
+    expect(api.bodies["POST /api/components/dsc/hard-reset/finish"] ?? []).toEqual([]);
+  });
+
+  it("closes when a refresh changes the record, and never sends the new token", async () => {
+    const api = stubApi({ "POST /api/components/dsc/hard-reset/dismiss": { success: true, message: "done", logs: [] } });
+    const { rerender } = render(<FinishHardReset pending={stuck} disabledReason={null} onDone={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss this hard reset" }));
+    await screen.findByRole("dialog", { name: "Dismiss this hard reset?" });
+    rerender(<FinishHardReset pending={{ ...stuck, dismissToken: "ffffffffffffffffffffffff" }} disabledReason={null} onDone={() => {}} />);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Dismiss this hard reset?" })).not.toBeInTheDocument());
+    expect(screen.getByText("The hard reset changed while you were reviewing it")).toBeInTheDocument();
+    expect(api.bodies["POST /api/components/dsc/hard-reset/dismiss"] ?? []).toEqual([]);
+  });
+
+  it("is held as the server says, with its reason, also while the DataScienceCluster exists", async () => {
+    const reason = "A hard reset sent its create of DataScienceCluster default-dsc at 2026-11-30T10:00:00Z, and the API server may still store it for up to 1m30s after that. Nothing was changed; check again after that time.";
+    render(<FinishHardReset pending={{ ...stuck, blocked: undefined, adopt: true, token: "aaaaaaaaaaaaaaaaaaaaaaaa", canDismiss: false, dismissBlocked: reason }} disabledReason={null} onDone={() => {}} />);
+    const button = screen.getByRole("button", { name: "Dismiss this hard reset" });
+    expect(isOff(button)).toBe(true);
+    fireEvent.mouseEnter(button);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(/may still store it/);
   });
 });

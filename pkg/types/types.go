@@ -732,6 +732,19 @@ type DSCPendingHardReset struct {
 	// stored, and the API server may still store it (up to 90 seconds after
 	// it started). Finish creates nothing until then.
 	EarlierCreatePending bool `json:"earlierCreatePending,omitempty"`
+	// Blocked says why Finish does nothing on the DataScienceCluster that
+	// exists (not the one the reset created, or being deleted): the record
+	// can only be dismissed then, and Token is "".
+	Blocked string `json:"blocked,omitempty"`
+	// DismissToken binds "Dismiss this hard reset" to this record exactly
+	// as stored; it is never Token. FieldMarks is how many marks of this
+	// tool the record names (those not back yet are what dismissing it
+	// gives up). CanDismiss says whether Dismiss is allowed now, with the
+	// same checks as its endpoint; DismissBlocked why not.
+	DismissToken   string `json:"dismissToken"`
+	FieldMarks     int    `json:"fieldMarks"`
+	CanDismiss     bool   `json:"canDismiss"`
+	DismissBlocked string `json:"dismissBlocked,omitempty"`
 }
 
 // DSCFinishRequest is the body of POST /api/components/dsc/hard-reset/finish.
