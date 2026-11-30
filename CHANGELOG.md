@@ -22,8 +22,8 @@ own. See [CONTRIBUTING.md](CONTRIBUTING.md#releases).
 
 Template revision 9: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-to-v500)). Revision 9
 (from 8, which the 5.0.0 pre-releases up to alpha.3 have) adds the ServiceAccount
-rules for APIServices and ModelExpressServers; an alpha install shows "deployment
-is out of date" until it is redeployed.
+rule for APIServices; an alpha install shows "deployment is out of date" until
+it is redeployed.
 
 ### Added
 
@@ -62,10 +62,12 @@ is out of date" until it is redeployed.
   being deleted included, so the hard reset, setting kserve to Removed, the
   repair and Clean up now count those as they count LLMInferenceServices: the plan blocks, the change checks again right
   before its write or delete, and one stuck terminating is called so. No
-  ModelExpressServer API means none; any other failed read blocks. New
-  ServiceAccount rule (owner-approved 2026-11-30): `list` on
-  `modelexpress.opendatahub.io` `modelexpressservers`, read as metadata only
-  ([SECURITY.md](SECURITY.md#reading-modelexpressservers-500)).
+  ModelExpressServer API means none; any other failed read blocks. They
+  are listed, metadata only, with the signed-in cluster-admin's own token
+  (the plan, Diagnostics and every change carry it; without it the check
+  blocks); the ServiceAccount gets no permission for them, as a server's
+  spec can hold a Redis URL with credentials (owner decision 2026-11-30;
+  [SECURITY.md](SECURITY.md#reading-modelexpressservers-500)).
 - **MaaS test sign-in (Keycloak).** On the MaaS tab, for cluster-admins
   once MaaS's tenant is Ready: a Red Hat build of Keycloak with three test
   users (`rnu-kc-org-admin`, `rnu-kc-org-member`, `rnu-kc-no-org`) connected

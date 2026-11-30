@@ -355,3 +355,36 @@ func TestKServeNotBlockedWhenDiscoveryConfirmsNoModelExpressServers(t *testing.T
 		t.Fatalf("kserve blocked for %q", got)
 	}
 }
+
+// ModelExpressServers are read with the signed-in admin's own token only,
+// also in the plan (whose client is the ServiceAccount's): a server's spec
+// can hold a Redis URL with credentials, and the ServiceAccount is granted
+// no read of them.
+func TestModelExpressServersAreReadWithTheSignedInUsersToken(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	putMES(f, false, true)
+	mustPlan(t, c, "toggle", "kserve", "Removed", false)
+	calls := f.callsTo(http.MethodGet, mesListPath)
+	if len(calls) == 0 {
+		t.Fatal("ModelExpressServers not listed")
+	}
+	for _, call := range append(calls, f.callsTo(http.MethodGet, mesGroupPath)...) {
+		if call.Token != fakeUserToken {
+			t.Fatalf("%s read with token %q", call.Path, call.Token)
+		}
+	}
+}
+
+// With no signed-in user the check cannot tell, and blocks (fail closed).
+func TestModelExpressServerCheckWithoutASignedInUserBlocks(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	serveMES(f)
+	c.SetSignedInUser(nil)
+	got := blockOf(mustPlan(t, c, "toggle", "kserve", "Removed", false), "kserve")
+	if len(got) != 1 || !strings.Contains(got[0], "ModelExpressServers are read with your own sign-in, and this request has none") {
+		t.Fatalf("kserve blocked for %q", got)
+	}
+	if n := len(f.callsTo(http.MethodGet, mesListPath)); n != 0 {
+		t.Fatalf("listed ModelExpressServers %d times", n)
+	}
+}

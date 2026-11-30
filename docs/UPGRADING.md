@@ -561,8 +561,7 @@ nobody signs in again. The template changes two things:
    InferenceServices. The Playground and MLflow samples status now read with
    the signed-in user's own token. It gains only `list` rules for reads:
    the Observability tab's status (LokiStacks, PersesDashboards,
-   StorageClasses), Diagnostics' Aggregated APIs (APIServices) and the
-   check for what holds kserve (ModelExpressServers, metadata only).
+   StorageClasses) and Diagnostics' Aggregated APIs (APIServices).
 
 What users notice:
 

@@ -78,6 +78,12 @@ var rbacCallsNotUsingTheSAToken = map[string]string{
 	// own client, and refuses without one (conversionBlocker). The
 	// ServiceAccount is granted none of those kinds on purpose.
 	"diagnostics_disable.go:listConversionObjects": "component removal: lists the objects of a CRD whose conversion webhook the component serves, with the signed-in user's token",
+	// What holds kserve: the ModelExpressServers carrying the module's
+	// auth-delegator finalizer, listed (metadata only) with the signed-in
+	// cluster-admin's own client, and refused without one
+	// (component_users.go componentUsers). A server's spec can hold a
+	// Redis URL with credentials, so the ServiceAccount is granted none.
+	"component_users.go:listModelExpressServers": "what holds kserve: lists the ModelExpressServers with the signed-in user's token",
 	// The status reads the internal registry's copy of the pull secret
 	// (ROSA HCP) with the signed-in cluster-admin's own client
 	// (SignedInUser), and refuses any other. The ServiceAccount may not

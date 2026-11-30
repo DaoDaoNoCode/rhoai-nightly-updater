@@ -177,16 +177,30 @@ const (
 	modelExpressFinalizer = "modelexpress.opendatahub.io/auth-delegator"
 )
 
-// listModelExpressServers lists every ModelExpressServer's metadata (not
-// its spec, which may hold a Redis URL with credentials) at the versions
-// discovery serves. A group discovery does not serve has none (nil, nil).
+// mesMeta is the part of a ModelExpressServer the holder check decodes:
+// no labels, annotations or managedFields. The list asks for metadata
+// only (PartialObjectMetadataList), which keeps the spec out of the
+// answer but not the annotations, and a client-side applied object's
+// kubectl.kubernetes.io/last-applied-configuration carries its spec (a
+// Redis URL with credentials too): this decode drops it after the read.
+type mesMeta struct {
+	Name              string   `json:"name"`
+	Namespace         string   `json:"namespace"`
+	DeletionTimestamp string   `json:"deletionTimestamp"`
+	Finalizers        []string `json:"finalizers"`
+}
+
+// listModelExpressServers lists every ModelExpressServer's metadata at the
+// versions discovery serves. Call it with the signed-in user's client
+// only (componentUsers): the ServiceAccount is granted no read of them, so
+// a leaked ServiceAccount token reads no spec. A group discovery does not serve has none (nil, nil).
 // A list that answers 404 at a served version counts as "not there" only
 // when that version's discovery document is read and does not list
 // modelexpressservers; when every served version is confirmed so, there
 // are none. A discovery or list that fails, an unusable version, or a 404
 // at a version that advertises the resource (or whose document cannot be
 // read) is an error (fail closed).
-func listModelExpressServers(c *kube.Client) ([]kube.ObjectMeta, error) {
+func listModelExpressServers(c *kube.Client) ([]mesMeta, error) {
 	body, found, err := c.GetOptional("/apis/" + modelExpressGroup)
 	switch {
 	case err != nil:
@@ -202,7 +216,11 @@ func listModelExpressServers(c *kube.Client) ([]kube.ObjectMeta, error) {
 		if !rhoai.KubeVersionPattern.MatchString(v) {
 			return nil, fmt.Errorf("list ModelExpressServers: discovery of %s names an unusable version", modelExpressGroup)
 		}
-		var list itemsList
+		var list struct {
+			Items *[]struct {
+				Metadata mesMeta `json:"metadata"`
+			} `json:"items"`
+		}
 		err := c.MetadataOnly().GetInto(rhoai.ClusterPath(modelExpressGroup+"/"+v, "modelexpressservers", ""), &list)
 		switch {
 		case kube.IsK8sNotFound(err):
@@ -219,7 +237,7 @@ func listModelExpressServers(c *kube.Client) ([]kube.ObjectMeta, error) {
 		case list.Items == nil:
 			return nil, errors.New("parse ModelExpressServers: the answer has no items")
 		}
-		out := make([]kube.ObjectMeta, 0, len(*list.Items))
+		out := make([]mesMeta, 0, len(*list.Items))
 		for _, it := range *list.Items {
 			out = append(out, it.Metadata)
 		}
@@ -377,7 +395,14 @@ func componentUsers(c *kube.Client, key string) ([]componentUser, error) {
 		// only then, and controller.rs:337-357 sets the finalizer with the
 		// binding and removes it without one. A server without it does not
 		// hold the module and is not counted.
-		servers, err := listModelExpressServers(c)
+		// Read with the signed-in cluster-admin's own token only (the
+		// plan's withAdminRead, Diagnostics and every change carry it); with
+		// none the check cannot tell, and blocks.
+		u := c.SignedInUser()
+		if u == nil {
+			return nil, errors.New("ModelExpressServers are read with your own sign-in, and this request has none, so the tool cannot tell whether one holds kserve")
+		}
+		servers, err := listModelExpressServers(u)
 		if err != nil {
 			return nil, err
 		}
