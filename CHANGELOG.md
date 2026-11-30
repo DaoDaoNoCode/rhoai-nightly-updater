@@ -925,6 +925,18 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   the record cannot be read, the preview says the part cannot be checked now
   and Clean up refuses, keeping the run's record for a retry. No API answer
   carries the create-id.
+- **A project recipe's Clean up no longer loses a part whose record write
+  never happened.** When the updater stopped after a step's create and before
+  the part's record held the object, Clean up skipped the part (its record did
+  not hold the object), replaced the run's record, and the object stayed with
+  nothing left to say it was the run's. Clean up now resolves those creates
+  first, under the project's lock, as the part's own Set up and Delete do: an
+  object that carries the run's create-id and was made in its create's time
+  window is recorded as this tool's and removed with the others. The preview
+  lists it to remove and writes nothing. An object with another run's
+  create-id, or made outside the window, is never adopted or removed. When it
+  cannot be told yet (a read fails, the object cannot be recorded now, or the
+  create may still be under way), Clean up refuses and keeps the run's record.
 - **A failed access review refuses only what needs it.** On a project's
   page (users who are not cluster-admins), one SelfSubjectAccessReview
   that fails no longer makes every action unknown: only the actions, and

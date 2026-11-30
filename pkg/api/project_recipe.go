@@ -801,11 +801,12 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 		writeError(w, fmt.Sprintf("The last project recipe run in %s recorded nothing it created that Clean up removes. Nothing was changed.", req.Project), http.StatusConflict, "nothing_to_clean")
 		return
 	}
-	// The parts a step left pending that it made after all (adopted since):
-	// read under the lock, as the steps read them. One that cannot be
-	// checked now refuses the Clean up, so the run's record (its evidence)
-	// stays for a Clean up again.
-	if unresolved := resolveProjectRecipePending(cleanupReadClient(st.runCtx, st.scope, st.caller.admin), prior, &cleanup); len(unresolved) > 0 {
+	// The parts a step left pending that it made after all: resolved under
+	// the lock (a create the run's record names, whose object the part's
+	// record does not hold yet, is adopted first), then read as the steps
+	// read them. One that cannot be told now refuses the Clean up, so the
+	// run's record (its evidence) stays for a Clean up again.
+	if unresolved, _ := resolveProjectRecipePending(cleanupReadClient(st.runCtx, st.scope, st.caller.admin), prior, &cleanup, true); len(unresolved) > 0 {
 		var problems []types.RecipeProblem
 		for _, s := range projectRecipeSteps(cleanup) {
 			if why := unresolved[s.ID]; why != "" {
@@ -861,13 +862,19 @@ func projectRecipeCleanupPreview(w http.ResponseWriter, r *http.Request, usernam
 	c := cleanupReadClient(r.Context(), scope, caller.admin)
 	out := types.ProjectRecipeCleanupPreview{Remove: []string{}}
 	if spec, found := cluster.ProjectRecipeCleanup(run); found {
-		unresolved := resolveProjectRecipePending(c, run, &spec)
+		unresolved, adoptable := resolveProjectRecipePending(c, run, &spec, false)
 		for _, s := range projectRecipeSteps(spec) {
 			if why := unresolved[s.ID]; why != "" {
 				if out.Unresolved == nil {
 					out.Unresolved = map[string]string{}
 				}
 				out.Unresolved[s.ID] = sanitizeRunText(why)
+				continue
+			}
+			if slices.Contains(adoptable, s.ID) {
+				// Made by the run, not recorded yet: Clean up records it as
+				// this tool's first (under the lock), then removes it.
+				out.Remove = append(out.Remove, s.ID)
 				continue
 			}
 			chk, err := s.Check(c, &cluster.RecipeState{})

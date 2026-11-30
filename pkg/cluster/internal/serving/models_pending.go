@@ -41,10 +41,11 @@ func ModelsPendingNote(c *kube.Client, project string) string {
 	return record.PendingNote(c, ModelsPendingPart, func(p string) bool { return p == project })
 }
 
-// resolveModelsPending resolves the pending creates of project's models
-// (record.ResolvePending), at the start of each action that changes them,
-// under the project's (or the cluster) lock.
-func resolveModelsPending(c *kube.Client, project string) {
+// ResolveModelsPending resolves the pending creates of project's models
+// (record.ResolvePending), at the start of each action that changes them
+// and of a project recipe's Clean up, under the project's (or the
+// cluster) lock.
+func ResolveModelsPending(c *kube.Client, project string) {
 	if project != "" {
 		record.ResolvePending(c, project, modelPending())
 	}

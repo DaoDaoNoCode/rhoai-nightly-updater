@@ -144,6 +144,13 @@ func projectS3PendingKinds() []record.PendingKind {
 	return out
 }
 
+// ResolveProjectS3Pending resolves the pending creates of project's S3
+// storage with c (record.ResolvePending), under the project's lock: a
+// project recipe's Clean up before it reads what its run made.
+func ResolveProjectS3Pending(c *kube.Client, project string) {
+	record.ResolvePending(c, project, projectS3PendingKinds()...)
+}
+
 // AdminCannotCreateProjectStorage is why a cluster-admin's Set up of
 // project storage is refused (the owner's decision: no duplication of the
 // shared storage).

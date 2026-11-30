@@ -1317,7 +1317,7 @@ func (m *modelsRun) setup(req types.ModelsRequest) (*types.OperationResponse, er
 	s := &modelsSetup{}
 	// Under the cluster lock: an earlier create that could not be
 	// recorded is adopted (or forgotten) before anything is read.
-	resolveModelsPending(c, req.Project)
+	ResolveModelsPending(c, req.Project)
 	if r, err := m.setupCheck(req, s); r != nil || err != nil {
 		return r, err
 	}
@@ -1761,7 +1761,7 @@ func (m *modelsRun) applyToken(p *modelPlan) (string, string) {
 // go next. Models of the same name it did not create are left alone.
 func TeardownModels(c *kube.Client, project string, names ...string) (*types.OperationResponse, error) {
 	defer modelChanges.Add(1)
-	resolveModelsPending(c, project)
+	ResolveModelsPending(c, project)
 	logs := []string{}
 	detail := "project=" + project
 	if len(names) > 0 {

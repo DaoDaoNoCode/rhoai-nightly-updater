@@ -914,10 +914,13 @@ func TestPendingCreateStatusShowsPendingWithoutWriting(t *testing.T) {
 
 // A project recipe's workbench step whose Notebook create is left pending
 // records that create's nonce, reported by CreateTracked through the real
-// action (never shown). Before the create is adopted, Clean up counts
-// nothing; once a Set up adopted it (the record holds its UID), Clean up
-// counts it as the run's by its create-id. A workbench a separate setup of
-// the same user made (another create-id) is never counted.
+// action (never shown). The preview counts the workbench as the run's (by
+// its create-id, made in its create's window) without a write; Clean up,
+// under the lock, adopts it first (the record then holds its UID, the
+// pending entry is gone), counts it with that UID, and its removal deletes
+// it: the run's evidence is never dropped while the workbench stays. A
+// workbench a separate setup of the same user made (another create-id) is
+// never counted.
 func TestProjectRecipePendingWorkbenchResolvedByCreateID(t *testing.T) {
 	f, c := newResourceFake(t)
 	putWorkbenchCluster(t, f, true)
@@ -956,37 +959,47 @@ func TestProjectRecipePendingWorkbenchResolvedByCreateID(t *testing.T) {
 	delete(f.fail, "DELETE "+wbNotebook)
 	f.mu.Unlock()
 	run := &types.RecipeRun{ID: "r1", User: "alice", ProjectRecipe: &types.ProjectRecipe{Project: "proj", Steps: []string{recipeStepWorkbench}}, PendingParts: st.Pending}
-	resolve := func() []types.RecipeCreatedPart {
+	resolve := func(adopt bool) (types.ProjectRecipe, []string) {
 		t.Helper()
 		spec, ok := ProjectRecipeCleanup(run)
 		if !ok {
 			t.Fatal("no clean up offered")
 		}
-		if unresolved := ProjectRecipeResolvePending(u, run, &spec); len(unresolved) != 0 {
+		unresolved, adoptable := ProjectRecipeResolvePending(u, run, &spec, adopt)
+		if len(unresolved) != 0 {
 			t.Fatalf("unresolved %v", unresolved)
 		}
-		return spec.Parts
+		return spec, adoptable
 	}
-	if parts := resolve(); len(parts) != 0 {
-		t.Fatalf("a create not adopted yet counted: %v", parts)
+	uid := nb["metadata"].(map[string]any)["uid"].(string)
+	want := []types.RecipeCreatedPart{{Part: recipeStepWorkbench, UID: uid}}
+	patches := len(f.callsTo(http.MethodPatch, snapshot))
+	if spec, adoptable := resolve(false); !slices.Equal(spec.Parts, want) || !slices.Equal(adoptable, []string{recipeStepWorkbench}) {
+		t.Fatalf("preview: parts %v, adoptable %v", spec.Parts, adoptable)
 	}
-	if res := wbSteps(t, u, types.WorkbenchRequest{Action: "setup", Project: "proj"}); !res.Success {
-		t.Fatalf("setup again: %+v", res)
+	if n := len(f.callsTo(http.MethodPatch, snapshot)) - patches; n != 0 || len(pendingEntries(t, c)) != 1 {
+		t.Fatalf("the preview wrote the snapshot %d times; pending %v", n, pendingEntries(t, c))
 	}
-	uid := f.get(wbNotebook)["metadata"].(map[string]any)["uid"].(string)
-	if parts := resolve(); !slices.Equal(parts, []types.RecipeCreatedPart{{Part: recipeStepWorkbench, UID: uid}}) {
-		t.Fatalf("parts %v, want the adopted workbench %s", parts, uid)
+	spec, adoptable := resolve(true)
+	if !slices.Equal(spec.Parts, want) || len(adoptable) != 0 || len(pendingEntries(t, c)) != 0 {
+		t.Fatalf("clean up: parts %v, adoptable %v, pending %v", spec.Parts, adoptable, pendingEntries(t, c))
+	}
+	removal := ProjectRecipeSteps(spec)[0]
+	if chk, err := removal.Check(u, &RecipeState{}); err != nil || chk.Done {
+		t.Fatalf("removal check %+v %v", chk, err)
+	}
+	if res, err := removal.Run(u, &RecipeState{}, func(UpdateStepEvent) {}); err != nil || !res.Success || f.has(wbNotebook) {
+		t.Fatalf("removal %+v %v: the workbench the run made is left", res, err)
 	}
 	// A separate Set up by the same user, right after: another workbench,
 	// another create-id, recorded as the tool's; not the run's.
-	if res := wbSteps(t, u, types.WorkbenchRequest{Action: "teardown", Project: "proj"}); !res.Success {
-		t.Fatalf("teardown: %+v", res)
-	}
 	if res := wbSteps(t, u, types.WorkbenchRequest{Action: "setup", Project: "proj"}); !res.Success {
 		t.Fatalf("separate setup: %+v", res)
 	}
-	if parts := resolve(); len(parts) != 0 {
-		t.Fatalf("a separate setup's workbench counted as the run's: %v", parts)
+	for _, adopt := range []bool{false, true} {
+		if spec, adoptable := resolve(adopt); len(spec.Parts) != 0 || len(adoptable) != 0 {
+			t.Fatalf("a separate setup's workbench counted as the run's: %v %v", spec.Parts, adoptable)
+		}
 	}
 }
 
@@ -1046,7 +1059,7 @@ func TestProjectRecipeResumeClaimsWhatACrashedAttemptMade(t *testing.T) {
 		}
 		run := &types.RecipeRun{ID: "r1", User: "alice", ProjectRecipe: &types.ProjectRecipe{Project: "proj", Steps: []string{recipeStepWorkbench}}, CreatedParts: resumed.Created, PendingParts: resumed.Pending}
 		spec, ok := ProjectRecipeCleanup(run)
-		if !ok || len(ProjectRecipeResolvePending(u, run, &spec)) != 0 {
+		if unresolved, _ := ProjectRecipeResolvePending(u, run, &spec, true); !ok || len(unresolved) != 0 {
 			t.Fatalf("clean up %+v %v", spec, ok)
 		}
 		removal := ProjectRecipeSteps(spec)[0]
@@ -1064,7 +1077,7 @@ func TestProjectRecipeResumeClaimsWhatACrashedAttemptMade(t *testing.T) {
 		}
 		run.CreatedParts = nil
 		spec, _ = ProjectRecipeCleanup(run)
-		if ProjectRecipeResolvePending(u, run, &spec); len(spec.Parts) != 0 {
+		if ProjectRecipeResolvePending(u, run, &spec, true); len(spec.Parts) != 0 {
 			t.Fatalf("recorded %v: another workbench counted at Clean up: %v", recorded, spec.Parts)
 		}
 	}

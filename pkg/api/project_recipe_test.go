@@ -88,7 +88,9 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 	origPlayground, origResolve := projectPlaygroundModels, resolveProjectRecipePending
 	t.Cleanup(func() { projectPlaygroundModels, resolveProjectRecipePending = origPlayground, origResolve })
 	// No part is left pending unless a test says so.
-	resolveProjectRecipePending = func(*cluster.Client, *types.RecipeRun, *types.ProjectRecipe) map[string]string { return nil }
+	resolveProjectRecipePending = func(*cluster.Client, *types.RecipeRun, *types.ProjectRecipe, bool) (map[string]string, []string) {
+		return nil, nil
+	}
 	f.playground = []types.PlaygroundModel{{Name: "gw-model", Source: "namespace", Ready: true, Chat: true}}
 	projectPlaygroundModels = func(_, u *cluster.Client, _ string) ([]types.PlaygroundModel, error) {
 		if u.BearerToken() == "" {
@@ -1093,12 +1095,12 @@ func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 		}
 	}
 	const made = "00000000-0000-0000-0000-0000000000aa"
-	var calls atomic.Int32
-	var unreadable atomic.Bool
+	var calls, adopted atomic.Int32
+	var unreadable, notRecorded atomic.Bool
 	unreadable.Store(true)
 	orig := resolveProjectRecipePending
 	t.Cleanup(func() { resolveProjectRecipePending = orig })
-	resolveProjectRecipePending = func(c *cluster.Client, run *types.RecipeRun, spec *types.ProjectRecipe) map[string]string {
+	resolveProjectRecipePending = func(c *cluster.Client, run *types.RecipeRun, spec *types.ProjectRecipe, adopt bool) (map[string]string, []string) {
 		calls.Add(1)
 		if c.BearerToken() != "user:alice" || !c.ProjectScoped() || !c.ProjectUser() {
 			t.Error("the pending parts were not read with alice's project-scoped client")
@@ -1106,11 +1108,22 @@ func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 		if run.ID != setup.ID || len(run.PendingParts) != 1 || !spec.Cleanup || !slices.Equal(spec.Steps, []string{"workbench"}) {
 			t.Errorf("resolved %s %v for %+v", run.ID, run.PendingParts, spec)
 		}
+		if adopt {
+			// Only Clean up resolves, under the project's lock.
+			adopted.Add(1)
+			if locks.projectOp("uid-team-a") == "" {
+				t.Error("the pending parts were resolved without the project's lock")
+			}
+		}
 		if unreadable.Load() {
-			return map[string]string{"workbench": "whether the run made it cannot be checked now (HTTP 500); try again"}
+			return map[string]string{"workbench": "whether the run made it cannot be checked now (HTTP 500); try again"}, nil
 		}
 		spec.Parts = append(spec.Parts, types.RecipeCreatedPart{Part: "workbench", UID: made})
-		return nil
+		if notRecorded.Load() && !adopt {
+			// Made by the run, its record does not hold it yet.
+			return nil, []string{"workbench"}
+		}
+		return nil, nil
 	}
 	preview := func() types.ProjectRecipeCleanupPreview {
 		t.Helper()
@@ -1136,6 +1149,19 @@ func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 	if p := preview(); !slices.Equal(p.Remove, []string{"workbench"}) || len(p.Unresolved) != 0 {
 		t.Fatalf("preview %+v", p)
 	}
+	// One the part's record does not hold yet (the step's Check would not
+	// find it as the tool's): the preview lists it to remove all the same.
+	f.mu.Lock()
+	f.needsPart, f.done["workbench"] = false, true
+	f.mu.Unlock()
+	notRecorded.Store(true)
+	if p := preview(); !slices.Equal(p.Remove, []string{"workbench"}) || len(p.Unchanged) != 0 || len(p.Unresolved) != 0 {
+		t.Fatalf("preview of a part not recorded yet %+v", p)
+	}
+	notRecorded.Store(false)
+	f.mu.Lock()
+	f.needsPart, f.done["workbench"] = true, false
+	f.mu.Unlock()
 	f.mu.Lock()
 	f.result["workbench"] = nil
 	f.mu.Unlock()
@@ -1144,7 +1170,7 @@ func TestProjectRecipeCleanupResolvesPendingParts(t *testing.T) {
 	}
 	f.wait(t)
 	run := f.record(t)
-	if calls.Load() != 4 || run.State != types.RecipeRunSucceeded || !run.ProjectRecipe.Cleanup || !slices.Equal(run.ProjectRecipe.Parts, []types.RecipeCreatedPart{{Part: "workbench", UID: made}}) {
+	if calls.Load() != 5 || adopted.Load() != 2 || run.State != types.RecipeRunSucceeded || !run.ProjectRecipe.Cleanup || !slices.Equal(run.ProjectRecipe.Parts, []types.RecipeCreatedPart{{Part: "workbench", UID: made}}) {
 		t.Fatalf("clean up %s: parts %v (resolved %d times)", run.State, run.ProjectRecipe.Parts, calls.Load())
 	}
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench", "workbench"}) {

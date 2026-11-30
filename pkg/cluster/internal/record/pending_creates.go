@@ -496,6 +496,18 @@ func madeInWindow(meta kube.ObjectMeta, e PendingCreate) bool {
 	return !made.Before(start.Add(-creationMargin)) && !made.After(start.Add(PendingCreateBound))
 }
 
+// Adoptable reports whether meta is the object e's create made, by the
+// rule a resolution adopts it by (resolveOne): its create-id is e's nonce
+// and it was made in the create's window.
+func Adoptable(meta kube.ObjectMeta, e PendingCreate) bool {
+	return carriesNonce(meta, e.Nonce) && madeInWindow(meta, e)
+}
+
+// MayStillStore reports whether e's create may still store its object
+// (PendingCreateBound has not passed since it started): a resolution keeps
+// e while its object is not there.
+func MayStillStore(e PendingCreate) bool { return !boundPassed(e) }
+
 // carriesNonce reports whether meta's create-id is nonce (never for an
 // empty one).
 func carriesNonce(meta kube.ObjectMeta, nonce string) bool {

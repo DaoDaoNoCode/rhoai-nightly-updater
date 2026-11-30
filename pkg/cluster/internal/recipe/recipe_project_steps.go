@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -573,20 +574,35 @@ func partObjects(project, model string) map[string]partObject {
 
 // ResolvePendingParts settles, for spec, the Clean up of run (a run that
 // set up, not a Clean up), the creates of run's steps it did not record
-// (left pending, or the updater stopped first): a part counts as the
+// (left pending, or the updater stopped first). A part counts as the
 // run's, with its object's UID, only when the object there now carries a
 // create-id the run planned for the step (the object is the one the
 // step's create made, record.CarriesCreateID) and the part's record holds
-// that object's UID (it is this tool's, adopted since or recorded).
-// That replaces a UID the run recorded for the part in an earlier attempt
-// (an object made again since by a later attempt). Anything else adds
-// nothing: the part stays one Clean up leaves unchanged. A read that
-// fails leaves a part the run did not record unresolved, with why (the
-// answer, by step): the caller must not clean up as if it were not there;
-// a part the run recorded keeps its UID.
-func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.ProjectRecipe) map[string]string {
+// that object's UID (it is this tool's, adopted since or recorded). That
+// replaces a UID the run recorded for the part in an earlier attempt (an
+// object made again since by a later attempt).
+//
+// The updater can stop after a step's create and before the part's record
+// holds the object: the create's pending entry (record.CreateTracked) then
+// names it, with the run's create-id. With adopt (a Clean up, under the
+// project's lock) each such part is resolved first, as the part's own Set
+// up and Delete do (resolvePartPending: the pending entry's object is
+// adopted when it carries its create-id and was made in its create's
+// window, record.Adoptable), so the record holds it and it counts. Without
+// adopt (the preview: no lock, no write) a part whose object the
+// resolution would adopt counts the same, and is returned in adoptable.
+//
+// Anything else adds nothing: the part stays one Clean up leaves
+// unchanged (an object with another run's create-id, or one made outside
+// its create's window, is never the run's). What cannot be told now
+// leaves the part unresolved, with why (the answer, by step): a read that
+// fails, an object the run made that cannot be recorded yet, or a create
+// that may still store its object. The caller must not clean up as if
+// such a part were not there. A part the run recorded keeps its UID when
+// its object cannot be read (its removal reads again).
+func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.ProjectRecipe, adopt bool) (unresolved map[string]string, adoptable []string) {
 	if run == nil || run.ProjectRecipe == nil || run.ProjectRecipe.Cleanup || spec == nil || !spec.Cleanup {
-		return nil
+		return nil, nil
 	}
 	nonces := map[string][]string{}
 	for _, p := range run.PendingParts {
@@ -594,11 +610,19 @@ func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.Proje
 			nonces[p.Part] = append(nonces[p.Part], p.Nonce)
 		}
 	}
-	var unresolved map[string]string
+	unknown := func(id, why string) {
+		if unresolved == nil {
+			unresolved = map[string]string{}
+		}
+		unresolved[id] = why
+	}
 	reads := partObjects(spec.Project, spec.Model)
 	for _, id := range projectStepOrder {
 		if len(nonces[id]) == 0 {
 			continue
+		}
+		if adopt {
+			resolvePartPending(c, id, spec.Project)
 		}
 		meta, found, recorded, err := reads[id](c)
 		if err != nil {
@@ -606,21 +630,77 @@ func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.Proje
 			if partUID(*spec, id) != "" {
 				continue // the part the run recorded stays; its removal reads again
 			}
-			if unresolved == nil {
-				unresolved = map[string]string{}
+			unknown(id, fmt.Sprintf("whether the run made it cannot be checked now (%s); try again", kube.FactReadProblem(err)))
+			continue
+		}
+		if found && meta.UID != "" && recorded == meta.UID && carriesAny(meta, nonces[id]) {
+			setPart(spec, id, meta.UID)
+			continue
+		}
+		entry, pending, err := runPendingCreate(c, id, spec.Project, nonces[id])
+		switch {
+		case err != nil:
+			kube.LogFactReadFailure("whether a project recipe run left a create pending cannot be read", "project recipe", err, "part", id)
+			unknown(id, fmt.Sprintf("whether the run made it cannot be checked now (%s); try again", kube.FactReadProblem(err)))
+		case !pending:
+			// No create of the run's is pending: the object there, if any,
+			// is not the one the run made.
+		case found && meta.UID != "" && record.Adoptable(meta, entry):
+			if adopt {
+				// The resolution above could not record it.
+				unknown(id, "the run made it, but this tool cannot take it on as its own now; try again")
+				continue
 			}
-			unresolved[id] = fmt.Sprintf("whether the run made it cannot be checked now (%s); try again", kube.FactReadProblem(err))
-			continue
+			setPart(spec, id, meta.UID)
+			adoptable = append(adoptable, id)
+		case !found && record.MayStillStore(entry):
+			unknown(id, "the run's create of it may still be under way; try again in a few minutes")
 		}
-		if !found || meta.UID == "" || recorded != meta.UID || !carriesAny(meta, nonces[id]) {
-			continue
-		}
-		spec.Parts = slices.DeleteFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == id })
-		spec.Parts = append(spec.Parts, types.RecipeCreatedPart{Part: id, UID: meta.UID})
 	}
 	slices.SortFunc(spec.Parts, func(a, b types.RecipeCreatedPart) int { return byRunOrder(a.Part, b.Part) })
-	return unresolved
+	return unresolved, adoptable
 }
+
+// setPart makes uid the part id of spec (a Clean up's parts).
+func setPart(spec *types.ProjectRecipe, id, uid string) {
+	spec.Parts = slices.DeleteFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == id })
+	spec.Parts = append(spec.Parts, types.RecipeCreatedPart{Part: id, UID: uid})
+}
+
+// runPendingCreate is the pending entry (record.CreateTracked) of tracked
+// part id's object in project whose create-id is one of nonces (the run's),
+// read afresh; pending false when there is none.
+func runPendingCreate(c *kube.Client, id, project string, nonces []string) (record.PendingCreate, bool, error) {
+	entries, err := pendingCreates(c)
+	if err != nil {
+		return record.PendingCreate{}, false, err
+	}
+	want := trackedObjects[id]
+	for _, slot := range slices.Sorted(maps.Keys(entries)) {
+		if e := entries[slot]; e.Part == want.part && e.Kind == want.kind && e.Project == project && slices.Contains(nonces, e.Nonce) {
+			return e, true, nil
+		}
+	}
+	return record.PendingCreate{}, false, nil
+}
+
+// resolvePartPending resolves the pending creates of tracked part id in
+// project, as the part's own Set up and Delete do at their start
+// (record.ResolvePending: it adopts, drops or keeps, never deletes);
+// pendingCreates reads the pending entries. Tests replace them.
+var (
+	resolvePartPending = func(c *kube.Client, id, project string) {
+		switch id {
+		case StepProjectS3:
+			storage.ResolveProjectS3Pending(c, project)
+		case StepWorkbench:
+			workbench.ResolvePendingIn(c, project)
+		case StepModel:
+			serving.ResolveModelsPending(c, project)
+		}
+	}
+	pendingCreates = record.ReadPendingCreates
+)
 
 // presenceCheck is done when the tool's part is there.
 func presenceCheck(probe uidProbe, reason string) checkFunc {
