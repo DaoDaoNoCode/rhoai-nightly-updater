@@ -2676,6 +2676,8 @@ export interface KeycloakStatus {
   /** Test users whose MaaS API keys Clean up could not verify as revoked, and the commands that revoke them without the gateway. */
   keysUnverified?: string[];
   keysCommands?: string;
+  /** Listing a legacy test user name's keys also shows a same-named OpenShift user's keys. */
+  keysCaution?: string;
 }
 
 export interface KeycloakPart {

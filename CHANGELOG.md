@@ -70,7 +70,7 @@ it is redeployed.
   [SECURITY.md](SECURITY.md#reading-modelexpressservers-500)).
 - **MaaS test sign-in (Keycloak).** On the MaaS tab, for cluster-admins
   once MaaS's tenant is Ready: a Red Hat build of Keycloak with three test
-  users (`rnu-kc-org-admin`, `rnu-kc-org-member`, `rnu-kc-no-org`) connected
+  users (`rnu-kc:org-admin`, `rnu-kc:org-member`, `rnu-kc:no-org`) connected
   to the tenant's external OIDC sign-in (`AITenant.spec.oidc`, a MaaS Tech
   Preview), labelled "Test identity provider, not a supported production
   setup". **Check** shows a test user's token claims next to MaaS's
@@ -79,8 +79,20 @@ it is redeployed.
   set, and points MaaS only at a host whose Route the default router
   admitted for it (the host is predictable). Clean up revokes the test
   users' API keys with their own tokens first (never the admin's OpenShift
-  token) and reports keys it cannot verify, with commands that revoke them
-  without crossing the MaaS gateway; it removes `spec.oidc` only while it
+  token), removes the realm from the tenant, and waits until the gateway's
+  AuthPolicy no longer names it and Kuadrant reports it enforced (or, without
+  that status, the gateway refuses a test user's token twice in a row), with
+  no test-user token still accepted. A key made between the revocation and
+  that moment cannot be ruled out. So Clean up then ends with the test users
+  unverified, and only then gives the commands that list and revoke their
+  keys without crossing the MaaS gateway. The admin's confirmation counts
+  only after a Clean up verified the drop. The test users are named
+  `rnu-kc:<kind>`: MaaS owns keys by user name alone, and the OpenShift OAuth
+  server allows no User name with ":" (unless it starts with `b64:`). On a
+  cluster that signs users in through external OIDC instead of the OAuth
+  server, that guarantee does not hold. A realm an earlier build imported
+  (users `rnu-kc-<kind>`) gets its keys listed, not revoked. Set up refuses to
+  go on with such a realm. it removes `spec.oidc` only while it
   is this tool's, and keeps the namespace and the operator. Every
   read and change uses the admin's own token; no ServiceAccount permission
   and no template change. New user-token requests (owner sign-off at golden

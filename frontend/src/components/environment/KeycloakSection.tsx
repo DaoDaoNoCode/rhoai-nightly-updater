@@ -390,17 +390,20 @@ export const KeycloakSection: React.FC<KeycloakSectionProps> = ({ keycloak: k, k
             <Alert variant="warning" isInline component="div" title="Test users' MaaS API keys may still work"
               actionLinks={
                 <>
-                  <TooltipButton variant="link" isInline disabledReason={baseReason} onClick={() => setPending({ kind: "teardown-keycloak", confirmKeysRevoked: true })}>I revoked them, finish clean-up</TooltipButton>
-                  <TooltipButton variant="link" isInline disabledReason={baseReason} onClick={() => setPending({ kind: "teardown-keycloak" })}>Try to revoke them again</TooltipButton>
+                  <TooltipButton variant="link" isInline disabledReason={baseReason ?? (k.keysCommands ? null : "Clean up first has to see the MaaS gateway stop accepting the realm")} onClick={() => setPending({ kind: "teardown-keycloak", confirmKeysRevoked: true })}>I revoked them, finish clean-up</TooltipButton>
+                  <TooltipButton variant="link" isInline disabledReason={baseReason ?? (k.keysCommands && !k.connected ? "MaaS no longer accepts the realm's tokens, so Clean up cannot revoke them: use the commands" : null)} onClick={() => setPending({ kind: "teardown-keycloak" })}>{k.connected ? "Try to revoke them again" : "Run Clean up again"}</TooltipButton>
                 </>
               }>
               <Stack hasGutter>
                 <StackItem>
                   <Content component="p">
-                    Clean up could not verify that the keys of {unverified.join(", ")} are revoked, and keys outlive the realm. Revoke them with these commands:
-                    they reach maas-api through a port-forward, never through the MaaS gateway, and send no token. Then finish the clean-up.
+                    Clean up could not verify that the keys of {unverified.join(", ")} are revoked, and keys outlive the realm.{" "}
+                    {k.keysCommands
+                      ? `List them with these commands and ${k.keysCaution ? "revoke only keys you can attribute to the test user (made after the realm was connected)" : "revoke any listed"}: they reach maas-api through a port-forward, never through the MaaS gateway, and send no token. Then finish the clean-up.`
+                      : "Clean up has not yet seen the MaaS gateway stop accepting the realm, so a listing now would prove nothing. Run Clean up again: it gives the commands once the gateway no longer accepts the realm."}
                   </Content>
                 </StackItem>
+                {k.keysCaution && <StackItem><Content component="p">{k.keysCaution}</Content></StackItem>}
                 {k.keysCommands && <StackItem><CopyableCode id="keycloak-keys-commands" label="the commands" code={k.keysCommands} /></StackItem>}
                 {baseReason && <StackItem><HelperText><HelperTextItem>{baseReason}</HelperTextItem></HelperText></StackItem>}
               </Stack>

@@ -65,6 +65,12 @@ type kcIdP struct {
 	// timeline is every gateway and Keycloak request and the cluster
 	// writes that matter, in the order they happened.
 	timeline []string
+	// keepsAccepting: the gateway accepts the realm's tokens whatever the
+	// tenant says (Authorino has not applied the removal).
+	keepsAccepting bool
+	// detachedConfig answers the config route once the tenant no longer
+	// names the realm, one status per call (the last one repeats).
+	detachedConfig []int
 }
 
 func (idp *kcIdP) note(s string) {
@@ -76,6 +82,9 @@ func (idp *kcIdP) note(s string) {
 // acceptsRealm: the tenant's spec.oidc names the realm, as the gateway's
 // AuthPolicy then accepts its tokens (it stops once Clean up removed it).
 func (idp *kcIdP) acceptsRealm() bool {
+	if idp.keepsAccepting {
+		return true
+	}
 	ten := idp.f.get(kcTenant)
 	oidc, _ := ensureMap(ten, "spec")["oidc"].(map[string]any)
 	return oidc["issuerUrl"] == "https://"+idp.host+"/realms/rnu-maas-test"
@@ -137,7 +146,9 @@ func (idp *kcIdP) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/realms/rnu-maas-test/protocol/openid-connect/token":
 		_ = r.ParseForm()
 		user := r.PostForm.Get("username")
-		key := map[string]string{"rnu-kc-org-admin": "password-org-admin", "rnu-kc-org-member": "password-org-member", "rnu-kc-no-org": "password-no-org"}[user]
+		key := map[string]string{"rnu-kc:org-admin": "password-org-admin", "rnu-kc:org-member": "password-org-member", "rnu-kc:no-org": "password-no-org",
+			// A realm an earlier build imported.
+			"rnu-kc-org-admin": "password-org-admin", "rnu-kc-org-member": "password-org-member", "rnu-kc-no-org": "password-no-org"}[user]
 		if idp.refuseGrant {
 			w.WriteHeader(http.StatusUnauthorized)
 			code := "invalid_grant"
@@ -154,10 +165,10 @@ func (idp *kcIdP) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		claims := map[string]any{"iss": issuer, "azp": serving.KeycloakClientID, "aud": []any{serving.KeycloakClientID, "account"}, "token_use": "access",
 			"preferred_username": user, "email_verified": true, "groups": []any{"maas-users"}}
-		if user != "rnu-kc-no-org" {
+		if user != "rnu-kc:no-org" {
 			claims["org_id"], claims["org_name"] = "7c1e5f0a-2b3d-4e6f-8a9b-0c1d2e3f4a5b", "rnu-test-org"
 		}
-		if user == "rnu-kc-org-admin" {
+		if user == "rnu-kc:org-admin" {
 			claims["roles"] = []any{"admins"}
 		}
 		tok := jwtOf(claims)
@@ -173,6 +184,19 @@ func (idp *kcIdP) serve(w http.ResponseWriter, r *http.Request) {
 		idp.bearer = append(idp.bearer, auth)
 		idp.mu.Unlock()
 		user := idp.userOf(auth)
+		idp.mu.Lock()
+		seq := idp.detachedConfig
+		if r.URL.Path == "/maas-api/v1/api-keys/config" && len(seq) > 0 && user != "" && !idp.acceptsRealm() {
+			status := seq[0]
+			if len(seq) > 1 {
+				idp.detachedConfig = seq[1:]
+			}
+			idp.mu.Unlock()
+			idp.note(fmt.Sprintf("%d GET /maas-api/v1/api-keys/config", status))
+			w.WriteHeader(status)
+			return
+		}
+		idp.mu.Unlock()
 		if user == "" || !idp.acceptsRealm() {
 			idp.note("401 " + r.Method + " " + r.URL.Path)
 			w.WriteHeader(http.StatusUnauthorized)
@@ -250,6 +274,11 @@ type kcCluster struct {
 	// authKeeps: the AuthPolicy keeps naming this issuer (maas-controller
 	// does not reconcile).
 	authKeeps string
+	// authNotEnforced: Kuadrant does not report the AuthPolicy Enforced
+	// (it reports Enforced True at its generation otherwise).
+	authNotEnforced bool
+	// authStale: Kuadrant's Enforced is for an older generation.
+	authStale bool
 	// subStatus, when set, is the Subscription's status at its n-th read.
 	subStatus func(n int) map[string]any
 }
@@ -264,6 +293,8 @@ func newKCCluster(t *testing.T) *kcCluster {
 	k.u.SetUsername("kube:admin")
 	f.groups = map[string]string{"/apis/k8s.keycloak.org": `{"name":"k8s.keycloak.org","versions":[{"version":"v2beta1"},{"version":"v2alpha1"}],"preferredVersion":{"version":"v2beta1"}}`}
 	f.putJSON(kcTenant, `{"metadata":{"name":"models-as-a-service","resourceVersion":"7"},"spec":{},"status":{"tenantNamespace":"models-as-a-service","conditions":[{"type":"Ready","status":"True"}]}}`)
+	// maas-api's namespace for the manual key commands, as RHOAI 3.7 reports it.
+	f.putJSON("/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maastenantconfigs/default-tenant", `{"status":{"infraNamespace":"redhat-ai-gateway-infra"}}`)
 	f.putJSON(kcGateway, `{"spec":{"listeners":[{"name":"https","hostname":"`+k.idp.host+`"}]},"status":{"conditions":[{"type":"Programmed","status":"True"}]}}`)
 	f.putJSON(kcAuth, `{"metadata":{"labels":{"app.kubernetes.io/managed-by":"maas-controller"}},"spec":{"targetRef":{"kind":"Gateway","name":"maas-default-gateway"},"defaults":{"rules":{"authentication":{"api-keys":{},"openshift-identities":{"kubernetesTokenReview":{}}}}}}}`)
 	f.putJSON("/apis/packages.operators.coreos.com/v1/namespaces/openshift-marketplace/packagemanifests/rhbk-operator", `{"metadata":{"labels":{"catalog":"redhat-operators"}},
@@ -331,6 +362,16 @@ func newKCCluster(t *testing.T) *kcCluster {
 			} else {
 				k.note("auth without issuer")
 			}
+			enforced := "True"
+			if k.authNotEnforced {
+				enforced = "False"
+			}
+			status["observedGeneration"] = ensureMap(obj, "metadata")["generation"]
+			if k.authStale {
+				ensureMap(obj, "metadata")["generation"] = 2
+				status["observedGeneration"] = 1
+			}
+			status["conditions"] = []any{map[string]any{"type": "Enforced", "status": enforced}}
 		}
 	}
 	return k
@@ -350,6 +391,17 @@ func (k *kcCluster) run(t *testing.T, action string) (*types.OperationResponse, 
 		t.Fatal(err)
 	}
 	return res, events
+}
+
+// finish confirms the test users' keys revoked, as the admin does after
+// listing them by hand, and expects the clean-up to end.
+func (k *kcCluster) finish(t *testing.T) *types.OperationResponse {
+	t.Helper()
+	res, err := RunKeycloak(k.u, types.KeycloakRequest{Action: "teardown", ConfirmKeysRevoked: true}, func(UpdateStepEvent) {})
+	if err != nil || !res.Success {
+		t.Fatalf("confirmed teardown: %+v %v", res, err)
+	}
+	return res
 }
 
 func (k *kcCluster) setUp(t *testing.T) {
@@ -526,17 +578,19 @@ func TestKeycloakSetupRefusesForeignOIDC(t *testing.T) {
 // Clean up revokes each test user's MaaS API keys with that user's own
 // token before it clears spec.oidc, then deletes the tenant Secret,
 // Keycloak, the database and the Secrets by their recorded UIDs, and keeps
-// the namespace and the operator.
+// the namespace and the operator. The keys stay unverified (a key made
+// before the gateway refused the realm cannot be ruled out) until the admin
+// confirms them.
 func TestKeycloakCleanupOrder(t *testing.T) {
 	k := newKCCluster(t)
 	k.setUp(t)
-	k.idp.keys = map[string][]string{"rnu-kc-org-admin": {"k1", "k2"}, "rnu-kc-no-org": {"k3"}}
+	k.idp.keys = map[string][]string{"rnu-kc:org-admin": {"k1", "k2"}, "rnu-kc:no-org": {"k3"}}
 	before := len(k.f.mutations())
 	res, events := k.run(t, "teardown")
-	if !res.Success {
+	if res.Success || res.ErrorCode != "keys_unverified" || !strings.Contains(res.Message, "rnu-kc:org-admin: 2 revoked") || !strings.Contains(res.Message, "cannot be ruled out") {
 		t.Fatalf("teardown: %s\n%s", res.Message, strings.Join(res.Logs, "\n"))
 	}
-	if len(k.idp.keys["rnu-kc-org-admin"])+len(k.idp.keys["rnu-kc-no-org"]) != 0 {
+	if len(k.idp.keys["rnu-kc:org-admin"])+len(k.idp.keys["rnu-kc:no-org"]) != 0 {
 		t.Fatalf("keys left: %v", k.idp.keys)
 	}
 	muts := k.f.mutations()[before:]
@@ -555,7 +609,7 @@ func TestKeycloakCleanupOrder(t *testing.T) {
 	// Every key was revoked before the tenant's patch went out.
 	revokeStep, tenantStep := -1, -1
 	for i, e := range events {
-		if e.Step == "keycloak-keys" && e.Status == "success" && revokeStep < 0 {
+		if e.Step == "keycloak-keys" && e.ErrorCode == "keys_unverified" && revokeStep < 0 {
 			revokeStep = i
 		}
 		if e.Step == "keycloak-tenant" && e.Status == "running" && tenantStep < 0 {
@@ -579,11 +633,15 @@ func TestKeycloakCleanupOrder(t *testing.T) {
 			t.Fatalf("%s deleted without a UID precondition", c.Path)
 		}
 	}
-	if rec := k.record(t); !rec.Empty() || rec.Issuer != "" {
+	if rec := k.record(t); len(rec.KeysUnverified) != 3 || !rec.WasConnected || rec.Issuer == "" || rec.KeycloakUID != "" {
 		t.Fatalf("record: %+v", rec)
 	}
-	if !strings.Contains(res.Message, "oc delete namespace "+serving.KeycloakNamespace) {
+	if !strings.Contains(res.Message, "oc delete namespace "+serving.KeycloakNamespace) || !strings.Contains(strings.Join(res.Logs, "\n"), "X-MaaS-Username: rnu-kc:org-admin") {
 		t.Fatalf("message: %s", res.Message)
+	}
+	k.finish(t)
+	if rec := k.record(t); !rec.Empty() || rec.Issuer != "" {
+		t.Fatalf("record: %+v", rec)
 	}
 	k.assertOnlyTheUsersToken(t)
 }
@@ -633,9 +691,10 @@ func TestKeycloakCleanupDeletesOnlyByRecordedUID(t *testing.T) {
 	k.setUp(t)
 	k.f.putJSON(kcDBSvc, `{"metadata":{"uid":"someone-elses"},"spec":{"type":"ClusterIP"}}`)
 	res, _ := k.run(t, "teardown")
-	if !res.Success || !strings.Contains(res.Message, "Service keycloak-db in "+serving.KeycloakNamespace+" (another object of that name now)") {
+	if res.ErrorCode != "keys_unverified" || !strings.Contains(res.Message, "Service keycloak-db in "+serving.KeycloakNamespace+" (another object of that name now)") {
 		t.Fatalf("teardown: %+v", res)
 	}
+	k.finish(t)
 	if obj := k.f.get(kcDBSvc); obj == nil || ensureMap(obj, "metadata")["uid"] != "someone-elses" {
 		t.Fatalf("service: %v", obj)
 	}
@@ -653,7 +712,7 @@ func TestKeycloakCleanupDeletesOnlyByRecordedUID(t *testing.T) {
 func TestKeycloakCheckNeverReturnsTheToken(t *testing.T) {
 	k := newKCCluster(t)
 	k.setUp(t)
-	for _, user := range []string{"rnu-kc-org-admin", "rnu-kc-org-member", "rnu-kc-no-org"} {
+	for _, user := range []string{"rnu-kc:org-admin", "rnu-kc:org-member", "rnu-kc:no-org"} {
 		res, err := CheckKeycloakUser(k.u, user)
 		if err != nil {
 			t.Fatal(err)
@@ -688,11 +747,11 @@ func TestKeycloakCheckNeverReturnsTheToken(t *testing.T) {
 // the oc command that reads it the same way.
 func TestKeycloakRevealPassword(t *testing.T) {
 	k := newKCCluster(t)
-	if _, err := RevealKeycloakPassword(k.u, "rnu-kc-no-org"); err == nil {
+	if _, err := RevealKeycloakPassword(k.u, "rnu-kc:no-org"); err == nil {
 		t.Fatal("a password was read before Set up")
 	}
 	k.setUp(t)
-	pw, err := RevealKeycloakPassword(k.u, "rnu-kc-no-org")
+	pw, err := RevealKeycloakPassword(k.u, "rnu-kc:no-org")
 	if err != nil || pw.Password != k.idp.secret("password-no-org") || !strings.Contains(pw.Command, "{.data.password-no-org}") {
 		t.Fatalf("%+v %v", pw, err)
 	}
@@ -706,10 +765,10 @@ func TestKeycloakRefusesTheServiceAccount(t *testing.T) {
 	if _, err := GetKeycloakStatus(k.sa); !errors.Is(err, authz.ErrNotUserClient) {
 		t.Fatalf("status: %v", err)
 	}
-	if _, err := CheckKeycloakUser(k.sa, "rnu-kc-no-org"); !errors.Is(err, authz.ErrNotUserClient) {
+	if _, err := CheckKeycloakUser(k.sa, "rnu-kc:no-org"); !errors.Is(err, authz.ErrNotUserClient) {
 		t.Fatalf("check: %v", err)
 	}
-	if _, err := RevealKeycloakPassword(k.sa, "rnu-kc-no-org"); !errors.Is(err, authz.ErrNotUserClient) {
+	if _, err := RevealKeycloakPassword(k.sa, "rnu-kc:no-org"); !errors.Is(err, authz.ErrNotUserClient) {
 		t.Fatalf("reveal: %v", err)
 	}
 	for _, action := range []string{"setup", "teardown"} {
@@ -795,7 +854,7 @@ func TestKeycloakCleanupAfterMarkRemoval(t *testing.T) {
 	k := newKCCluster(t)
 	k.setUp(t)
 	delete(ensureMap(ensureMap(k.f.get(kcTenant), "metadata"), "annotations"), serving.KeycloakIssuerAnnotation)
-	k.idp.keys = map[string][]string{"rnu-kc-org-admin": {"k1"}}
+	k.idp.keys = map[string][]string{"rnu-kc:org-admin": {"k1"}}
 	for round := range 2 {
 		res, _ := k.run(t, "teardown")
 		if res.Success || res.ErrorCode != "not_managed" || !strings.Contains(res.Message, "still names this realm") {
@@ -805,27 +864,29 @@ func TestKeycloakCleanupAfterMarkRemoval(t *testing.T) {
 			t.Fatalf("round %d deleted what MaaS still uses", round)
 		}
 		rec := k.record(t)
-		if rec.TenantSecretUID == "" || rec.TenantNamespace == "" || rec.KeycloakUID == "" || rec.Issuer == "" || len(rec.KeysUnverified) != 0 {
+		// The realm is still accepted: a key can be made at any time.
+		if rec.TenantSecretUID == "" || rec.TenantNamespace == "" || rec.KeycloakUID == "" || rec.Issuer == "" || len(rec.KeysUnverified) != 3 {
 			t.Fatalf("round %d record: %+v", round, rec)
 		}
 	}
-	if len(k.idp.keys["rnu-kc-org-admin"]) != 0 {
+	if len(k.idp.keys["rnu-kc:org-admin"]) != 0 {
 		t.Fatalf("keys left: %v", k.idp.keys)
 	}
 }
 
 // The real request timeline: every key is revoked with the test user's
 // own token while the gateway accepts the realm, before the tenant patch;
-// after the patch the gateway refuses the realm's tokens, and Keycloak is
-// deleted only after that.
+// after the patch only one token is asked for, and sent only to the
+// read-only config route, which the gateway refuses, before Keycloak is
+// deleted. No key is revoked or made after the patch.
 func TestKeycloakCleanupTimeline(t *testing.T) {
 	k := newKCCluster(t)
 	k.setUp(t)
-	k.idp.keys = map[string][]string{"rnu-kc-org-admin": {"k1", "k2"}, "rnu-kc-no-org": {"k3"}}
+	k.idp.keys = map[string][]string{"rnu-kc:org-admin": {"k1", "k2"}, "rnu-kc:no-org": {"k3"}}
 	k.idp.mu.Lock()
 	k.idp.timeline = nil
 	k.idp.mu.Unlock()
-	if res, _ := k.run(t, "teardown"); !res.Success {
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" {
 		t.Fatalf("%+v", res)
 	}
 	tl := k.idp.timeline
@@ -833,14 +894,23 @@ func TestKeycloakCleanupTimeline(t *testing.T) {
 	if patch < 0 || del < patch {
 		t.Fatalf("timeline: %v", tl)
 	}
-	for _, e := range []string{"revoke rnu-kc-org-admin k1", "revoke rnu-kc-org-admin k2", "revoke rnu-kc-no-org k3"} {
+	for _, e := range []string{"revoke rnu-kc:org-admin k1", "revoke rnu-kc:org-admin k2", "revoke rnu-kc:no-org k3"} {
 		if i := slices.Index(tl, e); i < 0 || i > patch {
 			t.Fatalf("%s not before the patch: %v", e, tl)
 		}
 	}
-	for _, e := range tl[patch:] {
-		if strings.HasPrefix(e, "token ") || strings.HasPrefix(e, "revoke ") {
-			t.Fatalf("a token request after the realm was removed: %v", tl)
+	var after []string
+	for _, e := range tl[patch+1 : del] {
+		if e != "auth without issuer" {
+			after = append(after, e)
+		}
+	}
+	if strings.Join(after, "|") != "token rnu-kc:org-admin|401 GET /maas-api/v1/api-keys/config" {
+		t.Fatalf("after the patch, before Keycloak's delete: %v", after)
+	}
+	for _, e := range tl[del:] {
+		if strings.HasPrefix(e, "token ") || strings.HasPrefix(e, "revoke ") || strings.Contains(e, "/maas-api/") {
+			t.Fatalf("a gateway or token request after Keycloak's delete: %v", tl)
 		}
 	}
 	// The gateway now refuses the realm's tokens.
@@ -858,7 +928,7 @@ func TestKeycloakCleanupAnotherUsersKey(t *testing.T) {
 	k := newKCCluster(t)
 	k.setUp(t)
 	k.idp.foreignKey = true
-	k.idp.keys = map[string][]string{"rnu-kc-org-admin": {"k1"}}
+	k.idp.keys = map[string][]string{"rnu-kc:org-admin": {"k1"}}
 	res, _ := k.run(t, "teardown")
 	if res.Success || res.ErrorCode != "keys_unverified" || !strings.Contains(strings.Join(res.Logs, "\n"), "not this test user's") {
 		t.Fatalf("%+v", res)
@@ -894,9 +964,10 @@ func TestKeycloakCleanupWaitsForTheAuthPolicy(t *testing.T) {
 		t.Fatalf("status: %+v", st)
 	}
 	k.authKeeps = ""
-	if res, _ := k.run(t, "teardown"); !res.Success || k.f.has(kcCR) {
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" || k.f.has(kcCR) {
 		t.Fatalf("after reconcile: %+v", res)
 	}
+	k.finish(t)
 }
 
 // Keycloak's delete is waited for: the database stays until the CR is gone.
@@ -920,7 +991,7 @@ func TestKeycloakCleanupWaitsForKeycloakGone(t *testing.T) {
 		}
 	}
 	res, _ := k.run(t, "teardown")
-	if !res.Success || early || k.f.has(kcDB) {
+	if res.ErrorCode != "keys_unverified" || early || k.f.has(kcDB) {
 		t.Fatalf("the database was deleted before Keycloak was gone (%v): %+v", early, res)
 	}
 }
@@ -975,9 +1046,10 @@ func TestKeycloakSetupRefusesForeignObjects(t *testing.T) {
 func TestKeycloakSetupCleanupSetup(t *testing.T) {
 	k := newKCCluster(t)
 	k.setUp(t)
-	if res, _ := k.run(t, "teardown"); !res.Success {
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" {
 		t.Fatalf("teardown: %+v", res)
 	}
+	k.finish(t)
 	k.reads = map[string]int{}
 	rk, _ := parseFakePath(kcRoute)
 	k.f.mu.Lock()
@@ -1015,7 +1087,7 @@ func TestKeycloakHostClaimedElsewhere(t *testing.T) {
 	k.idp.mu.Lock()
 	k.idp.events = nil
 	k.idp.mu.Unlock()
-	if _, err := CheckKeycloakUser(k.u, "rnu-kc-org-admin"); err == nil || !strings.Contains(err.Error(), "HostAlreadyClaimed") {
+	if _, err := CheckKeycloakUser(k.u, "rnu-kc:org-admin"); err == nil || !strings.Contains(err.Error(), "HostAlreadyClaimed") {
 		t.Fatalf("check: %v", err)
 	}
 	if res, _ := k.run(t, "teardown"); res.Success || res.ErrorCode != "keys_unverified" {
@@ -1040,7 +1112,7 @@ func TestKeycloakIssuerFromTheLiveCR(t *testing.T) {
 			ensureMap(ensureMap(obj, "spec"), "hostname")["hostname"] = "evil.example.com"
 		}
 	}
-	if _, err := CheckKeycloakUser(k.u, "rnu-kc-no-org"); err == nil || !strings.Contains(err.Error(), "evil.example.com") {
+	if _, err := CheckKeycloakUser(k.u, "rnu-kc:no-org"); err == nil || !strings.Contains(err.Error(), "evil.example.com") {
 		t.Fatalf("check: %v", err)
 	}
 }
@@ -1073,6 +1145,7 @@ func TestKeycloakSecretCreateErrorsAreRedacted(t *testing.T) {
 		if strings.Contains(path, "models-as-a-service") {
 			k.setUp(t)
 			k.run(t, "teardown")
+			k.finish(t)
 			k.reads = map[string]int{}
 		}
 		k.f.failEcho[path] = http.StatusUnprocessableEntity
@@ -1106,7 +1179,7 @@ func TestKeycloakTokenErrorsAreNotEchoed(t *testing.T) {
 	k := newKCCluster(t)
 	k.setUp(t)
 	k.idp.refuseGrant = true
-	res, err := CheckKeycloakUser(k.u, "rnu-kc-no-org")
+	res, err := CheckKeycloakUser(k.u, "rnu-kc:no-org")
 	if err != nil || res.TokenProblem == "" {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -1117,7 +1190,7 @@ func TestKeycloakTokenErrorsAreNotEchoed(t *testing.T) {
 	}
 	// A non-standard error field that quotes the password is not shown.
 	k.idp.refuseCode = "bad:"
-	res, err = CheckKeycloakUser(k.u, "rnu-kc-no-org")
+	res, err = CheckKeycloakUser(k.u, "rnu-kc:no-org")
 	raw, _ = json.Marshal(res)
 	if err != nil || strings.Contains(string(raw), k.idp.secret("password-no-org")) || !strings.Contains(res.TokenProblem, "HTTP 401)") {
 		t.Fatalf("%s %v", raw, err)
@@ -1313,4 +1386,398 @@ func TestKeycloakTrustCheckAfterTheImport(t *testing.T) {
 	if st, _ := GetKeycloakStatus(k.u); st.Warning != "" {
 		t.Fatalf("status warning: %q", st.Warning)
 	}
+}
+
+// A test user makes a key after Clean up's sweep, before the gateway stops
+// accepting the realm: the tool cannot list it any more, so Clean up never
+// reports the keys verified. Every test user stays unverified, with the
+// commands that list their keys without crossing the gateway.
+func TestKeycloakCleanupKeyMadeAfterTheSweep(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.idp.keys = map[string][]string{"rnu-kc:org-admin": {"k1"}}
+	prev := k.f.beforeServe
+	k.f.beforeServe = func(method, path string) {
+		prev(method, path)
+		if method == http.MethodPatch && path == kcTenant {
+			k.idp.mu.Lock()
+			k.idp.keys["rnu-kc:org-member"] = append(k.idp.keys["rnu-kc:org-member"], "late")
+			k.idp.mu.Unlock()
+		}
+	}
+	res, _ := k.run(t, "teardown")
+	if res.Success || res.ErrorCode != "keys_unverified" || !strings.Contains(res.Message, "cannot be ruled out") || !strings.Contains(res.Message, "rnu-kc:org-admin: 1 revoked") {
+		t.Fatalf("%+v", res)
+	}
+	logs := strings.Join(res.Logs, "\n")
+	for _, u := range []string{"rnu-kc:org-admin", "rnu-kc:org-member", "rnu-kc:no-org"} {
+		if !strings.Contains(logs, "X-MaaS-Username: "+u) {
+			t.Fatalf("no list command for %s: %s", u, logs)
+		}
+	}
+	rec := k.record(t)
+	if strings.Join(rec.KeysUnverified, ",") != "rnu-kc:org-admin,rnu-kc:org-member,rnu-kc:no-org" || !rec.WasConnected || rec.Issuer == "" {
+		t.Fatalf("record: %+v", rec)
+	}
+	if !slices.Contains(k.idp.keys["rnu-kc:org-member"], "late") {
+		t.Fatalf("keys: %v", k.idp.keys)
+	}
+	if st, _ := GetKeycloakStatus(k.u); len(st.KeysUnverified) != 3 || !strings.HasPrefix(st.CleanupPlan[0], "List the MaaS API keys of") {
+		t.Fatalf("status: %+v", st)
+	}
+	k.assertOnlyTheUsersToken(t)
+}
+
+// The admin's confirmation counts only once the gateway was seen to stop
+// accepting the realm: while the tenant still names it, or the gateway was
+// not yet seen to drop it, a key could be made after the admin listed them,
+// so the keys are checked again and stay unverified.
+func TestKeycloakConfirmCountsOnlyOnceTheRealmIsDropped(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.f.fail["PATCH "+kcTenant] = http.StatusConflict
+	if res, _ := k.run(t, "teardown"); res.Success || !strings.Contains(res.Message, "Cannot remove the tenant's spec.oidc") || len(k.record(t).KeysUnverified) != 3 {
+		t.Fatalf("teardown: %+v", res)
+	}
+	delete(k.f.fail, "PATCH "+kcTenant)
+	confirm := func() (*types.OperationResponse, []UpdateStepEvent) {
+		var events []UpdateStepEvent
+		res, err := RunKeycloak(k.u, types.KeycloakRequest{Action: "teardown", ConfirmKeysRevoked: true}, func(e UpdateStepEvent) { events = append(events, e) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, events
+	}
+	k.authKeeps = "https://" + k.idp.host + "/realms/rnu-maas-test"
+	res, events := confirm()
+	if res.Success || res.ErrorCode != "timeout" || !slices.ContainsFunc(events, func(e UpdateStepEvent) bool {
+		return strings.Contains(e.Message, "Your confirmation is not used: the tenant still accepts the realm's tokens")
+	}) {
+		t.Fatalf("connected: %+v %+v", res, events)
+	}
+	if rec := k.record(t); len(rec.KeysUnverified) != 3 || rec.AuthIssuerPending == "" {
+		t.Fatalf("record: %+v", rec)
+	}
+	res, events = confirm()
+	if res.Success || !slices.ContainsFunc(events, func(e UpdateStepEvent) bool {
+		return strings.Contains(e.Message, "Your confirmation is not used: the MaaS gateway was not yet seen to stop accepting the realm")
+	}) || len(k.record(t).KeysUnverified) != 3 {
+		t.Fatalf("pending: %+v %+v", res, events)
+	}
+	k.authKeeps = ""
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" {
+		t.Fatalf("dropped: %+v", res)
+	}
+	k.finish(t)
+	if rec := k.record(t); !rec.Empty() {
+		t.Fatalf("record: %+v", rec)
+	}
+}
+
+// The gateway's AuthPolicy dropped the realm and Kuadrant reports it
+// enforced, but the gateway still accepts a test user's token: Keycloak
+// stays (MaaS still trusts it) until the gateway refuses the token.
+func TestKeycloakCleanupWaitsUntilTheGatewayRefusesTheToken(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.idp.keepsAccepting = true
+	res, _ := k.run(t, "teardown")
+	if res.Success || res.ErrorCode != "timeout" || !strings.Contains(res.Message, "still accepts a test user's token (HTTP 200)") {
+		t.Fatalf("%+v", res)
+	}
+	if !k.f.has(kcCR) || k.record(t).AuthIssuerPending == "" {
+		t.Fatalf("Keycloak deleted while the gateway accepts the realm: %+v", k.record(t))
+	}
+	k.idp.keepsAccepting = false
+	res, events := k.run(t, "teardown")
+	if res.ErrorCode != "keys_unverified" || k.f.has(kcCR) || !slices.ContainsFunc(events, func(e UpdateStepEvent) bool {
+		return e.Step == "keycloak-tenant" && strings.Contains(e.Message, "Kuadrant reports its AuthPolicy enforced without the realm")
+	}) {
+		t.Fatalf("%+v %+v", res, events)
+	}
+	k.assertOnlyTheUsersToken(t)
+}
+
+// Kuadrant's status and the token probe: either shows the gateway applied
+// the removal; with neither (no Enforced status, no token from Keycloak)
+// Clean up keeps Keycloak and says so.
+func TestKeycloakCleanupGatewayEvidence(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.authNotEnforced = true
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" || k.f.has(kcCR) {
+		t.Fatalf("probe only: %+v", res)
+	}
+
+	k = newKCCluster(t)
+	k.setUp(t)
+	k.authNotEnforced = true
+	k.idp.refuseGrant = true
+	res, _ := k.run(t, "teardown")
+	if res.ErrorCode != "timeout" || !strings.Contains(res.Message, "Kuadrant does not report it enforced") || !strings.Contains(res.Message, "keycloak issued no token (HTTP 401 invalid_grant)") || !k.f.has(kcCR) {
+		t.Fatalf("neither: %+v", res)
+	}
+	k.authNotEnforced = false
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" || k.f.has(kcCR) {
+		t.Fatalf("status only: %+v", res)
+	}
+}
+
+// A record an earlier build wrote names its test users rnu-kc-<kind>: it
+// is still read, and those names stay unverified (with their commands)
+// until the admin confirms them.
+func TestKeycloakCleanupKeepsEarlierUserNames(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	rec := k.record(t)
+	rec.KeysUnverified = []string{"rnu-kc-org-admin", "x' -H 'X-Evil: 1"}
+	rec.WasConnected = true
+	data, _ := json.Marshal(rec)
+	if err := serving.WriteKeycloakRecordForTest(k.u, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := k.run(t, "teardown")
+	if res.ErrorCode != "keys_unverified" || !strings.Contains(strings.Join(res.Logs, "\n"), "X-MaaS-Username: rnu-kc-org-admin") {
+		t.Fatalf("%+v", res)
+	}
+	if strings.Contains(strings.Join(res.Logs, "\n"), "X-Evil") {
+		t.Fatalf("a name from the record reached the commands: %v", res.Logs)
+	}
+	if got := k.record(t).KeysUnverified; !slices.Contains(got, "rnu-kc-org-admin") || len(got) != 4 {
+		t.Fatalf("record: %v", got)
+	}
+	k.finish(t)
+}
+
+// One 401 is not proof: without Kuadrant's Enforced status, a config route
+// that refused a test user's token once and then accepts it again keeps
+// Keycloak, and no key commands are given before the drop is verified.
+func TestKeycloakCleanupOneRefusalIsNotProof(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.authNotEnforced = true
+	k.idp.detachedConfig = []int{http.StatusUnauthorized, http.StatusOK}
+	res, events := k.run(t, "teardown")
+	if res.ErrorCode != "timeout" || !k.f.has(kcCR) || k.record(t).AuthIssuerPending == "" {
+		t.Fatalf("%+v", res)
+	}
+	if strings.Contains(strings.Join(res.Logs, "\n"), "X-MaaS-Username") || slices.ContainsFunc(events, func(e UpdateStepEvent) bool { return strings.Contains(e.Detail, "X-MaaS-Username") }) {
+		t.Fatalf("key commands before the drop was verified: %v", res.Logs)
+	}
+	if st, _ := GetKeycloakStatus(k.u); st.KeysCommands != "" || !strings.HasPrefix(st.CleanupPlan[0], "Run Clean up again: it waits") {
+		t.Fatalf("status: %+v", st)
+	}
+	// Two refusals in a row and the AuthPolicy read again: verified.
+	k.idp.detachedConfig = []int{http.StatusUnauthorized}
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" || k.f.has(kcCR) || !strings.Contains(res.Message, "no longer accepts the realm") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// A stale Enforced (for an older generation) with no token to probe with:
+// Clean up keeps waiting.
+func TestKeycloakCleanupStaleEnforcedWaits(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.authStale = true
+	k.idp.refuseGrant = true
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "timeout" || !k.f.has(kcCR) {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// spec.oidc removed outside this tool (nothing pending) after the realm was
+// connected: the same evidence is needed before Keycloak goes, and the
+// admin's confirmation counts only after a Clean up verified the drop.
+func TestKeycloakExternalDetachNeedsTheSameEvidence(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.f.putJSON(kcTenant, `{"metadata":{"name":"models-as-a-service","resourceVersion":"9"},"spec":{},"status":{"tenantNamespace":"models-as-a-service","conditions":[{"type":"Ready","status":"True"}]}}`)
+	k.authNotEnforced = true
+	k.idp.refuseGrant = true
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "timeout" || !k.f.has(kcCR) {
+		t.Fatalf("detached: %+v", res)
+	}
+	// A confirmation now is not used: no Clean up saw the drop yet.
+	k.authNotEnforced, k.idp.refuseGrant = false, false
+	var events []UpdateStepEvent
+	res, err := RunKeycloak(k.u, types.KeycloakRequest{Action: "teardown", ConfirmKeysRevoked: true}, func(e UpdateStepEvent) { events = append(events, e) })
+	if err != nil || res.ErrorCode != "keys_unverified" || !slices.ContainsFunc(events, func(e UpdateStepEvent) bool {
+		return strings.Contains(e.Message, "the MaaS gateway was not yet seen to stop accepting the realm")
+	}) {
+		t.Fatalf("early confirmation: %+v %v", res, err)
+	}
+	if rec := k.record(t); rec.DropVerified == "" || len(rec.KeysUnverified) != 3 {
+		t.Fatalf("record: %+v", rec)
+	}
+	k.finish(t)
+}
+
+// A connected realm an earlier build imported (users rnu-kc-<kind>, keys
+// active, nothing recorded as unverified): Set up refuses to go on with it,
+// and Clean up lists those users' keys with their own tokens but revokes
+// none (the name can be an OpenShift user's), and gives their commands.
+func TestKeycloakLegacyRealmKeysListedNotRevoked(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	rec := k.record(t)
+	rec.UserScheme = ""
+	data, _ := json.Marshal(rec)
+	if err := serving.WriteKeycloakRecordForTest(k.u, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	k.idp.keys = map[string][]string{"rnu-kc-org-admin": {"k1"}}
+	if res, _ := k.run(t, "setup"); res.Success || !strings.Contains(res.Message, "earlier build") {
+		t.Fatalf("setup: %+v", res)
+	}
+	res, _ := k.run(t, "teardown")
+	logs := strings.Join(res.Logs, "\n")
+	if res.ErrorCode != "keys_unverified" || !strings.Contains(logs, "1 active key(s) listed, none revoked") || !strings.Contains(logs, "X-MaaS-Username: rnu-kc-org-admin") {
+		t.Fatalf("%+v", res)
+	}
+	if !slices.Contains(k.idp.keys["rnu-kc-org-admin"], "k1") || slices.ContainsFunc(k.idp.events, func(e string) bool { return strings.HasPrefix(e, "revoke ") }) {
+		t.Fatalf("a legacy name's key was revoked: %v", k.idp.events)
+	}
+	if got := k.record(t).KeysUnverified; strings.Join(got, ",") != "rnu-kc-org-admin,rnu-kc-org-member,rnu-kc-no-org" {
+		t.Fatalf("record: %v", got)
+	}
+	k.finish(t)
+}
+
+// Two refusals, then the confirming read of the AuthPolicy names the realm
+// again: the refusals count for nothing, and one more refusal after the
+// policy drops the realm again is not proof either.
+func TestKeycloakCleanupReReadSeesTheIssuer(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	issuer := "https://" + k.idp.host + "/realms/rnu-maas-test"
+	k.authNotEnforced = true
+	k.idp.detachedConfig = []int{http.StatusUnauthorized, http.StatusUnauthorized, http.StatusUnauthorized, http.StatusOK}
+	reads := 0
+	prev := k.f.onGet
+	k.f.onGet = func(key fakeKey, obj map[string]any) {
+		// Under the fake's lock: the tenant is read from its objects.
+		ten := k.f.objects[fakeKey{gv: "maas.opendatahub.io/v1alpha1", ns: "ai-tenants", plural: "aitenants", name: "models-as-a-service"}]
+		if fakePath(key) == kcAuth && ensureMap(ten, "spec")["oidc"] == nil {
+			reads++
+			k.authKeeps = ""
+			if reads == 3 {
+				k.authKeeps = issuer
+			}
+		}
+		prev(key, obj)
+	}
+	res, _ := k.run(t, "teardown")
+	if res.ErrorCode != "timeout" || !k.f.has(kcCR) || k.record(t).DropVerified != "" {
+		t.Fatalf("verified after the AuthPolicy named the realm again: %+v (reads %d)", res, reads)
+	}
+}
+
+// A legacy realm's Clean up keeps its names after the realm is deleted: a
+// retry lists the same three legacy names only, with the caution that a
+// same-named OpenShift user's keys show too, and a full page is "at least".
+func TestKeycloakLegacyRealmRetryKeepsTheNames(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	rec := k.record(t)
+	rec.UserScheme = ""
+	data, _ := json.Marshal(rec)
+	if err := serving.WriteKeycloakRecordForTest(k.u, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	var many []string
+	for i := range 100 {
+		many = append(many, fmt.Sprintf("m%d", i))
+	}
+	k.idp.keys = map[string][]string{"rnu-kc-org-member": many}
+	res, _ := k.run(t, "teardown")
+	if res.ErrorCode != "keys_unverified" || k.f.has(kcCR) || !strings.Contains(strings.Join(res.Logs, "\n"), "at least 100 active key(s) listed") ||
+		!strings.Contains(res.Message, "Caution: listing the keys of rnu-kc-org-admin, rnu-kc-org-member, rnu-kc-no-org shows every key owned by that user name") ||
+		!strings.Contains(strings.Join(res.Logs, "\n"), "# Caution: this lists every key owned by the name rnu-kc-org-admin") ||
+		!strings.Contains(res.Message, "revoke only keys you can attribute to the test user (made after the realm was connected)") || strings.Contains(res.Message, "revoke any listed") ||
+		!strings.Contains(strings.Join(res.Logs, "\n"), "# rnu-kc-org-admin: list its active keys, then revoke only keys you can attribute") {
+		t.Fatalf("first: %+v", res)
+	}
+	res, _ = k.run(t, "teardown")
+	want := "rnu-kc-org-admin,rnu-kc-org-member,rnu-kc-no-org"
+	if got := strings.Join(k.record(t).KeysUnverified, ","); res.ErrorCode != "keys_unverified" || got != want {
+		t.Fatalf("retry: %s %+v", got, res)
+	}
+	if st, _ := GetKeycloakStatus(k.u); !strings.HasPrefix(st.KeysCaution, "Caution:") || !strings.Contains(st.CleanupPlan[0], "Caution:") {
+		t.Fatalf("status: %+v", st)
+	}
+	k.finish(t)
+	if rec := k.record(t); rec.LegacyUsers || len(rec.KeysUnverified) != 0 {
+		t.Fatalf("record: %+v", rec)
+	}
+}
+
+// The status gives the key commands (and so the confirmation) only when
+// its own read of the AuthPolicy succeeded: a failed read hides them.
+func TestKeycloakStatusHidesKeyCommandsWithoutAGatewayRead(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" {
+		t.Fatalf("%+v", res)
+	}
+	if st, _ := GetKeycloakStatus(k.u); st.KeysCommands == "" {
+		t.Fatalf("verified drop: %+v", st)
+	}
+	k.f.fail["GET /apis/kuadrant.io/v1/namespaces/openshift-ingress/authpolicies"] = http.StatusInternalServerError
+	st, _ := GetKeycloakStatus(k.u)
+	if st.KeysCommands != "" || !strings.HasPrefix(st.CleanupPlan[0], "This tool cannot check whether MaaS dropped the realm now; try again") {
+		t.Fatalf("failed read: %+v", st)
+	}
+}
+
+// Keys unverified with no issuer recorded: the status cannot check that
+// MaaS dropped the realm, so it gives no commands (and so no confirmation),
+// with or without a read of the AuthPolicy; the run refuses a confirmation.
+// An issuer Clean up recovers from the tenant's mark is recorded.
+func TestKeycloakNoIssuerNoKeyCommands(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" {
+		t.Fatalf("%+v", res)
+	}
+	rec := k.record(t)
+	rec.Issuer = ""
+	data, _ := json.Marshal(rec)
+	if err := serving.WriteKeycloakRecordForTest(k.u, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	for _, fail := range []bool{false, true} {
+		if fail {
+			k.f.fail["GET /apis/kuadrant.io/v1/namespaces/openshift-ingress/authpolicies"] = http.StatusInternalServerError
+		}
+		st, _ := GetKeycloakStatus(k.u)
+		if st.KeysCommands != "" || !strings.HasPrefix(st.CleanupPlan[0], "This tool cannot check yet whether MaaS dropped the realm") {
+			t.Fatalf("read failed %v: %+v", fail, st)
+		}
+	}
+	delete(k.f.fail, "GET /apis/kuadrant.io/v1/namespaces/openshift-ingress/authpolicies")
+	res, err := RunKeycloak(k.u, types.KeycloakRequest{Action: "teardown", ConfirmKeysRevoked: true}, func(UpdateStepEvent) {})
+	if err != nil || res.Success || len(k.record(t).KeysUnverified) != 3 {
+		t.Fatalf("confirmed without an issuer: %+v %v", res, err)
+	}
+}
+
+// Clean up records the issuer it recovers from the tenant's mark.
+func TestKeycloakCleanupRecordsTheIssuerFromTheMark(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	rec := k.record(t)
+	issuer := rec.Issuer
+	rec.Issuer = ""
+	data, _ := json.Marshal(rec)
+	if err := serving.WriteKeycloakRecordForTest(k.u, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" || k.record(t).Issuer != issuer {
+		t.Fatalf("%+v %+v", res, k.record(t))
+	}
+	if st, _ := GetKeycloakStatus(k.u); st.KeysCommands == "" {
+		t.Fatalf("status: %+v", st)
+	}
+	k.finish(t)
 }

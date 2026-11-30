@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -90,19 +92,95 @@ var keycloakOperator = envkit.OperatorSpec{
 	Source: keycloakSource, Group: KeycloakNamespace, OwnNamespace: true, API: keycloakGroup,
 }
 
-// keycloakTestUser is one of the realm's test users. The usernames are
-// this tool's own, so they cannot be an OpenShift user's name (MaaS keys
-// are owned by the username).
+// keycloakTestUser is one of the realm's test users.
+//
+// MaaS keys an API key to a user name only, with no issuer: the gateway's
+// AuthPolicy sends preferred_username (else sub) of an OIDC token as the
+// user name, the same header an OpenShift token's TokenReview user name
+// fills (models-as-a-service rhoai-3.7-ea.1
+// maas-controller/pkg/controller/maas/maasauthpolicy_controller.go L395-403
+// celUsername and L1249-1272 X-MaaS-Username; maas-api/db/schema/
+// 0001_create_api_keys.up.sql L7 username TEXT; spec.oidc has no username
+// claim or prefix field, maas-controller/api/maas/v1alpha1/tenant_types.go
+// L85-158). So each test user's name holds a ":", which an OpenShift User
+// cannot have unless it starts with "b64:" (openshift/oauth-apiserver
+// release-4.22 pkg/user/apis/user/validation/validation.go L79, through
+// apiserver-library-go pkg/apivalidation/uservalidation.go L14): no
+// OpenShift user signs in to MaaS with a test user's name and owns its
+// keys. MaaS takes the name as it is: the header and the verified identity
+// are checked for presence and length only (maas-api/internal/token/
+// handler.go L83-100, identity.go L209), subscriptions match user names
+// exactly (maassubscription_types.go L109-112), and TokenReview names such
+// as system:serviceaccount:<ns>:<name> already carry ":". Keycloak refuses
+// ":" in a user name only through its username-prohibited-characters
+// validator (release/26.6 UsernameProhibitedCharactersValidator.java L44),
+// which this realm's user profile replaces with a pattern that allows only
+// rnu-kc:<kind>; editUsernameAllowed and registrationAllowed are off. Each email keeps a plain
+// local part, since ":" is not allowed there unquoted.
 type keycloakTestUser struct {
 	Username, Kind, Key, Description string
 	First, Last                      string
 	Org, Admin                       bool
 }
 
+// keycloakUserPrefix starts every test user's name: "rnu-kc:" + Kind.
+const keycloakUserPrefix = "rnu-kc:"
+
 var keycloakUsers = []keycloakTestUser{
-	{"rnu-kc-org-admin", "org-admin", "password-org-admin", "In the test organization, with the role admins (MaaS's organization admin)", "Org", "Admin", true, true},
-	{"rnu-kc-org-member", "org-member", "password-org-member", "In the test organization, without a role", "Org", "Member", true, false},
-	{"rnu-kc-no-org", "no-org", "password-no-org", "In no organization: MaaS sees a plain user", "No", "Org", false, false},
+	{keycloakUserPrefix + "org-admin", "org-admin", "password-org-admin", "In the test organization, with the role admins (MaaS's organization admin)", "Org", "Admin", true, true},
+	{keycloakUserPrefix + "org-member", "org-member", "password-org-member", "In the test organization, without a role", "Org", "Member", true, false},
+	{keycloakUserPrefix + "no-org", "no-org", "password-no-org", "In no organization: MaaS sees a plain user", "No", "Org", false, false},
+}
+
+// keycloakLegacyName is u's name in a realm an earlier build (an alpha.4
+// candidate) imported: rnu-kc-<kind>, a name an OpenShift user can have.
+func keycloakLegacyName(u keycloakTestUser) string { return "rnu-kc-" + u.Kind }
+
+// keycloakIsLegacyName: name is one of the three earlier test user names.
+func keycloakIsLegacyName(name string) bool {
+	for _, u := range keycloakUsers {
+		if keycloakLegacyName(u) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// keycloakLegacyRealm: the recorded realm was imported by an earlier build,
+// so its test users have the legacy names, or a Clean up of such a realm
+// still has their keys to verify. A record without UserScheme was written
+// by a build from main, whose realms always had the legacy names: realms
+// with rnu-kc:<kind> users were only made by builds that also record
+// UserScheme.
+func keycloakLegacyRealm(rec KeycloakRecord) bool {
+	if rec.UserScheme != "" {
+		return false
+	}
+	if rec.RealmDone || rec.RealmImportUID != "" || rec.LegacyUsers {
+		return true
+	}
+	return slices.ContainsFunc(rec.KeysUnverified, keycloakIsLegacyName)
+}
+
+// keycloakLegacyCaution warns about the legacy names among names: MaaS owns
+// keys by user name alone, so their listing also shows the keys of an
+// OpenShift user of the same name ("" without such names).
+func keycloakLegacyCaution(names []string) string {
+	var legacy []string
+	for _, n := range names {
+		if keycloakIsLegacyName(n) {
+			legacy = append(legacy, n)
+		}
+	}
+	if len(legacy) == 0 {
+		return ""
+	}
+	return "Caution: listing the keys of " + strings.Join(legacy, ", ") + " shows every key owned by that user name, so the keys of an OpenShift user of the same name appear too (MaaS owns keys by user name alone). Revoke only keys created after the realm was connected (this tool did not record that time) that you know a test user made."
+}
+
+// keycloakEmail is a test user's email: its kind under "rnu-kc-".
+func keycloakEmail(u keycloakTestUser) string {
+	return "rnu-kc-" + u.Kind + "@example.com"
 }
 
 func keycloakUser(name string) (keycloakTestUser, bool) {
@@ -126,7 +204,7 @@ func KeycloakUsers() []types.KeycloakUser {
 // ValidateKeycloakUser refuses a name that is not one of the test users.
 func ValidateKeycloakUser(name string) string {
 	if _, ok := keycloakUser(name); !ok {
-		return "user must be rnu-kc-org-admin, rnu-kc-org-member or rnu-kc-no-org"
+		return "user must be " + keycloakUsers[0].Username + ", " + keycloakUsers[1].Username + " or " + keycloakUsers[2].Username
 	}
 	return ""
 }
@@ -178,8 +256,21 @@ type KeycloakRecord struct {
 	// has not yet seen leave the gateway's AuthPolicy: every Clean up waits
 	// for that before it deletes Keycloak.
 	AuthIssuerPending string `json:"authIssuerPending,omitempty"`
-	At                string `json:"at,omitempty"`
-	By                string `json:"by,omitempty"`
+	// DropVerified is the issuer a Clean up saw the MaaS gateway stop
+	// accepting, with evidence beyond its AuthPolicy's spec
+	// (keycloakWaitGatewayDrop); Set up clears it when it connects the
+	// realm. The admin's confirmation of the keys counts only with it.
+	DropVerified string `json:"dropVerified,omitempty"`
+	// UserScheme is the prefix of the realm's test user names
+	// (keycloakUserPrefix); a realm an earlier build imported has none and
+	// its users are named rnu-kc-<kind> (keycloakLegacyName).
+	UserScheme string `json:"userScheme,omitempty"`
+	// LegacyUsers: Clean up found a realm with the legacy names; it stays
+	// until the keys are no longer unverified, so a retry after the realm
+	// is deleted still uses those names.
+	LegacyUsers bool   `json:"legacyUsers,omitempty"`
+	At          string `json:"at,omitempty"`
+	By          string `json:"by,omitempty"`
 }
 
 // Empty: nothing Clean up removes is recorded (the namespace and the
@@ -372,7 +463,7 @@ func keycloakPlaceholder(key string) string {
 // attributes in tokens only with such a policy (seen in the run log and the
 // spike on RHBK 26.6).
 const keycloakUserProfile = `{"unmanagedAttributePolicy":"ADMIN_EDIT","attributes":[` +
-	`{"name":"username","displayName":"${username}","validations":{"length":{"min":3,"max":255},"username-prohibited-characters":{},"up-username-not-idn-homograph":{}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
+	`{"name":"username","displayName":"${username}","validations":{"pattern":{"pattern":"^rnu-kc:[a-z-]+$","error-message":"rnu-kc:<kind>"},"length":{"min":3,"max":255},"up-username-not-idn-homograph":{}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
 	`{"name":"email","displayName":"${email}","validations":{"email":{},"length":{"max":255}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
 	`{"name":"firstName","displayName":"${firstName}","permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
 	`{"name":"lastName","displayName":"${lastName}","permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false}],"groups":[]}`
@@ -416,7 +507,7 @@ func keycloakRealmImportObject(api, gatewayHost, orgID string) map[string]any {
 			attrs["maas_roles"] = []any{"admins"}
 		}
 		users = append(users, map[string]any{
-			"username": u.Username, "enabled": true, "email": u.Username + "@example.com", "emailVerified": true,
+			"username": u.Username, "enabled": true, "email": keycloakEmail(u), "emailVerified": true,
 			"firstName": u.First, "lastName": u.Last,
 			"credentials": []any{map[string]any{"type": "password", "value": "${" + keycloakPlaceholder(u.Key) + "}", "temporary": false}},
 			"attributes":  attrs,
@@ -430,6 +521,7 @@ func keycloakRealmImportObject(api, gatewayHost, orgID string) map[string]any {
 			"placeholders":   placeholders,
 			"realm": map[string]any{
 				"realm": keycloakRealm, "enabled": true, "accessTokenLifespan": 3600,
+				"editUsernameAllowed": false, "registrationAllowed": false,
 				"components": map[string]any{
 					"org.keycloak.userprofile.UserProfileProvider": []any{map[string]any{
 						"providerId": "declarative-user-profile", "subComponents": map[string]any{},

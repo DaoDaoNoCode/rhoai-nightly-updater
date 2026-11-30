@@ -430,9 +430,13 @@ type keycloakKeysLeft struct {
 // before it is. An empty list is trusted only once a strict-auth route
 // (GET /v1/api-keys/config) accepted the same token: the search route
 // answers an empty list to a request with no identity at all.
-func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret string, u keycloakTestUser, password string) keycloakKeysLeft {
-	out := keycloakKeysLeft{user: u.Username}
-	token, err := keycloakPasswordToken(ctx, issuer, clientSecret, u.Username, password)
+//
+// listOnly (a legacy name, rnu-kc-<kind>, which an OpenShift user can also
+// have, and MaaS owns keys by name only): the keys are listed and counted,
+// never revoked; they stay for the admin to check by hand.
+func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret, name, password string, listOnly bool) keycloakKeysLeft {
+	out := keycloakKeysLeft{user: name}
+	token, err := keycloakPasswordToken(ctx, issuer, clientSecret, name, password)
 	if err != nil {
 		out.problem = err.Error()
 		return out
@@ -452,7 +456,7 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 	// again until it lists nothing new (bounded).
 	for range 20 {
 		body, _ := json.Marshal(map[string]any{
-			"filters":    map[string]any{"username": u.Username, "status": []string{"active"}, "includeEphemeral": true},
+			"filters":    map[string]any{"username": name, "status": []string{"active"}, "includeEphemeral": true},
 			"pagination": map[string]any{"limit": 100, "offset": 0},
 		})
 		status, data, err := keycloakDo(ctx, keycloakHTTPClient, http.MethodPost, search, "application/json", body, token)
@@ -461,8 +465,9 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 			return out
 		}
 		var list struct {
-			Object string `json:"object"`
-			Data   *[]struct {
+			Object  string `json:"object"`
+			HasMore bool   `json:"has_more"`
+			Data    *[]struct {
 				ID       string `json:"id"`
 				Username string `json:"username"`
 				Status   string `json:"status"`
@@ -474,13 +479,21 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 		}
 		var todo []string
 		for _, k := range *list.Data {
-			if k.ID == "" || k.Username != u.Username {
+			if k.ID == "" || k.Username != name {
 				out.problem = "the key list names a key that is not this test user's; nothing more was revoked"
 				return out
 			}
 			if !revoked[k.ID] {
 				todo = append(todo, k.ID)
 			}
+		}
+		if listOnly {
+			count := fmt.Sprint(len(*list.Data))
+			if list.HasMore || len(*list.Data) >= 100 {
+				count = "at least " + count
+			}
+			out.problem = fmt.Sprintf("%s active key(s) listed, none revoked: %s can also be an OpenShift user's name, and MaaS owns keys by name only, so check whose they are and revoke them by hand", count, name)
+			return out
 		}
 		if len(todo) == 0 {
 			if len(*list.Data) > 0 {
@@ -501,6 +514,30 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 	}
 	out.problem = "more keys than this tool revokes in one run"
 	return out
+}
+
+// keycloakProbe is what the MaaS gateway answered a test user's token on
+// the strict-auth route GET /maas-api/v1/api-keys/config (a read: no key
+// is ever made): "rejected" (401, the gateway authenticated nothing),
+// "accepted" (200, or 403: authenticated, then refused), or "unknown" with
+// why (no answer, or another status).
+type keycloakProbe struct{ state, why string }
+
+func keycloakGatewayProbe(ctx context.Context, host, token string) keycloakProbe {
+	target, err := keycloakHTTPS(host, "/maas-api/v1/api-keys/config")
+	if err != nil {
+		return keycloakProbe{"unknown", err.Error()}
+	}
+	status, _, err := keycloakDo(ctx, keycloakHTTPClient, http.MethodGet, target, "", nil, token)
+	switch {
+	case err != nil:
+		return keycloakProbe{"unknown", "the MaaS gateway did not answer" + errSuffixText(err)}
+	case status == http.StatusUnauthorized:
+		return keycloakProbe{"rejected", ""}
+	case status == http.StatusOK || status == http.StatusForbidden:
+		return keycloakProbe{"accepted", fmt.Sprintf("HTTP %d", status)}
+	}
+	return keycloakProbe{"unknown", fmt.Sprintf("the MaaS gateway answered HTTP %d", status)}
 }
 
 func errSuffixText(err error) string {
@@ -531,7 +568,12 @@ func KeycloakAdminKeyCommands(infra string, users []string) string {
 	b.WriteString("oc port-forward -n \"$NS\" svc/maas-api 18443:\"$PORT\" >/dev/null & PF=$!; sleep 2\n")
 	for _, u := range users {
 		hdr := "-H 'X-MaaS-Username: " + u + "' -H 'X-MaaS-Group: [\"system:authenticated\",\"" + keycloakUsersGroup + "\"]'"
-		b.WriteString("# " + u + ": list its active keys, then revoke each id listed\n")
+		if keycloakIsLegacyName(u) {
+			b.WriteString("# " + u + ": list its active keys, then revoke only keys you can attribute to the test user (made after the realm was connected)\n")
+			b.WriteString("# Caution: this lists every key owned by the name " + u + ", also an OpenShift user's of that name\n")
+		} else {
+			b.WriteString("# " + u + ": list its active keys, then revoke each id listed\n")
+		}
 		b.WriteString("curl -sk " + hdr + " -H 'Content-Type: application/json' \\\n  -d '{\"filters\":{\"username\":\"" + u + "\",\"status\":[\"active\"],\"includeEphemeral\":true}}' \"$SCHEME://localhost:18443/v1/api-keys/search\"\n")
 		b.WriteString("curl -sk " + hdr + " -X DELETE \"$SCHEME://localhost:18443/v1/api-keys/<id>\"\n")
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
@@ -47,6 +48,13 @@ func SetKeycloakHTTPClientForTest(client *http.Client) (restore func()) {
 	prev, prevPublic := keycloakHTTPClient, keycloakPublicTrustClient
 	keycloakHTTPClient, keycloakPublicTrustClient = client, client
 	return func() { keycloakHTTPClient, keycloakPublicTrustClient = prev, prevPublic }
+}
+
+// WriteKeycloakRecordForTest writes the test sign-in's record as raw JSON,
+// as an earlier build may have written it.
+func WriteKeycloakRecordForTest(c *kube.Client, raw string) error {
+	mustBeTest("WriteKeycloakRecordForTest")
+	return record.WriteSnapshotKey(c, KeycloakRecordKey, keycloakRecordManager, raw)
 }
 
 // KeycloakModelsCallForTest is Check's models call with token.
