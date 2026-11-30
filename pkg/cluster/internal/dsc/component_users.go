@@ -122,7 +122,7 @@ func moduleHoldBlocker(c *kube.Client, component string) string {
 	}
 	users, err := componentUsers(c, component)
 	if err != nil {
-		return fmt.Sprintf("could not check what still uses %s: %v", component, err)
+		return fmt.Sprintf("could not check what still uses %s: %v.%s", component, err, kube.TemplateHint(err))
 	}
 	var holds []string
 	for _, u := range users {

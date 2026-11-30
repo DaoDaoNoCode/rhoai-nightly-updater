@@ -26,17 +26,21 @@ import (
 //
 // It lists the APIServices once and reads their Available condition, which
 // kube-aggregator's availability controller sets for every APIService
-// with spec.service (kubernetes release-1.33 b6c43fca,
-// staging/src/k8s.io/kube-aggregator/pkg/controllers/status/remote/remote_available_controller.go;
-// the same reasons on master):
-//   - :162 an APIService without spec.service is served by the API server
-//     itself and left to the local controller: not checked here;
-//   - False: ServiceNotFound (:207), ServicePortError (:235),
-//     EndpointsNotFound (:245), MissingEndpoints (:273, no address with
-//     the port), FailedDiscoveryCheck (:351, the discovery call through
-//     the Service failed);
-//   - Unknown: ServiceAccessError (:214) and EndpointsAccessError (:252),
-//     the aggregator could not read the Service or its endpoints.
+// with spec.service, in
+// staging/src/k8s.io/kube-aggregator/pkg/controllers/status/remote/remote_available_controller.go.
+// Lines are given for kubernetes release-1.35 d0adbc4d (OpenShift 4.22's
+// Kubernetes; openshift/kubernetes release-4.22 has the same reasons and
+// statuses), then release-1.33 b6c43fca:
+//   - 1.35 :169 (1.33 :162) an APIService without spec.service is served by
+//     the API server itself and left to the local controller: not checked
+//     here;
+//   - False: ServiceNotFound 1.35 :214 (1.33 :207), ServicePortError :242
+//     (:235), EndpointsNotFound :259 (:245; from 1.34 "no EndpointSlices"),
+//     MissingEndpoints :287 (:273, no address with the port),
+//     FailedDiscoveryCheck :365 (:351, the discovery call through the
+//     Service failed);
+//   - Unknown: ServiceAccessError :221 (:214) and EndpointsAccessError :252
+//     (:252), the aggregator could not read the Service or its endpoints.
 //
 // A reason it does not know is still reported, with fixed text. The raw
 // reason and message are never shown: the message can carry addresses

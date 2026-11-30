@@ -427,3 +427,14 @@ func TestRestoreComponentsRechecksHoldersRightBeforeTheWrite(t *testing.T) {
 		})
 	}
 }
+
+// A 403 to the ServiceAccount's read in the plan says how to fix it: an
+// install on an older template (TemplateHint).
+func TestKServeHolderReadForbiddenSaysToRedeploy(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	f.fail = map[string]int{"GET " + llmisvcListPath: http.StatusForbidden}
+	got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve")
+	if len(got) != 1 || !strings.HasPrefix(got[0], "could not check what still uses kserve: ") || !strings.Contains(got[0], "deploy/template.yaml") {
+		t.Fatalf("kserve blocked for %q", got)
+	}
+}
