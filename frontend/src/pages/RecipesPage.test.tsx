@@ -632,14 +632,24 @@ const Where: React.FC = () => <span data-testid="where">{useLocation().pathname}
 
 describe("Recipes elsewhere in the app", () => {
   it("the banner names a teammate's recipe run, its step and where to follow it", async () => {
-    stubApi({});
-    renderPage(<GlobalBanners />, "/components", { operation: async () => ({ ...RECIPE_OPERATION, operation: { ...RECIPE_OPERATION.operation!, user: "qa-user" } }) });
-    await settleApps();
-    const alert = (await screen.findByText(/qa-user is running "Environment recipe": step 4 of 8, What Pipelines needs \(1m 3\ds\)/)).closest(".pf-v6-c-alert") as HTMLElement;
-    expect(alert).toHaveTextContent("Recipe dev. Cluster changes from this tool are disabled until it finishes.");
-    expect(within(alert).getByRole("button", { name: "Open Recipes" })).toBeInTheDocument();
-    expect(alert).not.toHaveTextContent("Target:");
-    await settleApps();
+    // A fixed clock: the elapsed time is read from Date, so it is exactly 90 s whatever ran before
+    // (only Date is faked; the reads and testing-library's polling keep their real timers).
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const now = new Date("2026-11-30T12:00:00Z").getTime();
+      vi.setSystemTime(now);
+      stubApi({});
+      const operation = { ...RECIPE_OPERATION.operation!, user: "qa-user", startedAt: new Date(now - 90_000).toISOString() };
+      renderPage(<GlobalBanners />, "/components", { operation: async () => ({ ...RECIPE_OPERATION, operation }) });
+      await settleApps();
+      const alert = screen.getByText('qa-user is running "Environment recipe": step 4 of 8, What Pipelines needs (1m 30s)').closest(".pf-v6-c-alert") as HTMLElement;
+      expect(alert).toHaveTextContent("Recipe dev. Cluster changes from this tool are disabled until it finishes.");
+      expect(within(alert).getByRole("button", { name: "Open Recipes" })).toBeInTheDocument();
+      expect(alert).not.toHaveTextContent("Target:");
+      await settleApps();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the interrupted notice of a recipe run leads to Resume on the Recipes page", async () => {
