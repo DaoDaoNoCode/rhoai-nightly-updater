@@ -99,14 +99,69 @@ func TestRetiredModel_PruneRemovesItsPublication(t *testing.T) {
 	}
 }
 
-// A user's project model action deploys only the models offered; it
-// still deletes a retired one.
+// A user's project model action deletes a retired model, and takes its
+// setup to the cluster (whether the project has the tool's model of it).
 func TestValidateProjectModelRequest_RetiredModels(t *testing.T) {
-	if got := serving.ValidateProjectModelRequest(types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "team-a", Model: "qwen25-05b-instruct"}); !strings.Contains(got, "was retired") {
+	if got := serving.ValidateProjectModelRequest(types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "team-a", Model: "qwen25-05b-instruct"}); got != "" {
 		t.Errorf("setup: %q", got)
 	}
 	if got := serving.ValidateProjectModelRequest(types.ProjectModelRequest{Action: serving.ProjectModelTeardown, Project: "team-a", Model: "qwen25-05b-instruct"}); got != "" {
 		t.Errorf("teardown: %q", got)
+	}
+}
+
+// userSetUpBeforeRetirement deploys retired model name in proj with a
+// project user's own action, as a build before its retirement did.
+func userSetUpBeforeRetirement(t *testing.T, mc *modelsCluster, name string) {
+	t.Helper()
+	i := slices.IndexFunc(serving.ModelCatalog, func(m serving.CatalogModel) bool { return m.Name == name })
+	if i < 0 || !serving.ModelCatalog[i].Retired {
+		t.Fatalf("%s is not a retired catalog model", name)
+	}
+	serving.ModelCatalog[i].Retired = false
+	defer func() { serving.ModelCatalog[i].Retired = true }()
+	putModelDeploymentFor(mc, name)
+	if res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("user setup of %s before its retirement: %+v", name, res)
+	}
+}
+
+// A project editor sets up again, in place, the retired model this tool
+// set up in their project (here as a build without the usage flag left
+// it): the retired entry is applied exactly, flag included, with the
+// user's own token. A project without it, or with someone else's model of
+// that name, gets none.
+func TestUserProjectModel_SetUpAgainInPlaceOfARetiredModel(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	const name = "qwen25-05b-instruct"
+	userSetUpBeforeRetirement(t, mc, name)
+	stripUsageFlag(mc, name)
+	u := projectModelUser(mc)
+	if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("set up again: %+v", res)
+	}
+	main := mc.f.get(testModelsBase + name)["spec"].(map[string]any)["template"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	if got := envOf(main)["VLLM_ADDITIONAL_ARGS"]; got != "--max-model-len 4096 --enable-force-include-usage" {
+		t.Fatalf("args after set up again: %q", got)
+	}
+	for _, w := range modelWritesOf(mc) {
+		if !strings.Contains(w, "/namespaces/proj/llminferenceservices") {
+			t.Errorf("set up again wrote %s", w)
+		}
+	}
+	before := len(modelWritesOf(mc))
+	// A new setup of a retired model: refused before anything is written.
+	if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: "qwen3-1-7b"}); res.Success || !strings.Contains(res.Message, "was retired") || !strings.Contains(res.Message, "Nothing was changed") {
+		t.Fatalf("new retired setup: %+v", res)
+	}
+	// Someone else's model of a retired name: left alone.
+	mc.f.putJSON(testModelsBase+"granite-embedding-125m-english", `{"metadata":{"name":"granite-embedding-125m-english","namespace":"proj","uid":"theirs"}}`)
+	if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: "granite-embedding-125m-english"}); res.Success || !strings.Contains(res.Message, "that this tool did not create") {
+		t.Fatalf("foreign model: %+v", res)
+	}
+	if got := modelWritesOf(mc)[before:]; len(got) != 0 {
+		t.Fatalf("refusals wrote %v", got)
 	}
 }
 

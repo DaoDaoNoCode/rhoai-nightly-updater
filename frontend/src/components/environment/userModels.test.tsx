@@ -75,6 +75,36 @@ describe("a user's models", () => {
     await waitFor(() => expect(api.bodies["POST /api/resources/models/project/stream"]).toEqual([{ action: "teardown", project: "team-a", model: "qwen35-0-8b" }]));
   });
 
+  it("sets up again, in place, a retired model this page can set up; another one is a cluster-admin's", async () => {
+    const retired: CatalogModel[] = [
+      { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", uri: "hf://q", cpu: "4", memoryRequest: "6Gi", memory: "8Gi", type: "chat", useCase: "Chat", description: "", args: "", downloadSize: "1.0 GB", retired: true },
+      { name: "qwen3-1-7b", displayName: "Qwen3 1.7B (CPU, tool calling)", uri: "hf://r", cpu: "4", memoryRequest: "12Gi", memory: "14Gi", type: "chat", useCase: "Chat", description: "", args: "", downloadSize: "4.1 GB", retired: true },
+    ];
+    const base = projectStatus("team-a");
+    const mine = { deployed: true, ready: true, managedByTool: true, namespace: "team-a", message: "Running" };
+    const api = stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...base, modelCatalog: [...CATALOG, ...retired], models: [
+        { ...mine, name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", exposure: "internal", tokenAuthOff: true, internalUrl: "http://qwen25.team-a.svc:8000" },
+        { ...mine, name: "qwen3-1-7b", displayName: "Qwen3 1.7B (CPU, tool calling)", exposure: "default-gateway", url: "https://inference.example.com/team-a/qwen3-1-7b" },
+      ] }),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const models = await screen.findByRole("region", { name: "Models" });
+    const rows = await within(models).findAllByRole("row");
+    const qwen25 = rows.find((r) => r.textContent?.includes("Qwen2.5"))!;
+    const qwen3 = rows.find((r) => r.textContent?.includes("Qwen3 1.7B"))!;
+    expect(qwen25).toHaveTextContent("Retired from the catalog");
+    expect(within(qwen3).queryByRole("button", { name: "Set up again" })).toBeNull();
+    expect(qwen3).toHaveTextContent("A cluster-admin sets it up again on the Models tab.");
+    const again = within(qwen25).getByRole("button", { name: "Set up again" });
+    await waitFor(() => expect(again).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(again);
+    const dialog = await screen.findByRole("dialog", { name: /Set up Qwen2.5 0.5B Instruct \(CPU\) again in team-a/ });
+    expect(dialog).toHaveTextContent("set up again in place, with the options of its retired catalog entry (it restarts)");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set up again" }));
+    await waitFor(() => expect(api.bodies["POST /api/resources/models/project/stream"]).toEqual([{ action: "setup", project: "team-a", model: "qwen25-05b-instruct", exposure: "internal" }]));
+  });
+
   it("reads the Playground part again when the action ends, so it offers the model just deployed", async () => {
     const stream = sseResponse();
     let deployed = false;

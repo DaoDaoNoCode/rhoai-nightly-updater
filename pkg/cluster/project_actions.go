@@ -687,9 +687,9 @@ func ProjectActionTargets(id string) []string {
 	}
 	var out []string
 	for _, r := range a.Requests {
-		// A setup is refused for a retired model before any request
-		// (serving.RetiredModelRefusal): it is not a choice there.
-		if r.Target != "" && !slices.Contains(out, r.Target) && (id != "models.setup" || !serving.RetiredModelName(r.Target)) {
+		// A retired model is a choice of a setup too: the setup takes it
+		// in place, over the tool's own model of it (serving planModel).
+		if r.Target != "" && !slices.Contains(out, r.Target) {
 			out = append(out, r.Target)
 		}
 	}

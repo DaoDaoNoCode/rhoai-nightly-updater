@@ -432,6 +432,9 @@ export const DEFAULT_MODEL = "qwen35-0-8b";
 /** The note on a retired catalog model wherever it is listed. */
 export const RETIRED_NOTE = "Retired from the catalog: this model can still be used, set up again here and deleted, but it is not set up in other projects.";
 
+/** The note on a retired model that only a cluster-admin sets up again (the user page). */
+export const RETIRED_ADMIN_NOTE = "Retired from the catalog: this model can still be used and deleted, but it is not set up in other projects.";
+
 /** Why a retired model is not set up, naming what to choose instead. */
 export function retiredReason(c: CatalogModel | undefined): string | null {
   return c?.retired ? `${c.displayName} was retired from this tool's catalog, so it is not set up where this tool has no model of it. Choose another model.` : null;

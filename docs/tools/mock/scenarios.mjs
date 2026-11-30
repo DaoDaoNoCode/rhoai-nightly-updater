@@ -711,6 +711,15 @@ scenarios["user-model-internal"] = (w) => {
   w.playground.modelsByProject["llm-eval"] = [F.playgroundModels.smolNoPort, F.playgroundModels.maas];
   w.playground.items = (w.playground.items ?? []).filter((i) => i.namespace !== "llm-eval");
 };
+// Retired catalog models a user's project still runs: one this page set
+// up (inside the cluster, token authentication off), which the user sets up
+// again in place, and one through the gateway, a cluster-admin's.
+scenarios["user-model-retired"] = (w) => {
+  scenarios.user(w);
+  const qwen25 = { ...F.modelStates.released("llm-eval"), name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", tokenAuthOff: true };
+  const qwen3 = { ...F.modelStates.released("llm-eval"), name: "qwen3-1-7b", displayName: "Qwen3 1.7B (CPU, tool calling)", url: "https://inference.apps.example-cluster.example.com/llm-eval/qwen3-1-7b" };
+  w.resources.models = F.modelsStatus({ items: [...(w.resources.models?.items ?? []), F.routed(qwen25, { exposure: "internal", check: undefined }), F.routed(qwen3, { check: undefined })] });
+};
 scenarios["user-no-projects"] = (w) => { scenarios.user(w); w.userProjects = []; };
 scenarios["user-update-running"] = (w) => {
   scenarios.user(w);

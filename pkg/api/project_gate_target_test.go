@@ -73,11 +73,10 @@ func TestModelPreflightIsScopedToTheRequestedModel(t *testing.T) {
 func TestCapabilityTargetsMatchTheGate(t *testing.T) {
 	env := newProjectGateEnv(t, roleEditor)
 	const allowed = "smollm2-135m-instruct"
-	// Setup takes the models offered; teardown those and the retired ones,
-	// which may be set up already.
+	// Setup and teardown take every catalog model, the retired ones too
+	// (set up again only in place, over the tool's own model of it).
 	setupTargets, targets := cluster.ProjectActionTargets("models.setup"), cluster.ProjectActionTargets("models.teardown")
-	if !slices.Contains(setupTargets, allowed) || len(setupTargets) < 2 || slices.Contains(setupTargets, "qwen3-1-7b") || !slices.Contains(targets, "qwen3-1-7b") ||
-		slices.ContainsFunc(setupTargets, func(m string) bool { return !slices.Contains(targets, m) }) {
+	if !slices.Contains(setupTargets, allowed) || !slices.Contains(setupTargets, "qwen3-1-7b") || !slices.Equal(setupTargets, targets) {
 		t.Fatalf("targets: setup %v, teardown %v", setupTargets, targets)
 	}
 	var denied []string
@@ -142,5 +141,24 @@ func TestCapabilityTargetsMatchTheGate(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Setting up a retired model again in place (models.setup naming it) passes
+// the same gate as any project model setup: an editor's runs, a viewer's
+// is refused with what is missing, before anything runs.
+func TestProjectModelSetupOfARetiredModelPerRole(t *testing.T) {
+	const body = `{"action":"setup","project":"team-a","model":"qwen25-05b-instruct"}`
+	for role, want := range map[string]int{roleEditor: http.StatusOK, roleProjectAdmin: http.StatusOK, roleViewer: http.StatusForbidden} {
+		t.Run(role, func(t *testing.T) {
+			env := newProjectGateEnv(t, role)
+			w := serveProjectAction(t, "/api/resources/models/project/stream", body)
+			if w.Code != want || (want == http.StatusOK) != (env.runs == 1) {
+				t.Fatalf("%d (runs %d) %s", w.Code, env.runs, w.Body.String())
+			}
+			if want != http.StatusOK && decodeError(t, w)["errorCode"] != missingPermissionsCode {
+				t.Fatalf("refusal %s", w.Body.String())
+			}
+		})
 	}
 }
