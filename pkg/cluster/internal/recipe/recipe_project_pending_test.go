@@ -32,8 +32,11 @@ type partWorld struct {
 	// goes), otherwise it changes nothing (a write that fails).
 	entries    map[string]record.PendingCreate
 	entriesErr error
-	resolved   []string
-	adopts     bool
+	// hidden: the object reads as not there for this many more reads (a
+	// create that commits after them).
+	hidden   int
+	resolved []string
+	adopts   bool
 }
 
 func installPartWorld(t *testing.T) *partWorld {
@@ -98,6 +101,10 @@ func installPartWorld(t *testing.T) *partWorld {
 func (w *partWorld) object(id string) (kube.ObjectMeta, bool, error) {
 	if err := w.readErr[id]; err != nil {
 		return kube.ObjectMeta{}, false, err
+	}
+	if w.hidden > 0 {
+		w.hidden--
+		return kube.ObjectMeta{}, false, nil
 	}
 	uid := w.uid[id]
 	meta := kube.ObjectMeta{UID: uid, CreationTimestamp: w.made[id]}
@@ -457,6 +464,59 @@ func TestProjectRecipe_CleanupLeavesWhatTheRunDidNotMake(t *testing.T) {
 				// Clean up's removal is only for the run's UID: none here.
 				if steps := ProjectSteps(spec); len(steps) != 1 || partUID(spec, id) != "" {
 					t.Errorf("%s %s: clean up steps %v, part %q", id, tc.name, steps, partUID(spec, id))
+				}
+			}
+		}
+	}
+}
+
+// A create whose bound passed while Clean up checked it: the object read
+// that said "not there" may have come before the bound, and the create can
+// still have stored it. Only a read after the bound counts: the object
+// there then (the create committed late) leaves the part unresolved; still
+// not there is conclusive; a read that fails refuses.
+func TestProjectRecipe_PendingCreateAtItsBoundIsReadAgain(t *testing.T) {
+	installProjectSeams(t)
+	c := testClient()
+	start := time.Now().Add(-record.PendingCreateBound - time.Second)
+	for _, id := range []string{StepProjectS3, StepWorkbench, StepModel} {
+		run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{id}, Model: "qwen3-1-7b"},
+			PendingParts: []types.RecipePendingPart{{Part: id, Nonce: "run-nonce"}}}
+		for _, tc := range []struct {
+			name    string
+			hidden  int
+			readErr bool
+			want    string
+		}{
+			{"stored after the first read", 1, false, "finished just now"},
+			{"not there after the bound", 100, false, ""},
+			{"the second read fails", 1, true, "cannot be checked now"},
+		} {
+			for _, adopt := range []bool{true, false} {
+				w := installPartWorld(t)
+				w.uid, w.createID, w.made = map[string]string{id: "made"}, map[string]string{id: "run-nonce"}, map[string]string{id: start.UTC().Format(time.RFC3339)}
+				w.pend(id, "run-nonce", start)
+				w.hidden = tc.hidden
+				if tc.readErr {
+					// The first read answers 404, the next one fails.
+					reads := 0
+					read := func() (kube.ObjectMeta, bool, error) {
+						if reads++; reads == 1 {
+							return kube.ObjectMeta{}, false, nil
+						}
+						return kube.ObjectMeta{}, false, &kube.K8sError{Status: 503}
+					}
+					projectS3Deployment = func(*kube.Client, string) (kube.ObjectMeta, bool, error) { return read() }
+					notebookMeta = func(*kube.Client, string) (kube.ObjectMeta, bool, error) { return read() }
+					toolModel = func(*kube.Client, string, string) (serving.LLMISvcObject, bool, error) {
+						meta, found, err := read()
+						return serving.LLMISvcObject{Metadata: meta}, found, err
+					}
+				}
+				spec, _ := ProjectCleanup(run)
+				unresolved, _ := ResolvePendingParts(c, run, &spec, adopt)
+				if got := unresolved[id]; tc.want == "" && got != "" || tc.want != "" && !strings.Contains(got, tc.want) || len(spec.Parts) != 0 {
+					t.Errorf("%s %s (adopt %v): unresolved %q, parts %v", id, tc.name, adopt, got, spec.Parts)
 				}
 			}
 		}

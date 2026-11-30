@@ -663,6 +663,16 @@ func ResolvePendingParts(c *kube.Client, run *types.RecipeRun, spec *types.Proje
 			adoptable = append(adoptable, id)
 		case !found && record.MayStillStore(entry):
 			unknown(id, "the run's create of it may still be under way; try again in a few minutes")
+		case !found:
+			// The create's bound has passed, but the read above may have
+			// come before it: only a read from now on says it stored
+			// nothing.
+			if _, again, _, err := reads[id](c); err != nil {
+				kube.LogFactReadFailure("whether a project recipe run made a part cannot be read", "project recipe", err, "part", id)
+				unknown(id, fmt.Sprintf("whether the run made it cannot be checked now (%s); try again", kube.FactReadProblem(err)))
+			} else if again {
+				unknown(id, "the run's create of it finished just now; try again")
+			}
 		}
 	}
 	slices.SortFunc(spec.Parts, func(a, b types.RecipeCreatedPart) int { return byRunOrder(a.Part, b.Part) })
