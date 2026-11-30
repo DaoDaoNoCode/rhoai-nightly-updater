@@ -62,8 +62,11 @@ export interface ProjectCapabilityAnswer {
 export const WORKBENCH_KEEP_STORAGE = "keep-storage";
 export const WORKBENCH_DELETE_STORAGE = "delete-storage";
 
-/** Which choice of an action a control makes: one target (a model's name, an MLflow sample, a workbench storage choice), or any of them (an entry to choose one). */
-export type CapabilityTarget = string | { any: true };
+/**
+ * Which choice of an action a control makes: one target (a model's name, an MLflow sample, a workbench storage choice),
+ * or any of them (an entry to choose one), limited to among when given (a model picker offers no retired model).
+ */
+export type CapabilityTarget = string | { any: true; among?: readonly string[] };
 
 /**
  * Decides if action ("workbench.setup", ...) may run in project and supplies
@@ -88,7 +91,11 @@ function capabilityOf(value: CapabilitiesValue | null, project: string, action: 
   if (!cap) return { allowed: false, reason: CAPABILITY_UNKNOWN };
   if (cap.targets && target !== undefined) {
     if (typeof target !== "string") {
-      if (Object.values(cap.targets).some((t) => t.allowed)) return { allowed: true, reason: null };
+      const all = cap.targets;
+      const choices = target.among ? target.among.flatMap((n) => (all[n] ? [all[n]] : [])) : Object.values(all);
+      if (choices.some((t) => t.allowed)) return { allowed: true, reason: null };
+      // None of the choices it offers is allowed: the first one's reason, not the action's over targets it does not offer.
+      if (target.among && choices[0]) return { allowed: false, reason: choices[0].reason || CAPABILITY_UNKNOWN, code: choices[0].code };
     } else {
       const t = cap.targets[target];
       if (t) return t.allowed ? { allowed: true, reason: null } : { allowed: false, reason: t.reason || CAPABILITY_UNKNOWN, code: t.code };

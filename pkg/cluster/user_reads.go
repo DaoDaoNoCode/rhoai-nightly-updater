@@ -111,6 +111,9 @@ func GetProjectStatus(sa, u *Client, project string) (*types.ProjectStatus, erro
 		var mirrors serving.MirrorRules
 		for _, m := range models {
 			s := serving.ModelState(u, m, true, rec, &mirrors)
+			// How it is reached: the user view offers Set up again of a
+			// retired model only in the shape it sets up (inside the cluster).
+			s.Exposure = serving.ModelExposureKind(m)
 			// The address that connects: KServe may report the model's
 			// Service without its port (serving.WithServicePort), read
 			// with the user's token.

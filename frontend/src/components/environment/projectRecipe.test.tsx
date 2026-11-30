@@ -236,6 +236,31 @@ describe("a project recipe", () => {
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/run"]).toEqual([{ project: "team-a", steps: ["model"], model: "smollm2-135m-instruct" }]));
   });
 
+  it("keeps the Model step off when only a retired model's setup is allowed (a new run offers no retired model)", async () => {
+    const catalog = [
+      { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B", default: true },
+      { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct", retired: true },
+    ] as CatalogModel[];
+    stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: catalog }),
+      "/api/resources/projects/capabilities": (url: string) => {
+        const caps: ProjectCapabilities = contract.capabilitiesUser(new URL(url, "http://x").searchParams.get("project") ?? "team-a");
+        caps.actions["models.setup"] = {
+          ...caps.actions["models.setup"], allowed: false, reason: "Deploy a model in team-a needs permissions.", code: "missing_permissions",
+          targets: {
+            "qwen35-0-8b": { allowed: false, missing: [], reason: "Ask for permission to deploy this model.", code: "missing_permissions" },
+            "qwen25-05b-instruct": { allowed: true, missing: [] },
+          },
+        };
+        return jsonResponse(caps);
+      },
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    const model = await within(region).findByRole("checkbox", { name: "Model" });
+    await waitFor(() => expect(model).toBeDisabled());
+  });
+
   it("warns, and does not offer a run, while another member's run is not finished", async () => {
     stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { run: recordedRun("stopped", { user: "" }), blockedByOtherRun: true })) });
     render(<UserProjectView project="team-a" refreshKey={0} />);

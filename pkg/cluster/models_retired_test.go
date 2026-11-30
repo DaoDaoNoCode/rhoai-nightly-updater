@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -249,5 +250,78 @@ func TestUpgrade_RequestsWithoutAModelAreRefused(t *testing.T) {
 	}
 	if !mc.f.has(testModelsBase+"qwen25-05b-instruct") || !mc.f.has(testModelsBase+"qwen35-0-8b") || !mc.f.has(tMaaSRefs+"qwen25-05b-instruct") {
 		t.Fatal("a request without a model changed something")
+	}
+}
+
+// The in-place setup of a retired model writes only the model it checked:
+// an apply that conflicts, after which the model is gone, does not create
+// it anew (no POST); the run says so plainly.
+func TestUserProjectModel_RetiredSetUpAgainNeverCreates(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	const name = "qwen25-05b-instruct"
+	userSetUpBeforeRetirement(t, mc, name)
+	path := testModelsBase + name
+	mc.f.mu.Lock()
+	before := len(mc.f.calls)
+	mc.f.mu.Unlock()
+	mc.f.beforeRequest = func(r *http.Request) {
+		if r.Method == http.MethodPatch && r.URL.Path == path && strings.HasPrefix(r.Header.Get("Content-Type"), "application/apply-patch") && r.URL.Query().Get("dryRun") == "" {
+			mc.f.mu.Lock()
+			k, _ := parseFakePath(path)
+			delete(mc.f.objects, k)
+			mc.f.fail["PATCH "+path] = http.StatusConflict
+			mc.f.mu.Unlock()
+		}
+	}
+	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name})
+	if res.Success || !strings.Contains(res.Message, "set up again only in place, so it was not created anew") {
+		t.Fatalf("set up again over a model gone: %+v", res)
+	}
+	mc.f.mu.Lock()
+	calls := mc.f.calls[before:]
+	mc.f.mu.Unlock()
+	for _, call := range calls {
+		if call.Method == http.MethodPost && strings.HasSuffix(call.Path, "/llminferenceservices") {
+			t.Fatalf("the retired model was created anew: %s %s", call.Method, call.Path)
+		}
+	}
+	if mc.f.has(path) {
+		t.Fatal("the retired model is there again")
+	}
+}
+
+// A retired model with token authentication is a cluster-admin's to set
+// up again: the refusal never suggests deleting it (it could not be
+// deployed again here).
+func TestUserProjectModel_RetiredWithTokenAuthPointsToAClusterAdmin(t *testing.T) {
+	mc := newModelsCluster(t)
+	const name = "qwen3-1-7b"
+	setUpBeforeRetirement(t, mc, types.ModelsRequest{Action: "setup", Project: "proj", Model: name, Exposure: "internal"})
+	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name})
+	if res.Success || !strings.Contains(res.Message, "they set it up again on the Models tab") || strings.Contains(res.Message, "Delete it") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// The project status says how each model is reached, so the user view can
+// tell a retired model it may set up again (inside the cluster) from a
+// cluster-admin's.
+func TestGetProjectStatus_SaysHowEachModelIsReached(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	userSetUpBeforeRetirement(t, mc, "qwen25-05b-instruct")
+	setUpBeforeRetirement(t, mc, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj", Model: "qwen3-1-7b"})
+	mc.f.putProject("proj")
+	st, err := GetProjectStatus(mc.c, projectModelUser(mc), "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, m := range st.Models {
+		got[m.Name] = m.Exposure
+	}
+	if got["qwen25-05b-instruct"] != "internal" || got["qwen3-1-7b"] != "default-gateway" {
+		t.Fatalf("exposures %v", got)
 	}
 }

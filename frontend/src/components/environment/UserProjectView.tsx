@@ -184,7 +184,6 @@ const Note: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 );
 
 /** "Deploy a model" opens the choice of a model: it is offered while any model may be deployed. */
-const ANY_MODEL = { any: true } as const;
 
 const loadStatus = (project: string, signal?: AbortSignal) => getProjectStatus(project, signal);
 const loadStorage = (project: string, signal?: AbortSignal) => getProjectStorage(project, signal);
@@ -485,8 +484,10 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
           </Tbody>
         </Table>
       ) : null;
+    // Deploy a model offers the catalog's models, not the retired ones (each row's Set up again answers for its own model).
+    const offeredTarget = { any: true as const, among: offeredModels(data.modelCatalog ?? []).map((c) => c.name) };
     const deploy = (data.modelCatalog ?? []).length > 0 && !data.modelsProblem && (
-      <ProjectActionButton project={project} action="models.setup" target={ANY_MODEL} busy={busy} variant="secondary" onClick={onDeploy}>
+      <ProjectActionButton project={project} action="models.setup" target={offeredTarget} busy={busy} variant="secondary" onClick={onDeploy}>
         Deploy a model
       </ProjectActionButton>
     );
@@ -496,7 +497,7 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
         {llm && <StackItem>{llm}</StackItem>}
         {isvc && <StackItem>{isvc}</StackItem>}
         {deploy && <StackItem>{deploy}</StackItem>}
-        <CapabilityReasons project={project} actions={[...(deploy ? [{ action: "models.setup", target: ANY_MODEL }] : []),
+        <CapabilityReasons project={project} actions={[...(deploy ? [{ action: "models.setup", target: offeredTarget }] : []),
           ...models.filter((m) => m.managedByTool && !m.terminating && m.name).map((m) => ({ action: "models.teardown", target: m.name }))]} />
       </Stack>
     );

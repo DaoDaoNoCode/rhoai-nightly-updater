@@ -1812,11 +1812,24 @@ func (m *modelsRun) applyModel(p *modelPlan, dryRun bool) (string, string) {
 	path, _ := ToolModelPath(p.project, p.entry.Name)
 	createPath := envkit.WithToolFieldManager(rhoai.NamespacedPath("serving.kserve.io/v1alpha2", "llminferenceservices", p.project, ""))
 	project, name := p.project, p.entry.Name
+	desc := fmt.Sprintf("LLMInferenceService %s/%s", p.project, p.entry.Name)
+	// A retired model is set up again only in place: every write is an
+	// update of the very model the plan checked (its UID). Gone or made
+	// again since (a conflict's re-read), it is not created anew.
+	retiredUID := ""
+	if p.entry.Retired {
+		if !p.found || p.current.UID == "" {
+			return RetiredModelRefusal(name) + " Nothing was changed.", "validation"
+		}
+		retiredUID = p.current.UID
+	}
 	read := func() (kube.ObjectMeta, bool, error) {
 		obj, found, err := ReadToolModel(c, project, name)
+		if err == nil && retiredUID != "" && (!found || obj.Metadata.UID != retiredUID) {
+			return obj.Metadata, found, fmt.Errorf("%s was deleted or made again while it was being set up again, and a retired model is set up again only in place, so it was not created anew", desc)
+		}
 		return obj.Metadata, found, err
 	}
-	desc := fmt.Sprintf("LLMInferenceService %s/%s", p.project, p.entry.Name)
 	ensure := func(obj map[string]any) (string, error) {
 		action, meta, found, err := envkit.EnsureToolObject(c, desc, path, createPath, obj, p.current, p.found, read, p.rec.Owns, dryRun)
 		p.current, p.found = meta, found

@@ -272,6 +272,11 @@ func (r *projectModelRun) check() (*modelPlan, []string, *types.OperationRespons
 			return stop(fmt.Sprintf("%s in %s is set up to be reached %s, which a cluster-admin manages (Models tab). Nothing was changed.", entry.Name, project, exposureWords(exposurePlanOf(cur, curGW))), "validation", "exposure differs")
 		}
 		if existing.Metadata.Annotations[EnableAuthAnnot] != "false" {
+			// A retired model deleted here could not be deployed again (it
+			// is set up again only in place): a cluster-admin's.
+			if entry.Retired {
+				return stop(fmt.Sprintf("%s in %s has token authentication, which a cluster-admin manages: they set it up again on the Models tab (Environment page). Nothing was changed.", entry.Name, project), "validation", "token auth on")
+			}
 			return stop(fmt.Sprintf("%s in %s has token authentication, which a cluster-admin manages (Models tab); setting it up here would turn it off. Delete it and deploy it again here, or ask a cluster-admin. Nothing was changed.", entry.Name, project), "validation", "token auth on")
 		}
 	}
