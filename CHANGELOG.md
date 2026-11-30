@@ -703,7 +703,9 @@ it is redeployed.
   operator or install that created it before removing anything, with the
   command that shows its uid, Service reference, owner references and
   olm.owner labels; with a label, Helm release or owner reference, it asks
-  to check that first. Neither suggests a removal.
+  to check that first. Both rest on the Service read again now: one that
+  exists again reads as possibly recovering, and one that cannot be read
+  says so. Neither suggests a removal.
 
 - **Test sign-in (Keycloak): a Clean up that leaves the keys to you says so
   first.** When Clean up could not verify that the test users' MaaS API keys
@@ -712,8 +714,12 @@ it is redeployed.
   starts with the step left (confirm that the keys are revoked, with the
   commands on the MaaS tab), then what this Clean up revoked, then what was
   deleted and what stays; the dialog and its notification show a warning,
-  "Check the test users' MaaS API keys". The error code (`keys_unverified`)
-  and what Clean up does are unchanged.
+  "Check the test users' MaaS API keys", and the keys step shows a warning
+  icon instead of a failure. When the commands that list the keys cannot be
+  given, the message starts with that and asks to run Clean up again, as the
+  MaaS tab offers. What it says was deleted lists only the objects this run
+  deleted (a same-name replacement it kept is not among them). The error
+  code (`keys_unverified`) and what Clean up does are unchanged.
 
 - **Release notes stay within what a GitHub release allows.** The GitHub
   Release of v5.0.0-alpha.4 failed with HTTP 422 "body is too long (maximum

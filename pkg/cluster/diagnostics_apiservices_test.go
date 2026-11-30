@@ -168,6 +168,43 @@ func TestAPIServices_GoneServiceWithoutOLMOwner(t *testing.T) {
 	}
 }
 
+// The "Service is gone" wording without olm.owner rests on the Service read
+// again now: one that exists again reads as possibly recovering, one that
+// cannot be read says so (without the API server's text), and neither asks
+// to find the creator.
+func TestAPIServices_GoneServiceWithoutOLMOwnerIsReadAgain(t *testing.T) {
+	pinAPIServiceClock(t)
+	f, c := newFakeAPI(t)
+	serveAPIServices(f,
+		apiSvc{name: "v1.back.example.io", svc: "ops/back-api", status: "False", reason: "ServiceNotFound"},
+		apiSvc{name: "v1.blind.example.io", svc: "ops/blind-api", status: "False", reason: "ServiceNotFound"},
+	)
+	f.json("GET", svcPath("ops", "back-api"), http.StatusOK, `{"metadata":{"name":"back-api"}}`)
+	f.json("GET", svcPath("ops", "blind-api"), http.StatusInternalServerError, `{"kind":"Status","status":"Failure","code":500,"message":"DISTINCT-SVC-BODY 10.9.9.9"}`)
+
+	out := diagnostics.CheckAPIServices(c)
+	assertWrites(t, f)
+	p := problemByID(out, "apiservice-unavailable")
+	if p == nil || len(p.Evidence) != 2 {
+		t.Fatalf("problems = %+v", out.Problems)
+	}
+	if !strings.HasSuffix(p.Evidence[0], "; its Service exists again, so the API server has not checked it since and it may be recovering: run Diagnostics again in a minute") {
+		t.Errorf("back: %q", p.Evidence[0])
+	}
+	if !strings.HasSuffix(p.Evidence[1], "; its Service could not be read just now, so this check cannot tell whether it is still gone: run Diagnostics again, and check its pods in ops") {
+		t.Errorf("blind: %q", p.Evidence[1])
+	}
+	all := strings.Join(p.Evidence, "")
+	if strings.Contains(all, "find out which operator") || strings.Contains(all, "DISTINCT-SVC-BODY") || strings.Contains(all, "oc delete") {
+		t.Errorf("evidence: %q", p.Evidence)
+	}
+	for _, svc := range []string{"back-api", "blind-api"} {
+		if n := len(f.requests("GET", svcPath("ops", svc))); n != 1 {
+			t.Errorf("Service %s read %d times", svc, n)
+		}
+	}
+}
+
 // Removal is suggested only when the Service is gone and the CSV named in
 // olm.owner is absent; a present or terminating CSV, or a reason other than
 // ServiceNotFound, gets "check its pods". An operator in

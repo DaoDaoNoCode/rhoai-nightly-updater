@@ -833,6 +833,23 @@ func TestTeardownS3Storage_DeleteNamespace(t *testing.T) {
 	})
 }
 
+// A list of the namespace's volumes or Deployments that fails is named with
+// its HTTP status only, never the API server's text.
+func TestGetS3Status_OtherObjectsListFailuresShowOnlyTheStatus(t *testing.T) {
+	f, c := newResourceFake(t)
+	putReadyManagedS3(f)
+	putToolNamespace(f)
+	for _, path := range []string{"/api/v1/namespaces/seaweedfs/persistentvolumeclaims", "/apis/apps/v1/namespaces/seaweedfs/deployments"} {
+		f.fail["GET "+path] = 500
+		f.failMessage["GET "+path] = "DISTINCT-LIST-BODY etcd 10.7.7.7"
+	}
+	st := storage.S3Status(c)
+	got := strings.Join(st.OtherObjects, ", ")
+	if got != "(the Deployments could not be listed: HTTP 500), (the volumes could not be listed: HTTP 500)" || strings.Contains(got, "DISTINCT-LIST-BODY") {
+		t.Fatalf("other objects = %q", got)
+	}
+}
+
 // The status says whether Tear down may offer the namespace, and what else
 // the tool sees in it.
 func TestGetS3Status_NamespaceDeletion(t *testing.T) {
