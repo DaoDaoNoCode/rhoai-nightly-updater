@@ -24,9 +24,10 @@ import (
 // leftovers).
 
 const (
-	mesGroupPath = "/apis/modelexpress.opendatahub.io"
-	mesListPath  = "/apis/modelexpress.opendatahub.io/v1alpha1/modelexpressservers"
-	mesGroupDoc  = `{"kind":"APIGroup","name":"modelexpress.opendatahub.io","versions":[{"groupVersion":"modelexpress.opendatahub.io/v1alpha1","version":"v1alpha1"}],` +
+	mesGroupPath   = "/apis/modelexpress.opendatahub.io"
+	mesListPath    = "/apis/modelexpress.opendatahub.io/v1alpha1/modelexpressservers"
+	mesVersionPath = "/apis/modelexpress.opendatahub.io/v1alpha1"
+	mesGroupDoc    = `{"kind":"APIGroup","name":"modelexpress.opendatahub.io","versions":[{"groupVersion":"modelexpress.opendatahub.io/v1alpha1","version":"v1alpha1"}],` +
 		`"preferredVersion":{"groupVersion":"modelexpress.opendatahub.io/v1alpha1","version":"v1alpha1"}}`
 	mesHangText   = "in use by ModelExpressServer team/mx, so its removal would hang; delete those ModelExpressServers first"
 	mesStuckText  = "ModelExpressServer team/mx (stuck terminating: its modelexpress.opendatahub.io/auth-delegator finalizer is still set, which the ModelExpress operator removes)"
@@ -156,7 +157,16 @@ func TestKServeModelExpressServerReadsFailClosed(t *testing.T) {
 			f.fail = map[string]int{"GET " + mesListPath: http.StatusInternalServerError}
 		}, "list ModelExpressServers:"},
 		{"discovery 500", func(f *resourceFake) { f.fail = map[string]int{"GET " + mesGroupPath: http.StatusInternalServerError} }, "discovery of modelexpress.opendatahub.io failed"},
-		{"served but 404", func(f *resourceFake) { serveMES(f); f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound} }, "discovery serves modelexpress.opendatahub.io, but no version lists them"},
+		{"404, version discovery unreadable", func(f *resourceFake) { serveMES(f); f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound} }, "cannot tell whether it is served"},
+		{"404, version discovery fails", func(f *resourceFake) {
+			serveMES(f)
+			f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound, "GET " + mesVersionPath: http.StatusInternalServerError}
+		}, "discovery of /apis/modelexpress.opendatahub.io/v1alpha1 failed"},
+		{"404 while discovery advertises it", func(f *resourceFake) {
+			serveMES(f)
+			f.groups[mesVersionPath] = `{"resources":[{"name":"modelexpressservers","kind":"ModelExpressServer"}]}`
+			f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
+		}, "answered 404 although discovery lists modelexpressservers"},
 		{"no items", func(f *resourceFake) {
 			serveMES(f)
 			f.intercept = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
@@ -291,4 +301,16 @@ func TestRestoreComponentsKeepsKServeForModelExpressServers(t *testing.T) {
 			t.Fatalf("restore: %+v %v", res, err)
 		}
 	})
+}
+
+// A served group whose versions' discovery confirms it has no
+// modelexpressservers (the collection answers 404): no holder.
+func TestKServeNotBlockedWhenDiscoveryConfirmsNoModelExpressServers(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	serveMES(f)
+	f.groups[mesVersionPath] = `{"resources":[{"name":"modelcacheentries","kind":"ModelCacheEntry"}]}`
+	f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
+	if got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve"); got != nil {
+		t.Fatalf("kserve blocked for %q", got)
+	}
 }

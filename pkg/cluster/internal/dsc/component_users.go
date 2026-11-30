@@ -179,9 +179,13 @@ const (
 
 // listModelExpressServers lists every ModelExpressServer's metadata (not
 // its spec, which may hold a Redis URL with credentials) at the versions
-// discovery serves. A group discovery does not serve has none (nil, nil);
-// a discovery or list that fails, an unusable version, or a served group
-// whose every version answers 404 is an error (fail closed).
+// discovery serves. A group discovery does not serve has none (nil, nil).
+// A list that answers 404 at a served version counts as "not there" only
+// when that version's discovery document is read and does not list
+// modelexpressservers; when every served version is confirmed so, there
+// are none. A discovery or list that fails, an unusable version, or a 404
+// at a version that advertises the resource (or whose document cannot be
+// read) is an error (fail closed).
 func listModelExpressServers(c *kube.Client) ([]kube.ObjectMeta, error) {
 	body, found, err := c.GetOptional("/apis/" + modelExpressGroup)
 	switch {
@@ -202,6 +206,11 @@ func listModelExpressServers(c *kube.Client) ([]kube.ObjectMeta, error) {
 		err := c.MetadataOnly().GetInto(rhoai.ClusterPath(modelExpressGroup+"/"+v, "modelexpressservers", ""), &list)
 		switch {
 		case kube.IsK8sNotFound(err):
+			if absent, derr := modelExpressServersAbsentAt(c, v); derr != nil {
+				return nil, derr
+			} else if !absent {
+				return nil, fmt.Errorf("list ModelExpressServers: %s/%s answered 404 although discovery lists modelexpressservers", modelExpressGroup, v)
+			}
 			continue
 		case kube.IsDecodeError(err):
 			return nil, fmt.Errorf("parse ModelExpressServers: %w", err)
@@ -216,7 +225,37 @@ func listModelExpressServers(c *kube.Client) ([]kube.ObjectMeta, error) {
 		}
 		return out, nil
 	}
-	return nil, fmt.Errorf("list ModelExpressServers: discovery serves %s, but no version lists them", modelExpressGroup)
+	// Every served version's discovery confirms it has no such resource.
+	return nil, nil
+}
+
+// modelExpressServersAbsentAt reads the discovery document of one served
+// version (readable by every authenticated user): absent is true when it
+// does not list modelexpressservers. A document that cannot be read or
+// parsed is an error, as is a 404 for a version the group document lists.
+func modelExpressServersAbsentAt(c *kube.Client, version string) (bool, error) {
+	path := "/apis/" + modelExpressGroup + "/" + version
+	body, found, err := c.GetOptional(path)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("list ModelExpressServers: the collection answered 404 and discovery of %s failed: %w", path, err)
+	case !found:
+		return false, fmt.Errorf("list ModelExpressServers: the collection answered 404 and discovery of %s cannot tell whether it is served", path)
+	}
+	var doc struct {
+		Resources *[]struct {
+			Name string `json:"name"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil || doc.Resources == nil {
+		return false, fmt.Errorf("list ModelExpressServers: the collection answered 404 and discovery of %s cannot be read", path)
+	}
+	for _, r := range *doc.Resources {
+		if r.Name == "modelexpressservers" {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // itemsList is a list answer whose items must be present: an answer without
@@ -321,9 +360,11 @@ func componentUsers(c *kube.Client, key string) ([]componentUser, error) {
 			add(m.Metadata, "LLMInferenceService", true)
 		}
 		// Every ModelExpressServer holds the module: one being deleted
-		// while the auth-delegator finalizer is set (stuck), and a live
-		// one, which has it or gets it from its operator. One being
-		// deleted without it is about to be gone.
+		// while the auth-delegator finalizer is set (stuck), and every live
+		// one. A live one without the finalizer counts on purpose: the
+		// operator adds it, and removing kserve under a running server is
+		// what this guard prevents. One being deleted without it is about
+		// to be gone.
 		servers, err := listModelExpressServers(c)
 		if err != nil {
 			return nil, err
