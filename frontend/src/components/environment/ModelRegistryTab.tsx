@@ -76,8 +76,8 @@ export const ModelRegistryTab: React.FC<ModelRegistryTabProps> = (props) => {
     : [];
   const sampleStatus = modelRegistrySampleStatus(mr);
   const sample = mr?.sample;
-  // A sample of before 5.0.0 is the sample: adding the current one would leave two, and the registry cannot delete either.
-  const canAddSample = ours && mr?.state === "ready" && !!mr.address && !readOnly && sampleStatus !== "ready" && !sample?.problem && !sample?.legacy;
+  // A sample of before 5.0.0 is the sample: Add restores or completes it, never registers a second one.
+  const canAddSample = ours && mr?.state === "ready" && !!mr.address && !readOnly && sampleStatus !== "ready" && !sample?.problem;
   const archived = !!sample?.registered && sample.state !== "LIVE";
   const incomplete = !!sample?.registered && !archived && !sample.complete;
   return (

@@ -324,6 +324,12 @@ func TestRecipePlan_ResumeOfARetiredModelIsCheckedFirst(t *testing.T) {
 	if !said {
 		t.Fatalf("warnings %+v", plan.Warnings)
 	}
+	// A model of it being deleted cannot carry the run: refused up front.
+	f.putJSON(path, `{"metadata":{"name":"qwen25-05b-instruct","namespace":"recipe-dev","uid":"m-uid","deletionTimestamp":"2026-11-30T00:00:00Z"}}`)
+	plan, _ = recipe.Plan(c, r, nil)
+	if !strings.Contains(problemText(plan), "Its model in recipe-dev is being deleted, so this run cannot finish") {
+		t.Fatalf("terminating: problems %s", problemText(plan))
+	}
 	if RecipeRetiredModel(r) != "Qwen2.5 0.5B Instruct (CPU)" {
 		t.Fatalf("retired model %q", RecipeRetiredModel(r))
 	}

@@ -449,6 +449,11 @@ func projectRecipeRefusal(u *cluster.Client, admin bool, spec types.ProjectRecip
 		v := verdictOf(verdicts, s.Action)
 		if tv, ok := v.targets[s.Target]; ok && s.Target != "" {
 			v = tv
+		} else if s.Target != "" {
+			// A target the capabilities do not offer (a model retired since
+			// the run started): its own verdict, as the step's gate gives it,
+			// never the action's over every target.
+			v = verdictOf(projectActionVerdicts(u, admin, []string{s.Action}, spec.Project, stepTargets(s)), s.Action)
 		}
 		if v.reason == "" {
 			continue
@@ -509,21 +514,25 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		writeError(w, "The project recipe has no step. Nothing was changed.", http.StatusBadRequest, "validation")
 		return
 	}
-	if status, code, problems := projectRecipeRefusal(st.caller.u, st.caller.admin, spec, steps, prior); len(problems) > 0 {
-		st.abandon()
-		slog.Info("project recipe refused: a step may not run", "project", st.project, "steps", len(problems), "code", code)
-		writeRecipeRefusal(w, status, code, fmt.Sprintf("The project recipe has steps you cannot run in %s now. Nothing was changed.", st.project), problems, nil)
-		return
-	}
+	// A resumed run that sets up a model retired since it started finishes
+	// only over the tool's model of it already in the project (checked
+	// before any step, with a step's read client: the user's token and the
+	// ServiceAccount's bookkeeping, where the tool records its models).
 	if prior != nil {
 		ctx, cancel := context.WithTimeout(st.runCtx, recipeRecordTimeout)
-		problem := cluster.ProjectRecipeRetiredModelProblem(st.caller.u.WithContext(ctx), spec)
+		problem := projectRetiredModelProblem(cleanupReadClient(ctx, st.scope, st.caller.admin), spec)
 		cancel()
 		if problem != "" {
 			st.abandon()
 			writeRecipeRefusal(w, http.StatusConflict, "prerequisites", "The project recipe cannot run in "+st.project+" now. Nothing was changed.", []types.RecipeProblem{{Field: "model", Message: problem}}, nil)
 			return
 		}
+	}
+	if status, code, problems := projectRecipeRefusal(st.caller.u, st.caller.admin, spec, steps, prior); len(problems) > 0 {
+		st.abandon()
+		slog.Info("project recipe refused: a step may not run", "project", st.project, "steps", len(problems), "code", code)
+		writeRecipeRefusal(w, status, code, fmt.Sprintf("The project recipe has steps you cannot run in %s now. Nothing was changed.", st.project), problems, nil)
+		return
 	}
 	if slices.Contains(spec.Steps, cluster.RecipeStepPlayground) && !spec.Cleanup && (prior == nil || !endedWellBefore(prior, cluster.RecipeStepPlayground)) {
 		ctx, cancel := context.WithTimeout(st.runCtx, recipeRecordTimeout)
@@ -965,6 +974,10 @@ func projectRecipeCleanupPreview(w http.ResponseWriter, r *http.Request, usernam
 	}
 	writeJSON(w, out, "project-recipe-cleanup-preview")
 }
+
+// projectRetiredModelProblem is cluster.ProjectRecipeRetiredModelProblem;
+// tests replace it.
+var projectRetiredModelProblem = cluster.ProjectRecipeRetiredModelProblem
 
 // resolveProjectRecipePending is cluster.ProjectRecipeResolvePending; tests
 // replace it.

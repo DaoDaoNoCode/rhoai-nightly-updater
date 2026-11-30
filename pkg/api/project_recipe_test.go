@@ -1228,3 +1228,65 @@ func TestProjectRecipeCleanupKeepsTheWorkbenchStorage(t *testing.T) {
 		t.Fatalf("clean up run %s ran %v (%d reviews): %s", run.State, f.ranSteps(), env.reviews, run.StopReason)
 	}
 }
+
+// A project editor resumes a run recorded before its model (Qwen3 1.7B)
+// was retired: the check that the tool's model of it is in the project
+// reads with a step's client (the ServiceAccount's bookkeeping, where the
+// tool records its models), and the model step is authorized for that
+// model alone, not for every model of the catalog. Without the model, the
+// Resume is refused before any step.
+func TestProjectRecipeResumeOfARetiredModel(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	f.result["model"] = &types.OperationResponse{Success: false, Message: "failed", ErrorCode: "timeout"}
+	startProjectRecipe(t, "model")
+	f.wait(t)
+	run := f.record(t)
+	run.ProjectRecipe.Model = "qwen3-1-7b"
+	raw, _ := json.Marshal(run)
+	f.mu.Lock()
+	f.records["uid-team-a"], f.result["model"], f.done["model"] = string(raw), nil, true
+	ran := len(f.ran)
+	f.mu.Unlock()
+	// alice may not deploy any other model.
+	reviewProjectActions = func(_ *cluster.Client, ids []string, project, _ string, _ []string) (map[string]cluster.ActionReview, error) {
+		out := map[string]cluster.ActionReview{}
+		for _, id := range ids {
+			rv := cluster.ActionReview{}
+			a, _ := cluster.ProjectActionByID(id)
+			for _, r := range a.Requests {
+				if id == "models.setup" && r.Target != "" && r.Target != "qwen3-1-7b" && r.Verb == "create" {
+					req := cluster.AccessRequest{Verb: r.Verb, Group: r.Group, Resource: r.Resource, Namespace: project, Name: r.Name}
+					rv.Missing = append(rv.Missing, cluster.MissingPermission{Request: req, Text: cluster.MissingTextFor(req, r.Source, project), Source: r.Source, Target: r.Target})
+				}
+			}
+			out[id] = rv
+		}
+		return out, nil
+	}
+	orig := projectRetiredModelProblem
+	t.Cleanup(func() { projectRetiredModelProblem = orig })
+	present := ""
+	projectRetiredModelProblem = func(c *cluster.Client, spec types.ProjectRecipe) string {
+		if c.BearerToken() != "user:alice" || c.Bookkeeping().BearerToken() == "user:alice" {
+			t.Errorf("probe client: token %q, bookkeeping %q", c.BearerToken(), c.Bookkeeping().BearerToken())
+		}
+		if spec.Model != "qwen3-1-7b" {
+			t.Errorf("probe of %q", spec.Model)
+		}
+		return present
+	}
+	present = "Qwen3 1.7B (CPU, tool calling) (qwen3-1-7b) was retired. Project team-a has no model of it from this tool, so this run cannot finish."
+	w := projectRecipeCall(t, HandleProjectRecipeResume, "/api/recipes/project/resume", "user:alice", `{"project":"team-a","runId":"`+run.ID+`"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "has no model of it from this tool") {
+		t.Fatalf("resume without the model: %d %s", w.Code, w.Body.String())
+	}
+	present = ""
+	w = projectRecipeCall(t, HandleProjectRecipeResume, "/api/recipes/project/resume", "user:alice", `{"project":"team-a","runId":"`+run.ID+`"}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("editor's resume with the model there: %d %s", w.Code, w.Body.String())
+	}
+	f.wait(t)
+	if got := f.record(t); got.State != types.RecipeRunSucceeded || len(f.ranSteps()) != ran {
+		t.Fatalf("resume: %s %v, ran %v", got.State, got.Steps, f.ranSteps())
+	}
+}

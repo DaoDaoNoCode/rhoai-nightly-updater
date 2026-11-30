@@ -95,7 +95,7 @@ func ValidateMaaSRequest(req types.MaaSRequest) string {
 		if !ProjectNameRegex.MatchString(req.Project) {
 			return "a valid project is required"
 		}
-		if req.Model == "" && req.Action != "publish" {
+		if req.Model == "" {
 			return ModelRequiredRefusal
 		}
 		entry, ok := CatalogEntry(req.Model)

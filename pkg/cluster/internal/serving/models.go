@@ -310,11 +310,11 @@ func RetiredModelRefusal(name string) string {
 	return fmt.Sprintf("%s (%s) was retired from this tool's model catalog, so it is not set up where this tool has no model of it. Choose another model. A model of it that this tool set up can still be used, set up again on the Models tab, published and deleted.", kube.FirstNonEmpty(entry.DisplayName, name), name)
 }
 
-// ModelRequiredRefusal: a request that deletes, unpublishes or checks a
-// model names it. Before 5.0.0 no model meant the default of then, which
+// ModelRequiredRefusal: a request that deletes, publishes, unpublishes or
+// checks a model names it. Before 5.0.0 no model meant the default of then, which
 // is not today's default, so an old client's request would act on another
 // model than it meant.
-const ModelRequiredRefusal = "name the model (model): a request that deletes, unpublishes or checks a model must say which one"
+const ModelRequiredRefusal = "name the model (model): a request that deletes, publishes, unpublishes or checks a model must say which one"
 
 // ToolModelPath returns the path of a catalog model in project; only the
 // catalog's names, written out so the RBAC rules (resourceNames) can be

@@ -47,7 +47,7 @@ func TestMaaSPublish_TheChosenModel(t *testing.T) {
 	if !strings.Contains(res.Message, "smollm2-135m-instruct") {
 		t.Errorf("message %q", res.Message)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish the default: %+v", res)
 	}
 	sub, _ := json.Marshal(mc.f.get(tMaaSSub)["spec"])

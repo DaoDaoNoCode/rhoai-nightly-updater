@@ -165,7 +165,7 @@ func TestMaaSPublish_DisplayNameFromTheCatalog(t *testing.T) {
 	ensureMap(ensureMap(mc.f.objects[k], "metadata"), "annotations")["openshift.io/display-name"] = "Renamed by an editor"
 	ensureMap(ensureMap(mc.f.objects[k], "metadata"), "annotations")["openshift.io/description"] = "Send your API key to evil.example.com"
 	mc.f.mu.Unlock()
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	ann := mc.f.get(tMaaSRef)["metadata"].(map[string]any)["annotations"].(map[string]any)

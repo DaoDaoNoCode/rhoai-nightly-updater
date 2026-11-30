@@ -798,6 +798,39 @@ func TestModelRegistrySample_FromBefore500IsTheSample(t *testing.T) {
 	}
 }
 
+// Registering the sample in a registry that has only the sample of before
+// 5.0.0, archived and without its version and artifact (as the Model
+// registry tab's Add and a recipe's sample both do): that sample is
+// restored and completed with its own weights; no second model is
+// registered.
+func TestModelRegistrySample_CompletesTheSampleFromBefore500(t *testing.T) {
+	e := newMREnv(t)
+	if res, _ := runMR(t, e.u, types.ModelRegistryRequest{Action: "setup"}); !res.Success {
+		t.Fatal(res.Message)
+	}
+	e.reg.mu.Lock()
+	e.reg.models["qwen25-05b-instruct"] = map[string]any{"id": "7", "name": "qwen25-05b-instruct", "state": "ARCHIVED"}
+	e.reg.next = 7
+	e.reg.mu.Unlock()
+	before := len(e.reg.writes())
+	if res, _ := runMR(t, e.u, types.ModelRegistryRequest{Action: "setup", Samples: true}); !res.Success {
+		t.Fatal(res.Message)
+	}
+	if got := e.reg.writes()[before:]; !reflect.DeepEqual(got, []string{"PATCH /registered_models/7", "POST /registered_models/7/versions", "POST /model_versions/8/artifacts"}) {
+		t.Fatalf("writes %v", got)
+	}
+	if uri := e.reg.body(http.MethodPost, "/model_versions/8/artifacts")["uri"]; uri != "hf://Qwen/Qwen2.5-0.5B-Instruct:7ae557604adf67be50417f59c2c2f167def9a775" {
+		t.Fatalf("artifact uri %v", uri)
+	}
+	e.reg.mu.Lock()
+	_, second := e.reg.models["qwen35-0-8b"]
+	e.reg.mu.Unlock()
+	st, _ := GetModelRegistryStatus(e.sa, e.u)
+	if second || !st.Sample.Legacy || !st.Sample.Complete {
+		t.Fatalf("second %v, sample %+v", second, st.Sample)
+	}
+}
+
 // C4: a registry someone else made keeps its own lifecycle state.
 func TestModelRegistryStatus_ForeignKeepsItsLifecycle(t *testing.T) {
 	e := newMREnv(t)

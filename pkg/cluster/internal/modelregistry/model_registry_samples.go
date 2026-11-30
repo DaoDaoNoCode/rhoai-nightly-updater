@@ -62,8 +62,7 @@ var modelTypeProperty = map[string]any{
 }
 
 // registeredModelBody builds the form's initial POST registered_models payload.
-func registeredModelBody(owner string) map[string]any {
-	m := sampleModel()
+func registeredModelBody(owner string, m serving.CatalogModel) map[string]any {
 	body := map[string]any{
 		"name":             m.Name,
 		"description":      m.Description,
@@ -95,7 +94,7 @@ func versionBody(owner, modelID string) map[string]any {
 // include author, but the dashboard BFF strips it before calling the registry (server
 // ModelArtifact has no such field; bff internal/api/model_versions_handler.go), so this
 // payload omits it too.
-func artifactBody() map[string]any {
+func artifactBody(m serving.CatalogModel) map[string]any {
 	return map[string]any{
 		"name":               sampleVersion,
 		"description":        "The weights the Models tab serves, at the commit it pins.",
@@ -103,7 +102,7 @@ func artifactBody() map[string]any {
 		"state":              "LIVE",
 		"modelFormatName":    sampleFormat,
 		"modelFormatVersion": "",
-		"uri":                SampleURI(),
+		"uri":                m.URI,
 		"artifactType":       "model-artifact",
 	}
 }
@@ -159,19 +158,34 @@ func findModelNamed(a *mlflow.SampleAPI, name string) (entity, bool, error) {
 	return m, err == nil, err
 }
 
-// SampleStatus fetches the sample model from the registry at address: the
-// current default model's, else the one a version before 5.0.0 registered
-// under the default of then (serving.LegacyDefaultModel), which the
-// registry cannot delete, so it is the registry's sample (Legacy).
+// findSample is the registry's sample, as status and registration both
+// take it: the current default model's (sampleModel), else the one a
+// version up to 5.0.0-alpha.4 registered under the default of then
+// (serving.LegacyDefaultModel), which the registry cannot delete, so it
+// stays the registry's sample (legacy). Neither registered: the current
+// one, not found.
+func findSample(a *mlflow.SampleAPI) (entry serving.CatalogModel, m entity, found, legacy bool, err error) {
+	entry = sampleModel()
+	if m, found, err = findModel(a); err != nil || found || entry.Name == serving.LegacyDefaultModel {
+		return entry, m, found, false, err
+	}
+	old, ok := serving.CatalogEntry(serving.LegacyDefaultModel)
+	if !ok {
+		return entry, m, false, false, nil
+	}
+	if m, found, err = findModelNamed(a, old.Name); err != nil || !found {
+		return entry, m, false, false, err
+	}
+	return old, m, true, true, nil
+}
+
+// SampleStatus fetches the registry's sample (findSample) from the registry at address.
 func SampleStatus(u *kube.Client, address string) *types.ModelRegistrySample {
 	s := &types.ModelRegistrySample{Model: SampleName(), Version: sampleVersion, URI: SampleURI()}
 	a := api(u, address)
-	m, found, err := findModel(a)
-	if err == nil && !found && SampleName() != serving.LegacyDefaultModel {
-		if m, found, err = findModelNamed(a, serving.LegacyDefaultModel); found {
-			legacy, _ := serving.CatalogEntry(serving.LegacyDefaultModel)
-			s.Model, s.URI, s.Legacy = legacy.Name, legacy.URI, true
-		}
+	entry, m, found, legacy, err := findSample(a)
+	if found {
+		s.Model, s.URI, s.Legacy = entry.Name, entry.URI, legacy
 	}
 	switch {
 	case err != nil:
@@ -218,39 +232,41 @@ func sampleParts(a *mlflow.SampleAPI, modelID string) (entity, entity, error) {
 	return v, art, nil
 }
 
-// registerSample ensures the sample model, version, and artifact exist (creating each only
-// if absent) and reactivates archived models or versions. say receives a message after each
-// registry call.
+// registerSample ensures the registry's sample (findSample), its version and artifact exist
+// (creating each only if absent) and reactivates archived models or versions: a sample of
+// before 5.0.0 is completed or restored, never joined by a second one. say receives a message
+// after each registry call.
 func registerSample(c *kube.Client, address string, say func(string)) error {
 	a := api(c, address)
 	owner := kube.GetUser(c)
 	if owner == "unknown" {
 		owner = ""
 	}
-	m, found, err := findModel(a)
+	entry, m, found, _, err := findSample(a)
+	name := entry.Name
 	if err != nil {
-		return fmt.Errorf("look up model %s: %w", SampleName(), err)
+		return fmt.Errorf("look up model %s: %w", name, err)
 	}
 	if !found {
-		if err := send(a, http.MethodPost, "/registered_models", nil, registeredModelBody(owner), &m); err != nil {
-			return fmt.Errorf("register model %s: %w", SampleName(), err)
+		if err := send(a, http.MethodPost, "/registered_models", nil, registeredModelBody(owner, entry), &m); err != nil {
+			return fmt.Errorf("register model %s: %w", name, err)
 		}
-		say(fmt.Sprintf("Registered model %s.", SampleName()))
+		say(fmt.Sprintf("Registered model %s.", name))
 	} else if m.State != "LIVE" {
 		if err := send(a, http.MethodPatch, "/registered_models/"+url.PathEscape(m.ID), nil, map[string]any{"state": "LIVE"}, &m); err != nil {
-			return fmt.Errorf("restore model %s: %w", SampleName(), err)
+			return fmt.Errorf("restore model %s: %w", name, err)
 		}
-		say(fmt.Sprintf("Model %s was archived; it is live again.", SampleName()))
+		say(fmt.Sprintf("Model %s was archived; it is live again.", name))
 	} else {
-		say(fmt.Sprintf("Model %s is registered already.", SampleName()))
+		say(fmt.Sprintf("Model %s is registered already.", name))
 	}
 	if m.ID == "" {
-		return fmt.Errorf("the registry answered without the id of model %s", SampleName())
+		return fmt.Errorf("the registry answered without the id of model %s", name)
 	}
 
 	var versions entityList
 	if err := send(a, http.MethodGet, "/registered_models/"+url.PathEscape(m.ID)+"/versions", url.Values{"name": {sampleVersion}}, nil, &versions); err != nil && !isNotFound(err) {
-		return fmt.Errorf("look up version %s of %s: %w", sampleVersion, SampleName(), err)
+		return fmt.Errorf("look up version %s of %s: %w", sampleVersion, name, err)
 	}
 	var v entity
 	for _, it := range versions.Items {
@@ -261,12 +277,12 @@ func registerSample(c *kube.Client, address string, say func(string)) error {
 	switch {
 	case v.ID == "":
 		if err := send(a, http.MethodPost, "/registered_models/"+url.PathEscape(m.ID)+"/versions", nil, versionBody(owner, m.ID), &v); err != nil {
-			return fmt.Errorf("register version %s of %s: %w", sampleVersion, SampleName(), err)
+			return fmt.Errorf("register version %s of %s: %w", sampleVersion, name, err)
 		}
 		say(fmt.Sprintf("Registered version %s.", sampleVersion))
 	case v.State != "LIVE":
 		if err := send(a, http.MethodPatch, "/model_versions/"+url.PathEscape(v.ID), nil, map[string]any{"state": "LIVE"}, &v); err != nil {
-			return fmt.Errorf("restore version %s of %s: %w", sampleVersion, SampleName(), err)
+			return fmt.Errorf("restore version %s of %s: %w", sampleVersion, name, err)
 		}
 		say(fmt.Sprintf("Version %s was archived; it is live again.", sampleVersion))
 	}
@@ -293,9 +309,9 @@ func registerSample(c *kube.Client, address string, say func(string)) error {
 		say("Its model artifact was not live; it is live again.")
 		return nil
 	}
-	if err := send(a, http.MethodPost, "/model_versions/"+url.PathEscape(v.ID)+"/artifacts", nil, artifactBody(), nil); err != nil {
+	if err := send(a, http.MethodPost, "/model_versions/"+url.PathEscape(v.ID)+"/artifacts", nil, artifactBody(entry), nil); err != nil {
 		return fmt.Errorf("register the model artifact of version %s: %w", sampleVersion, err)
 	}
-	say(fmt.Sprintf("Registered its model artifact (%s).", SampleURI()))
+	say(fmt.Sprintf("Registered its model artifact (%s).", entry.URI))
 	return nil
 }

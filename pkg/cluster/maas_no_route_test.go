@@ -138,7 +138,7 @@ func TestMaaSPublish_InternalModelGetsARouteAndLosesItAgain(t *testing.T) {
 		t.Fatalf("internal setup: %+v %s", res, finalSteps(events))
 	}
 	for round := 1; round <= 2; round++ {
-		res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+		res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 		if !res.Success {
 			t.Fatalf("round %d publish: %+v %s", round, res, finalSteps(events))
 		}
@@ -171,7 +171,7 @@ func TestMaaSOnlySetup_UnpublishPublishUnpublish(t *testing.T) {
 	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
-	if res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v %s", res, finalSteps(events))
 	}
 	if got := routeParents(t, mc); got != serving.MaaSGatewayName {

@@ -2146,6 +2146,11 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Known issues
 
+- **Qwen3.5 on an older CPU preset image.** Qwen3.5 needs a vLLM CPU image of
+  Red Hat AI Inference 3.5.0 or later. Choosing an older CPU preset image (or
+  a `VLLM_CPU_IMAGE` that old) makes the model restart over and over; use the
+  newest released Red Hat image instead (**Use the newest released Red Hat
+  image** when setting it up again).
 - **A hard reset stopped between its create and its record update.** The
   record gets phase `restoring-marks` and the new DataScienceCluster's UID
   only after the create; a run stopped between the two leaves the record

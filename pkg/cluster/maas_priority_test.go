@@ -52,7 +52,7 @@ func TestMaaSPriority_EveryWriteSetsZero(t *testing.T) {
 		mc := maasClusterWithModel(t)
 		mc.f.putJSON(tMaaSSubs+"premium", `{"spec":{"priority":10}}`)
 		mc.f.putJSON(tMaaSSubs+"free", `{"spec":{"priority":-3}}`)
-		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 			t.Fatalf("publish: %+v", res)
 		}
 		if got := subPriority(t, mc); got != "0" {

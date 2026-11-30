@@ -189,7 +189,7 @@ func TestMaaSPublish_NoTimeLeftForTheAcceptWait(t *testing.T) {
 	mc := modelReadyForMaaS(t)
 	ctx, cancel := kube.Clock().WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	res, events := runMaaSOp(t, mc.c.WithContext(ctx), types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c.WithContext(ctx), types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success || !strings.Contains(res.Message, "is published and still being accepted") {
 		t.Fatalf("publish: %+v\n%s", res, finalSteps(events))
 	}

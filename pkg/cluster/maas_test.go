@@ -367,7 +367,7 @@ func TestMaaSPublishAndUnpublish(t *testing.T) {
 		t.Fatalf("model: %+v", res)
 	}
 	mc.f.requests = nil
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
@@ -433,7 +433,7 @@ func TestMaaSPublishAndUnpublish(t *testing.T) {
 // back.
 func TestMaaSTeardown_UnpublishesFirst(t *testing.T) {
 	mc := maasClusterWithModel(t)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "teardown"})
@@ -542,7 +542,7 @@ func TestMaaSUnpublish_FinishesAHalfUndonePublication(t *testing.T) {
 	if res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"}); !res.Success {
 		t.Fatalf("model: %+v", res)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	mc.f.mu.Lock()

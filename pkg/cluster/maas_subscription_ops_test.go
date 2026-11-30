@@ -29,7 +29,7 @@ func asJSON(v any) string {
 func TestMaaSPublish_PresetAndAudience(t *testing.T) {
 	mc := maasClusterWithModel(t)
 	mc.f.putJSON("/apis/user.openshift.io/v1/groups/ml-team", `{}`)
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj",
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b",
 		Limit: &types.MaaSLimit{Preset: "premium"}, Access: &types.MaaSAudience{Groups: []string{"ml-team", "nobody-yet"}, Users: []string{"system:serviceaccount:ci:runner"}}})
 	if !res.Success {
 		t.Fatalf("publish: %+v", res)
@@ -71,7 +71,7 @@ func TestMaaSPublish_PresetAndAudience(t *testing.T) {
 
 func TestMaaSPublish_Unlimited(t *testing.T) {
 	mc := maasClusterWithModel(t)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Limit: &types.MaaSLimit{Preset: "unlimited"}}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b", Limit: &types.MaaSLimit{Preset: "unlimited"}}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	spec, desc := subSpec(t, mc)
@@ -121,7 +121,7 @@ func TestMaaSNoUnlimited_FromTheCRD(t *testing.T) {
 // the others and the audience; a dry-run refusal changes nothing.
 func TestMaaSChangeLimit(t *testing.T) {
 	mc := maasClusterWithModel(t)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	custom := &types.MaaSLimit{Preset: "custom", Rates: []types.MaaSTokenRate{{Limit: 500, Window: "1m"}, {Limit: 20000, Window: "1h"}}}
@@ -181,7 +181,7 @@ func TestMaaSChangeAccess(t *testing.T) {
 	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "change-access", Access: &types.MaaSAudience{Groups: []string{"ml"}}}); res.Success || res.ErrorCode != "prerequisites" {
 		t.Fatalf("change before anything is published: %+v", res)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Limit: &types.MaaSLimit{Preset: "unlimited"}}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b", Limit: &types.MaaSLimit{Preset: "unlimited"}}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	mc.f.fail["GET /apis/user.openshift.io/v1/groups/ml"] = 403
@@ -211,7 +211,7 @@ func TestMaaSChangeAccess(t *testing.T) {
 	}
 	// Publishing again with another audience while it is the only model is
 	// allowed; the audience is the subscription's.
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Access: &types.MaaSAudience{Everyone: true}}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b", Access: &types.MaaSAudience{Everyone: true}}); !res.Success {
 		t.Fatalf("publish again: %+v", res)
 	}
 }
@@ -221,7 +221,7 @@ func TestMaaSChangeAccess(t *testing.T) {
 // entries left as they are.
 func TestMaaSUpgrade_EarlierSubscriptionIsTheFreeSample(t *testing.T) {
 	mc := maasClusterWithModel(t)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	sub := mc.f.get(tMaaSSub)
@@ -249,14 +249,14 @@ func TestValidateMaaSRequest_NewFields(t *testing.T) {
 		{types.MaaSRequest{Action: "teardown", Database: tCNPG}, "teardown takes no database"},
 		{types.MaaSRequest{Action: "change-database", Database: tCNPG}, "confirm it"},
 		{types.MaaSRequest{Action: "change-database", Database: tCNPG, ConfirmKeysLost: true}, ""},
-		{types.MaaSRequest{Action: "publish", Project: "p", ConfirmKeysLost: true}, "takes no confirmation"},
+		{types.MaaSRequest{Action: "publish", Project: "p", ConfirmKeysLost: true, Model: "qwen35-0-8b"}, "takes no confirmation"},
 		{types.MaaSRequest{Action: "unpublish", Project: "p", Model: "qwen35-0-8b", Limit: &types.MaaSLimit{Preset: "free"}}, "unpublish takes no limit"},
 		{types.MaaSRequest{Action: "change-limit", Project: "p", Model: "qwen35-0-8b"}, "give the model's new limit"},
 		{types.MaaSRequest{Action: "change-limit", Project: "p", Model: "qwen35-0-8b", Limit: &types.MaaSLimit{Preset: "custom", Rates: []types.MaaSTokenRate{{Limit: 1, Window: "1d"}}}}, "window"},
 		{types.MaaSRequest{Action: "change-access"}, "say who can use"},
 		{types.MaaSRequest{Action: "change-access", Access: &types.MaaSAudience{Groups: []string{"oidc:ml", "/admins"}}}, ""},
 		{types.MaaSRequest{Action: "change-access", Access: &types.MaaSAudience{Groups: []string{"a\nb"}}}, "control character"},
-		{types.MaaSRequest{Action: "publish", Project: "p", Access: &types.MaaSAudience{Everyone: true}, Limit: &types.MaaSLimit{Preset: "premium"}}, ""},
+		{types.MaaSRequest{Action: "publish", Project: "p", Model: "qwen35-0-8b", Access: &types.MaaSAudience{Everyone: true}, Limit: &types.MaaSLimit{Preset: "premium"}}, ""},
 	} {
 		got := ValidateMaaSRequest(tc.req)
 		if tc.want == "" && got != "" || tc.want != "" && !strings.Contains(got, tc.want) {

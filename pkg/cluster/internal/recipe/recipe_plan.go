@@ -331,6 +331,8 @@ func retiredModelCheck(c *kube.Client, s *State) (*types.RecipeWarning, string) 
 		return nil, fmt.Sprintf("Cannot read model %s in %s, which this run sets up: %v. Nothing was changed.", name, project, err)
 	case !found || !st.ManagedByTool:
 		return nil, retiredRunProblem(name, project)
+	case st.Terminating:
+		return nil, fmt.Sprintf("%s Its model in %s is being deleted, so this run cannot finish; nothing has run. Clean up the run, or run the recipe again with another model.", serving.RetiredModelRefusal(name), project)
 	}
 	return &types.RecipeWarning{Kind: types.RecipeWarningAdvice, Message: fmt.Sprintf("%s: this run sets up %s, which is retired from the catalog. Its model in %s stays as it was set up, and is set up again there if needed.", modelTitle(r), name, project)}, ""
 }

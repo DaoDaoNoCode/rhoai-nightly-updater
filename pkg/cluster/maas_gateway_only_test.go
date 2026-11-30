@@ -192,7 +192,7 @@ func TestKServeRouteSim_KeepsAParentDroppedFromTheEnd(t *testing.T) {
 // recorded for Unpublish.
 func TestMaaSPublish_RoutesTheModelThroughTheMaaSGatewayOnly(t *testing.T) {
 	mc := modelReadyForMaaS(t)
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
@@ -248,7 +248,7 @@ func TestMaaSPublish_FromAnEarlierBuildsPublicationGoesThroughTheDefaultFirst(t 
 			mu.Unlock()
 		}
 	}
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
@@ -275,7 +275,7 @@ func TestMaaSPublish_FromAnEarlierBuildsPublicationGoesThroughTheDefaultFirst(t 
 func TestMaaSUnpublish_RestoresTheRecordedRefs(t *testing.T) {
 	mc := modelReadyForMaaS(t)
 	setModelRefs(mc, []any{tTeamGatewayRef})
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("publish: %+v", res)
 	}
 	if got := modelRefsJSON(t, mc); got != tMaaSOnly {
@@ -329,7 +329,7 @@ func TestMaaSPublish_RefusesWhenSomeoneAddedARefWhilePublished(t *testing.T) {
 	mc := publishedMaaSCluster(t)
 	setModelRefs(mc, []any{tMaaSGatewayRef, tTeamGatewayRef})
 	mc.f.requests = nil
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "team/team-gateway") || !strings.Contains(res.Message, "Then Publish again") {
 		t.Fatalf("publish = %+v", res)
 	}
@@ -346,7 +346,7 @@ func TestMaaSPublish_RouteThatNeverBecomesMaaSOnlyIsPartlyPublished(t *testing.T
 	mc := modelReadyForMaaS(t)
 	routeParents(t, mc)
 	mc.route.freeze(true)
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || !strings.Contains(res.Message, "Partly published") || !strings.Contains(res.Message, "openshift-ai-inference") || !strings.Contains(res.Message, "Unpublish") {
 		t.Fatalf("publish = %+v", res)
 	}

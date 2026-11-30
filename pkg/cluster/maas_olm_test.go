@@ -768,7 +768,7 @@ func TestMaaSTierPolicies(t *testing.T) {
 	if st.Platform.Ready || p.State != "manual" || len(p.Actions) != 1 || len(p.Actions[0].Changes) != 2 || !strings.Contains(p.Message, "RateLimitPolicy custom-limit") || strings.Contains(p.Message, "gateway-default-deny") {
 		t.Fatalf("part = %+v", p)
 	}
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || !strings.Contains(res.Message, "Old gateway policies") {
 		t.Fatalf("publish = %+v", res)
 	}
@@ -819,7 +819,7 @@ func TestMaaSPublish_RHCLAndPriority(t *testing.T) {
 	t.Run("1.4.0", func(t *testing.T) {
 		mc := maasClusterWithModel(t)
 		newFakeOLMSim(mc.f).installed("rhcl-operator", "kuadrant-system", "kuadrant-operator", "stable", "1.4.0")
-		res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+		res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 		if res.Success || !strings.Contains(res.Message, "bypasses gateway authentication") {
 			t.Fatalf("res = %+v", res)
 		}
@@ -828,7 +828,7 @@ func TestMaaSPublish_RHCLAndPriority(t *testing.T) {
 		mc := maasClusterWithModel(t)
 		mc.f.putJSON("/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions/premium", `{"spec":{"priority":10}}`)
 		mc.f.putJSON("/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions/free", `{"spec":{"priority":-3}}`)
-		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 			t.Fatalf("publish: %+v", res)
 		}
 		if got := fmt.Sprint(mc.f.get(tMaaSSub)["spec"].(map[string]any)["priority"]); got != "0" {
@@ -839,14 +839,14 @@ func TestMaaSPublish_RHCLAndPriority(t *testing.T) {
 		mc := maasClusterWithModel(t)
 		newFakeOLMSim(mc.f).installed("rhcl-operator", "kuadrant-system", "kuadrant-operator", "stable", "1.4.3")
 		mc.f.putJSON("/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions/premium", `{"spec":{"priority":10}}`)
-		res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+		res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 		if res.Success || !strings.Contains(res.Message, "Upgrade Connectivity Link") || mc.f.has(tMaaSSub) {
 			t.Fatalf("res = %+v", res)
 		}
 	})
 	t.Run("alone", func(t *testing.T) {
 		mc := maasClusterWithModel(t)
-		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
+		if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 			t.Fatalf("publish: %+v", res)
 		}
 		if got := fmt.Sprint(mc.f.get(tMaaSSub)["spec"].(map[string]any)["priority"]); got != "0" {
@@ -868,7 +868,7 @@ func TestMaaS_ForeignGatewayAdmittingAll(t *testing.T) {
 	if p.State != "problem" || !strings.Contains(p.Commands, `"from":"Selector"`) || !strings.Contains(p.Commands, "redhat-ai-gateway-infra") {
 		t.Fatalf("part = %+v", p)
 	}
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || !strings.Contains(res.Message, "MaaS gateway") {
 		t.Fatalf("res = %+v", res)
 	}
@@ -892,7 +892,7 @@ func TestMaaSPublish_ForeignGatewaySelectingByLabel(t *testing.T) {
 			mc.f.putJSON(tMaaSGateway, foreignGW)
 			mc.f.putJSON("/api/v1/namespaces/proj", `{"metadata":{"labels":`+tc.nsLabels+`}}`)
 			mc.f.requests = nil
-			res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"})
+			res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
 			if hasMutation(mc.f, "PUT "+tMaaSGateway) || hasMutation(mc.f, "PATCH "+tMaaSGateway) || hasMutation(mc.f, "DELETE "+tMaaSGateway) {
 				t.Fatalf("the foreign gateway was written: %v", mc.f.mutations())
 			}

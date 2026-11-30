@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -151,7 +152,8 @@ func TestRetiredModel_SetUpAgainInPlaceRepairsAnOldModel(t *testing.T) {
 
 // After the upgrade a project holds Qwen2.5 (the old default) and Qwen3.5
 // 0.8B (the new one): a delete, check or unpublish that names no model is
-// refused, where it meant Qwen2.5 before, and nothing changes.
+// refused, where it meant Qwen2.5 before, and nothing changes; so is a
+// publish that names no model.
 func TestUpgrade_RequestsWithoutAModelAreRefused(t *testing.T) {
 	mc := newMaaSCluster(t)
 	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG}); !res.Success {
@@ -172,6 +174,20 @@ func TestUpgrade_RequestsWithoutAModelAreRefused(t *testing.T) {
 	}
 	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); res.Success || res.Message != serving.ModelRequiredRefusal {
 		t.Fatalf("unpublish without a model: %+v", res)
+	}
+	// A publish without a model, which meant Qwen2.5 before, would publish
+	// the new default to the audience given: refused, with the new
+	// default's routing, the subscription and the access policy unchanged.
+	snap := func() string {
+		raw, _ := json.Marshal([]any{mc.f.get(testModelsBase + "qwen35-0-8b")["spec"], mc.f.get(tMaaSSub), mc.f.get(tMaaSAuth), mc.f.has(tMaaSRefs + "qwen35-0-8b")})
+		return string(raw)
+	}
+	before := snap()
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Access: &types.MaaSAudience{Everyone: true}}); res.Success || res.Message != serving.ModelRequiredRefusal {
+		t.Fatalf("publish without a model: %+v", res)
+	}
+	if after := snap(); after != before {
+		t.Fatalf("a publish without a model changed\n%s\nto\n%s", before, after)
 	}
 	if got := serving.ValidateProjectModelRequest(types.ProjectModelRequest{Action: serving.ProjectModelTeardown, Project: "proj"}); got != serving.ModelRequiredRefusal {
 		t.Fatalf("project model delete without a model: %q", got)
