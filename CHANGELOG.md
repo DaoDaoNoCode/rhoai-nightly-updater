@@ -937,6 +937,14 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   create-id, or made outside the window, is never adopted or removed. When it
   cannot be told yet (a read fails, the object cannot be recorded now, or the
   create may still be under way), Clean up refuses and keeps the run's record.
+- **A recipe step starts only once the run's record says so.** The write that
+  marks a batch of steps running, with the create-ids project steps plan
+  for their parts, could fail and only be logged, and the steps ran anyway:
+  a create then made an object no record tied to the run. Now a failed write
+  starts none of them: they are pending again, the run stops with "the run's
+  record could not be written (HTTP ...), so no step started" (errorCode
+  `record_unavailable`, ending `record` while other steps finish), the lock
+  is given back, and Resume continues with them.
 - **A failed access review refuses only what needs it.** On a project's
   page (users who are not cluster-admins), one SelfSubjectAccessReview
   that fails no longer makes every action unknown: only the actions, and

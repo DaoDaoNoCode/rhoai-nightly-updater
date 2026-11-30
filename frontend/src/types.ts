@@ -2416,8 +2416,8 @@ export interface RecipeRunStep {
   created?: boolean;
 }
 
-/** Why a running run starts no other step (pkg/types RecipeRunStatus Ending); "internal": the runner broke. */
-export type RecipeRunEnding = "failed" | "stopped" | "cancelled" | "restart" | "gate" | "timeout" | "lock_lost" | "internal";
+/** Why a running run starts no other step (pkg/types RecipeRunStatus Ending); "internal": the runner broke; "record": the run's record could not be written. */
+export type RecipeRunEnding = "failed" | "stopped" | "cancelled" | "restart" | "gate" | "timeout" | "lock_lost" | "internal" | "record";
 
 /** The record of the last recipe run (pkg/types RecipeRun). */
 export interface RecipeRun {

@@ -548,6 +548,9 @@ const (
 	// haltCancelled: a project recipe run's operation was cancelled
 	// (POST /api/operation/cancel).
 	haltCancelled = "cancelled"
+	// haltRecord: the write that records steps as running (and the
+	// create-ids they planned) failed, so they did not start.
+	haltRecord = "record"
 )
 
 // endingInternal is the ending of a run whose loop broke (recoverLoop): it
@@ -666,7 +669,10 @@ func (x *recipeExec) loop() (end recipeEnd) {
 			saved = x.startSteps(l, results)
 		}
 		// A step's end is written with the next start, or here when none
-		// starts while others run (the run's end writes the last one).
+		// starts while others run (the run's end writes the last one). A
+		// failed write here is logged only: what it records already
+		// happened, and the next write (at the latest the run's end)
+		// carries it again.
 		if unsaved && !saved && l.running > 0 {
 			x.save(x.snapshot())
 		}
@@ -744,6 +750,8 @@ func (x *recipeExec) recoverLoop(l *recipeLoop, results chan stepResult) {
 	})
 	func() {
 		defer recoverRun("recipe recovery record", func() {})
+		// Logged only when it fails: no step starts any more, and the run's
+		// end writes the record again.
 		x.save(x.snapshot())
 	}()
 	var drained []stepResult
@@ -805,7 +813,21 @@ func (x *recipeExec) startSteps(l *recipeLoop, results chan<- stepResult) bool {
 	for _, i := range batch {
 		x.stepStarted(i)
 	}
-	x.save(x.snapshot())
+	// That write gates the batch: a step must not act before the record
+	// holds what Resume and Clean up need to tell what it made (its
+	// create-id, its running marker). When it fails no step of the batch
+	// starts, each is pending again, and the run stops (Resume continues
+	// with them).
+	if err := x.write(x.snapshot()); err != nil {
+		l.halt = &recipeHalt{kind: haltRecord, msg: recordUnwritten(err) + ", so no step started", code: "record_unavailable"}
+		for _, i := range batch {
+			x.stepEnded(i, types.RecipeStepPending, "", "", l.ending())
+		}
+		if l.running > 0 {
+			x.save(x.snapshot())
+		}
+		return true
+	}
 	// The gate and the transition write took time: a drain that began
 	// meanwhile must not get a whole new step, and a Stop accepted
 	// meanwhile starts nothing either. Nothing that waits lies between this
@@ -819,6 +841,7 @@ func (x *recipeExec) startSteps(l *recipeLoop, results chan<- stepResult) bool {
 			x.stepEnded(i, types.RecipeStepPending, "", "", l.ending())
 		}
 		if l.running > 0 {
+			// Logged only when it fails: these steps did not start.
 			x.save(x.snapshot())
 		}
 		return true
@@ -952,6 +975,8 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped before %s: %s", andList(next), h.msg), h.code}
 		case haltTimeout:
 			return recipeEnd{types.RecipeRunFailed, fmt.Sprintf("Stopped %s: the run took longer than its limit (%s).", where, recipeRunCap(n)), "timeout"}
+		case haltRecord:
+			return recipeEnd{types.RecipeRunStopped, fmt.Sprintf("Stopped before %s: %s. %s continues with %s.", andList(next), h.msg, x.resumeWord(), andList(next)), h.code}
 		}
 		// haltLockLost: the lease's loss is checked first.
 	}
@@ -1191,15 +1216,30 @@ func (x *recipeExec) stepEnded(i int, status, msg, code, ending string) {
 	inflight.recordStep(x.opID, UpdateStep{Step: x.steps[i].ID, Status: status, Message: msg, ErrorCode: code})
 }
 
-// save writes the run record with a fresh ServiceAccount client; a failed
-// write is logged (the record is what other pods and a restart see; the
-// run goes on).
-func (x *recipeExec) save(run *types.RecipeRun) {
+// write writes the run record with a fresh ServiceAccount client, within
+// recipeRecordTimeout, and returns why it failed (logged). The record is
+// what other pods, a restart, Resume and Clean up see.
+func (x *recipeExec) write(run *types.RecipeRun) error {
 	ctx, cancel := context.WithTimeout(context.Background(), recipeRecordTimeout)
 	defer cancel()
-	if err := x.saveFunc()(x.newBookkeeper(ctx), run, false); err != nil {
+	err := x.saveFunc()(x.newBookkeeper(ctx), run, false)
+	if err != nil {
 		slog.Warn("could not record the recipe run", "run", run.ID, "error", err)
 	}
+	return err
+}
+
+// save is write where a failed write only gets logged: each caller says
+// why the run may go on without it.
+func (x *recipeExec) save(run *types.RecipeRun) { _ = x.write(run) }
+
+// recordUnwritten says, in plain words, why the run's record could not be
+// written (no API server text).
+func recordUnwritten(err error) string {
+	if errors.Is(err, cluster.ErrRecipeRunReplaced) {
+		return "the run's record could not be written (it holds another run now)"
+	}
+	return fmt.Sprintf("the run's record could not be written (%s)", cluster.FactReadProblem(err))
 }
 
 // activity writes a run's activity entry with a fresh ServiceAccount
