@@ -420,6 +420,9 @@ type keycloakKeysLeft struct {
 	user    string
 	revoked int
 	problem string
+	// accepted: the gateway accepted the user's token on the strict-auth
+	// route (the baseline the drop wait compares refusals with).
+	accepted bool
 }
 
 // revokeKeycloakUserKeys lists test user u's active MaaS API keys and
@@ -451,6 +454,7 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret, nam
 		out.problem = fmt.Sprintf("MaaS did not accept the test user's token on a route that requires it (HTTP %d%s), so an empty key list would prove nothing", status, errSuffixText(err))
 		return out
 	}
+	out.accepted = true
 	revoked := map[string]bool{}
 	// A revoked key leaves the active list, so the first page is read
 	// again until it lists nothing new (bounded).
@@ -547,6 +551,27 @@ func errSuffixText(err error) string {
 	return ": " + kube.TruncateText(err.Error(), 200)
 }
 
+// keycloakKeyCommands are the manual key commands for users in maas-api's
+// namespace (MaaSInfraNamespace), or why there are none: the namespace
+// cannot be read, or is not a DNS-1123 label (it goes into a command).
+// Only the test users' names, current or legacy, are written.
+func keycloakKeyCommands(c *kube.Client, users []string) (string, string) {
+	infra, err := MaaSInfraNamespace(c)
+	switch {
+	case err != nil:
+		return "", "maas-api's namespace cannot be read (" + kube.FactReadProblem(err) + ")"
+	case !dnsLabel.MatchString(infra):
+		return "", "MaaS reports no usable namespace for maas-api (status.infraNamespace)"
+	}
+	var names []string
+	for _, u := range users {
+		if _, ok := keycloakUser(u); ok || keycloakIsLegacyName(u) {
+			names = append(names, u)
+		}
+	}
+	return KeycloakAdminKeyCommands(infra, names), ""
+}
+
 // KeycloakAdminKeyCommands list and revoke test users' MaaS API keys by
 // hand, for when Clean up could not verify their revocation, without
 // crossing the MaaS gateway (where a project editor can attach a route and
@@ -559,22 +584,22 @@ func errSuffixText(err error) string {
 // identity: search lists only that user's keys and DELETE lets the owner
 // revoke them. No token is sent anywhere.
 func KeycloakAdminKeyCommands(infra string, users []string) string {
-	ns := kube.FirstNonEmpty(infra, "<maas-api namespace: oc get maastenantconfig default-tenant -n models-as-a-service -o jsonpath='{.status.infraNamespace}'>")
 	var b strings.Builder
 	b.WriteString("# Without the MaaS gateway: a port-forward to maas-api, which takes the caller from these headers (no token is sent)\n")
-	b.WriteString("NS=" + ns + "\n")
+	b.WriteString("NS=" + infra + "\n")
 	b.WriteString("PORT=$(oc get svc maas-api -n \"$NS\" -o jsonpath='{.spec.ports[0].port}')\n")
 	b.WriteString("SCHEME=http; [ \"$(oc get svc maas-api -n \"$NS\" -o jsonpath='{.spec.ports[0].name}')\" = https ] && SCHEME=https\n")
 	b.WriteString("oc port-forward -n \"$NS\" svc/maas-api 18443:\"$PORT\" >/dev/null & PF=$!; sleep 2\n")
+	b.WriteString("# The search answers up to 100 keys a page: while it answers \"has_more\":true, repeat it with \"offset\" raised by 100\n")
 	for _, u := range users {
 		hdr := "-H 'X-MaaS-Username: " + u + "' -H 'X-MaaS-Group: [\"system:authenticated\",\"" + keycloakUsersGroup + "\"]'"
+		b.WriteString("# " + u + ": list its active keys, then revoke only keys you can attribute to the test user (made after the realm was connected)\n")
 		if keycloakIsLegacyName(u) {
-			b.WriteString("# " + u + ": list its active keys, then revoke only keys you can attribute to the test user (made after the realm was connected)\n")
 			b.WriteString("# Caution: this lists every key owned by the name " + u + ", also an OpenShift user's of that name\n")
 		} else {
-			b.WriteString("# " + u + ": list its active keys, then revoke each id listed\n")
+			b.WriteString("# Caution: this lists every key owned by the name " + u + "; no OpenShift user has it only while OpenShift signs users in with its own OAuth server\n")
 		}
-		b.WriteString("curl -sk " + hdr + " -H 'Content-Type: application/json' \\\n  -d '{\"filters\":{\"username\":\"" + u + "\",\"status\":[\"active\"],\"includeEphemeral\":true}}' \"$SCHEME://localhost:18443/v1/api-keys/search\"\n")
+		b.WriteString("curl -sk " + hdr + " -H 'Content-Type: application/json' \\\n  -d '{\"filters\":{\"username\":\"" + u + "\",\"status\":[\"active\"],\"includeEphemeral\":true},\"pagination\":{\"limit\":100,\"offset\":0}}' \"$SCHEME://localhost:18443/v1/api-keys/search\"\n")
 		b.WriteString("curl -sk " + hdr + " -X DELETE \"$SCHEME://localhost:18443/v1/api-keys/<id>\"\n")
 	}
 	b.WriteString("kill $PF")

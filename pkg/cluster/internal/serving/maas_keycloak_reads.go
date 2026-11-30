@@ -697,13 +697,12 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 		case !st.Connected && gatewayErr != nil:
 			line = "This tool cannot check whether MaaS dropped the realm now; try again. The commands that list the keys of " + users + " are shown once it can"
 		case dropped:
-			infra, _ := MaaSInfraNamespace(c)
-			st.KeysCommands = KeycloakAdminKeyCommands(infra, rec.KeysUnverified)
-			revoke := "revoke any listed"
-			if keycloakLegacyCaution(rec.KeysUnverified) != "" {
-				revoke = "revoke only keys you can attribute to the test user (made after the realm was connected)"
+			cmds, noCmds := keycloakKeyCommands(c, rec.KeysUnverified)
+			st.KeysCommands = cmds
+			line = "List the MaaS API keys of " + users + " with the commands and revoke only keys you can attribute to the test user (made after the realm was connected) (MaaS no longer accepts the realm's tokens, so Clean up cannot check them), then forget them"
+			if noCmds != "" {
+				line = "The commands that list the MaaS API keys of " + users + " cannot be shown: " + noCmds
 			}
-			line = "List the MaaS API keys of " + users + " with the commands and " + revoke + " (MaaS no longer accepts the realm's tokens, so Clean up cannot check them), then forget them"
 		case !st.Connected:
 			line = "Run Clean up again: it waits until the MaaS gateway no longer accepts the realm, then gives the commands that list the keys of " + users
 		}
