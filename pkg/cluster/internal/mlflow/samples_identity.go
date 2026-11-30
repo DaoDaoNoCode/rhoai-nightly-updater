@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
@@ -63,6 +64,29 @@ func parseIdentity(identity string) map[string]string {
 		}
 	}
 	return out
+}
+
+// creationParts are the Parts whose value is a creation time (ms).
+var creationParts = []string{"model", "created"}
+
+// CreatedSince reports whether s was made at since or later: it has a
+// creation time, and each of its creation times (MLflow's clock) is not
+// before since. A sample with no creation time, or one made earlier (by
+// someone else before an Add that then found it there), is not.
+func CreatedSince(s types.SampleStatus, since time.Time) bool {
+	seen := false
+	for _, k := range creationParts {
+		v, ok := s.Parts[k]
+		if !ok {
+			continue
+		}
+		ms, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || ms < since.UnixMilli() {
+			return false
+		}
+		seen = true
+	}
+	return seen
 }
 
 // AsAdded tells whether what is there of sample s (its Parts) is still

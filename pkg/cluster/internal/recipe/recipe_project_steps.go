@@ -966,8 +966,23 @@ func runAddSamples(project string) runFunc {
 		ids, repairs, unknown := addableSamples(st)
 		res := &types.OperationResponse{Success: true, Message: samplesInMessage(project, repairs)}
 		if len(ids) > 0 {
-			res, err = runSamples(c, types.MLflowSamplesRequest{Project: project, Action: "add", Samples: ids}, emit)
-			recordAddedSamples(c, s, project, ids)
+			// Only what this Add made is claimed: a sample its step
+			// succeeded for, made from its start on (recordAddedSamples).
+			start := kube.Clock().Now()
+			added := map[string]bool{}
+			res, err = runSamples(c, types.MLflowSamplesRequest{Project: project, Action: "add", Samples: ids}, func(e types.UpdateStepEvent) {
+				if slices.Contains(ids, e.Step) && e.Status != "running" {
+					added[e.Step] = e.Status == "success"
+				}
+				emit(e)
+			})
+			var made []string
+			for _, id := range ids {
+				if added[id] {
+					made = append(made, id)
+				}
+			}
+			recordAddedSamples(c, s, project, made, start)
 			if err != nil || res == nil || !res.Success {
 				return res, err
 			}
@@ -980,9 +995,16 @@ func runAddSamples(project string) runFunc {
 }
 
 // recordAddedSamples records as the run's each sample of ids (absent
-// before the add) that is there now, with its identity (Clean up removes
-// it only while it is the same).
-func recordAddedSamples(c *kube.Client, s *State, project string, ids []string) {
+// before the add, and the add's step for it succeeded) that is there now
+// and was made by that add: its creation times are not before start
+// (mlflow.CreatedSince; one another client made before the add, which the
+// add then found there, is not the run's). Each is recorded with its
+// identity (Clean up removes it only while it is the same). Anything
+// unclear is not claimed: Clean up then leaves it.
+func recordAddedSamples(c *kube.Client, s *State, project string, ids []string, start time.Time) {
+	if len(ids) == 0 {
+		return
+	}
 	rc, cancel := readWithin(c)
 	defer cancel()
 	st, err := projectSamples(rc, project)
@@ -990,7 +1012,7 @@ func recordAddedSamples(c *kube.Client, s *State, project string, ids []string) 
 		return
 	}
 	for _, sm := range st.Samples {
-		if removable(sm, ids) {
+		if removable(sm, ids) && sm.Identity != "" && mlflow.CreatedSince(sm, start) {
 			s.AddCreated(types.RecipeCreatedPart{Part: sampleCreatedPrefix + sm.ID, UID: sm.Identity})
 		}
 	}

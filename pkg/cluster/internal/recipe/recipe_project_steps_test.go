@@ -1,9 +1,11 @@
 package recipe
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
@@ -149,6 +151,8 @@ type projectSeams struct {
 	samplesIn map[string]bool
 	// identity is each sample's identity now (SampleStatus Identity).
 	identity map[string]string
+	// addFailed: the samples whose add step fails.
+	addFailed map[string]bool
 	// unreadable: the samples MLflow answers an error for (state unknown).
 	unreadable map[string]bool
 	// skipped: the model action's client leaves pending creates alone
@@ -257,8 +261,18 @@ func installProjectSeams(t *testing.T) *projectSeams {
 		}
 		return st, nil
 	}
-	runSamples = func(_ *kube.Client, r types.MLflowSamplesRequest, _ func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-		return ran(r), nil
+	runSamples = func(_ *kube.Client, r types.MLflowSamplesRequest, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
+		res := ran(r)
+		// Each sample the action made reports its step's success (as
+		// RunSamples does), also when a cancel stopped it after that.
+		for _, id := range r.Samples {
+			if r.Action == "add" && f.samplesIn[id] && !f.addFailed[id] {
+				emit(types.UpdateStepEvent{Step: id, Status: "success"})
+			} else if r.Action == "add" {
+				emit(types.UpdateStepEvent{Step: id, Status: "failed"})
+			}
+		}
+		return res, nil
 	}
 	return f
 }
@@ -389,12 +403,14 @@ func TestProjectRecipe_RecordsWhatTheActionMade(t *testing.T) {
 		t.Fatalf("created %v", st.Created)
 	}
 	f.result = &types.OperationResponse{Success: false, Message: "Cancelled", ErrorCode: "cancelled"}
+	made := fmt.Sprintf("experiment=7,model=%d", time.Now().Add(time.Hour).UnixMilli()) // made by the add
+	f.identity["training"] = made
 	f.afterRun = func() { f.samplesIn["training"] = true }
 	st = &State{}
 	if res, _ := projectStepOf(t, setup, StepMLflowSamples).Run(c, st, func(types.UpdateStepEvent) {}); res.Success {
 		t.Fatal("the cancel was lost")
 	}
-	if !slices.Equal(st.Created, []types.RecipeCreatedPart{{Part: "mlflow-samples:training", UID: "experiment=7,model=1700000000000"}}) {
+	if !slices.Equal(st.Created, []types.RecipeCreatedPart{{Part: "mlflow-samples:training", UID: made}}) {
 		t.Fatalf("created %v", st.Created)
 	}
 	// A create left pending (record.CreateTracked kept its pending entry:
@@ -522,5 +538,38 @@ func TestProjectRecipe_CleanupSampleReadErrorIsNotGone(t *testing.T) {
 	res, err := step.Run(c, &State{}, func(types.UpdateStepEvent) {})
 	if err != nil || res.Success || res.ErrorCode != "unknown" || len(f.requests) != 0 {
 		t.Fatalf("removal %+v %v; requests %v", res, err, f.requests)
+	}
+}
+
+// Only what this run's Add made is the run's: a sample another MLflow
+// client made between the recipe's read and its Add (the Add then finds
+// it there and succeeds; its creation time is before the Add started), or
+// one whose add step failed, is not claimed, so Clean up leaves it.
+func TestProjectRecipe_AddClaimsOnlyWhatItMade(t *testing.T) {
+	f := installProjectSeams(t)
+	c := testClient()
+	step := projectStepOf(t, ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{StepMLflowSamples}}), StepMLflowSamples)
+	before := fmt.Sprintf("experiment=7,model=%d", time.Now().Add(-time.Minute).UnixMilli())
+	for _, tc := range []struct {
+		name     string
+		identity string
+		failed   bool
+	}{
+		{"made by another client before the add", before, false},
+		{"its add failed", fmt.Sprintf("experiment=7,model=%d", time.Now().Add(time.Hour).UnixMilli()), true},
+		{"no creation time", "", false},
+	} {
+		f.samplesIn, f.result = map[string]bool{}, nil
+		f.identity = map[string]string{"training": tc.identity}
+		f.addFailed = map[string]bool{"training": tc.failed}
+		f.afterRun = func() { f.samplesIn["training"] = true }
+		st := &State{}
+		if _, err := step.Run(c, st, func(types.UpdateStepEvent) {}); err != nil {
+			t.Fatal(err)
+		}
+		run := &types.RecipeRun{ID: "r1", ProjectRecipe: &types.ProjectRecipe{Project: "p", Steps: []string{StepMLflowSamples}}, CreatedParts: st.Created}
+		if _, cleanup := ProjectCleanup(run); len(st.Created) != 0 || cleanup {
+			t.Errorf("%s: claimed %v (clean up offered %v)", tc.name, st.Created, cleanup)
+		}
 	}
 }

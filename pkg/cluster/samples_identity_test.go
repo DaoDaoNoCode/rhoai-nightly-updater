@@ -65,7 +65,9 @@ func TestTrainingSample_CleanupRetryRemovesWhatIsLeft(t *testing.T) {
 	// The experiment left answers 503: the sample reads as unknown (which
 	// a Clean up counts as not gone: it tries again), not as removed.
 	env.mlflow.mu.Lock()
-	env.mlflow.failNext["GET /api/2.0/mlflow/experiments/get-by-name"] = 503
+	// Only the training experiment's read: the samples are read side by
+	// side, and the demo's experiment read must not take the failure.
+	env.mlflow.failQuery = map[string]int{"GET /api/2.0/mlflow/experiments/get-by-name?experiment_name=" + mlflow.TrainingExperiment: 503}
 	env.mlflow.mu.Unlock()
 	if st := env.sampleNow(t, mlflow.SampleTraining); st.State != "unknown" || slices.Contains(st.Actions, "remove") {
 		t.Fatalf("an unreadable experiment reads as %+v", st)

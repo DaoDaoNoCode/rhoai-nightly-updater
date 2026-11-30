@@ -35,8 +35,11 @@ type mlflowFake struct {
 	userAllow func(resource, verb, namespace, name string) bool
 	// used records the rules that were matched.
 	used map[string]bool
-	// failNext maps "METHOD path" to a status to answer once.
-	failNext map[string]int
+	// failNext maps "METHOD path" to a status to answer once; failQuery
+	// maps "METHOD path?query" (one request of a route, such as one
+	// experiment's get-by-name while the samples are read side by side).
+	failNext  map[string]int
+	failQuery map[string]int
 	// bareNext maps "METHOD path" to a status answered once with an empty
 	// body, as the gateway answers while MLflow restarts.
 	bareNext map[string]int
@@ -326,6 +329,11 @@ func (f *mlflowFake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if a := r.Header.Get("Authorization"); a != "Bearer test-token" && a != "Bearer "+samplesUserToken {
 		f.mlflowError(w, 401, "UNAUTHENTICATED", "no token")
+		return
+	}
+	if status, ok := f.failQuery[r.Method+" "+path+"?"+r.URL.RawQuery]; ok {
+		delete(f.failQuery, r.Method+" "+path+"?"+r.URL.RawQuery)
+		f.mlflowError(w, status, "TEMPORARILY_UNAVAILABLE", "injected failure")
 		return
 	}
 	if status, ok := f.failNext[r.Method+" "+path]; ok {
