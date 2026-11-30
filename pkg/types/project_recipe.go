@@ -65,7 +65,9 @@ type ProjectRecipeRunRequest struct {
 
 // ProjectRecipeCleanupPreview answers a Clean up's preview: the parts it
 // removes (step IDs), and those it leaves unchanged with why (gone, or
-// not the object the run created).
+// not the object the run created). A step can be in both: the MLflow
+// samples step removes the samples that are still the ones the run added
+// (Remove) and leaves the others, saying which and why (Unchanged).
 type ProjectRecipeCleanupPreview struct {
 	Remove    []string          `json:"remove"`
 	Unchanged map[string]string `json:"unchanged,omitempty"`
