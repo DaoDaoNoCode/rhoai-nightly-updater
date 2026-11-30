@@ -115,3 +115,53 @@ func TestSamples_CleanupLeavesWhatWasMadeAgain(t *testing.T) {
 		}
 	}
 }
+
+// An Add that reuses the training experiment while the Clean up runs
+// (after the registered model's delete, before the experiment's): it makes
+// a new registered model, and the experiment, read again right before its
+// delete with the model, is the new sample's: it stays active. An MCP
+// server made again while its version is read keeps its active version
+// (the server is read again right before the version's change).
+func TestSamples_CleanupLeavesWhatIsMadeAgainDuringIt(t *testing.T) {
+	env := newSamplesEnv(t)
+	for _, id := range []string{mlflow.SampleTraining, mlflow.SampleMCPServer} {
+		if ok, msg, _ := env.run(t, "add", id); !ok {
+			t.Fatalf("add %s: %s", id, msg)
+		}
+	}
+	training, mcp := env.sampleNow(t, mlflow.SampleTraining).Identity, env.sampleNow(t, mlflow.SampleMCPServer).Identity
+	f := env.mlflow
+	modelDeleted, mcpRemade := false, false
+	f.onRequest = func(method, path string) {
+		switch {
+		case method == "DELETE" && path == "/api/2.0/mlflow/registered-models/delete":
+			modelDeleted = true
+		case modelDeleted && method == "GET" && path == "/api/2.0/mlflow/registered-models/get" && f.models[mlflow.TrainingModel] == nil:
+			// Someone's Add, between the two deletes.
+			f.models[mlflow.TrainingModel] = &fakeModel{tags: map[string]string{mlflow.SampleMarkerKey: mlflow.SampleTraining}, aliases: map[string]string{}, created: f.tick()}
+		case method == "GET" && strings.HasSuffix(path, "/versions/"+mlflow.MCPSampleVersion) && !mcpRemade:
+			mcpRemade = true
+			for _, srv := range f.mcp {
+				srv.created = f.tick() // deleted and made again under the same name
+			}
+		}
+	}
+	res, steps := env.removeAs(t, mlflow.SampleTraining, training)
+	if res.Success || !strings.Contains(steps, "made again since") || strings.Contains(steps, "Deleted experiment") {
+		t.Fatalf("training: %+v\n%s", res, steps)
+	}
+	if st := env.sampleNow(t, mlflow.SampleTraining); st.State != "present" && st.State != "partial" || st.Parts["experiment"] == "" {
+		t.Fatalf("the experiment the new sample uses was deleted: %+v", st)
+	}
+	res, steps = env.removeAs(t, mlflow.SampleMCPServer, mcp)
+	if res.Success || strings.Contains(steps, "Deprecated version") {
+		t.Fatalf("mcp: %+v\n%s", res, steps)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, srv := range f.mcp {
+		if srv.versions[mlflow.MCPSampleVersion] != "active" {
+			t.Fatalf("the server made again had its version changed: %v", srv.versions)
+		}
+	}
+}

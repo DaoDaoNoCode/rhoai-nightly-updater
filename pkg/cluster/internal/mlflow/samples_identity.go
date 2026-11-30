@@ -19,7 +19,12 @@ import (
 // read and the delete by name (the registered model, the MCP server, the
 // skill) someone could delete the object and make another of that name,
 // which the delete would then remove. The experiment is deleted by its
-// recorded ID, which no other experiment gets.
+// recorded ID, which no other experiment gets, right after a read that
+// finds it active and no registered model of the sample's name (an Add
+// that reused the experiment since makes one); an Add between that read
+// and the delete (one request) would still have its experiment deleted
+// (soft: Add restores it). The MCP server is read again right before its
+// version's change and right before its delete.
 
 // mlflowMillis is an MLflow timestamp in milliseconds, sent as a JSON
 // number or string; "" when absent or of another shape.
@@ -112,16 +117,36 @@ func removeTrainingAs(t *Target, log func(string), want map[string]string) (stri
 		removed = true
 	}
 	if exp != nil && exp.active() {
+		// Read both again right before the experiment's delete: an Add
+		// since the model's delete restores no experiment (it is active)
+		// but makes a new registered model, which makes the experiment the
+		// new sample's.
+		exp, model, err = t.trainingObjects()
+		switch {
+		case err != nil:
+			return "", err
+		case model != nil:
+			return "", changedSince("Registered model '" + TrainingModel + "'")
+		case exp == nil || !exp.active():
+			return removedOrNothing(removed), nil
+		case exp.ExperimentID != want["experiment"]:
+			return "", changedSince("Experiment '" + TrainingExperiment + "'")
+		}
 		if err := t.api.sendJSON("POST", "/api/2.0/mlflow/experiments/delete", nil, map[string]any{"experiment_id": want["experiment"]}, nil); err != nil && !IsNotFound(err) {
 			return "", err
 		}
 		log("Deleted experiment '" + TrainingExperiment + "' (MLflow keeps it in its deleted view until garbage collection)")
 		removed = true
 	}
-	if !removed {
-		return "nothing to remove", nil
+	return removedOrNothing(removed), nil
+}
+
+// removedOrNothing is a remove's result: whether it removed anything.
+func removedOrNothing(removed bool) string {
+	if removed {
+		return "removed"
 	}
-	return "removed", nil
+	return "nothing to remove"
 }
 
 // registryAsAdded reads the registry entry at path again and reports
@@ -160,6 +185,11 @@ func removeMCPAs(t *Target, log func(string), want map[string]string) (string, e
 		return "", err
 	}
 	if err == nil && ver.Status == "active" {
+		// The server read again right before the version's change: one
+		// made again since the first read keeps its version as it is.
+		if ok, err := t.registryAsAdded(mcpServerPath(""), SampleMCPServer, what, want); err != nil || !ok {
+			return "nothing to remove", err
+		}
 		if err := t.api.sendJSON("PATCH", mcpServerPath("/versions/"+MCPSampleVersion), nil, map[string]string{"status": "deprecated"}, nil); err != nil {
 			return "", err
 		}
