@@ -2278,9 +2278,9 @@ export function projectRecipe(project, run = null, canControl = true) {
 const KC_NS = "rhoai-nightly-updater-keycloak";
 const kcPasswordCommand = (key) => `oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.${key}}' | base64 -d; echo`;
 const KC_USERS = [
-  { username: "rnu-kc-org-admin", kind: "org-admin", description: "In the test organization, with the role admins (MaaS's organization admin)", passwordCommand: kcPasswordCommand("password-org-admin") },
-  { username: "rnu-kc-org-member", kind: "org-member", description: "In the test organization, without a role", passwordCommand: kcPasswordCommand("password-org-member") },
-  { username: "rnu-kc-no-org", kind: "no-org", description: "In no organization: MaaS sees a plain user", passwordCommand: kcPasswordCommand("password-no-org") },
+  { username: "rnu-kc:org-admin", kind: "org-admin", description: "In the test organization, with the role admins (MaaS's organization admin)", passwordCommand: kcPasswordCommand("password-org-admin") },
+  { username: "rnu-kc:org-member", kind: "org-member", description: "In the test organization, without a role", passwordCommand: kcPasswordCommand("password-org-member") },
+  { username: "rnu-kc:no-org", kind: "no-org", description: "In no organization: MaaS sees a plain user", passwordCommand: kcPasswordCommand("password-no-org") },
 ];
 
 /** The test sign-in: "none" (offered) or "connected" (set up), as the backend reports it. */
@@ -2303,7 +2303,7 @@ export function keycloakWorld(state = "none", { warning } = {}) {
       "Secrets keycloak-db-secret and keycloak-realm-secrets with generated passwords and the client secret",
       "StatefulSet and Service keycloak-db (PostgreSQL 16, 2Gi volume)",
       "Keycloak keycloak (one instance)",
-      "KeycloakRealmImport rnu-maas-test: realm rnu-maas-test, client rnu-maas-test (redirect https://maas.apps.docs-mock.example.com/oauth2/callback) and users rnu-kc-org-admin, rnu-kc-org-member, rnu-kc-no-org; deleted once imported",
+      "KeycloakRealmImport rnu-maas-test: realm rnu-maas-test, client rnu-maas-test (redirect https://maas.apps.docs-mock.example.com/oauth2/callback) and users rnu-kc:org-admin, rnu-kc:org-member, rnu-kc:no-org; deleted once imported",
       "Secret rhoai-nightly-updater-keycloak-client in models-as-a-service (a copy of the client secret), then AITenant ai-tenants/models-as-a-service: spec.oidc and annotation rhoai-nightly-updater/keycloak-issuer in one merge patch",
     ],
     cleanupPlan: ready ? [
@@ -2319,7 +2319,7 @@ export function keycloakWorld(state = "none", { warning } = {}) {
 
 /** A test user's check (GET /api/resources/maas/keycloak/check): claims only. */
 export function keycloakCheck(user) {
-  const org = user !== "rnu-kc-no-org";
+  const org = user !== "rnu-kc:no-org";
   const claims = [
     { name: "iss", value: `https://keycloak-ingress-${KC_NS}.apps.docs-mock.example.com/realms/rnu-maas-test`, want: `https://keycloak-ingress-${KC_NS}.apps.docs-mock.example.com/realms/rnu-maas-test`, ok: true },
     { name: "azp", value: "rnu-maas-test", want: "rnu-maas-test (spec.oidc.clientId)", ok: true },
@@ -2339,21 +2339,21 @@ export function keycloakCheck(user) {
  */
 export function keycloakUnverified() {
   const k = keycloakWorld("none");
-  const users = ["rnu-kc-org-member"];
+  const users = ["rnu-kc:org-member"];
   const [operator, ...rest] = k.parts;
   return {
     ...k, recorded: true, keysUnverified: users, setupPlan: [],
     issuer: `https://keycloak-ingress-${KC_NS}.apps.docs-mock.example.com/realms/rnu-maas-test`,
     setupWaits: true,
-    setupBlockedReason: "Clean up is not finished: the MaaS API keys of rnu-kc-org-member are not verified as revoked. Finish it before you set up the test sign-in again.",
+    setupBlockedReason: "Clean up is not finished: the MaaS API keys of rnu-kc:org-member are not verified as revoked. Finish it before you set up the test sign-in again.",
     parts: [{ ...operator, state: "ready", message: `rhbk-operator.v26.6.9-opr.2 in ${KC_NS}` }, ...rest],
-    cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc-org-member (each with its own token), or forget them once you revoked them by hand"],
+    cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc:org-member (each with its own token), or forget them once you revoked them by hand"],
     keysCommands: [
       "# Without the MaaS gateway: a port-forward to maas-api, which takes the caller from these headers (no token is sent)",
       "NS=redhat-ai-gateway-infra",
       "PORT=$(oc get svc maas-api -n \"$NS\" -o jsonpath='{.spec.ports[0].port}')",
       "oc port-forward -n \"$NS\" svc/maas-api 18443:\"$PORT\" >/dev/null & PF=$!; sleep 2",
-      "curl -sk -H 'X-MaaS-Username: rnu-kc-org-member' ... \"$SCHEME://localhost:18443/v1/api-keys/search\"",
+      "curl -sk -H 'X-MaaS-Username: rnu-kc:org-member' ... \"$SCHEME://localhost:18443/v1/api-keys/search\"",
       "kill $PF",
     ].join("\n"),
   };

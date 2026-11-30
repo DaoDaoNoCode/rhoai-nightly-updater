@@ -34,7 +34,7 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   permissions the app already has, and deletes nothing.
 - **MaaS test sign-in (Keycloak).** On the MaaS tab, for cluster-admins
   once MaaS's tenant is Ready: a Red Hat build of Keycloak with three test
-  users (`rnu-kc-org-admin`, `rnu-kc-org-member`, `rnu-kc-no-org`) connected
+  users (`rnu-kc:org-admin`, `rnu-kc:org-member`, `rnu-kc:no-org`) connected
   to the tenant's external OIDC sign-in (`AITenant.spec.oidc`, a MaaS Tech
   Preview), labelled "Test identity provider, not a supported production
   setup". **Check** shows a test user's token claims next to MaaS's
@@ -43,8 +43,14 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   set, and points MaaS only at a host whose Route the default router
   admitted for it (the host is predictable). Clean up revokes the test
   users' API keys with their own tokens first (never the admin's OpenShift
-  token) and reports keys it cannot verify, with commands that revoke them
-  without crossing the MaaS gateway; it removes `spec.oidc` only while it
+  token), removes the realm from the tenant, and waits until Kuadrant reports
+  the gateway's AuthPolicy enforced without it or the gateway refuses a test
+  user's token. A key made between the revocation and that moment cannot be
+  ruled out, so Clean up then ends with the test users unverified and the
+  commands that list and revoke their keys without crossing the MaaS gateway,
+  until the admin confirms (a confirmation counts only once the gateway no
+  longer accepts the realm). The test users' names contain a ":", which no
+  OpenShift User may have, since MaaS owns keys by user name alone; it removes `spec.oidc` only while it
   is this tool's, and keeps the namespace and the operator. Every
   read and change uses the admin's own token; no ServiceAccount permission
   and no template change. New user-token requests (owner sign-off at golden

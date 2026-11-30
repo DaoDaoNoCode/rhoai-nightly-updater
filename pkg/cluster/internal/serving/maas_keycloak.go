@@ -90,19 +90,48 @@ var keycloakOperator = envkit.OperatorSpec{
 	Source: keycloakSource, Group: KeycloakNamespace, OwnNamespace: true, API: keycloakGroup,
 }
 
-// keycloakTestUser is one of the realm's test users. The usernames are
-// this tool's own, so they cannot be an OpenShift user's name (MaaS keys
-// are owned by the username).
+// keycloakTestUser is one of the realm's test users.
+//
+// MaaS keys an API key to a user name only, with no issuer: the gateway's
+// AuthPolicy sends preferred_username (else sub) of an OIDC token as the
+// user name, the same header an OpenShift token's TokenReview user name
+// fills (models-as-a-service rhoai-3.7-ea.1
+// maas-controller/pkg/controller/maas/maasauthpolicy_controller.go L395-403
+// celUsername and L1249-1272 X-MaaS-Username; maas-api/db/schema/
+// 0001_create_api_keys.up.sql L7 username TEXT; spec.oidc has no username
+// claim or prefix field, maas-controller/api/maas/v1alpha1/tenant_types.go
+// L85-158). So each test user's name holds a ":", which an OpenShift User
+// cannot have unless it starts with "b64:" (openshift/oauth-apiserver
+// release-4.22 pkg/user/apis/user/validation/validation.go L79, through
+// apiserver-library-go pkg/apivalidation/uservalidation.go L14): no
+// OpenShift user signs in to MaaS with a test user's name and owns its
+// keys. MaaS takes the name as it is: the header and the verified identity
+// are checked for presence and length only (maas-api/internal/token/
+// handler.go L83-100, identity.go L209), subscriptions match user names
+// exactly (maassubscription_types.go L109-112), and TokenReview names such
+// as system:serviceaccount:<ns>:<name> already carry ":". Keycloak refuses
+// ":" in a user name only through its username-prohibited-characters
+// validator (release/26.6 UsernameProhibitedCharactersValidator.java L44),
+// which this realm's user profile leaves out. Each email keeps a plain
+// local part, since ":" is not allowed there unquoted.
 type keycloakTestUser struct {
 	Username, Kind, Key, Description string
 	First, Last                      string
 	Org, Admin                       bool
 }
 
+// keycloakUserPrefix starts every test user's name: "rnu-kc:" + Kind.
+const keycloakUserPrefix = "rnu-kc:"
+
 var keycloakUsers = []keycloakTestUser{
-	{"rnu-kc-org-admin", "org-admin", "password-org-admin", "In the test organization, with the role admins (MaaS's organization admin)", "Org", "Admin", true, true},
-	{"rnu-kc-org-member", "org-member", "password-org-member", "In the test organization, without a role", "Org", "Member", true, false},
-	{"rnu-kc-no-org", "no-org", "password-no-org", "In no organization: MaaS sees a plain user", "No", "Org", false, false},
+	{keycloakUserPrefix + "org-admin", "org-admin", "password-org-admin", "In the test organization, with the role admins (MaaS's organization admin)", "Org", "Admin", true, true},
+	{keycloakUserPrefix + "org-member", "org-member", "password-org-member", "In the test organization, without a role", "Org", "Member", true, false},
+	{keycloakUserPrefix + "no-org", "no-org", "password-no-org", "In no organization: MaaS sees a plain user", "No", "Org", false, false},
+}
+
+// keycloakEmail is a test user's email: its kind under "rnu-kc-".
+func keycloakEmail(u keycloakTestUser) string {
+	return "rnu-kc-" + u.Kind + "@example.com"
 }
 
 func keycloakUser(name string) (keycloakTestUser, bool) {
@@ -126,7 +155,7 @@ func KeycloakUsers() []types.KeycloakUser {
 // ValidateKeycloakUser refuses a name that is not one of the test users.
 func ValidateKeycloakUser(name string) string {
 	if _, ok := keycloakUser(name); !ok {
-		return "user must be rnu-kc-org-admin, rnu-kc-org-member or rnu-kc-no-org"
+		return "user must be " + keycloakUsers[0].Username + ", " + keycloakUsers[1].Username + " or " + keycloakUsers[2].Username
 	}
 	return ""
 }
@@ -372,7 +401,7 @@ func keycloakPlaceholder(key string) string {
 // attributes in tokens only with such a policy (seen in the run log and the
 // spike on RHBK 26.6).
 const keycloakUserProfile = `{"unmanagedAttributePolicy":"ADMIN_EDIT","attributes":[` +
-	`{"name":"username","displayName":"${username}","validations":{"length":{"min":3,"max":255},"username-prohibited-characters":{},"up-username-not-idn-homograph":{}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
+	`{"name":"username","displayName":"${username}","validations":{"length":{"min":3,"max":255},"up-username-not-idn-homograph":{}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
 	`{"name":"email","displayName":"${email}","validations":{"email":{},"length":{"max":255}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
 	`{"name":"firstName","displayName":"${firstName}","permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
 	`{"name":"lastName","displayName":"${lastName}","permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false}],"groups":[]}`
@@ -416,7 +445,7 @@ func keycloakRealmImportObject(api, gatewayHost, orgID string) map[string]any {
 			attrs["maas_roles"] = []any{"admins"}
 		}
 		users = append(users, map[string]any{
-			"username": u.Username, "enabled": true, "email": u.Username + "@example.com", "emailVerified": true,
+			"username": u.Username, "enabled": true, "email": keycloakEmail(u), "emailVerified": true,
 			"firstName": u.First, "lastName": u.Last,
 			"credentials": []any{map[string]any{"type": "password", "value": "${" + keycloakPlaceholder(u.Key) + "}", "temporary": false}},
 			"attributes":  attrs,

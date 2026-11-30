@@ -246,7 +246,7 @@ The MaaS tab sets up the cluster's Models as a Service platform the way the [Maa
 
 #### MaaS test sign-in (Keycloak)
 
-Under the MaaS tab, once MaaS's tenant is Ready, **Test sign-in (Keycloak)** sets up a *test identity provider, not a supported production setup*: the Red Hat build of Keycloak (RHBK) with realm `rnu-maas-test`, a confidential client and three test users (`rnu-kc-org-admin` in a test organization with the role `admins`, `rnu-kc-org-member` in it without a role, `rnu-kc-no-org` in none), connected to MaaS's external OIDC sign-in (`AITenant.spec.oidc`, a Tech Preview of MaaS). It changes sign-in for the whole tenant: every MaaS user can then also sign in with these test users; OpenShift sign-in and API keys keep working.
+Under the MaaS tab, once MaaS's tenant is Ready, **Test sign-in (Keycloak)** sets up a *test identity provider, not a supported production setup*: the Red Hat build of Keycloak (RHBK) with realm `rnu-maas-test`, a confidential client and three test users (`rnu-kc:org-admin` in a test organization with the role `admins`, `rnu-kc:org-member` in it without a role, `rnu-kc:no-org` in none), connected to MaaS's external OIDC sign-in (`AITenant.spec.oidc`, a Tech Preview of MaaS). It changes sign-in for the whole tenant: every MaaS user can then also sign in with these test users; OpenShift sign-in and API keys keep working.
 
 - **Check** gets a test user's token with the password grant and shows its claims next to what MaaS requires (`iss`, `azp`, `aud`, `token_use`, `org_id`, `org_name`, `roles`, `groups`, `email_verified`), then calls `GET /maas-api/v1/models` with it. The token is never shown.
 - **Show password** reads a test user's password when you ask (never cached); the CLI command that reads it is next to it.

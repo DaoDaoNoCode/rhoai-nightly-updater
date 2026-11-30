@@ -761,7 +761,7 @@ NS=$(oc get maastenantconfig default-tenant -n models-as-a-service -o jsonpath='
 PORT=$(oc get svc maas-api -n "$NS" -o jsonpath='{.spec.ports[0].port}')
 SCHEME=http; [ "$(oc get svc maas-api -n "$NS" -o jsonpath='{.spec.ports[0].name}')" = https ] && SCHEME=https
 oc port-forward -n "$NS" svc/maas-api 18443:"$PORT" >/dev/null & PF=$!; sleep 2
-U=rnu-kc-org-admin   # each test user the run names
+U=rnu-kc:org-admin   # each test user the run names
 H=(-H "X-MaaS-Username: $U" -H 'X-MaaS-Group: ["system:authenticated","maas-users"]')
 curl -sk "${H[@]}" -H 'Content-Type: application/json' \
   -d "{\"filters\":{\"username\":\"$U\",\"status\":[\"active\"],\"includeEphemeral\":true}}" "$SCHEME://localhost:18443/v1/api-keys/search"
@@ -777,7 +777,8 @@ Then choose **I revoked them: forget them and clean up** on the MaaS tab (`confi
 | Symptom | Cause and fix |
 |---|---|
 | Set up refused: "Keycloak's host is not this tool's" (Route not admitted, `HostAlreadyClaimed`) | The host `keycloak-ingress-rhoai-nightly-updater-keycloak.<apps domain>` is predictable, and with the router's Strict route admission the first Route for a host wins: someone else's Route has it. MaaS is not pointed at it, and Check and Clean up send no password to it. Find it with `oc get routes -A -o json \| jq -r '.items[] \| select(.spec.host=="<host>") \| .metadata.namespace+"/"+.metadata.name'` |
-| Clean up ends with `keys_unverified` | The test users' keys could not be verified as revoked (the realm no longer accepted, the gateway refused the token, or the list was not maas-api's). Revoke them with the commands above, then confirm on the MaaS tab |
+| Clean up ends with `keys_unverified` | Expected after every Clean up of a connected realm: the keys are revoked while MaaS accepts the realm, and a key a test user made before the gateway stopped accepting it cannot be listed through the gateway any more (MaaS keys outlive the realm and no MaaS setting stops key creation for one issuer). Also when the keys could not be revoked (the realm no longer accepted, the gateway refused the token, or the list was not maas-api's). List and revoke them with the commands above, then confirm on the MaaS tab; the confirmation is used only once the gateway no longer accepts the realm |
+| Clean up stops: "the gateway still accepts a test user's token" or "Kuadrant does not report it enforced" | The AuthPolicy no longer names the realm, but Authorino has not applied that yet (or Kuadrant's `Enforced` condition is not `True` for the policy's generation and no test-user token could show a 401). Keycloak stays while MaaS may trust it; Clean up again waits for it |
 | Clean up stops: "AuthPolicy still names the realm" | maas-controller has not reconciled the gateway's AuthPolicy yet. Keycloak stays while MaaS trusts it; every Clean up waits for it again. Check `oc get aitenant models-as-a-service -n ai-tenants -o jsonpath='{.status.conditions}'` |
 | Set up refused: "spec.oidc was set by someone else" | Another sign-in setup owns the tenant's OIDC. The tool never changes it; remove it first if it is not needed |
 | Warning: "the issuer's certificate is not trusted with only publicly trusted certificates"; Check gets 401 | Set up checks the realm's discovery document once the realm is imported, with the system's trust only; only a certificate error gives this warning (another answer, such as an HTTP status, is said as it is). The router's default certificate is not signed by a public CA, and `spec.oidc` has no CA field, so the gateway cannot fetch the realm's keys: [RHOAIENG-103684](https://issues.redhat.com/browse/RHOAIENG-103684) (in progress) |

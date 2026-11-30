@@ -6,9 +6,9 @@ import * as api from "../../services/api";
 import { KEYCLOAK_LABEL, KeycloakSection, keycloakConfirm, keycloakSteps, keycloakVisible } from "./KeycloakSection";
 
 const users: KeycloakStatus["users"] = [
-  { username: "rnu-kc-org-admin", kind: "org-admin", description: "In the test organization, with the role admins", passwordCommand: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-admin}' | base64 -d; echo" },
-  { username: "rnu-kc-org-member", kind: "org-member", description: "In the test organization, without a role", passwordCommand: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-member}' | base64 -d; echo" },
-  { username: "rnu-kc-no-org", kind: "no-org", description: "In no organization", passwordCommand: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-no-org}' | base64 -d; echo" },
+  { username: "rnu-kc:org-admin", kind: "org-admin", description: "In the test organization, with the role admins", passwordCommand: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-admin}' | base64 -d; echo" },
+  { username: "rnu-kc:org-member", kind: "org-member", description: "In the test organization, without a role", passwordCommand: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-member}' | base64 -d; echo" },
+  { username: "rnu-kc:no-org", kind: "no-org", description: "In no organization", passwordCommand: "oc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-no-org}' | base64 -d; echo" },
 ];
 
 const fresh: KeycloakStatus = {
@@ -51,7 +51,7 @@ describe("MaaS test sign-in (Keycloak)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Set up the test sign-in" }));
     expect(setPending).toHaveBeenCalledWith({ kind: "setup-keycloak" });
     expect(screen.queryByRole("button", { name: "Clean up the test sign-in" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Check rnu-kc-org-admin" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check rnu-kc:org-admin" })).toBeNull();
   });
 
   it("titles its parts one level under the section's heading", () => {
@@ -83,14 +83,14 @@ describe("MaaS test sign-in (Keycloak)", () => {
 
   it("Check shows the claims next to MaaS's requirements, never a token", async () => {
     const check = vi.spyOn(api, "checkKeycloakUser").mockResolvedValue({
-      user: "rnu-kc-no-org", ok: false, modelsStatus: 401, modelsMessage: "MaaS refused the token (401)",
+      user: "rnu-kc:no-org", ok: false, modelsStatus: 401, modelsMessage: "MaaS refused the token (401)",
       claims: [{ name: "iss", value: "https://x/realms/rnu-maas-test", want: "https://x/realms/rnu-maas-test", ok: true }, { name: "email_verified", value: "false", want: "true", ok: false }],
     });
     renderSection(connected);
-    fireEvent.click(screen.getByRole("button", { name: "Check rnu-kc-no-org" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check rnu-kc:no-org" }));
     // The result opens under the user's row; a failing claim shows the claims open.
-    await waitFor(() => expect(screen.getByRole("grid", { name: "Token claims of rnu-kc-no-org" })).toBeInTheDocument());
-    expect(check).toHaveBeenCalledWith("rnu-kc-no-org");
+    await waitFor(() => expect(screen.getByRole("grid", { name: "Token claims of rnu-kc:no-org" })).toBeInTheDocument());
+    expect(check).toHaveBeenCalledWith("rnu-kc:no-org");
     expect(screen.getByText("Doesn't match")).toBeInTheDocument();
     expect(screen.getAllByText("Meets")).toHaveLength(1);
     expect(screen.getByText("Something is missing")).toBeInTheDocument();
@@ -100,36 +100,36 @@ describe("MaaS test sign-in (Keycloak)", () => {
 
   it("claims that all meet MaaS's needs stay collapsed; a claim not in the token reads Missing", async () => {
     vi.spyOn(api, "checkKeycloakUser").mockResolvedValueOnce({
-      user: "rnu-kc-org-admin", ok: true, modelsStatus: 200, modelsMessage: "MaaS accepted the token",
+      user: "rnu-kc:org-admin", ok: true, modelsStatus: 200, modelsMessage: "MaaS accepted the token",
       claims: [{ name: "iss", value: "https://x/realms/rnu-maas-test", want: "https://x/realms/rnu-maas-test", ok: true }],
     }).mockResolvedValueOnce({
-      user: "rnu-kc-org-member", ok: false, modelsStatus: 0,
+      user: "rnu-kc:org-member", ok: false, modelsStatus: 0,
       claims: [{ name: "org_id", value: "(absent)", want: "a lowercase UUID", ok: false }],
     });
     renderSection(connected);
-    fireEvent.click(screen.getByRole("button", { name: "Check rnu-kc-org-admin" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check rnu-kc:org-admin" }));
     await waitFor(() => expect(screen.getByText("Can sign in")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "All 1 token claims meet MaaS's needs" })).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(screen.getByRole("button", { name: "Check rnu-kc-org-member" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check rnu-kc:org-member" }));
     await waitFor(() => expect(screen.getByText("Missing")).toBeInTheDocument());
   });
 
   it("Show password reads it into the user's row on request and Hide drops it", async () => {
-    const read = vi.spyOn(api, "getKeycloakPassword").mockResolvedValue({ user: "rnu-kc-org-admin", password: "s3cret-value", command: "oc get secret" });
+    const read = vi.spyOn(api, "getKeycloakPassword").mockResolvedValue({ user: "rnu-kc:org-admin", password: "s3cret-value", command: "oc get secret" });
     renderSection(connected);
     expect(read).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Show the password of rnu-kc-org-admin" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the password of rnu-kc:org-admin" }));
     await waitFor(() => expect(screen.getByText("s3cret-value")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "Hide the password of rnu-kc-org-admin" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide the password of rnu-kc:org-admin" }));
     expect(screen.queryByText("s3cret-value")).toBeNull();
   });
 
   it("a shown password leaves the page when a change starts, the status turns stale or the realm is disconnected", async () => {
-    vi.spyOn(api, "getKeycloakPassword").mockResolvedValue({ user: "rnu-kc-org-admin", password: "s3cret-value", command: "oc get secret" });
+    vi.spyOn(api, "getKeycloakPassword").mockResolvedValue({ user: "rnu-kc:org-admin", password: "s3cret-value", command: "oc get secret" });
     const props = { keycloakError: null as string | null, onRetry: () => {}, baseReason: null as string | null, readOnly: false, setPending: vi.fn() };
     const view = render(<MemoryRouter><KeycloakSection keycloak={connected} {...props} /></MemoryRouter>);
     const show = async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Show the password of rnu-kc-org-admin" }));
+      fireEvent.click(screen.getByRole("button", { name: "Show the password of rnu-kc:org-admin" }));
       await waitFor(() => expect(screen.getByText("s3cret-value")).toBeInTheDocument());
     };
     await show();
@@ -155,10 +155,10 @@ describe("MaaS test sign-in (Keycloak)", () => {
     vi.spyOn(api, "getKeycloakPassword").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
     const props = { keycloakError: null, onRetry: () => {}, readOnly: false, setPending: vi.fn() };
     const view = render(<MemoryRouter><KeycloakSection keycloak={connected} {...props} baseReason={null} /></MemoryRouter>);
-    fireEvent.click(screen.getByRole("button", { name: "Show the password of rnu-kc-org-admin" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the password of rnu-kc:org-admin" }));
     view.rerender(<MemoryRouter><KeycloakSection keycloak={connected} {...props} baseReason="Another operation is in progress" /></MemoryRouter>);
     view.rerender(<MemoryRouter><KeycloakSection keycloak={connected} {...props} baseReason={null} /></MemoryRouter>);
-    await act(async () => { answer({ user: "rnu-kc-org-admin", password: "late-value", command: "oc get secret" }); });
+    await act(async () => { answer({ user: "rnu-kc:org-admin", password: "late-value", command: "oc get secret" }); });
     expect(screen.queryByText("late-value")).toBeNull();
   });
 
@@ -173,16 +173,16 @@ describe("MaaS test sign-in (Keycloak)", () => {
     renderSection(connected);
     fireEvent.click(screen.getByRole("button", { name: "Read a password from the CLI instead" }));
     const code = document.getElementById("keycloak-password-command-code")?.textContent ?? "";
-    expect(code).toContain("# rnu-kc-org-member\noc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-member}'");
+    expect(code).toContain("# rnu-kc:org-member\noc get secret keycloak-realm-secrets -n rhoai-nightly-updater-keycloak -o jsonpath='{.data.password-org-member}'");
     expect(code).toContain("{.data.password-no-org}");
   });
 
   it("keys that Clean up could not verify: first, with only the ways to finish the clean-up", () => {
     // As the backend reports it after a Clean up with Keycloak stopped: recorded, the parts missing, no Set up planned.
     const unverified: KeycloakStatus = {
-      ...fresh, recorded: true, keysUnverified: ["rnu-kc-org-member"], keysCommands: "oc port-forward -n redhat-ai-gateway-infra svc/maas-api 18443:8443",
-      setupPlan: [], setupWaits: true, setupBlockedReason: "Clean up is not finished: the MaaS API keys of rnu-kc-org-member are not verified as revoked. Finish it before you set up the test sign-in again.",
-      cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc-org-member"],
+      ...fresh, recorded: true, keysUnverified: ["rnu-kc:org-member"], keysCommands: "oc port-forward -n redhat-ai-gateway-infra svc/maas-api 18443:8443",
+      setupPlan: [], setupWaits: true, setupBlockedReason: "Clean up is not finished: the MaaS API keys of rnu-kc:org-member are not verified as revoked. Finish it before you set up the test sign-in again.",
+      cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc:org-member"],
     };
     const { setPending } = renderSection(unverified);
     const alert = screen.getByText("Test users' MaaS API keys may still work");

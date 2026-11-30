@@ -503,6 +503,30 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 	return out
 }
 
+// keycloakProbe is what the MaaS gateway answered a test user's token on
+// the strict-auth route GET /maas-api/v1/api-keys/config (a read: no key
+// is ever made): "rejected" (401, the gateway authenticated nothing),
+// "accepted" (200, or 403: authenticated, then refused), or "unknown" with
+// why (no answer, or another status).
+type keycloakProbe struct{ state, why string }
+
+func keycloakGatewayProbe(ctx context.Context, host, token string) keycloakProbe {
+	target, err := keycloakHTTPS(host, "/maas-api/v1/api-keys/config")
+	if err != nil {
+		return keycloakProbe{"unknown", err.Error()}
+	}
+	status, _, err := keycloakDo(ctx, keycloakHTTPClient, http.MethodGet, target, "", nil, token)
+	switch {
+	case err != nil:
+		return keycloakProbe{"unknown", "the MaaS gateway did not answer" + errSuffixText(err)}
+	case status == http.StatusUnauthorized:
+		return keycloakProbe{"rejected", ""}
+	case status == http.StatusOK || status == http.StatusForbidden:
+		return keycloakProbe{"accepted", fmt.Sprintf("HTTP %d", status)}
+	}
+	return keycloakProbe{"unknown", fmt.Sprintf("the MaaS gateway answered HTTP %d", status)}
+}
+
 func errSuffixText(err error) string {
 	if err == nil {
 		return ""
