@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -98,6 +99,7 @@ type unavailableAPI struct {
 	labels               map[string]string
 	annotations          map[string]string
 	owners               []string
+	uid                  string
 }
 
 // apiServiceReasonText words the aggregator's reasons for Available=False.
@@ -248,7 +250,7 @@ func CheckAPIServices(c *kube.Client) CheckOutput {
 		a := unavailableAPI{
 			name: it.Metadata.Name, group: it.Spec.Group, version: it.Spec.Version,
 			service: svc.Namespace + "/" + svc.Name, serviceNS: svc.Namespace, svcName: svc.Name,
-			labels: it.Metadata.Labels, annotations: it.Metadata.Annotations,
+			labels: it.Metadata.Labels, annotations: it.Metadata.Annotations, uid: it.Metadata.UID,
 		}
 		for _, o := range it.Metadata.OwnerReferences {
 			a.owners = append(a.owners, o.Kind+" "+o.Name)
@@ -417,15 +419,20 @@ func (a unavailableAPI) apiServiceRemedy(csvs map[csvRef]csvState, services map[
 		return "; its Service exists again, so the API server has not checked it since: run Diagnostics again in a minute (no removal is suggested)"
 	}
 	return "; its Service is still gone and nothing else owns it, so it is likely left over: if oc get csv -n " + ref.ns +
-		" shows no newer CSV of that operator, check right before deleting that its Service reference and owners are still the same (" +
+		" shows no newer CSV of that operator, check right before deleting that its uid (" + shown(a.uid, uidPattern.MatchString(a.uid)) +
+		"), Service reference, owner references and olm.owner labels are still the ones Observed shows (" +
 		apiServiceRecheckCmd(a.name) + "), then delete it yourself with oc delete apiservice " + a.name
 }
 
 // apiServiceRecheckCmd shows an APIService's spec.service and owner
 // references (name already validated: removalCandidate).
 func apiServiceRecheckCmd(name string) string {
-	return "oc get apiservice " + name + ` -o jsonpath='{.spec.service}{"\n"}{.metadata.ownerReferences}{"\n"}'`
+	return "oc get apiservice " + name + ` -o jsonpath='{.metadata.uid}{"\n"}{.spec.service}{"\n"}{.metadata.ownerReferences}{"\n"}` +
+		`{.metadata.labels.olm\.owner}{"\n"}{.metadata.labels.olm\.owner\.namespace}{"\n"}'`
 }
+
+// uidPattern is a Kubernetes UID (a UUID).
+var uidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // apiServiceEvidence renders one line per APIService (what the API server
 // reports, since when, its owner and what to do), the objects affected and

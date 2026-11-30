@@ -178,16 +178,56 @@ const (
 )
 
 // mesMeta is the part of a ModelExpressServer the holder check decodes:
-// no labels, annotations or managedFields. The list asks for metadata
-// only (PartialObjectMetadataList), which keeps the spec out of the
-// answer but not the annotations, and a client-side applied object's
-// kubectl.kubernetes.io/last-applied-configuration carries its spec (a
-// Redis URL with credentials too): this decode drops it after the read.
+// its name, namespace, deletionTimestamp and finalizers, and
+// spec.security.mode. Nothing else (no other spec field, no labels,
+// annotations or managedFields): the spec can hold a Redis URL with
+// credentials, and a client-side applied object's
+// kubectl.kubernetes.io/last-applied-configuration annotation carries the
+// whole spec. The list is read with the signed-in admin's token, and this
+// decode drops the rest of each object right after the read.
 type mesMeta struct {
 	Name              string   `json:"name"`
 	Namespace         string   `json:"namespace"`
 	DeletionTimestamp string   `json:"deletionTimestamp"`
 	Finalizers        []string `json:"finalizers"`
+	// SecurityMode is spec.security.mode (decoded from mesItem).
+	SecurityMode string `json:"-"`
+}
+
+// mesItem is one list item as decoded: metadata and spec.security.mode
+// only. CRD modelexpressservers.modelexpress.opendatahub.io
+// (red-hat-data-services/kserve rhoai-3.7 d0ff8ca1,
+// kserve-module/prefetched-manifests-rhoai/modelexpress/crd, lines
+// 1360-1399): spec.security.mode, enum disabled | enforce, default
+// disabled.
+type mesItem struct {
+	Metadata mesMeta `json:"metadata"`
+	Spec     struct {
+		Security *struct {
+			Mode string `json:"mode"`
+		} `json:"security"`
+	} `json:"spec"`
+}
+
+// mesSignInEnded is a read the API server refused because the signed-in
+// user's token is no longer accepted (401). Its text says that the holder
+// check could not complete and to sign in again: not the generic "the
+// operation stopped", as Diagnostics goes on. It unwraps to the API error,
+// so a change still reports sign_in_ended.
+type mesSignInEnded struct{ err error }
+
+func (e mesSignInEnded) Error() string {
+	return "the check for ModelExpressServers that hold kserve could not complete: your OpenShift sign-in is no longer accepted (it expired or was revoked); log out of the updater, log in again and retry"
+}
+func (e mesSignInEnded) Unwrap() error { return e.err }
+
+// mesReadErr wraps a failed read of the ModelExpressServer check.
+func mesReadErr(err error, format string, args ...any) error {
+	var ke *kube.K8sError
+	if errors.As(err, &ke) && ke.User && ke.Status == 401 {
+		return mesSignInEnded{err: err}
+	}
+	return fmt.Errorf(format+": %w", append(args, err)...)
 }
 
 // listModelExpressServers lists every ModelExpressServer's metadata at the
@@ -204,7 +244,7 @@ func listModelExpressServers(c *kube.Client) ([]mesMeta, error) {
 	body, found, err := c.GetOptional("/apis/" + modelExpressGroup)
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("list ModelExpressServers: discovery of %s failed: %w", modelExpressGroup, err)
+		return nil, mesReadErr(err, "list ModelExpressServers: discovery of %s failed", modelExpressGroup)
 	case !found:
 		return nil, nil
 	}
@@ -217,11 +257,10 @@ func listModelExpressServers(c *kube.Client) ([]mesMeta, error) {
 			return nil, fmt.Errorf("list ModelExpressServers: discovery of %s names an unusable version", modelExpressGroup)
 		}
 		var list struct {
-			Items *[]struct {
-				Metadata mesMeta `json:"metadata"`
-			} `json:"items"`
+			Kind  string      `json:"kind"`
+			Items *[]*mesItem `json:"items"`
 		}
-		err := c.MetadataOnly().GetInto(rhoai.ClusterPath(modelExpressGroup+"/"+v, "modelexpressservers", ""), &list)
+		err := c.GetInto(rhoai.ClusterPath(modelExpressGroup+"/"+v, "modelexpressservers", ""), &list)
 		switch {
 		case kube.IsK8sNotFound(err):
 			if absent, derr := modelExpressServersAbsentAt(c, v); derr != nil {
@@ -233,13 +272,24 @@ func listModelExpressServers(c *kube.Client) ([]mesMeta, error) {
 		case kube.IsDecodeError(err):
 			return nil, fmt.Errorf("parse ModelExpressServers: %w", err)
 		case err != nil:
-			return nil, fmt.Errorf("list ModelExpressServers: %w", err)
+			return nil, mesReadErr(err, "list ModelExpressServers")
+		case len(list.Kind) <= len("List") || !strings.HasSuffix(list.Kind, "List"):
+			return nil, errors.New("parse ModelExpressServers: the answer is not a list")
 		case list.Items == nil:
 			return nil, errors.New("parse ModelExpressServers: the answer has no items")
 		}
 		out := make([]mesMeta, 0, len(*list.Items))
 		for _, it := range *list.Items {
-			out = append(out, it.Metadata)
+			// A namespaced object always has both; an item without them
+			// (or null) is not one the check can judge.
+			if it == nil || it.Metadata.Name == "" || it.Metadata.Namespace == "" {
+				return nil, errors.New("parse ModelExpressServers: an item has no name or namespace")
+			}
+			m := it.Metadata
+			if it.Spec.Security != nil {
+				m.SecurityMode = it.Spec.Security.Mode
+			}
+			out = append(out, m)
 		}
 		return out, nil
 	}
@@ -256,7 +306,7 @@ func modelExpressServersAbsentAt(c *kube.Client, version string) (bool, error) {
 	body, found, err := c.GetOptional(path)
 	switch {
 	case err != nil:
-		return false, fmt.Errorf("list ModelExpressServers: the collection answered 404 and discovery of %s failed: %w", path, err)
+		return false, mesReadErr(err, "list ModelExpressServers: the collection answered 404 and discovery of %s failed", path)
 	case !found:
 		return false, fmt.Errorf("list ModelExpressServers: the collection answered 404 and discovery of %s cannot tell whether it is served", path)
 	}
@@ -265,12 +315,13 @@ func modelExpressServersAbsentAt(c *kube.Client, version string) (bool, error) {
 	// cannot show that the resource is not served.
 	var doc struct {
 		Kind         string `json:"kind"`
+		APIVersion   string `json:"apiVersion"`
 		GroupVersion string `json:"groupVersion"`
 		Resources    *[]struct {
 			Name string `json:"name"`
 		} `json:"resources"`
 	}
-	if err := json.Unmarshal(body, &doc); err != nil || doc.Kind != "APIResourceList" || doc.GroupVersion != modelExpressGroup+"/"+version || doc.Resources == nil {
+	if err := json.Unmarshal(body, &doc); err != nil || doc.Kind != "APIResourceList" || doc.APIVersion != "v1" || doc.GroupVersion != modelExpressGroup+"/"+version || doc.Resources == nil {
 		return false, fmt.Errorf("list ModelExpressServers: the collection answered 404 and discovery of %s is not this version's resource list", path)
 	}
 	for _, r := range *doc.Resources {
@@ -393,8 +444,11 @@ func componentUsers(c *kube.Client, key string) ([]componentUser, error) {
 		// red-hat-data-services/modelexpress rhoai-3.7
 		// operator/src/rbac.rs:62-69 renders the auth-delegator binding
 		// only then, and controller.rs:337-357 sets the finalizer with the
-		// binding and removes it without one. A server without it does not
-		// hold the module and is not counted.
+		// binding and removes it without one. A running server whose
+		// spec.security.mode is enforce counts before the operator has
+		// added the finalizer too (it is about to), so a removal does not
+		// race that reconcile. Any other server without the finalizer, and
+		// one being deleted without it, does not hold the module.
 		// Read with the signed-in cluster-admin's own token only (the
 		// plan's withAdminRead, Diagnostics and every change carry it); with
 		// none the check cannot tell, and blocks.
@@ -407,10 +461,11 @@ func componentUsers(c *kube.Client, key string) ([]componentUser, error) {
 			return nil, err
 		}
 		for _, m := range servers {
-			if !slices.Contains(m.Finalizers, modelExpressFinalizer) {
+			deleting := m.DeletionTimestamp != ""
+			finalizer := slices.Contains(m.Finalizers, modelExpressFinalizer)
+			if !finalizer && (deleting || m.SecurityMode != "enforce") {
 				continue
 			}
-			deleting := m.DeletionTimestamp != ""
 			out = append(out, componentUser{text: modelExpressKind + " " + m.Namespace + "/" + m.Name, deleting: deleting, stuck: deleting, holdsModule: true})
 		}
 		body, found, err := c.GetOptional(rhoai.ClusterPath("serving.kserve.io/v1beta1", "inferenceservices", ""))

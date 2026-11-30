@@ -18,6 +18,7 @@ const apiServicesPath = "/apis/apiregistration.k8s.io/v1/apiservices"
 // itself; status "" has no Available condition.
 type apiSvc struct {
 	name, svc, status, reason, message string
+	uid                                string
 	labels, annotations                map[string]string
 	owners                             []map[string]any
 }
@@ -25,6 +26,9 @@ type apiSvc struct {
 func (a apiSvc) object() map[string]any {
 	version, group, _ := strings.Cut(a.name, ".")
 	meta := map[string]any{"name": a.name}
+	if a.uid != "" {
+		meta["uid"] = a.uid
+	}
 	if a.labels != nil {
 		meta["labels"] = a.labels
 	}
@@ -131,7 +135,7 @@ func TestAPIServices_DeletionOnlyWhenServiceAndOwnerAreGone(t *testing.T) {
 	pinAPIServiceClock(t)
 	f, c := newFakeAPI(t)
 	serveAPIServices(f,
-		apiSvc{name: "v1.leftover.example.io", svc: "openshift-operators/leftover-api", status: "False", reason: "ServiceNotFound", labels: olmLabels("leftover.v1", "openshift-operators")},
+		apiSvc{name: "v1.leftover.example.io", svc: "openshift-operators/leftover-api", status: "False", reason: "ServiceNotFound", labels: olmLabels("leftover.v1", "openshift-operators"), uid: "0b3c4d5e-1111-2222-3333-444455556666"},
 		apiSvc{name: "v1.running.example.io", svc: "ops/running-api", status: "False", reason: "ServiceNotFound", labels: olmLabels("running.v2", "ops")},
 		apiSvc{name: "v1.deleting.example.io", svc: "ops/deleting-api", status: "False", reason: "ServiceNotFound", labels: olmLabels("deleting.v1", "ops")},
 		apiSvc{name: "v1.noendpoints.example.io", svc: "ops/noendpoints-api", status: "False", reason: "EndpointsNotFound", labels: olmLabels("gone.v1", "ops")},
@@ -157,8 +161,9 @@ func TestAPIServices_DeletionOnlyWhenServiceAndOwnerAreGone(t *testing.T) {
 	}
 	if got := ev["v1.leftover.example.io"]; !strings.HasSuffix(got, "; made by the CSV openshift-operators/leftover.v1 (olm.owner), which no longer exists; "+
 		"its Service is still gone and nothing else owns it, so it is likely left over: if oc get csv -n openshift-operators shows no newer CSV of that operator, "+
-		"check right before deleting that its Service reference and owners are still the same "+
-		`(oc get apiservice v1.leftover.example.io -o jsonpath='{.spec.service}{"\n"}{.metadata.ownerReferences}{"\n"}'), `+
+		"check right before deleting that its uid (0b3c4d5e-1111-2222-3333-444455556666), Service reference, owner references and olm.owner labels are still the ones Observed shows "+
+		`(oc get apiservice v1.leftover.example.io -o jsonpath='{.metadata.uid}{"\n"}{.spec.service}{"\n"}{.metadata.ownerReferences}{"\n"}`+
+		`{.metadata.labels.olm\.owner}{"\n"}{.metadata.labels.olm\.owner\.namespace}{"\n"}'), `+
 		"then delete it yourself with oc delete apiservice v1.leftover.example.io") {
 		t.Errorf("leftover: %q", got)
 	}

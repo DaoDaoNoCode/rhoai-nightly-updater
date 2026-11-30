@@ -63,9 +63,11 @@ it is redeployed.
   repair and Clean up now count those as they count LLMInferenceServices: the plan blocks, the change checks again right
   before its write or delete, and one stuck terminating is called so. No
   ModelExpressServer API means none; any other failed read blocks. They
-  are listed, metadata only, with the signed-in cluster-admin's own token
-  (the plan, Diagnostics and every change carry it; without it the check
-  blocks); the ServiceAccount gets no permission for them, as a server's
+  are listed with the signed-in cluster-admin's own token (the plan,
+  Diagnostics and every change carry it; without it the check blocks), and
+  only their metadata and `spec.security.mode` are decoded; a running
+  server in enforce mode counts before its finalizer appears. The
+  ServiceAccount gets no permission for them, as a server's
   spec can hold a Redis URL with credentials (owner decision 2026-11-30;
   [SECURITY.md](SECURITY.md#reading-modelexpressservers-500)).
 - **MaaS test sign-in (Keycloak).** On the MaaS tab, for cluster-admins

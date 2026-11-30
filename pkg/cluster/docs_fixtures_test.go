@@ -149,7 +149,7 @@ func TestWriteDocsFixtures(t *testing.T) {
 		apiSvc{name: "v1.apps"},
 		apiSvc{name: "v1beta1.metrics.k8s.io", svc: "openshift-monitoring/metrics-server", status: "True", reason: "Passed"},
 		apiSvc{name: "v1alpha1.custom.metrics.example.com", svc: "openshift-operators/custom-metrics-apiserver", status: "False", reason: "ServiceNotFound",
-			labels: olmLabels("custom-metrics-operator.v0.9.1", "openshift-operators")},
+			labels: olmLabels("custom-metrics-operator.v0.9.1", "openshift-operators"), uid: "7f3e2a91-5c4b-4d2e-9a61-0b8c3d4e5f60"},
 		apiSvc{name: "v1beta1.external.metrics.example.io", svc: "keda/keda-metrics-apiserver", status: "False", reason: "MissingEndpoints",
 			annotations: map[string]string{"meta.helm.sh/release-name": "keda", "meta.helm.sh/release-namespace": "keda"}},
 	)
