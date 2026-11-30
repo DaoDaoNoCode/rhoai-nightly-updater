@@ -364,7 +364,7 @@ func apiServiceNames(as []unavailableAPI) string {
 
 const apiServiceFix = "For each APIService, Observed says what the API server reports, since when, who made it and what to do. " +
 	"Most often the operator that serves the API is not running: check its pods and, for an operator installed by OLM, its CSV. " +
-	"Delete an APIService yourself only when Observed says its Service no longer exists and the CSV that made it is absent, after checking that no newer CSV of that operator exists: " +
+	"Delete an APIService yourself only when Observed says it is likely left over (its Service is still gone when read again, the CSV that made it is absent and nothing else owns it), after checking that no newer CSV of that operator exists: " +
 	"oc delete apiservice <name>. Never delete an APIService that OpenShift manages; Observed says so for those. This check deletes nothing."
 
 const apiServiceLearnMore = "An APIService registers an API group and version with the API server. When it names a Service, the API server forwards that group's requests there " +
