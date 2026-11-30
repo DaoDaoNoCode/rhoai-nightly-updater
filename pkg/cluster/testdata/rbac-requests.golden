@@ -848,7 +848,7 @@ list /pods name= ns=project scan
 list kubeflow.org/notebooks name= ns=project scan
 ns from: project=table 6
 
-## excluded call sites (67)
+## excluded call sites (68)
 access_review.go:ProjectUID
 access_review.go:reviewOne
 authz.go:CheckUserPermissionWithToken
