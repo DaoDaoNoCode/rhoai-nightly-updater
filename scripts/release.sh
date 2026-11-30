@@ -313,6 +313,13 @@ cmd_check() {
 
 # --- notes ------------------------------------------------------------------
 
+# GitHub refuses a release body over 125000 characters ("body is too long",
+# HTTP 422; v5.0.0-alpha.4, when the [5.0.0] section had grown to 144k).
+# A byte is never fewer than a character, so a byte budget below that limit
+# holds; the margin leaves room for the line the GitHub workflow may append
+# (a draft's note). NOTES_MAX_BYTES overrides it (the tests use a small one).
+NOTES_MAX_BYTES_DEFAULT=120000
+
 cmd_notes() {
 	version=$1
 	ref=${2:-HEAD}
@@ -320,6 +327,45 @@ cmd_notes() {
 	final=$(final_of "$version")
 	body=$(changelog_section "$ref" "${final#v}")
 	[ -n "$body" ] || die "CHANGELOG.md at $ref has no section [${final#v}]."
+	max=${NOTES_MAX_BYTES:-$NOTES_MAX_BYTES_DEFAULT}
+	case $max in '' | *[!0-9]*) die "NOTES_MAX_BYTES must be a number of bytes (got '$max')." ;; esac
+	out=$(mktemp)
+	{
+		notes_head "$version" "$ref" "$final"
+		printf '%s\n' "$body"
+	} >"$out"
+	if [ "$(wc -c <"$out")" -gt "$max" ]; then
+		# Too long for a release page: keep the head, the sections a reader
+		# must not miss (Security, Known issues), and link the full section.
+		url=${NOTES_CHANGELOG_URL:-${MIRROR_RELEASES_URL%/releases}/blob/$version/CHANGELOG.md}
+		kept=$(printf '%s\n' "$body" | awk '
+			/^### / { keep = ($0 == "### Security" || $0 == "### Known issues") }
+			keep { print }')
+		{
+			notes_head "$version" "$ref" "$final"
+			printf 'The notes of %s so far are longer than a release page allows. Added, Changed and Fixed are in [CHANGELOG.md of this tag](%s); Security and Known issues follow in full.\n' \
+				"${final#v}" "$url"
+			[ -z "$kept" ] || printf '\n%s\n' "$kept"
+		} >"$out"
+		if [ "$(wc -c <"$out")" -gt "$max" ]; then
+			# Still too long: cut at the last whole line within the budget.
+			cut=$(mktemp)
+			head -c "$((max - 200))" "$out" | sed '$d' >"$cut"
+			printf '\n(The notes are cut here; the rest is in [CHANGELOG.md of this tag](%s).)\n' "$url" >>"$cut"
+			mv "$cut" "$out"
+		fi
+	fi
+	cat "$out"
+	rm -f "$out"
+}
+
+# notes_head VERSION REF FINAL: the notes up to the CHANGELOG section: the
+# pre-release line, the install block, the clone, template, chart and image
+# lines, and the --- separator.
+notes_head() {
+	version=$1
+	ref=$2
+	final=$3
 	rev=$(template_revision "$ref")
 	# A pre-release says so first: its notes are its release's section so far.
 	if is_prerelease "$version"; then
@@ -345,7 +391,7 @@ cmd_notes() {
 	if [ -n "${IMAGE:-}" ]; then
 		printf 'Image: `%s:%s`\n' "$IMAGE" "$version"
 	fi
-	printf '\n---\n\n%s\n' "$body"
+	printf '\n---\n\n'
 }
 
 sha256() {
