@@ -22,10 +22,18 @@ import (
 // reports success only once it has observed the result (restoredCheck: the
 // operator owned by its Platform, Ready, none of the session's values left,
 // and every Dashboard-owned workload Ready on the image the operator's env
-// names), bounded by observeTimeout and the client's context, so an RHOAI
-// operation after RevertForOperation starts on the release. Repeating it is
-// safe. target names the operator (DiscoverTarget).
+// names), bounded by observeTimeout and the client's context. This is the
+// user's Revert to default; before an RHOAI operation RevertForOperationNote
+// observes the specs only (revertOperatorTo with needReady false).
+// Repeating it is safe. target names the operator (DiscoverTarget).
 func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
+	return revertOperatorTo(c, target, true)
+}
+
+// revertOperatorTo is RevertOperatorTo; needReady false (before an RHOAI
+// operation) observes the specs only (restoredCheck), and its message names
+// the Deployments that are not Ready yet.
+func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.OperationResponse {
 	dashboardDevMu.Lock()
 	defer dashboardDevMu.Unlock()
 	var logs []string
@@ -34,11 +42,14 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		return &types.OperationResponse{Success: false, Message: message, ErrorCode: code, Logs: logs}
 	}
 	ns, name := target.Operator.Namespace, target.Operator.Name
-	// The legacy PR flow set managed=false on rhods-dashboard and recorded
-	// the value it replaced; an opt-out without that record is not the
-	// tool's, and stays.
-	restored, kept, failures := restoreWorkloadManagedAnnotations(c, ns, name)
-	logs = append(logs, restored...)
+	var seen restoreSeen // what the last done restoredCheck saw
+	// back says what is seen once a check is done.
+	back := func(what string) string {
+		if needReady {
+			return what + " run the release images and are ready."
+		}
+		return what + " name the release images in their specs."
+	}
 	read := func() (*Deployment, *types.OperationResponse) {
 		operator, err := readDashboardOperatorAt(c, ns, name)
 		if err != nil {
@@ -53,6 +64,13 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 	if failed != nil {
 		return failed
 	}
+	// The legacy PR flow set managed=false on rhods-dashboard and recorded
+	// the value it replaced; an opt-out without that record is not the
+	// tool's, and stays. The record stays until the release is seen on that
+	// workload (below): a retry after a restore that was not seen in time
+	// still knows the workload is not back.
+	restored, kept, pending, failures := restoreWorkloadManagedAnnotations(c, ns, operator, true)
+	logs = append(logs, restored...)
 	user := kube.GetUser(c)
 	action := func(detail string) string {
 		raw, _ := json.Marshal(types.DashboardDevAction{Action: "revert", By: user, At: kube.NowRFC3339(), Detail: detail})
@@ -117,11 +135,11 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		// observed before reporting it, as below.
 		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() && !optedOut(operator) && (session == nil || pause) {
 			if err := observe(c, name+" restoring the release images", func(c *kube.Client) (bool, string, error) {
-				return restoredCheck(c, ns, name, owner.UID, nil)
+				return restoredCheck(c, ns, name, owner.UID, nil, needReady, &seen)
 			}); err != nil {
 				return fail("Scaled "+name+" back up, but "+err.Error()+". Revert to default again waits once more.", "not_ready")
 			}
-			logs = append(logs, name+" and the dashboard run the release images and are ready.")
+			logs = append(logs, back(name+" and the dashboard"))
 			observed = true
 		}
 		if pause {
@@ -142,7 +160,7 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		if owner == nil {
 			return fail(why+", so the tool cannot ask a Platform to restore "+name+". Nothing was changed. By hand: "+optOutCommand(operator)+", then annotate the Platform that owns it as RUNBOOK.md (Dashboard Dev) shows.", "prerequisites")
 		}
-		if done, _, err := restoredCheck(c, ns, name, owner.UID, session); err == nil && done {
+		if done, _, err := restoredCheck(c, ns, name, owner.UID, session, needReady, &seen); err == nil && done {
 			logs = append(logs, owner.String()+" already owns "+name+" with the release images.")
 			observed = true
 		} else {
@@ -158,7 +176,7 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 			}
 			logs = append(logs, fmt.Sprintf("%s: set %s=%s.", owner, ReconcileRequestedAnnotation, at))
 			if err := observe(c, owner.String()+" restoring "+name, func(c *kube.Client) (bool, string, error) {
-				return restoredCheck(c, ns, name, owner.UID, session)
+				return restoredCheck(c, ns, name, owner.UID, session, needReady, &seen)
 			}); err != nil {
 				// The request is not left on the Platform (best effort);
 				// the next Revert sets it again.
@@ -168,7 +186,7 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 				}
 				return fail(kube.SentenceStart(err.Error())+"; "+removed+". The session stays; Revert to default again asks the Platform once more.", "not_ready")
 			}
-			logs = append(logs, owner.String()+" owns "+name+" again; it and the dashboard run the release images and are ready.")
+			logs = append(logs, owner.String()+" owns "+name+" again; "+back("it and the dashboard"))
 			observed = true
 			if err := requestPlatformReconcile(c, owner, nil); err != nil {
 				note = fmt.Sprintf(" The request annotation stays on %s (%v); remove it with %s.", owner, err, kube.ShellCommand("oc", "annotate", "platforms."+rhoai.PlatformGroup, owner.Name, ReconcileRequestedAnnotation+"-"))
@@ -182,17 +200,32 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 	}
 
 	// Nothing above observed the release, but a workload's opt-out was
-	// restored or stays: see the operator put the release images back
-	// (and no opted-out workload left on a Dashboard Dev build) first.
-	if !observed && (len(restored) > 0 || len(kept) > 0) {
+	// restored, stays, or its record is still there, or an RHOAI operation
+	// follows (which always needs one check, a corrupt session or not): see
+	// the operator put the release images back (and no opted-out workload
+	// left on a Dashboard Dev build) first.
+	if !observed && (len(restored) > 0 || len(kept) > 0 || len(pending) > 0 || !needReady || sessionErr != nil) {
 		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() {
 			if err := observe(c, name+" restoring the dashboard workloads", func(c *kube.Client) (bool, string, error) {
-				return restoredCheck(c, ns, name, owner.UID, session)
+				return restoredCheck(c, ns, name, owner.UID, session, needReady, &seen)
 			}); err != nil {
 				return fail(kube.SentenceStart(strings.TrimPrefix(err.Error(), errObserveFailed.Error()+": "))+". Revert to default again checks once more.", "not_ready")
 			}
-			logs = append(logs, "The dashboard workloads run the release images and are ready.")
+			logs = append(logs, back("The dashboard workloads"))
+			observed = true
+		} else if len(pending) > 0 || !needReady || sessionErr != nil {
+			stays := ""
+			if len(pending) > 0 {
+				stays = "; this tool's record of the opt-out of " + strings.Join(pending, ", ") + " stays"
+			}
+			return fail("No Platform owns "+name+", so the tool cannot see the operator put the release images back"+stays+". Retry once the Platform owns "+name+".", "not_ready")
 		}
+	}
+	// The records go only where this revert saw the release.
+	if observed && len(pending) > 0 {
+		dropped, left := dropSeenLegacyRecords(c, ns, pending, seen.released)
+		logs = append(logs, dropped...)
+		failures = append(failures, left...)
 	}
 
 	// 3. End the session. A valid one stays while workload annotations still
@@ -206,6 +239,13 @@ func RevertOperatorTo(c *kube.Client, target Target) *types.OperationResponse {
 		return fail("The release is back, but the session could not be removed from "+name+": "+err.Error()+". Retry Revert to default.", kube.ErrorCodeFromK8sErr(err))
 	}
 	message := name + " is managed by the Platform again, and the dashboard runs the installed release." + note
+	if !needReady {
+		// Before an RHOAI operation only the specs are seen (restoredCheck).
+		message = "The Dashboard Dev session ended in the specs: " + name + " is managed by the Platform again, and the dashboard's Deployments name the installed release's images." + note
+		if seen.notReady != "" {
+			message += " Not Ready yet: " + seen.notReady + "; until the release rolls out, their old pods may still serve the Dashboard Dev build."
+		}
+	}
 	for _, workload := range kept {
 		message += " Deployment " + workload + " stays opted out of management (" + ManagedAnnotation + ": \"false\", which this tool did not set), so it keeps its images; to return it to the operator: " + workloadOptOutCommand(ns, workload) + "."
 	}
@@ -307,17 +347,11 @@ func ActiveOperator(c *kube.Client) (active bool, operator string, err error) {
 	// The PR flow before the record (before 2026-10-05) left
 	// managed=false without one: an opted-out workload on a Dashboard Dev
 	// build is an override nothing restores by itself (Revert names it).
-	images, workloads, err := discoverDashboardWorkloads(c, op, nil)
-	if errors.Is(err, errNoDashboard) {
-		return false, op.Ref(), nil
-	}
-	if err != nil {
-		return false, "", err
-	}
-	for _, image := range images {
-		if value, set := managedAfterRestore(workloads[image.Deployment].Metadata.Annotations); set && value == "false" && runsDevBuild(image, nil) {
-			return true, op.Ref(), nil
-		}
+	// Only those decide, from the same list: a workload no Dashboard owns
+	// yet (awaiting adoption) or one not matched to the operator's env
+	// stops no RHOAI operation.
+	if len(optedOutDevBuilds(items, op)) > 0 {
+		return true, op.Ref(), nil
 	}
 	return false, op.Ref(), nil
 }
@@ -354,37 +388,58 @@ func legacyDashboardDevActive(c *kube.Client, ns string) (bool, error) {
 	return false, nil
 }
 
-// RevertForOperation returns the dashboard to the Platform before an
+// RevertForOperation is RevertForOperationNote without the note.
+func RevertForOperation(c *kube.Client) error {
+	_, err := RevertForOperationNote(c)
+	return err
+}
+
+// RevertForOperationNote returns the dashboard to the Platform before an
 // operation that changes RHOAI (update, reinstall, refresh, the
 // DataScienceCluster's hard reset): an opted-out
 // operator keeps its images and env through an RHOAI update, so the
 // dashboard would not move to the new release. It does nothing when no
-// override is active, otherwise reverts, which waits until the release is
-// observed. Safe to repeat from any state.
-func RevertForOperation(c *kube.Client) error {
+// override is active (note ""), otherwise reverts, which waits until the
+// specs are on the release (restoredCheck without the Ready tests: the
+// operation rolls the pods out anyway), then requires that Active reports
+// nothing. note is what the operation's log says of it. Safe to repeat from
+// any state.
+func RevertForOperationNote(c *kube.Client) (note string, err error) {
 	active, err := Active(c)
 	if err != nil {
-		return fmt.Errorf("check Dashboard Dev state: %w", err)
+		return "", fmt.Errorf("check Dashboard Dev state: %w", err)
 	}
 	if !active {
-		return nil
+		return "", nil
 	}
 	target, err := DiscoverTarget(c)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if target.Operator == nil {
 		result, err := Revert(c)
 		if err != nil {
-			return fmt.Errorf("revert legacy dashboard override: %w", err)
+			return "", fmt.Errorf("revert legacy dashboard override: %w", err)
 		}
 		if !result.Success {
-			return fmt.Errorf("revert legacy dashboard override: %s", result.Message)
+			return "", fmt.Errorf("revert legacy dashboard override: %s", result.Message)
 		}
-		return nil
+		note = result.Message
+	} else {
+		result := revertOperatorTo(c, target, false)
+		if !result.Success {
+			return "", fmt.Errorf("revert Dashboard Dev: %s", result.Message)
+		}
+		note = result.Message
 	}
-	if result := RevertOperatorTo(c, target); !result.Success {
-		return fmt.Errorf("revert Dashboard Dev: %s", result.Message)
+	// Fail closed: the operation starts only when nothing reads as
+	// overridden any more.
+	still, operator, err := ActiveOperator(c)
+	if err != nil {
+		return "", fmt.Errorf("check Dashboard Dev state after the revert: %w", err)
 	}
-	return nil
+	if still {
+		return "", fmt.Errorf("the dashboard still reads as overridden after the revert (%s); Revert to default on the Dashboard Dev page says what stays", OverriddenOperatorText(operator))
+	}
+	return note, nil
 }

@@ -27,7 +27,7 @@ func mustBeTest(what string) {
 
 // SetRevertDashboardDevForTest replaces the hard reset's end of a Dashboard
 // Dev session and returns the function that puts it back.
-func SetRevertDashboardDevForTest(f func(*kube.Client) error) (restore func()) {
+func SetRevertDashboardDevForTest(f func(*kube.Client) (string, error)) (restore func()) {
 	mustBeTest("SetRevertDashboardDevForTest")
 	prev := revertDashboardDev
 	revertDashboardDev = f

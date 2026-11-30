@@ -75,14 +75,17 @@ const backOffLead = `Back-off pulling image "`
 
 // PullDetail is what may be shown of a failed pull's message: its kind
 // (PullErrorKind); for InvalidImageName and ErrImageNeverPull, where the
-// node asked no registry and the message names the image reference, the
-// message itself; for the kubelet's back-off, its `Back-off pulling image
-// "<image>"` and, when the kubelet added the previous pull error, that
-// error's kind after a colon.
+// node asked no registry, a fixed text: their message quotes the image
+// reference, and one the kubelet rejects can hold anything (a URL with a
+// user and password); for the kubelet's back-off, its `Back-off pulling
+// image "<image>"` and, when the kubelet added the previous pull error,
+// that error's kind after a colon.
 func PullDetail(reason, message string) string {
 	switch {
-	case reason == "InvalidImageName" || reason == "ErrImageNeverPull":
-		return kube.TruncateText(message, 300)
+	case reason == "InvalidImageName":
+		return "the image reference is not valid"
+	case reason == "ErrImageNeverPull":
+		return "the image is not on the node and its pull policy is Never"
 	case strings.HasPrefix(message, backOffLead):
 		// The image reference is the pod spec's (%q quotes it, so it holds
 		// no bare quote); everything after its closing quote is the
@@ -100,6 +103,11 @@ func PullDetail(reason, message string) string {
 	}
 	return pullKind(message)
 }
+
+// ImageShown reports whether a failed pull's image may be shown: not for
+// InvalidImageName, whose image is the reference the kubelet rejected,
+// which can hold anything (PullDetail).
+func ImageShown(reason string) bool { return reason != "InvalidImageName" }
 
 // pullKind is PullErrorKind with the fact that the mirrors were tried too.
 func pullKind(message string) string {
@@ -123,12 +131,12 @@ func PullFailureWords(reason, message string) string {
 }
 
 // PullFailureNote is what a status, an error or a log says of a failed
-// pull: PullFailureWords, the image when those words do not name it, and
-// the command that shows the kubelet's full answer (PodDescribeCommand;
-// left out unless pod and namespace are known).
+// pull: PullFailureWords, the image when those words do not name it (and
+// ImageShown), and the command that shows the kubelet's full answer
+// (PodDescribeCommand; left out unless pod and namespace are known).
 func PullFailureNote(reason, message, image, pod, namespace string) string {
 	s := PullFailureWords(reason, message)
-	if image != "" && !strings.Contains(s, image) {
+	if image != "" && ImageShown(reason) && !strings.Contains(s, image) {
 		s += " (image " + image + ")"
 	}
 	// The detail is cut, never the command.
@@ -154,6 +162,14 @@ var sandboxPullWording = regexp.MustCompile(`(?i)pull|manifest|unauthori[sz]ed|a
 func EventDetail(reason, message, pod, namespace string) string {
 	var kind string
 	switch {
+	// The kubelet's InspectFailed event quotes the image reference: one it
+	// rejected (pkg/kubelet/images/image_manager.go, "Failed to apply
+	// default image tag %q: %v") can hold anything, and an inspect error
+	// quotes the runtime's answer. A fixed text for both.
+	case strings.HasPrefix(message, "Failed to apply default image tag"):
+		kind = PullDetail("InvalidImageName", message)
+	case reason == "InspectFailed":
+		kind = "the image cannot be inspected"
 	case strings.Contains(strings.ToLower(message), "pull") && (reason == "Failed" || IsImagePullReason(reason)):
 		kind = PullErrorKind(message)
 	case reason == "FailedCreatePodSandBox" && sandboxPullWording.MatchString(message):

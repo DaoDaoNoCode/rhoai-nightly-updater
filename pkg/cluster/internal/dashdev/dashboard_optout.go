@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -408,9 +409,17 @@ func detachedFromPlatform(c *kube.Client, operator *Deployment) error {
 
 // restoredCheck is one observation of Revert: the Platform with uid owns the
 // operator again, it is not opted out, none of the session's values is left
-// (session may be nil), it is Ready, and every dashboard workload runs the
-// image the operator's env names and is Ready.
-func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSession) (bool, string, error) {
+// (session may be nil), it is Ready, and every dashboard workload's pod
+// template has the image the operator's env names and is Ready.
+//
+// needReady false is the check before an RHOAI operation: everything but
+// the Ready tests (the Deployment controller rolls the pods out to the
+// release specs by itself), and the operator must have replicas
+// (spec.replicas > 0). A paused Deployment (spec.paused) whose rollout is
+// not done stops the check in both modes: it would never roll out. When it
+// is done, it records in seen (when not nil) the Deployments not Ready yet
+// and the dashboard workloads it saw on the release images.
+func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSession, needReady bool, seen *restoreSeen) (bool, string, error) {
 	current, err := readDashboardOperatorAt(c, ns, name)
 	switch {
 	case err != nil:
@@ -433,11 +442,32 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 			return false, name + " still runs the dev operator build", nil
 		}
 	}
-	if !DeploymentReady(*current) {
+	var notReady []string
+	switch {
+	case current.Spec.Paused && !DeploymentReady(*current):
+		return false, "", fmt.Errorf("%w: %s", errObserveFailed, pausedText(ns, name))
+	case !needReady && dashboardOperatorReplicas(current) == 0:
+		return false, name + " is scaled to 0 replicas", nil
+	case DeploymentReady(*current):
+	case needReady:
 		return false, fmt.Sprintf("%s: %d of %d replicas ready", name, current.Status.ReadyReplicas, dashboardOperatorReplicas(current)), nil
+	default:
+		notReady = append(notReady, name)
 	}
-	images, workloads, err := discoverDashboardWorkloads(c, current, session)
+	items, err := listDashboardNamespaceDeployments(c, ns)
+	if err != nil {
+		return false, "", err
+	}
+	// What Active decides on (optedOutDevBuilds), matched to the operator's
+	// env or not: the operator leaves such a workload alone, so waiting
+	// cannot change it, and the revert stops (the session stays).
+	if dev := optedOutDevBuilds(items, current); len(dev) > 0 {
+		return false, "", fmt.Errorf("%w: %s", errObserveFailed, devBuildOptOutText(ns, dev[0]))
+	}
+	images, workloads, err := dashboardWorkloadsIn(items, current, session)
 	if errors.Is(err, errNoDashboard) {
+		// Done, but no workload was seen on the release.
+		seen.set(notReady, nil)
 		return true, "", nil
 	}
 	if err != nil {
@@ -445,6 +475,11 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 	}
 	env := dashboardOperatorEnv(current)
 	for _, image := range images {
+		// A paused Deployment whose template has the release image never
+		// rolls its pods out to it, opted out or not.
+		if d := workloads[image.Deployment]; image.CurrentImage == env[image.EnvVar] && d.Spec.Paused && !DeploymentReady(d) {
+			return false, "", fmt.Errorf("%w: %s", errObserveFailed, pausedText(ns, image.Deployment))
+		}
 		if d := workloads[image.Deployment]; optedOut(&d) {
 			// The operator leaves it alone by design (Revert reports the
 			// annotation it could not remove), and waiting cannot change
@@ -459,10 +494,47 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 			return false, image.Deployment + "/" + image.Container + " does not run the release image yet", nil
 		}
 		if !DeploymentReady(workloads[image.Deployment]) {
-			return false, image.Deployment + " is not ready yet", nil
+			if needReady {
+				return false, image.Deployment + " is not ready yet", nil
+			}
+			if !slices.Contains(notReady, image.Deployment) {
+				notReady = append(notReady, image.Deployment)
+			}
 		}
 	}
+	// Seen on the release: every container matched to the operator's env
+	// has the image it names (an opted-out workload's too).
+	released := map[string]Deployment{}
+	for _, d := range workloads {
+		released[d.Metadata.UID] = d
+	}
+	for _, image := range images {
+		if image.CurrentImage != env[image.EnvVar] {
+			delete(released, image.WorkloadUID)
+		}
+	}
+	seen.set(notReady, released)
 	return true, "", nil
+}
+
+// restoreSeen is what a done restoredCheck saw: the Deployments not Ready
+// yet (needReady false), and the dashboard workloads on the release images,
+// by UID, as listed then.
+type restoreSeen struct {
+	notReady string
+	released map[string]Deployment
+}
+
+func (s *restoreSeen) set(notReady []string, released map[string]Deployment) {
+	if s != nil {
+		s.notReady, s.released = strings.Join(notReady, ", "), released
+	}
+}
+
+// pausedText names a paused Deployment that blocks a revert and says how
+// to proceed.
+func pausedText(ns, name string) string {
+	return fmt.Sprintf("Deployment %s is paused (spec.paused), so its pods do not roll out to the release; resume it with %s, then retry", name, kube.ShellCommand("oc", "rollout", "resume", "deployment/"+name, "-n", ns))
 }
 
 // DeployMain deploys the latest main build of the given flavor ("" means
@@ -746,7 +818,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	// Dashboard-owned workload (it carries the flow's record): the operator
 	// skips such a workload, so it would never run the build. Revert
 	// restores it too.
-	restored, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, opName)
+	restored, _, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, operator, false)
 	if len(failures) > 0 {
 		return fail("Cannot restore the opendatahub.io/managed value that this tool's PR flow set on "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+".", "prerequisites")
 	}

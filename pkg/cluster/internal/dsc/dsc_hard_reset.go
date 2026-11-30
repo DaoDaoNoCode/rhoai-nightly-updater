@@ -270,8 +270,8 @@ func finishHelp(yamlText string) string {
 // dry runs. It stops without creating anything when the old DSC is not
 // gone by HardResetDeleteTimeout; it never removes a finalizer.
 // revertDashboardDev ends a Dashboard Dev session before the hard reset
-// changes anything (dashdev.RevertForOperation; tests replace it).
-var revertDashboardDev = dashdev.RevertForOperation
+// changes anything (dashdev.RevertForOperationNote; tests replace it).
+var revertDashboardDev = dashdev.RevertForOperationNote
 
 // operatorErrorCodeDashboardDevActive is operator.ErrorCodeDashboardDevActive
 // (that package is a layer above).
@@ -326,11 +326,6 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	if err != nil {
 		return r.fail("check", "Cannot build the new DataScienceCluster: "+err.Error()+". Nothing was changed.", "internal"), nil
 	}
-	// A Dashboard Dev session ends first, as before Update and Refresh: the
-	// recreated DataScienceCluster must bring the release dashboard.
-	if err := revertDashboardDev(c); err != nil {
-		return r.fail("check", "Could not end the Dashboard Dev session, so the hard reset was not started: "+err.Error()+". The DataScienceCluster was not changed.", operatorErrorCodeDashboardDevActive), nil
-	}
 	// The module operators whose removal (the platform's phase 2) the reset
 	// waits for after their module CRs are gone.
 	ops, refusal, err := HardResetOperators(c, v.uid)
@@ -340,12 +335,41 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	if refusal != "" {
 		return r.fail("check", "A hard reset is not possible: "+refusal+". Nothing was changed.", "prerequisites"), nil
 	}
-	// Last, right before the delete: nothing may hold a module the teardown
-	// waits for (a model made since the plan would hang it), and the delete
-	// is bound to the DSC as read now.
+	// Nothing may hold a module the teardown waits for (a model made since
+	// the plan would hang it), checked before the Dashboard Dev session
+	// ends, so a refusal changes nothing.
+	if _, _, refusal, code := v.deleteCheck(c, p.holderChecks); refusal != "" {
+		return r.fail("check", refusal+" Nothing was changed.", code), nil
+	}
+	// A Dashboard Dev session ends then, as before Update and Refresh: the
+	// recreated DataScienceCluster must bring the release dashboard.
+	note, err := revertDashboardDev(c)
+	if err != nil {
+		return r.fail("check", "Could not end the Dashboard Dev session, so the hard reset was not started: "+err.Error()+". The DataScienceCluster was not changed.", operatorErrorCodeDashboardDevActive), nil
+	}
+	if note != "" {
+		r.logs = append(r.logs, note)
+		// The revert can take minutes: a module CR made meanwhile changes
+		// what the teardown waits for, so the operators are read again.
+		const ended = " Only the Dashboard Dev session was ended; the DataScienceCluster was not changed."
+		ops, refusal, err = HardResetOperators(c, v.uid)
+		if err != nil {
+			return r.fail("check", "Cannot read the module CRs the DataScienceCluster owns and their operators: "+err.Error()+"."+ended, kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites")), nil
+		}
+		if refusal != "" {
+			return r.fail("check", "A hard reset is not possible: "+refusal+"."+ended, "prerequisites"), nil
+		}
+	}
+	// Last, right before the delete, again: the revert can take minutes (a
+	// model made meanwhile would hang the teardown), and the delete is bound
+	// to the DSC as read now.
 	fresh, freshMeta, refusal, code := v.deleteCheck(c, p.holderChecks)
 	if refusal != "" {
-		return r.fail("check", refusal+" Nothing was changed.", code), nil
+		changed := " Nothing was changed."
+		if note != "" {
+			changed = " Only the Dashboard Dev session was ended; the DataScienceCluster was not changed."
+		}
+		return r.fail("check", refusal+changed, code), nil
 	}
 	// The kept fields this tool's field managers own, and its annotation
 	// marks on kept fields, from that same read: what the delete takes away.

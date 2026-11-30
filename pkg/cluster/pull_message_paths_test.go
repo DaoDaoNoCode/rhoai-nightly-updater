@@ -241,3 +241,112 @@ func TestPullFailureNoteKeepsTheCommand(t *testing.T) {
 		t.Fatalf("words %q", got)
 	}
 }
+
+// A reference the kubelet rejects (InvalidImageName) can hold anything, a
+// registry URL with a user and password among them, and the kubelet's
+// message quotes it (pkg/kubelet/images/image_manager.go: "Failed to apply
+// default image tag %q: %v"), as ErrImageNeverPull's quotes the image
+// ("Container image %q is not present with pull policy of Never"). Neither
+// the message nor the rejected reference is shown: a fixed text and the
+// command that shows the pod.
+func TestPullFailure_ARejectedImageReferenceNeverSurfaces(t *testing.T) {
+	password := "pw-" + syntheticKeyID
+	rejected := "https" + ":" + "//deployer:" + password + "@registry.example.com/team/app:1"
+	invalid := "Failed to apply default image tag \"" + rejected + "\": couldn't parse image name \"" + rejected + "\": invalid reference format"
+	noCredential := func(t *testing.T, what string, texts ...string) {
+		t.Helper()
+		for _, text := range texts {
+			if strings.Contains(text, password) || strings.Contains(text, "deployer") {
+				t.Fatalf("%s quotes the rejected reference: %s", what, text)
+			}
+		}
+	}
+	t.Run("the words", func(t *testing.T) {
+		never := "Container image \"" + rejected + "\" is not present with pull policy of Never"
+		for _, tc := range []struct{ reason, message, want string }{
+			{"InvalidImageName", invalid, "the image reference is not valid"},
+			{"ErrImageNeverPull", never, "the image is not on the node and its pull policy is Never"},
+		} {
+			got := rhoai.PullDetail(tc.reason, tc.message)
+			noCredential(t, tc.reason, got)
+			if got != tc.want {
+				t.Errorf("%s: %q, want %q", tc.reason, got, tc.want)
+			}
+		}
+	})
+	t.Run("a workload's pod", func(t *testing.T) {
+		got := envkit.PodIssue{Reason: "InvalidImageName", Message: invalid, Image: rejected, Pod: "nightly-s3-abc", Namespace: "proj"}.Words()
+		noCredential(t, "the words", got)
+		if got != "InvalidImageName: the image reference is not valid; the full answer: oc describe pod nightly-s3-abc -n proj" {
+			t.Fatalf("words %q", got)
+		}
+	})
+	t.Run("a workbench", func(t *testing.T) {
+		var p workbench.Pod
+		body := `{"metadata":{"name":"wb-0","namespace":"proj"},"status":{"containerStatuses":[{"name":"nightly-workbench","image":` + jsonString(rejected) + `,"state":{"waiting":{"reason":"InvalidImageName","message":` + jsonString(invalid) + `}}}]}}`
+		if err := json.Unmarshal([]byte(body), &p); err != nil {
+			t.Fatal(err)
+		}
+		state, _, message := workbench.State(workbench.Notebook{}, []workbench.Pod{p})
+		noCredential(t, "the workbench state", message)
+		if state != workbench.StateFailed || message != "InvalidImageName: the image reference is not valid; the full answer: oc describe pod wb-0 -n proj" {
+			t.Fatalf("state=%s message=%q", state, message)
+		}
+	})
+	t.Run("a model", func(t *testing.T) {
+		var p serving.ModelPod
+		body := `{"metadata":{"name":"qwen-predictor-abc","namespace":"proj"},"status":{"containerStatuses":[{"name":"kserve-container","image":` + jsonString(rejected) + `,"state":{"waiting":{"reason":"InvalidImageName","message":` + jsonString(invalid) + `}}}]}}`
+		if err := json.Unmarshal([]byte(body), &p); err != nil {
+			t.Fatal(err)
+		}
+		got := serving.DescribeModelPod(p, "")
+		noCredential(t, "the model's progress", got.Message, got.Problem, got.PullFailure)
+		if got.Problem != "container kserve-container cannot be created (InvalidImageName: the image reference is not valid; the full answer: oc describe pod qwen-predictor-abc -n proj)." {
+			t.Fatalf("problem %q", got.Problem)
+		}
+	})
+	// The kubelet's event of the same failure (reason InspectFailed,
+	// pkg/kubelet/images/image_manager.go) quotes it too.
+	t.Run("an InspectFailed event", func(t *testing.T) {
+		if got := rhoai.EventDetail("InspectFailed", invalid, "p", "ns"); got != "the image reference is not valid; the full answer: oc describe pod p -n ns" {
+			t.Fatalf("detail %q", got)
+		}
+		inspect := "Failed to inspect image \"" + rejected + "\": rpc error"
+		if got := rhoai.EventDetail("InspectFailed", inspect, "p", "ns"); got != "the image cannot be inspected; the full answer: oc describe pod p -n ns" {
+			t.Fatalf("detail %q", got)
+		}
+		event := &serving.ModelEvent{Reason: "InspectFailed", Message: invalid}
+		event.InvolvedObject.Kind, event.InvolvedObject.Name, event.InvolvedObject.Namespace = "Pod", "qwen-kserve-abc", "proj"
+		got := serving.DescribeModelPods(nil, event)
+		noCredential(t, "the model's progress", got.Message, got.Problem, got.PullFailure)
+		f, c := newFakeAPI(t)
+		pod := makePod(rhoai.SubNS, "rhods-operator", "75bd6cd964", "abcde", time.Hour, phase("Pending"), waiting("manager", "ContainerCreating", "", 0))
+		pod["metadata"].(map[string]any)["creationTimestamp"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		f.obj("/api/v1/namespaces/"+rhoai.SubNS+"/pods", map[string]any{"items": []any{pod}})
+		events := map[string]any{"items": []any{map[string]any{"type": "Warning", "reason": "InspectFailed", "lastTimestamp": "2026-11-27T10:00:00Z", "message": invalid}}}
+		f.handle("GET", "/api/v1/namespaces/"+rhoai.SubNS+"/events", func(*http.Request, []byte) (int, string) {
+			raw, _ := json.Marshal(events)
+			return http.StatusOK, string(raw)
+		})
+		out := diagnostics.CheckOperatorPods(c)
+		raw, _ := json.Marshal(out)
+		noCredential(t, "Diagnostics", string(raw))
+		if !strings.Contains(string(raw), "InspectFailed: the image reference is not valid") {
+			t.Fatalf("out %s", raw)
+		}
+	})
+	t.Run("Diagnostics", func(t *testing.T) {
+		f, c := newFakeAPI(t)
+		withImage := func(p map[string]any) {
+			status(p)["containerStatuses"].([]any)[0].(map[string]any)["image"] = rejected
+		}
+		pod := makePod(rhoai.SubNS, "rhods-operator", "75bd6cd964", "abcde", time.Hour, phase("Pending"), waiting("manager", "InvalidImageName", invalid, 0), withImage)
+		f.obj("/api/v1/namespaces/"+rhoai.SubNS+"/pods", map[string]any{"items": []any{pod}})
+		out := diagnostics.CheckOperatorPods(c)
+		raw, _ := json.Marshal(out)
+		noCredential(t, "the problem", string(raw))
+		if !strings.Contains(string(raw), "InvalidImageName") || !strings.Contains(string(raw), "the image reference is not valid") {
+			t.Fatalf("out %s", raw)
+		}
+	})
+}
