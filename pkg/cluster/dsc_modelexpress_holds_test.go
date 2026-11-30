@@ -180,11 +180,11 @@ func TestKServeModelExpressServerReadsFailClosed(t *testing.T) {
 		{"list 403", func(f *resourceFake) {
 			serveMES(f)
 			f.fail = map[string]int{"GET " + mesListPath: http.StatusForbidden}
-		}, "list ModelExpressServers:"},
+		}, "list ModelExpressServers (HTTP 403)"},
 		{"list 500", func(f *resourceFake) {
 			serveMES(f)
 			f.fail = map[string]int{"GET " + mesListPath: http.StatusInternalServerError}
-		}, "list ModelExpressServers:"},
+		}, "list ModelExpressServers (HTTP 500)"},
 		{"discovery 500", func(f *resourceFake) { f.fail = map[string]int{"GET " + mesGroupPath: http.StatusInternalServerError} }, "discovery of modelexpress.opendatahub.io failed"},
 		{"404, version discovery unreadable", func(f *resourceFake) { serveMES(f); f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound} }, "cannot tell whether it is served"},
 		{"404, version discovery fails", func(f *resourceFake) {
@@ -525,5 +525,33 @@ func TestModelExpressServerCheckSaysToSignInAgainOn401(t *testing.T) {
 	got := blockOf(mustPlan(t, c, "toggle", "kserve", "Removed", false), "kserve")
 	if len(got) != 1 || !strings.Contains(got[0], "could not complete") || strings.Contains(got[0], "operation stopped") {
 		t.Fatalf("kserve blocked for %q", got)
+	}
+}
+
+// A failed ModelExpressServer read shows its HTTP status only, never the
+// API server's message (a 403 names the user): neither in the plan nor in
+// the refused change's answer.
+func TestModelExpressServerReadErrorShowsNoServerText(t *testing.T) {
+	const leak = `User "alice-private-name" cannot list resource; MARKER-7731`
+	for _, path := range []string{mesListPath, mesGroupPath} {
+		f, c := managerWorld(t, nil)
+		serveMES(f)
+		key := fakeUserToken + " GET " + path
+		f.failAs = map[string]int{key: http.StatusForbidden}
+		f.failMessage[key] = leak
+		plan := mustPlan(t, c, "toggle", "kserve", "Removed", false)
+		got := blockOf(plan, "kserve")
+		if len(got) != 1 || !strings.Contains(got[0], "HTTP 403") {
+			t.Fatalf("%s: kserve blocked for %q", path, got)
+		}
+		res, _ := SetDSCManagementState(c, types.DSCToggleRequest{Name: "default-dsc", Path: "kserve", From: "Managed", To: "Removed", UID: plan.UID, Token: plan.Token})
+		if res.Success {
+			t.Fatalf("%s: result = %+v", path, res)
+		}
+		for _, text := range append(got, res.Message, strings.Join(res.Logs, "\n")) {
+			if strings.Contains(text, "alice-private-name") || strings.Contains(text, "MARKER-7731") {
+				t.Fatalf("%s: the server's text is shown: %q", path, text)
+			}
+		}
 	}
 }

@@ -221,13 +221,26 @@ func (e mesSignInEnded) Error() string {
 }
 func (e mesSignInEnded) Unwrap() error { return e.err }
 
+// mesReadError is a failed read of the ModelExpressServer check. Its text
+// names what failed and only the HTTP status or category
+// (kube.FactReadProblem), never the API server's message, which the plan
+// and the change show as is (a 403's message names the user). It unwraps
+// to the API error for classification (TemplateHint, error codes).
+type mesReadError struct {
+	msg string
+	err error
+}
+
+func (e mesReadError) Error() string { return e.msg }
+func (e mesReadError) Unwrap() error { return e.err }
+
 // mesReadErr wraps a failed read of the ModelExpressServer check.
 func mesReadErr(err error, format string, args ...any) error {
 	var ke *kube.K8sError
 	if errors.As(err, &ke) && ke.User && ke.Status == 401 {
 		return mesSignInEnded{err: err}
 	}
-	return fmt.Errorf(format+": %w", append(args, err)...)
+	return mesReadError{msg: fmt.Sprintf(format, args...) + " (" + kube.FactReadProblem(err) + ")", err: err}
 }
 
 // listModelExpressServers lists every ModelExpressServer's metadata at the
