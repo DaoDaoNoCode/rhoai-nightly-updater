@@ -527,7 +527,7 @@ Kept narrow: `list` only (no `get`, `watch` or any write), one cluster-scoped re
 
 ### Reading APIServices (5.0.0)
 
-Diagnostics' "Aggregated APIs" check reports the APIServices whose backing Service the API server says is unavailable (their `Available` condition, set by kube-aggregator), with who made each and what to do. A down aggregated API leaves API discovery incomplete: `oc api-resources` reports errors and a namespace being deleted stays Terminating. The check lists the APIServices once, reads no Service, and only for an unavailable APIService labelled `olm.owner` gets that CSV (the existing `get` on ClusterServiceVersions). It never deletes or changes anything. Owner-approved 2026-11-30.
+Diagnostics' "Aggregated APIs" check reports the APIServices whose backing Service the API server says is unavailable (their `Available` condition, set by kube-aggregator), with who made each and what to do. A down aggregated API leaves API discovery incomplete: `oc api-resources` reports errors and a namespace being deleted stays Terminating. The check lists the APIServices once and only for an unavailable APIService labelled `olm.owner` gets that CSV (the existing `get` on ClusterServiceVersions). It reads a Service (the existing `get` on Services) only when deciding whether to suggest removing an APIService: the condition says ServiceNotFound, the CSV is absent and no owner reference names another owner; the suggestion then also gives the command to re-check the APIService's Service reference and owners right before deleting. It never deletes or changes anything. Owner-approved 2026-11-30.
 
 | Rule | What it allows | Worst case if the SA token leaks |
 |---|---|---|

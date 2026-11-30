@@ -156,7 +156,10 @@ func TestAPIServices_DeletionOnlyWhenServiceAndOwnerAreGone(t *testing.T) {
 		ev[name] = line
 	}
 	if got := ev["v1.leftover.example.io"]; !strings.HasSuffix(got, "; made by the CSV openshift-operators/leftover.v1 (olm.owner), which no longer exists; "+
-		"its Service is still gone and nothing else owns it, so it is likely left over: if oc get csv -n openshift-operators shows no newer CSV of that operator, delete it yourself with oc delete apiservice v1.leftover.example.io") {
+		"its Service is still gone and nothing else owns it, so it is likely left over: if oc get csv -n openshift-operators shows no newer CSV of that operator, "+
+		"check right before deleting that its Service reference and owners are still the same "+
+		`(oc get apiservice v1.leftover.example.io -o jsonpath='{.spec.service}{"\n"}{.metadata.ownerReferences}{"\n"}'), `+
+		"then delete it yourself with oc delete apiservice v1.leftover.example.io") {
 		t.Errorf("leftover: %q", got)
 	}
 	// The Service was read again before the removal was suggested.
@@ -327,6 +330,10 @@ func TestAPIServices_ReadsEachCSVOnce(t *testing.T) {
 	}
 	if n := len(f.requests("GET", csvPath)); n != 1 {
 		t.Errorf("CSV read %d times", n)
+	}
+	// Both are removal candidates on the same Service: it is read once.
+	if n := len(f.requests("GET", svcPath("ops", "api"))); n != 1 {
+		t.Errorf("Service read %d times", n)
 	}
 }
 

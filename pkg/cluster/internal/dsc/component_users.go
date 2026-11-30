@@ -242,16 +242,24 @@ func modelExpressServersAbsentAt(c *kube.Client, version string) (bool, error) {
 	case !found:
 		return false, fmt.Errorf("list ModelExpressServers: the collection answered 404 and discovery of %s cannot tell whether it is served", path)
 	}
+	// Absence counts only from a well-formed APIResourceList for exactly
+	// this group/version whose entries all have names; anything else
+	// cannot show that the resource is not served.
 	var doc struct {
-		Resources *[]struct {
+		Kind         string `json:"kind"`
+		GroupVersion string `json:"groupVersion"`
+		Resources    *[]struct {
 			Name string `json:"name"`
 		} `json:"resources"`
 	}
-	if err := json.Unmarshal(body, &doc); err != nil || doc.Resources == nil {
-		return false, fmt.Errorf("list ModelExpressServers: the collection answered 404 and discovery of %s cannot be read", path)
+	if err := json.Unmarshal(body, &doc); err != nil || doc.Kind != "APIResourceList" || doc.GroupVersion != modelExpressGroup+"/"+version || doc.Resources == nil {
+		return false, fmt.Errorf("list ModelExpressServers: the collection answered 404 and discovery of %s is not this version's resource list", path)
 	}
 	for _, r := range *doc.Resources {
-		if r.Name == "modelexpressservers" {
+		switch r.Name {
+		case "":
+			return false, fmt.Errorf("list ModelExpressServers: the collection answered 404 and discovery of %s has a resource without a name", path)
+		case "modelexpressservers":
 			return false, nil
 		}
 	}

@@ -19,8 +19,10 @@ import (
 // whose backing Service the API server reports unavailable. It is a check
 // of its own, not part of "Webhook Services": an APIService is not an
 // admission webhook, a down one does not reject requests but leaves API
-// discovery incomplete, and the check reads no Service, only what the API
-// server already decided.
+// discovery incomplete, and the check judges availability from what the
+// API server already decided. It reads a Service (the get on Services the
+// app already has) only to decide whether to suggest removing an
+// APIService (removalCandidate).
 //
 // It lists the APIServices once and reads their Available condition, which
 // kube-aggregator's availability controller sets for every APIService
@@ -411,7 +413,14 @@ func (a unavailableAPI) apiServiceRemedy(csvs map[csvRef]csvState, services map[
 		return "; its Service exists again, so the API server has not checked it since: run Diagnostics again in a minute (no removal is suggested)"
 	}
 	return "; its Service is still gone and nothing else owns it, so it is likely left over: if oc get csv -n " + ref.ns +
-		" shows no newer CSV of that operator, delete it yourself with oc delete apiservice " + a.name
+		" shows no newer CSV of that operator, check right before deleting that its Service reference and owners are still the same (" +
+		apiServiceRecheckCmd(a.name) + "), then delete it yourself with oc delete apiservice " + a.name
+}
+
+// apiServiceRecheckCmd shows an APIService's spec.service and owner
+// references (name already validated: removalCandidate).
+func apiServiceRecheckCmd(name string) string {
+	return "oc get apiservice " + name + ` -o jsonpath='{.spec.service}{"\n"}{.metadata.ownerReferences}{"\n"}'`
 }
 
 // apiServiceEvidence renders one line per APIService (what the API server

@@ -164,9 +164,34 @@ func TestKServeModelExpressServerReadsFailClosed(t *testing.T) {
 		}, "discovery of /apis/modelexpress.opendatahub.io/v1alpha1 failed"},
 		{"404 while discovery advertises it", func(f *resourceFake) {
 			serveMES(f)
-			f.groups[mesVersionPath] = `{"resources":[{"name":"modelexpressservers","kind":"ModelExpressServer"}]}`
+			f.groups[mesVersionPath] = `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"modelexpress.opendatahub.io/v1alpha1","resources":[{"name":"modelexpressservers","kind":"ModelExpressServer"}]}`
 			f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
 		}, "answered 404 although discovery lists modelexpressservers"},
+		{"404, version discovery for another group/version", func(f *resourceFake) {
+			serveMES(f)
+			f.groups[mesVersionPath] = `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"other.example.io/v1","resources":[]}`
+			f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
+		}, "is not this version's resource list"},
+		{"404, version discovery of another kind", func(f *resourceFake) {
+			serveMES(f)
+			f.groups[mesVersionPath] = `{"kind":"APIGroup","apiVersion":"v1","groupVersion":"modelexpress.opendatahub.io/v1alpha1","resources":[]}`
+			f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
+		}, "is not this version's resource list"},
+		{"404, version discovery not an object", func(f *resourceFake) {
+			serveMES(f)
+			f.groups[mesVersionPath] = `["modelexpressservers"]`
+			f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
+		}, "is not this version's resource list"},
+		{"404, version discovery without resources", func(f *resourceFake) {
+			serveMES(f)
+			f.groups[mesVersionPath] = `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"modelexpress.opendatahub.io/v1alpha1"}`
+			f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
+		}, "is not this version's resource list"},
+		{"404, version discovery with a nameless resource", func(f *resourceFake) {
+			serveMES(f)
+			f.groups[mesVersionPath] = `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"modelexpress.opendatahub.io/v1alpha1","resources":[{"kind":"ModelExpressServer"}]}`
+			f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
+		}, "has a resource without a name"},
 		{"no items", func(f *resourceFake) {
 			serveMES(f)
 			f.intercept = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
@@ -308,7 +333,8 @@ func TestRestoreComponentsKeepsKServeForModelExpressServers(t *testing.T) {
 func TestKServeNotBlockedWhenDiscoveryConfirmsNoModelExpressServers(t *testing.T) {
 	f, c := managerWorld(t, nil)
 	serveMES(f)
-	f.groups[mesVersionPath] = `{"resources":[{"name":"modelcacheentries","kind":"ModelCacheEntry"}]}`
+	f.groups[mesVersionPath] = `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"modelexpress.opendatahub.io/v1alpha1",` +
+		`"resources":[{"name":"modelcacheentries","singularName":"modelcacheentry","namespaced":true,"kind":"ModelCacheEntry","verbs":["get","list","watch","create","update","patch","delete"]}]}`
 	f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
 	if got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve"); got != nil {
 		t.Fatalf("kserve blocked for %q", got)
