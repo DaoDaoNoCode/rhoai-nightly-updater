@@ -87,6 +87,9 @@ func ProjectRecipeCleanup(run *types.RecipeRun) (types.ProjectRecipe, bool) {
 	return recipe.ProjectCleanup(run)
 }
 
+// ProjectRecipePartTracked is recipe.PartTracked.
+func ProjectRecipePartTracked(part string) bool { return recipe.PartTracked(part) }
+
 // ProjectRecipeResolvePending is recipe.ResolvePendingParts.
 func ProjectRecipeResolvePending(c *Client, run *types.RecipeRun, spec *types.ProjectRecipe, adopt bool) (map[string]string, []string) {
 	return recipe.ResolvePendingParts(c, run, spec, adopt)

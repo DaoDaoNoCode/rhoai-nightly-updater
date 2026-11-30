@@ -1,8 +1,10 @@
 package api
 
 import (
+	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -144,5 +146,116 @@ func TestRecipeRun_LastWriteFailureFreesTheLockAndSaysSo(t *testing.T) {
 func TestRecipeRun_LeaseOutlastsTheLastWrite(t *testing.T) {
 	if recipeRecordTimeout >= leaseLossAfter() || recipeRecordTimeout >= leaseHeartbeatInterval {
 		t.Fatalf("record write %v, lease lost after %v, heartbeat every %v", recipeRecordTimeout, leaseLossAfter(), leaseHeartbeatInterval)
+	}
+}
+
+// The last write is tried once more before the lock is given back: a
+// failure that does not last leaves the record as the run ended.
+func TestRecipeRun_LastWriteIsTriedAgain(t *testing.T) {
+	captureLog(t)
+	f, rec := installRecipeFake(t)
+	close(f.addStep("one").release)
+	var finals atomic.Int32
+	origSave := saveRecipeRun
+	saveRecipeRun = func(cl *cluster.Client, run *types.RecipeRun, replace bool) error {
+		if !replace && run.State != types.RecipeRunRunning && finals.Add(1) == 1 {
+			return &cluster.K8sError{Status: 409}
+		}
+		return origSave(cl, run, replace)
+	}
+	_, done := startRun(t)
+	waitDone(t, done)
+	assertReleased(t, rec)
+	if run := f.saved(); finals.Load() != 2 || run.State != types.RecipeRunSucceeded {
+		t.Fatalf("%d final writes; record %s", finals.Load(), run.State)
+	}
+}
+
+// A last write refused because the record holds another run now (a newer
+// run started) is not tried again, and the outcome says so: no "earlier
+// state" of this run is there for Resume or Clean up.
+func TestRecipeRun_LastWriteOverAnotherRunSaysSo(t *testing.T) {
+	captureLog(t)
+	f, rec := installRecipeFake(t)
+	close(f.addStep("one").release)
+	var finals atomic.Int32
+	origSave := saveRecipeRun
+	saveRecipeRun = func(cl *cluster.Client, run *types.RecipeRun, replace bool) error {
+		if !replace && run.State != types.RecipeRunRunning {
+			finals.Add(1)
+			return cluster.ErrRecipeRunReplaced
+		}
+		return origSave(cl, run, replace)
+	}
+	_, done := startRun(t)
+	waitDone(t, done)
+	assertReleased(t, rec)
+	rec.mu.Lock()
+	last := rec.last
+	rec.mu.Unlock()
+	if finals.Load() != 1 || last == nil || !strings.Contains(last.Message, "The run's record holds another run now") || strings.Contains(last.Message, "earlier state") {
+		t.Fatalf("%d final writes; outcome %+v", finals.Load(), last)
+	}
+}
+
+// A start write refused because the record holds another run: the run
+// stops without promising a Resume (its record is gone).
+func TestRecipeRun_StartWriteOverAnotherRunPromisesNoResume(t *testing.T) {
+	captureLog(t)
+	f, rec := installRecipeFake(t)
+	head, a := f.addStep("head"), f.addStep("a")
+	close(head.release)
+	close(a.release)
+	var stopReason, code string
+	origSave := saveRecipeRun
+	saveRecipeRun = func(cl *cluster.Client, run *types.RecipeRun, replace bool) error {
+		switch {
+		case stepStatuses(run) == "head=success a=running":
+			return cluster.ErrRecipeRunReplaced
+		case !replace && run.State != types.RecipeRunRunning:
+			stopReason, code = run.StopReason, run.ErrorCode
+		}
+		return origSave(cl, run, replace)
+	}
+	_, done := startRun(t)
+	waitDone(t, done)
+	assertReleased(t, rec)
+	if a.ran || code != "record_replaced" || stopReason != "Stopped before Step a: the run's record could not be written (it holds another run now), so no step started." {
+		t.Fatalf("step a ran %v; %s: %q", a.ran, code, stopReason)
+	}
+}
+
+// A last write that fails twice: the outcome names the parts whose being
+// the run's only that write held (the playground: no create-id of it is in
+// the record), not those Clean up tells by their create-id (the
+// workbench).
+func TestProjectRecipeLastWriteFailureNamesWhatCleanupMisses(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	var details []string
+	var mu sync.Mutex
+	origActivity := recordRecipeActivity
+	t.Cleanup(func() { recordRecipeActivity = origActivity })
+	recordRecipeActivity = func(_ *cluster.Client, _, detail string, _ bool) {
+		mu.Lock()
+		details = append(details, detail)
+		mu.Unlock()
+	}
+	origSave := saveProjectRecipeRun
+	saveProjectRecipeRun = func(c *cluster.Client, run *types.RecipeRun, replace bool) error {
+		if !replace && run.State != types.RecipeRunRunning {
+			return errors.New("connection reset by peer")
+		}
+		return origSave(c, run, replace)
+	}
+	startProjectRecipe(t, "workbench", "playground")
+	f.wait(t)
+	mu.Lock()
+	defer mu.Unlock()
+	last := details[len(details)-1]
+	if !strings.Contains(last, "it keeps an earlier state of this run") || !strings.Contains(last, "does not show that the run set up Playground: Clean up leaves it") || strings.Contains(last, "Workbench") {
+		t.Fatalf("activity %q", last)
+	}
+	if run := f.record(t); run.State != types.RecipeRunRunning || locks.projectOp("uid-team-a") != "" {
+		t.Fatalf("record %s; lock %q", run.State, locks.projectOp("uid-team-a"))
 	}
 }

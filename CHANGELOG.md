@@ -958,7 +958,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   lost. The last write now runs under the lock (at most 5 seconds; the
   lease outlasts it). When it fails, the lock is still given back, and the
   operation's outcome and the activity entry say the record keeps an earlier
-  state, which Resume and Clean up go by.
+  state, which Resume and Clean up go by, and name the parts only that write
+  held (a project's pipeline server, playground and MLflow samples), which
+  Clean up then leaves. The write is tried once more first (both within the
+  5 seconds). A record that holds another run now (a newer run started) is
+  said as such, at the run's end and when it stops a batch from starting
+  (errorCode `record_replaced`, no Resume offered).
 - **A project recipe's Clean up no longer deletes an MLflow sample added
   again since the run.** Runs remembered only the sample's ID, so a sample
   removed and added again (by anyone) before Clean up was deleted with its

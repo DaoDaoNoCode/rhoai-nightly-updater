@@ -530,6 +530,16 @@ func claimingCheck(id string, reads map[string]partObject, check checkFunc) chec
 	}
 }
 
+// PartTracked reports whether the part a project step records (id, or
+// "<id>:...") is one whose create the run plans a create-id for before the
+// step starts (trackedObjects): Resume and Clean up tell it as the run's
+// from that, also when the run's later record writes failed.
+func PartTracked(part string) bool {
+	id, _, _ := strings.Cut(part, ":")
+	_, ok := trackedObjects[id]
+	return ok
+}
+
 // trackedObjects are the project steps whose part's object is created
 // through record.CreateTracked (its create may be left pending), with that
 // object's pending part and kind: the project S3 storage's Deployment,

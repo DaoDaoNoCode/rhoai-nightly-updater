@@ -612,7 +612,7 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		client: client, newBookkeeper: st.scope.bookkeeper, state: state, steps: steps, done: done,
 		rr: rr, name: name, kind: "project-recipe", doneMessage: doneMessage,
 		saveRun: saveProjectRecipeRun, release: func() { releaseProjectLock(st.uid) }, project: st.scope,
-		retire: func() { projectRunners.retire(st.uid, rr) },
+		retire: func() { projectRunners.retire(st.uid, rr) }, written: copyRecipeRun(run),
 	}
 	verb := "Started"
 	if prior != nil {
