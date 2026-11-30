@@ -681,8 +681,10 @@ it is redeployed.
   (`NOTES_MAX_BYTES`): above that, the install block and the head stay, Added,
   Changed and Fixed become a link to CHANGELOG.md of the tag
   (`NOTES_CHANGELOG_URL`, the public mirror by default), and Security and
-  Known issues follow in full; a section still too long is cut at a whole
-  line, with the link.
+  Known issues follow; if they are still too long they are cut at a whole
+  line outside a code block, with the link. The budget must be between
+  2000 and 124000 bytes, and the notes are measured again before they are
+  printed.
 
 - **A hard reset keeps this tool's mark on the fields it keeps.** Live on
   recipe-e2e4: a hard reset with "Keep the components you turned on" kept

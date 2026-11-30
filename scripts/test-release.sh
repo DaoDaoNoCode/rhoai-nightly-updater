@@ -297,7 +297,7 @@ expect_eq "notes: the section ends them" "- A fix." "$(printf '%s\n' "$notes" | 
 expect_fail "notes for a missing section" "no section [9.9.9]" $SH "$RELEASE" notes v9.9.9 v1.0.0
 # Notes longer than a release page allows (GitHub: 125000 characters,
 # v5.0.0-alpha.4): the head, a link to the CHANGELOG, then Security and
-# Known issues in full; Added, Changed and Fixed are left out.
+# Known issues; Added, Changed and Fixed are left out.
 (
 	git init -q -b main "$WORK/long"
 	cd "$WORK/long"
@@ -328,14 +328,36 @@ for l in '### Added' '### Fixed' '- A fix.'; do
 done
 url=$(inlong "IMAGE=x NOTES_MAX_BYTES=4000 NOTES_CHANGELOG_URL=https://example.com/c.md $SH '$RELEASE' notes v1.2.0 HEAD")
 printf '%s\n' "$url" | grep -qF '(https://example.com/c.md)' && pass || fail "notes: NOTES_CHANGELOG_URL not used"
-# A budget even the short notes exceed (they are about 500 bytes here): cut
-# at a whole line, closing with the link.
-cut=$(inlong "IMAGE=x NOTES_MAX_BYTES=400 $SH '$RELEASE' notes v1.2.0 HEAD")
-[ "$(printf '%s\n' "$cut" | wc -c)" -le 400 ] && pass || fail "notes cut: $(printf '%s\n' "$cut" | wc -c) bytes"
-printf '%s\n' "$cut" | tail -1 | grep -qF '(The notes are cut here; the rest is in [CHANGELOG.md of this tag]' && pass ||
+# A budget even the short notes exceed: the head (with its install block)
+# stays whole; the kept sections are cut at a whole line outside a code
+# block, then the link.
+(
+	cd "$WORK/long"
+	{
+		changelog '## [1.3.0] - 2026-12-01' '' '### Added' '' '- Something.' '' '### Security' ''
+		i=0
+		while [ $i -lt 60 ]; do
+			printf -- '- Security item %s, long enough to fill the budget quickly.\n' $i
+			printf '%s\n' '' '```sh' 'oc get secret example -o yaml' '```' ''
+			i=$((i + 1))
+		done
+	} >CHANGELOG.md
+	commit_all v1.3.0
+)
+cut=$(inlong "INSTALLER='$WORK/install.sh' INSTALLER_URL=https://example.com/i.sh IMAGE=x NOTES_MAX_BYTES=2500 $SH '$RELEASE' notes v1.3.0 HEAD")
+[ "$(printf '%s\n' "$cut" | wc -c)" -le 2500 ] && pass || fail "notes cut: $(printf '%s\n' "$cut" | wc -c) bytes"
+printf '%s\n' "$cut" | grep -qxF 'bash install.sh' && printf '%s\n' "$cut" | grep -qxF -- '---' && pass || fail "notes cut: the head is not whole: $cut"
+printf '%s\n' "$cut" | grep -qxF -- '- Security item 0, long enough to fill the budget quickly.' && pass || fail "notes cut: no Security item kept"
+fences=$(printf '%s\n' "$cut" | grep -c '^```')
+[ $((fences % 2)) -eq 0 ] && pass || fail "notes cut: a code block is left open ($fences fences)"
+printf '%s\n' "$cut" | tail -1 | grep -qF '(The rest is cut here; it is in [CHANGELOG.md of this tag]' && pass ||
 	fail "notes cut: no closing line: $(printf '%s\n' "$cut" | tail -2)"
 expect_fail "notes: a budget that is not a number" "NOTES_MAX_BYTES must be a number" \
-	sh -c "cd '$WORK/long' && NOTES_MAX_BYTES=lots $SH '$RELEASE' notes v1.2.0 HEAD"
+	sh -c "cd '$WORK/long' && NOTES_MAX_BYTES=lots $SH '$RELEASE' notes v1.3.0 HEAD"
+expect_fail "notes: a budget below the minimum" "between 2000 and 124000" \
+	sh -c "cd '$WORK/long' && NOTES_MAX_BYTES=100 $SH '$RELEASE' notes v1.3.0 HEAD"
+expect_fail "notes: a budget above what GitHub allows" "between 2000 and 124000" \
+	sh -c "cd '$WORK/long' && NOTES_MAX_BYTES=130000 $SH '$RELEASE' notes v1.3.0 HEAD"
 # A pre-release: a line saying so, then the usual notes with its release's
 # section and its own image and tag.
 notes=$(cd "$WORK/pre" && INSTALLER="$WORK/install.sh" INSTALLER_URL=https://example.com/v2.0.0-alpha.2/install.sh \

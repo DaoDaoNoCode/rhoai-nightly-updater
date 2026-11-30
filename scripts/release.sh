@@ -317,8 +317,13 @@ cmd_check() {
 # HTTP 422; v5.0.0-alpha.4, when the [5.0.0] section had grown to 144k).
 # A byte is never fewer than a character, so a byte budget below that limit
 # holds; the margin leaves room for the line the GitHub workflow may append
-# (a draft's note). NOTES_MAX_BYTES overrides it (the tests use a small one).
+# (a draft's note). NOTES_MAX_BYTES overrides it, within NOTES_MIN_BYTES and
+# NOTES_MAX_BYTES_CAP (the tests use a small one).
 NOTES_MAX_BYTES_DEFAULT=120000
+NOTES_MIN_BYTES=2000
+NOTES_MAX_BYTES_CAP=124000
+
+bytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
 
 cmd_notes() {
 	version=$1
@@ -329,34 +334,43 @@ cmd_notes() {
 	[ -n "$body" ] || die "CHANGELOG.md at $ref has no section [${final#v}]."
 	max=${NOTES_MAX_BYTES:-$NOTES_MAX_BYTES_DEFAULT}
 	case $max in '' | *[!0-9]*) die "NOTES_MAX_BYTES must be a number of bytes (got '$max')." ;; esac
-	out=$(mktemp)
-	{
-		notes_head "$version" "$ref" "$final"
-		printf '%s\n' "$body"
-	} >"$out"
-	if [ "$(wc -c <"$out")" -gt "$max" ]; then
-		# Too long for a release page: keep the head, the sections a reader
-		# must not miss (Security, Known issues), and link the full section.
+	[ "$max" -ge "$NOTES_MIN_BYTES" ] && [ "$max" -le "$NOTES_MAX_BYTES_CAP" ] ||
+		die "NOTES_MAX_BYTES must be between $NOTES_MIN_BYTES and $NOTES_MAX_BYTES_CAP (got $max)."
+	# The head ends with the --- separator; $(...) drops its trailing
+	# newlines, put back when it is printed.
+	head=$(notes_head "$version" "$ref" "$final") || exit 1
+	notes=$(printf '%s\n\n%s\n' "$head" "$body")
+	if [ "$(bytes "$notes")" -gt "$max" ]; then
+		# Too long for a release page: keep the head whole, the sections a
+		# reader must not miss (Security, Known issues), and link the full
+		# section.
 		url=${NOTES_CHANGELOG_URL:-${MIRROR_RELEASES_URL%/releases}/blob/$version/CHANGELOG.md}
 		kept=$(printf '%s\n' "$body" | awk '
 			/^### / { keep = ($0 == "### Security" || $0 == "### Known issues") }
 			keep { print }')
-		{
-			notes_head "$version" "$ref" "$final"
-			printf 'The notes of %s so far are longer than a release page allows. Added, Changed and Fixed are in [CHANGELOG.md of this tag](%s); Security and Known issues follow in full.\n' \
-				"${final#v}" "$url"
-			[ -z "$kept" ] || printf '\n%s\n' "$kept"
-		} >"$out"
-		if [ "$(wc -c <"$out")" -gt "$max" ]; then
-			# Still too long: cut at the last whole line within the budget.
-			cut=$(mktemp)
-			head -c "$((max - 200))" "$out" | sed '$d' >"$cut"
-			printf '\n(The notes are cut here; the rest is in [CHANGELOG.md of this tag](%s).)\n' "$url" >>"$cut"
-			mv "$cut" "$out"
+		names=$(printf '%s\n' "$kept" | sed -n 's/^### //p' | awk 'NR > 1 { printf " and " } { printf "%s", $0 }')
+		intro="The notes of ${final#v} so far are longer than a release page allows: the whole section is in [CHANGELOG.md of this tag]($url)."
+		[ -z "$names" ] || intro="$intro $names follow."
+		footer="(The rest is cut here; it is in [CHANGELOG.md of this tag]($url).)"
+		notes=$(printf '%s\n\n%s\n' "$head" "$intro")
+		[ -z "$kept" ] || notes=$(printf '%s\n\n%s\n' "$notes" "$kept")
+		if [ "$(bytes "$notes")" -gt "$max" ]; then
+			# Still too long: cut the kept sections (never the head) at the
+			# last whole line outside a code block that fits, then the link.
+			room=$((max - $(bytes "$head") - $(bytes "$intro") - $(bytes "$footer") - 16))
+			[ "$room" -gt 0 ] || die "The notes' head alone exceeds NOTES_MAX_BYTES ($max)."
+			kept=$(printf '%s\n' "$kept" | LC_ALL=C awk -v room="$room" '
+				{ used += length($0) + 1; if (used > room) exit; lines[++n] = $0
+				  if ($0 ~ /^[ \t]*```/) fence = !fence
+				  if (!fence) safe = n }
+				END { for (i = 1; i <= safe; i++) print lines[i] }')
+			notes=$(printf '%s\n\n%s\n' "$head" "$intro")
+			[ -z "$kept" ] || notes=$(printf '%s\n\n%s\n' "$notes" "$kept")
+			notes=$(printf '%s\n\n%s\n' "$notes" "$footer")
 		fi
 	fi
-	cat "$out"
-	rm -f "$out"
+	[ "$(bytes "$notes")" -le "$max" ] || die "The release notes are $(bytes "$notes") bytes, over NOTES_MAX_BYTES ($max)."
+	printf '%s\n' "$notes"
 }
 
 # notes_head VERSION REF FINAL: the notes up to the CHANGELOG section: the
