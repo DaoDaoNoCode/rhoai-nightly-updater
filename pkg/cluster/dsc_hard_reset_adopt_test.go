@@ -293,7 +293,8 @@ func TestFinishRefusesADSCWithoutTheResetsCreateID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, c := stoppedAfterCreate(t)
 			tc.edit(t, f)
-			if m, err := GetDSCManager(c); err != nil || m.PendingHardReset != nil {
+			// Only dismissing the record is offered.
+			if m, err := GetDSCManager(c); err != nil || m.PendingHardReset == nil || m.PendingHardReset.Token != "" || m.PendingHardReset.Adopt || m.PendingHardReset.Blocked == "" {
 				t.Fatalf("offered: %+v, %v", m.PendingHardReset, err)
 			}
 			rec := readHardResetRecord(t, f)

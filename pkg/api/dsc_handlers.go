@@ -20,6 +20,7 @@ var (
 	softResetDSC           = cluster.SoftResetDSC
 	hardResetDSC           = cluster.HardResetDSC
 	finishDSCHardReset     = cluster.FinishDSCHardReset
+	dismissDSCHardReset    = cluster.DismissDSCHardReset
 	repairDSC              = cluster.RepairDSC
 	dscPathRegex           = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,62}(\.[A-Za-z][A-Za-z0-9]{0,62}){0,7}$`)
 	managementStateRegex   = regexp.MustCompile(`^[A-Za-z]{1,32}$`)
@@ -199,6 +200,29 @@ var HandleDSCHardResetFinish = withMutationAuth(func(c *cluster.Client, w http.R
 		return
 	}
 	writeOperationResult(w, result, "dsc-hard-reset-finish")
+})
+
+// HandleDSCHardResetDismiss forgets the recorded hard reset
+// (DismissDSCHardReset): only the record, nothing on the cluster.
+var HandleDSCHardResetDismiss = withMutationAuth(func(c *cluster.Client, w http.ResponseWriter, r *http.Request) {
+	if !lockCluster(w) {
+		return
+	}
+	defer releaseClusterMutationLock()
+	var req types.DSCFinishRequest
+	if err := readBody(w, r, dscChangeRequestMaxLen, &req, false); err != nil || !dscNameRegex.MatchString(req.Name) || !dscPlanTokenRegex.MatchString(req.Token) {
+		writeError(w, "Give the DataScienceCluster's name and the token of the hard reset you reviewed", http.StatusBadRequest, "validation")
+		return
+	}
+	beginOperation(w, req.Name)
+	slog.Info("mutation", "op", "dsc-hard-reset-dismiss", "dsc", req.Name)
+	result, err := dismissDSCHardReset(c, req)
+	if err != nil {
+		code, errorCode := cluster.HTTPStatusForError(err)
+		writeError(w, "Could not dismiss the hard reset: "+err.Error(), code, errorCode)
+		return
+	}
+	writeOperationResult(w, result, "dsc-hard-reset-dismiss")
 })
 
 var HandleRepairDSC = withMutationAuth(func(c *cluster.Client, w http.ResponseWriter, r *http.Request) {

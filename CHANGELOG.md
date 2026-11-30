@@ -384,6 +384,21 @@ it is redeployed.
   (create, get, delete and, for that check, list ModelRegistries; get the
   registry's Service); the ServiceAccount's RBAC is unchanged.
 
+- **Dismiss this hard reset.** The Components page's card of a stopped
+  hard reset has a second action that forgets the recorded hard reset
+  (`POST /api/components/dsc/hard-reset/dismiss`, cluster-admins, under
+  the operation lock): it clears only the record in ConfigMap
+  `rhoai-nightly-updater-operation` (key `dscHardReset`), and nothing on
+  the cluster changes. Its confirmation says what that gives up: the fields
+  the reset kept count as set by someone else, so Clean up and later
+  changes leave them alone. Its review token is its own (a token reviewed
+  for Finish never dismisses, and the other way round), a record changed
+  since the review is refused, and it waits, as Finish does, while an
+  earlier create of the reset may still be stored. A record Finish cannot
+  act on (a DataScienceCluster that is not the reset's, or one being
+  deleted) is now shown with only this action. No new permission: the
+  record write is the existing one.
+
 ### Changed
 
 - **User Environment: the project recipe card is easier to use.** It sits at
@@ -2146,13 +2161,13 @@ it is redeployed.
 
 ### Known issues
 
-- **Some stopped hard resets can only be cleared by another hard reset.**
-  A reset of 5.0.0-alpha.4 or earlier that stopped after its create has no
-  create id, so **Finish the hard reset** refuses its DataScienceCluster;
-  and Finish refuses for good once the installed CSV or the CRD's storage
-  version changed since the reset. The record stays and the kept fields
-  keep no mark of this tool (Clean up treats them as set by someone else)
-  until another hard reset replaces the record.
+- **Some stopped hard resets cannot be finished, only dismissed.** A reset
+  of 5.0.0-alpha.4 or earlier that stopped after its create has no create
+  id, so **Finish the hard reset** refuses its DataScienceCluster; and
+  Finish refuses for good once the installed CSV or the CRD's storage
+  version changed since the reset. **Dismiss this hard reset** forgets the
+  record; the kept fields then keep no mark of this tool (Clean up treats
+  them as set by someone else).
 
 ## [4.0.1] - 2026-11-25
 

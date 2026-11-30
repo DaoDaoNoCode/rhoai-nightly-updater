@@ -282,8 +282,8 @@ func TestHardResetStoppedWhileRestoringIsFinishedByFinish(t *testing.T) {
 			Phase: types.DSCHardResetRestoring, NewUID: "another-uid", FieldOwners: []types.DSCFieldOwner{{Manager: kueueManager, Path: []string{"spec", "components", "kueue", "managementState"}}}}
 		f.put(operationRecordPath(), map[string]any{"data": map[string]any{}})
 		writeRecord(t, f, rec)
-		if m, _ := GetDSCManager(c); m.PendingHardReset != nil {
-			t.Fatalf("offered for another DSC: %+v", m.PendingHardReset)
+		if m, _ := GetDSCManager(c); m.PendingHardReset == nil || m.PendingHardReset.Token != "" || m.PendingHardReset.Blocked == "" {
+			t.Fatalf("Finish offered for another DSC: %+v", m.PendingHardReset)
 		}
 		res, _ := FinishDSCHardReset(c, types.DSCFinishRequest{Name: "default-dsc", Token: dsc.PendingHardResetToken(&rec, dsc.FinishMarks, liveDSCUIDOf(t, f))})
 		if res.Success || res.ErrorCode != "conflict" || len(appliesTo(f)) != 0 {

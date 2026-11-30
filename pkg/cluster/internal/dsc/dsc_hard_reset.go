@@ -751,6 +751,9 @@ const (
 	FinishCreate = "create"
 	FinishMarks  = "marks"
 	FinishAdopt  = "adopt"
+	// FinishDismiss forgets the record (DismissHardReset); its token is
+	// never one of the others'.
+	FinishDismiss = "dismiss"
 )
 
 // PendingHardResetToken binds "Finish the hard reset" to the action
@@ -837,7 +840,8 @@ func PendingHardReset(c *kube.Client, live *kube.ObjectMeta) (*types.DSCPendingH
 		return nil, err
 	}
 	p := &types.DSCPendingHardReset{Name: rec.Name, APIVersion: rec.APIVersion, NewObject: rec.YAML, OperatorVersion: rec.OperatorVersion,
-		User: rec.User, StartedAt: rec.StartedAt}
+		User: rec.User, StartedAt: rec.StartedAt, DismissToken: PendingHardResetToken(rec, FinishDismiss, ""),
+		FieldMarks: len(rec.FieldOwners) + len(rec.AnnotationMarks)}
 	if live == nil {
 		// Offered while no DSC exists, also when Finish then says why not.
 		p.Token = PendingHardResetToken(rec, FinishCreate, "")
@@ -845,8 +849,14 @@ func PendingHardReset(c *kube.Client, live *kube.ObjectMeta) (*types.DSCPendingH
 		return p, nil
 	}
 	action, refusal, _ := finishAction(rec, live)
-	if refusal != "" {
+	switch {
+	case refusal != "" && live.UID == rec.OldUID:
+		// The DSC the reset deleted is still going: nothing to offer yet.
 		return nil, nil
+	case refusal != "":
+		// Nothing to finish on this DSC: the record can only be dismissed.
+		p.Blocked = strings.TrimSuffix(refusal, " Nothing was changed.")
+		return p, nil
 	}
 	p.Token = PendingHardResetToken(rec, action, live.UID)
 	if action == FinishAdopt {
@@ -995,6 +1005,44 @@ func finishGuards(c *kube.Client, v *dscView, rec *types.DSCHardResetRecord, ver
 		return notNow + why + ". Nothing was changed.", "prerequisites"
 	}
 	return "", ""
+}
+
+// DismissHardReset forgets the recorded hard reset, as the user reviewed it
+// (req.Token: PendingHardResetToken with FinishDismiss, so a token reviewed
+// for another action never dismisses): it clears only the record, and
+// nothing on the cluster changes. The fields the reset kept then count as
+// set by someone else (no mark of this tool on them), so Clean up and later
+// changes leave them alone. Refused while an earlier create of the reset may
+// still be stored, as Finish is.
+func DismissHardReset(c *kube.Client, req types.DSCFinishRequest) (*types.OperationResponse, error) {
+	refuse := func(msg, code string) (*types.OperationResponse, error) {
+		return &types.OperationResponse{Success: false, Message: msg, ErrorCode: code}, nil
+	}
+	rec, err := record.ReadDSCHardResetRecord(c)
+	if err != nil {
+		return refuse("Cannot read the recorded hard reset: "+err.Error()+". Nothing was changed.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal"))
+	}
+	if rec == nil {
+		return refuse("No hard reset is recorded. Nothing was changed.", "conflict")
+	}
+	if req.Name != rec.Name || req.Token != PendingHardResetToken(rec, FinishDismiss, "") {
+		return refuse("The recorded hard reset changed since you reviewed it, so nothing was changed. Reload the page and review it again.", "conflict")
+	}
+	// Until the create is known to have made the DSC (the phase), one that
+	// may still be stored needs the record's create id to be told apart.
+	if msg := earlierCreateRefusal(rec); msg != "" && rec.Phase == "" {
+		return refuse(msg, "conflict")
+	}
+	if err := record.ForgetDSCHardResetRecord(c); err != nil {
+		return refuse("Cannot clear the recorded hard reset ("+kube.FactReadProblem(err)+"). Nothing was changed.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal"))
+	}
+	owners, marks := len(rec.FieldOwners), len(rec.AnnotationMarks)
+	slog.Info("dsc hard reset record dismissed", "dsc", rec.Name, "fieldOwners", owners, "annotationMarks", marks, "user", kube.GetUser(c))
+	msg := fmt.Sprintf("Dismissed the recorded hard reset of DataScienceCluster %s. Nothing on the cluster changed.", rec.Name)
+	if n := owners + marks; n > 0 {
+		msg += fmt.Sprintf(" The %d %s it kept count as set by someone else now, so Clean up and later changes leave them alone.", n, kube.Verb(n, "field mark", "field marks"))
+	}
+	return &types.OperationResponse{Success: true, Message: msg}, nil
 }
 
 // finishMarks finishes a hard reset whose DataScienceCluster exists (v, the

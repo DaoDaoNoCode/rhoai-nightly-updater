@@ -134,7 +134,7 @@ export const DSCManagerSection: React.FC<{
 
   const plan = pending?.plan;
   const planBlocked = !plan || !!plan.refusal || (plan.blocked?.length ?? 0) > 0;
-  const restoring = manager.pendingHardReset?.phase === RESTORING_MARKS || manager.pendingHardReset?.adopt ? manager.pendingHardReset : undefined;
+  const restoring = manager.pendingHardReset?.phase === RESTORING_MARKS || manager.pendingHardReset?.adopt || manager.pendingHardReset?.blocked ? manager.pendingHardReset : undefined;
   return (
     <>
     {restoring && <FinishHardReset pending={restoring} disabledReason={mutateReason} onDone={changed} />}

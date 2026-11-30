@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Card,
+  Flex,
   CardBody,
   CardHeader,
   CardTitle,
@@ -32,7 +33,7 @@ import {
   Title,
 } from "@patternfly/react-core";
 import type { DSCPendingHardReset, DSCPlan, OperationResponse, UpdateStep } from "../../types";
-import { finishDSCHardReset, getDSCPlan, runDSCPlan, streamDSCHardReset, toApiError } from "../../services/api";
+import { dismissDSCHardReset, finishDSCHardReset, getDSCPlan, runDSCPlan, streamDSCHardReset, toApiError } from "../../services/api";
 import { ConfirmActionModal } from "../ConfirmActionModal";
 import { TooltipButton } from "../TooltipButton";
 import { StepProgress, type StepState } from "../environment/StepProgress";
@@ -232,19 +233,45 @@ export const FinishHardReset: React.FC<{
 }> = ({ pending, error, disabledReason, onDone }) => {
   // The hard reset the dialog shows, as it was when the dialog opened: its token is the one sent, never a newer one.
   const [reviewed, setReviewed] = useState<DSCPendingHardReset | null>(null);
+  // The same for Dismiss: the record as it was when its dialog opened, and its dismiss token.
+  const [dismissing, setDismissing] = useState<DSCPendingHardReset | null>(null);
   const [changedWhileOpen, setChangedWhileOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [yamlOpen, setYamlOpen] = useState(false);
   const adopt = !!pending?.adopt;
   const marksOnly = pending?.phase === RESTORING_MARKS || adopt;
-  const waiting = !marksOnly && !!pending?.earlierCreatePending;
+  const blocked = !!pending?.blocked;
+  const waiting = !marksOnly && !blocked && !!pending?.earlierCreatePending;
   // A refresh that changes the hard reset while the dialog is open closes it: what it showed is no longer what Finish would do.
   useEffect(() => {
     if (reviewed && !busy && pending?.token !== reviewed.token) {
       setReviewed(null);
       setChangedWhileOpen(true);
     }
-  }, [pending, reviewed, busy]);
+    if (dismissing && !busy && pending?.dismissToken !== dismissing.dismissToken) {
+      setDismissing(null);
+      setChangedWhileOpen(true);
+    }
+  }, [pending, reviewed, dismissing, busy]);
+  const openDismiss = () => {
+    if (!pending) return;
+    setChangedWhileOpen(false);
+    setDismissing(pending);
+  };
+  const dismiss = async () => {
+    if (!dismissing) return;
+    setBusy(true);
+    let res: OperationResponse;
+    try {
+      res = await dismissDSCHardReset(dismissing.name, dismissing.dismissToken);
+    } catch (e) {
+      res = errorResult(e, "Could not dismiss the hard reset");
+    }
+    setBusy(false);
+    setDismissing(null);
+    onDone(res);
+  };
+  const dismissReason = disabledReason ?? (waiting ? "An earlier create may still be stored. Check again in about 90 seconds." : null);
   const open = () => {
     if (!pending) return;
     setChangedWhileOpen(false);
@@ -268,15 +295,22 @@ export const FinishHardReset: React.FC<{
   return (
     <PageSection>
       <Card>
-        <CardHeader actions={pending && !waiting ? {
+        <CardHeader actions={pending ? {
           actions: (
-            <TooltipButton variant="primary" onClick={open} isDisabled={!!disabledReason || busy} disabledReason={disabledReason}>
-              Finish the hard reset
-            </TooltipButton>
+            <Flex spaceItems={{ default: "spaceItemsSm" }} flexWrap={{ default: "nowrap" }}>
+              <TooltipButton variant="secondary" onClick={openDismiss} isDisabled={!!dismissReason || busy} disabledReason={dismissReason}>
+                Dismiss this hard reset
+              </TooltipButton>
+              {!waiting && !blocked && (
+                <TooltipButton variant="primary" onClick={open} isDisabled={!!disabledReason || busy} disabledReason={disabledReason}>
+                  Finish the hard reset
+                </TooltipButton>
+              )}
+            </Flex>
           ),
           hasNoOffset: false,
         } : undefined}>
-          <CardTitle><Title headingLevel="h2" size="lg">{marksOnly ? "A hard reset did not put back this tool's marks" : "A hard reset did not finish"}</Title></CardTitle>
+          <CardTitle><Title headingLevel="h2" size="lg">{blocked ? "A hard reset left its record behind" : marksOnly ? "A hard reset did not put back this tool's marks" : "A hard reset did not finish"}</Title></CardTitle>
         </CardHeader>
         <CardBody>
           <Stack hasGutter>
@@ -286,6 +320,14 @@ export const FinishHardReset: React.FC<{
                 <Alert component="p" variant="warning" isInline title="The hard reset changed while you were reviewing it">
                   Nothing was sent. Review it again below.
                 </Alert>
+              </StackItem>
+            )}
+            {pending && blocked && (
+              <StackItem>
+                <Content component="p">
+                  A hard reset{pending.user ? <> by {pending.user}</> : null} at {pending.startedAt} of DataScienceCluster <code>{pending.name}</code> left
+                  its record, and Finish cannot act on it: {pending.blocked} Dismiss it to forget the record; nothing on the cluster changes.
+                </Content>
               </StackItem>
             )}
             {pending && adopt && (
@@ -314,7 +356,7 @@ export const FinishHardReset: React.FC<{
                 </Alert>
               </StackItem>
             )}
-            {pending && !marksOnly && (
+            {pending && !marksOnly && !blocked && (
               <>
                 {!waiting && <StackItem>
                   <Content component="p">
@@ -333,6 +375,28 @@ export const FinishHardReset: React.FC<{
           </Stack>
         </CardBody>
       </Card>
+      {dismissing && (
+        <ConfirmActionModal
+          isOpen
+          title="Dismiss this hard reset?"
+          changesIntro="This changes only this tool's own record:"
+          changes={[
+            <>Forgets the recorded hard reset of DataScienceCluster <code>{dismissing.name}</code>. Nothing on the cluster changes.</>,
+            ...(dismissing.fieldMarks > 0
+              ? [<>The fields this reset kept ({dismissing.fieldMarks} {dismissing.fieldMarks === 1 ? "mark" : "marks"} of this tool) will count as set by someone else, so Clean up and later changes leave them alone.</>]
+              : []),
+            ...(!dismissing.phase && !dismissing.adopt && !dismissing.blocked
+              ? [<>Finish is no longer offered: Create DataScienceCluster creates the release default, without the old name and namespaces.</>]
+              : []),
+          ]}
+          changesOpen
+          confirmLabel="Dismiss"
+          isLoading={busy}
+          confirmDisabled={busy || !!disabledReason}
+          onConfirm={() => void dismiss()}
+          onCancel={() => !busy && setDismissing(null)}
+        />
+      )}
       {reviewed && (
         <ConfirmActionModal
           isOpen

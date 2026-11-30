@@ -64,12 +64,17 @@ func SaveDSCHardResetRecord(c *kube.Client, rec *types.DSCHardResetRecord) error
 // only offered while no DataScienceCluster exists, and the next hard reset
 // replaces it.
 func ClearDSCHardResetRecord(c *kube.Client) {
-	err := operationWriter.do(c.Context(), func() error {
-		return patchOperationRecord(c, "", map[string]any{DSCHardResetKey: ""})
-	})
-	if err != nil {
+	if err := ForgetDSCHardResetRecord(c); err != nil {
 		slog.Warn("could not clear the hard reset record", "error", err)
 	}
+}
+
+// ForgetDSCHardResetRecord clears the recorded hard reset and says whether
+// that failed (Dismiss the recorded hard reset reports it).
+func ForgetDSCHardResetRecord(c *kube.Client) error {
+	return operationWriter.do(c.Context(), func() error {
+		return patchOperationRecord(c, "", map[string]any{DSCHardResetKey: ""})
+	})
 }
 
 // ReadDSCHardResetRecord returns the recorded hard reset, nil when there is
