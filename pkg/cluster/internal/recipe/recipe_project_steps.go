@@ -1037,6 +1037,22 @@ func verifiedSamples(st *types.MLflowSamplesStatus, ids []string, identities map
 	return remove, strings.Join(notes, "; ")
 }
 
+// unreadableSamples says which samples of ids MLflow could not be read
+// for now ("" when none): a Clean up neither counts them as gone nor
+// removes anything then (fail closed: Clean up again reads them again).
+func unreadableSamples(st *types.MLflowSamplesStatus, ids []string) string {
+	var names []string
+	for _, s := range st.Samples {
+		if slices.Contains(ids, s.ID) && s.State == "unknown" {
+			names = append(names, kube.FirstNonEmpty(s.Name, s.ID))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Cannot read %s in MLflow now, so whether the run's samples are still there cannot be told. Nothing was removed; Clean up again tries again.", strings.Join(names, ", "))
+}
+
 // checkRemoveSamples: none of the samples the run added is left as it
 // added it → done (with why any are left unchanged). Otherwise not done,
 // its reason saying what is left unchanged.
@@ -1045,6 +1061,10 @@ func checkRemoveSamples(project string, ids []string, identities map[string]stri
 		st, err := projectSamples(c, project)
 		if err != nil || !st.Available {
 			return Check{}, err
+		}
+		if msg := unreadableSamples(st, ids); msg != "" {
+			// Not done: the step fails and Clean up again reads it again.
+			return Check{Blocked: msg}, nil
 		}
 		remove, note := verifiedSamples(st, ids, identities)
 		if len(remove) == 0 {
@@ -1067,6 +1087,9 @@ func runRemoveSamples(project string, ids []string, identities map[string]string
 		}
 		if !st.Available {
 			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed; Resume tries again.", "prerequisites")
+		}
+		if msg := unreadableSamples(st, ids); msg != "" {
+			return fail(msg, "unknown")
 		}
 		present, note := verifiedSamples(st, ids, identities)
 		if note != "" {

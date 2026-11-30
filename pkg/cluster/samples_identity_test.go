@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,6 +61,14 @@ func TestTrainingSample_CleanupRetryRemovesWhatIsLeft(t *testing.T) {
 	left := env.sampleNow(t, mlflow.SampleTraining)
 	if same, _ := mlflow.AsAdded(left, added.Identity); !same || left.State != "partial" || left.Parts["model"] != "" {
 		t.Fatalf("what is left %+v: not the run's (same %v)", left, same)
+	}
+	// The experiment left answers 503: the sample reads as unknown (which
+	// a Clean up counts as not gone: it tries again), not as removed.
+	env.mlflow.mu.Lock()
+	env.mlflow.failNext["GET /api/2.0/mlflow/experiments/get-by-name"] = 503
+	env.mlflow.mu.Unlock()
+	if st := env.sampleNow(t, mlflow.SampleTraining); st.State != "unknown" || slices.Contains(st.Actions, "remove") {
+		t.Fatalf("an unreadable experiment reads as %+v", st)
 	}
 	if res, steps := env.removeAs(t, mlflow.SampleTraining, added.Identity); !res.Success || !strings.Contains(steps, "Deleted experiment") {
 		t.Fatalf("retry %+v\n%s", res, steps)

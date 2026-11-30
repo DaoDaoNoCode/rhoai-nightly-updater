@@ -149,6 +149,8 @@ type projectSeams struct {
 	samplesIn map[string]bool
 	// identity is each sample's identity now (SampleStatus Identity).
 	identity map[string]string
+	// unreadable: the samples MLflow answers an error for (state unknown).
+	unreadable map[string]bool
 	// skipped: the model action's client leaves pending creates alone
 	// (record.WithoutPendingResolution).
 	skipped bool
@@ -243,6 +245,10 @@ func installProjectSeams(t *testing.T) *projectSeams {
 	sampleStates = func(*kube.Client, string) (*types.MLflowSamplesStatus, error) {
 		st := &types.MLflowSamplesStatus{Available: true}
 		for _, id := range []string{"training", "mcp-server"} {
+			if f.unreadable[id] {
+				st.Samples = append(st.Samples, types.SampleStatus{ID: id, Name: "Sample " + id, State: "unknown", Actions: []string{}})
+				continue
+			}
 			if f.samplesIn[id] {
 				st.Samples = append(st.Samples, types.SampleStatus{ID: id, Name: "Sample " + id, State: "present", Actions: []string{"remove"}, Identity: f.identity[id], Parts: partsOf(f.identity[id])})
 			} else {
@@ -496,4 +502,25 @@ func partsOf(identity string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// A Clean up retry after the training sample's model was deleted, whose
+// read of the experiment left (the only object left) answers 503: the
+// sample reads as unknown, never as gone. The step is not done (it fails,
+// so Clean up again reads it again) and removes nothing.
+func TestProjectRecipe_CleanupSampleReadErrorIsNotGone(t *testing.T) {
+	f := installProjectSeams(t)
+	c := testClient()
+	spec := types.ProjectRecipe{Project: "p", Steps: []string{StepMLflowSamples}, Cleanup: true, Samples: []string{"training"},
+		SampleIdentities: map[string]string{"training": "experiment=7,model=1700000000000"}}
+	step := projectStepOf(t, ProjectSteps(spec), StepMLflowSamples)
+	f.unreadable = map[string]bool{"training": true}
+	chk, err := step.Check(c, &State{})
+	if err != nil || chk.Done || !strings.Contains(chk.Blocked, "Cannot read Sample training in MLflow now") {
+		t.Fatalf("check %+v %v", chk, err)
+	}
+	res, err := step.Run(c, &State{}, func(types.UpdateStepEvent) {})
+	if err != nil || res.Success || res.ErrorCode != "unknown" || len(f.requests) != 0 {
+		t.Fatalf("removal %+v %v; requests %v", res, err, f.requests)
+	}
 }
