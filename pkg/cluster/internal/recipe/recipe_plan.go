@@ -14,6 +14,7 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/registry"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
@@ -193,6 +194,11 @@ func Plan(c *kube.Client, r types.EnvironmentRecipe, pinned *types.RecipePinnedB
 	plan.TypicalSeconds, plan.MaxSeconds = RunSeconds(steps, typical), RunSeconds(steps, most)
 	plan.Pinned = s.Pinned
 	plan.Warnings = append(planKueueWarnings(c, r), playgroundWarnings(r)...)
+	if w, problem := retiredModelCheck(c, &s); problem != "" {
+		p.addFix(checkFailed(), "spec.features.models.model", "%s", problem)
+	} else if w != nil {
+		plan.Warnings = append(plan.Warnings, *w)
+	}
 	plan.Problems = append(plan.Problems, p...)
 	return plan, s
 }
@@ -303,4 +309,38 @@ func PinnedBuildProblem(b types.RecipeBuild, pinned *types.RecipePinnedBuild) st
 // "recipe-start" or "recipe").
 func RecordActivity(c *kube.Client, action, detail string, success bool) {
 	record.Action(c, action, detail, success)
+}
+
+// retiredModelCheck: a recorded run (Resume) whose model was retired from
+// the catalog since it started sets that model up again only in place,
+// over the model of it this tool has in the project (serving planModel).
+// Checked before any step runs, failing closed: with no such model the run
+// could not finish its model step, so it is a problem; with one, a line in
+// the plan says what Resume does. New runs never name a retired model
+// (Validate).
+func retiredModelCheck(c *kube.Client, s *State) (*types.RecipeWarning, string) {
+	r := s.Recipe
+	name := modelName(r)
+	if !r.Spec.Features.Models.Enabled || !serving.RetiredModelName(name) {
+		return nil, ""
+	}
+	project := projectOf(s)
+	st, found, err := readModel(c, project, name)
+	switch {
+	case err != nil:
+		return nil, fmt.Sprintf("Cannot read model %s in %s, which this run sets up: %v. Nothing was changed.", name, project, err)
+	case !found || !st.ManagedByTool:
+		return nil, retiredRunProblem(name, project)
+	}
+	return &types.RecipeWarning{Kind: types.RecipeWarningAdvice, Message: fmt.Sprintf("%s: this run sets up %s, which is retired from the catalog. Its model in %s stays as it was set up, and is set up again there if needed.", modelTitle(r), name, project)}, ""
+}
+
+// RetiredModel is the display name of the model recipe r sets up when the
+// catalog retired it, else "".
+func RetiredModel(r types.EnvironmentRecipe) string {
+	entry, ok := serving.LegacyEntry(r.Spec.Features.Models.Model)
+	if !r.Spec.Features.Models.Enabled || !ok || !entry.Retired {
+		return ""
+	}
+	return entry.DisplayName
 }

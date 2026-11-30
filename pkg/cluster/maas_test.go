@@ -398,7 +398,7 @@ func TestMaaSPublishAndUnpublish(t *testing.T) {
 	if res, _ := serving.TeardownModels(mc.c, "proj"); res.Success || res.ErrorCode != "in_use" {
 		t.Fatalf("model teardown while published: %+v", res)
 	}
-	res, events = runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, events = runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -467,16 +467,17 @@ func TestCleanUp_UnpublishesFirstAndRemovesThePlatformLast(t *testing.T) {
 
 func TestValidateMaaSRequest(t *testing.T) {
 	for req, want := range map[types.MaaSRequest]string{
-		{Action: "setup"}:                            "",
-		{Action: "setup", Project: "p"}:              "the platform takes no project",
-		{Action: "publish"}:                          "a valid project is required",
-		{Action: "publish", Project: "Bad_Name"}:     "a valid project is required",
-		{Action: "unpublish", Project: "p"}:          "",
-		{Action: "nope"}:                             "action must be setup, teardown, publish, unpublish, restore-routing, change-limit, change-access, change-database, subscription-priority, upgrade-rhcl, rhcl-memory, rhcl-deny-on-failure, authorino-tls or remove-tier-policies",
-		{Action: "upgrade-rhcl"}:                     "",
-		{Action: "restore-routing", Project: "p"}:    "",
-		{Action: "restore-routing"}:                  "a valid project is required",
-		{Action: "remove-tier-policies", Model: "m"}: "the platform takes no model",
+		{Action: "setup"}:                                                 "",
+		{Action: "setup", Project: "p"}:                                   "the platform takes no project",
+		{Action: "publish"}:                                               "a valid project is required",
+		{Action: "publish", Project: "Bad_Name"}:                          "a valid project is required",
+		{Action: "unpublish", Project: "p"}:                               serving.ModelRequiredRefusal,
+		{Action: "unpublish", Project: "p", Model: "qwen25-05b-instruct"}: "",
+		{Action: "nope"}:                                                  "action must be setup, teardown, publish, unpublish, restore-routing, change-limit, change-access, change-database, subscription-priority, upgrade-rhcl, rhcl-memory, rhcl-deny-on-failure, authorino-tls or remove-tier-policies",
+		{Action: "upgrade-rhcl"}:                                          "",
+		{Action: "restore-routing", Project: "p"}:                         serving.ModelRequiredRefusal,
+		{Action: "restore-routing"}:                                       "a valid project is required",
+		{Action: "remove-tier-policies", Model: "m"}:                      "the platform takes no model",
 	} {
 		if got := ValidateMaaSRequest(req); got != want {
 			t.Errorf("%+v: %q, want %q", req, got, want)
@@ -551,7 +552,7 @@ func TestMaaSUnpublish_FinishesAHalfUndonePublication(t *testing.T) {
 	if err != nil || len(st.Items) != 1 || st.Items[0].Published || !st.Items[0].RoutingPending {
 		t.Fatalf("status = %+v, %v", st.Items, err)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	router := mc.f.get(testModelPath)["spec"].(map[string]any)["router"].(map[string]any)

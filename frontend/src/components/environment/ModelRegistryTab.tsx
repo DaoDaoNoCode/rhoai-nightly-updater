@@ -76,7 +76,8 @@ export const ModelRegistryTab: React.FC<ModelRegistryTabProps> = (props) => {
     : [];
   const sampleStatus = modelRegistrySampleStatus(mr);
   const sample = mr?.sample;
-  const canAddSample = ours && mr?.state === "ready" && !!mr.address && !readOnly && sampleStatus !== "ready" && !sample?.problem;
+  // A sample of before 5.0.0 is the sample: adding the current one would leave two, and the registry cannot delete either.
+  const canAddSample = ours && mr?.state === "ready" && !!mr.address && !readOnly && sampleStatus !== "ready" && !sample?.problem && !sample?.legacy;
   const archived = !!sample?.registered && sample.state !== "LIVE";
   const incomplete = !!sample?.registered && !archived && !sample.complete;
   return (
@@ -128,7 +129,9 @@ export const ModelRegistryTab: React.FC<ModelRegistryTabProps> = (props) => {
             actions={canAddSample ? <ActionListItem><TooltipButton variant="secondary" disabledReason={baseReason}
               onClick={() => setPending({ kind: "setup-model-registry", samples: true })}>{archived ? "Restore the sample" : "Add the sample"}</TooltipButton></ActionListItem> : undefined}>
             <Content component="p">
-              <SampleName />, with its weights {sample?.uri ? <>at <code>{sample.uri}</code></> : "on Hugging Face"}.
+              {sample?.legacy
+                ? <>Sample model <code>{sample.model}</code>, registered before 5.0.0 (the Models tab&apos;s default then, now retired from it), with its weights at <code>{sample.uri}</code>. The registry cannot delete it, so this tool does not register a second sample.</>
+                : <><SampleName />, with its weights {sample?.uri ? <>at <code>{sample.uri}</code></> : "on Hugging Face"}.</>}
               {incomplete ? " Its version or its model artifact is missing or not live: Add the sample completes it." : ""}
               {!ours || mr?.state !== "ready" ? " It can be added once this tool's registry is ready." : !mr.address ? " This registry has no address through the cluster's gateway, so it cannot be added." : ""}
             </Content>

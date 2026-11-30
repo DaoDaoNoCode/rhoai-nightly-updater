@@ -87,6 +87,9 @@ func ValidateProjectModelRequest(req types.ProjectModelRequest) string {
 		if req.Exposure != "" || req.TokenAuth || req.ReleasedImage {
 			return "teardown takes a project and a model only"
 		}
+		if req.Model == "" {
+			return ModelRequiredRefusal
+		}
 	default:
 		return "action must be setup or teardown"
 	}

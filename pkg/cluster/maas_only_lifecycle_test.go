@@ -141,7 +141,7 @@ func TestMaaSOnlySetup_UnpublishRemovesTheRoute(t *testing.T) {
 		}
 	}
 	mc.f.requests = nil
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -199,7 +199,7 @@ func TestMaaSOnlySetup_UnpublishWithoutConnectivityLinkTurnsTokenAuthOff(t *test
 	delete(mc.f.groups, "/apis/kuadrant.io")
 	mc.f.mu.Unlock()
 	rhoai.APIVersionsCache.Purge()
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -236,7 +236,7 @@ func TestMaaSOnlySetup_ModelChangedMeanwhileIsAConflict(t *testing.T) {
 			mc.f.mu.Unlock()
 		}
 	}
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "Failed to remove the model's route") {
 		t.Fatalf("unpublish = %+v", res)
 	}
@@ -251,7 +251,7 @@ func TestMaaSOnlySetup_UnpublishRefusesWhenSomeoneAddedAGateway(t *testing.T) {
 	mc := maasOnlyModel(t)
 	setModelRefs(mc, []any{tMaaSGatewayRef, tTeamGatewayRef})
 	mc.f.requests = nil
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "team/team-gateway") ||
 		!strings.Contains(res.Message, "no route") || !strings.Contains(res.Message, "Nothing was changed") {
 		t.Fatalf("unpublish = %+v", res)
@@ -403,7 +403,7 @@ func TestMaaSUnpublish_OtherRecordsAreUnaffected(t *testing.T) {
 	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"modelRefs":{"proj/qwen35-0-8b":{}}`) {
 		t.Fatalf("record = %s", rec)
 	}
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -429,7 +429,7 @@ func TestMaaSUnpublish_OtherRecordsAreUnaffected(t *testing.T) {
 	if err := serving.WriteMaaSRecord(mc.c, rec); err != nil {
 		t.Fatal(err)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish of an earlier build's publication: %+v", res)
 	}
 	if gw := modelGateway(t, mc); len(gw) != 0 {

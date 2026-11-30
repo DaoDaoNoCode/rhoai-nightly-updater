@@ -43,7 +43,7 @@ func TestMaaSPublish_TakesTheModelOutOfGenAIAssetsAndUnpublishRestores(t *testin
 	if labels, _ := modelMetaOf(mc); labels["opendatahub.io/genai-asset"] != nil {
 		t.Errorf("setup put genai-asset back while published: %v", labels)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	labels, ann = modelMetaOf(mc)
@@ -82,7 +82,7 @@ func TestMaaSUnpublish_InAProjectTheGatewayDoesNotListSaysSo(t *testing.T) {
 	mc := publishedMaaSCluster(t)
 	setListeners(t, mc, namesList("openshift-ingress"))
 	before := len(mc.f.mutations())
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -96,7 +96,7 @@ func TestMaaSUnpublish_InAProjectTheGatewayDoesNotListSaysSo(t *testing.T) {
 	}
 	// A listed project needs no word.
 	mc2 := publishedMaaSCluster(t)
-	res, _ = runMaaSOp(t, mc2.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ = runMaaSOp(t, mc2.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if strings.Contains(res.Message, "direct address") {
 		t.Errorf("listed project: %q", res.Message)
 	}
@@ -114,7 +114,7 @@ func TestMaaSUnpublish_AfterGarbageCollectionTookTheModelRef(t *testing.T) {
 	if len(st.Items) != 0 || len(st.Removing) != 1 || st.Removing[0].Reason != "model qwen35-0-8b in proj no longer exists" {
 		t.Fatalf("items %+v, removing %+v", st.Items, st.Removing)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	if rec, _ := serving.ReadMaaSRecord(mc.c); len(rec.Published) != 0 || len(rec.GenAI) != 0 || len(rec.ModelRefs) != 0 {

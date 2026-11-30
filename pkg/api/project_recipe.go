@@ -515,6 +515,16 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		writeRecipeRefusal(w, status, code, fmt.Sprintf("The project recipe has steps you cannot run in %s now. Nothing was changed.", st.project), problems, nil)
 		return
 	}
+	if prior != nil {
+		ctx, cancel := context.WithTimeout(st.runCtx, recipeRecordTimeout)
+		problem := cluster.ProjectRecipeRetiredModelProblem(st.caller.u.WithContext(ctx), spec)
+		cancel()
+		if problem != "" {
+			st.abandon()
+			writeRecipeRefusal(w, http.StatusConflict, "prerequisites", "The project recipe cannot run in "+st.project+" now. Nothing was changed.", []types.RecipeProblem{{Field: "model", Message: problem}}, nil)
+			return
+		}
+	}
 	if slices.Contains(spec.Steps, cluster.RecipeStepPlayground) && !spec.Cleanup && (prior == nil || !endedWellBefore(prior, cluster.RecipeStepPlayground)) {
 		ctx, cancel := context.WithTimeout(st.runCtx, recipeRecordTimeout)
 		models, err := projectPlaygroundModels(st.scope.bookkeeper(ctx), st.caller.u.WithContext(ctx), st.project)

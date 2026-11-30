@@ -99,7 +99,7 @@ const (
 // still on clusters: status, check, publish and unpublish, teardown, Clean
 // up, the MaaS prune job, the playground and Diagnostics act on them as
 // before (KnownModelName), and the publish check compares a model's spec with
-// its entry. Records written before 5.0.0 name no model where they meant
+// its entry. Records written by 5.0.0-alpha.4 or earlier name no model where they meant
 // the default of their time, LegacyDefaultModel (LegacyEntry).
 //
 // Every model's arguments go to vLLM through VLLM_ADDITIONAL_ARGS, which
@@ -257,7 +257,7 @@ var ModelCatalog = []CatalogModel{
 // user-provided env vars into storage-initializer for hf:// URI").
 const storageIgnorePatterns = `["onnx/*","*.onnx","*.bin","*.pt"]`
 
-// LegacyDefaultModel is the catalog's default before 5.0.0: what a record
+// LegacyDefaultModel is the catalog's default up to 5.0.0-alpha.4: what a record
 // written then means by no model (LegacyEntry).
 const LegacyDefaultModel = "qwen25-05b-instruct"
 
@@ -272,8 +272,8 @@ func CatalogEntry(name string) (CatalogModel, bool) {
 	return CatalogModel{}, false
 }
 
-// LegacyEntry is CatalogEntry for a name read from a record written before
-// 5.0.0 (the MaaS record's project-only entries, a recipe run's recipe):
+// LegacyEntry is CatalogEntry for a name read from a record written by
+// 5.0.0-alpha.4 or earlier (the MaaS record's project-only entries, a recipe run's recipe):
 // there "" is LegacyDefaultModel, the default when it was written.
 func LegacyEntry(name string) (CatalogModel, bool) {
 	if name == "" {
@@ -307,8 +307,14 @@ func RetiredModelName(name string) bool {
 // refused, and what still works.
 func RetiredModelRefusal(name string) string {
 	entry, _ := CatalogEntry(name)
-	return fmt.Sprintf("%s (%s) was retired from this tool's model catalog, so it is no longer set up. Choose another model. A model of it that is set up already can still be used, published and deleted.", kube.FirstNonEmpty(entry.DisplayName, name), name)
+	return fmt.Sprintf("%s (%s) was retired from this tool's model catalog, so it is not set up where this tool has no model of it. Choose another model. A model of it that this tool set up can still be used, set up again on the Models tab, published and deleted.", kube.FirstNonEmpty(entry.DisplayName, name), name)
 }
+
+// ModelRequiredRefusal: a request that deletes, unpublishes or checks a
+// model names it. Before 5.0.0 no model meant the default of then, which
+// is not today's default, so an old client's request would act on another
+// model than it meant.
+const ModelRequiredRefusal = "name the model (model): a request that deletes, unpublishes or checks a model must say which one"
 
 // ToolModelPath returns the path of a catalog model in project; only the
 // catalog's names, written out so the RBAC rules (resourceNames) can be
@@ -1139,6 +1145,9 @@ func ValidateModelsRequest(req types.ModelsRequest) string {
 		if req.Project == "" || req.Gateway || req.ReleasedImage || req.Exposure != "" || req.GatewayRef != "" {
 			return "check takes a project and a model only"
 		}
+		if req.Model == "" {
+			return ModelRequiredRefusal
+		}
 		if !KnownModelName(req.Model) {
 			return "unknown model"
 		}
@@ -1152,8 +1161,8 @@ func ValidateModelsRequest(req types.ModelsRequest) string {
 	if req.Project != "" && !KnownModelName(req.Model) {
 		return "unknown model"
 	}
-	if req.Action == "setup" && req.Project != "" && RetiredModelName(req.Model) {
-		return RetiredModelRefusal(req.Model)
+	if req.Action == "teardown" && req.Project != "" && req.Model == "" {
+		return ModelRequiredRefusal
 	}
 	if req.ReleasedImage && (req.Action != "setup" || req.Project == "") {
 		return "releasedImage needs a model setup"
@@ -1737,6 +1746,11 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 	}
 	if found && existing.Metadata.Terminating() {
 		return nil, fmt.Sprintf("The model %s in %s is still being deleted. Wait until it is gone, then set it up again.", entry.Name, req.Project), "terminating"
+	}
+	// A retired model is set up again only in place: over this tool's
+	// own model of it (owned, checked above), exactly as its entry says.
+	if entry.Retired && !found {
+		return nil, RetiredModelRefusal(entry.Name) + " Nothing was changed.", "validation"
 	}
 	exp, msg, code := m.planModelExposure(req, labels, entry, gw, existing, found)
 	if msg != "" {

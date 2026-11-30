@@ -57,7 +57,7 @@ func TestMaaSOnlyPublishStopped_UnpublishRemovesTheRoute(t *testing.T) {
 	if items := toolModelItems(t, mc); len(items) != 1 || !items[0].MaaSOnlySetup {
 		t.Fatalf("models status = %+v", items)
 	}
-	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
@@ -95,7 +95,7 @@ func TestMaaSOnlyPublishStopped_SetUpAgainThenUnpublish(t *testing.T) {
 	if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"proj/qwen35-0-8b":{"noRoute":true}`) {
 		t.Fatalf("record = %s", rec)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	if _, ok := modelSpec(t, mc)["router"]; ok || !routeGone(t, mc) {
@@ -151,7 +151,7 @@ func TestMaaSPublish_InternalModelGetsARouteAndLosesItAgain(t *testing.T) {
 		if rec := rawMaaSRecord(mc); !strings.Contains(rec, `"proj/qwen35-0-8b":{"noRoute":true}`) {
 			t.Fatalf("round %d record = %s", round, rec)
 		}
-		res, events = runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+		res, events = runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 		if !res.Success {
 			t.Fatalf("round %d unpublish: %+v", round, res)
 		}
@@ -168,7 +168,7 @@ func TestMaaSPublish_InternalModelGetsARouteAndLosesItAgain(t *testing.T) {
 // tab and Unpublish again: the route comes back and goes again.
 func TestMaaSOnlySetup_UnpublishPublishUnpublish(t *testing.T) {
 	mc := maasOnlyModel(t)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	if res, events := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj"}); !res.Success {
@@ -177,7 +177,7 @@ func TestMaaSOnlySetup_UnpublishPublishUnpublish(t *testing.T) {
 	if got := routeParents(t, mc); got != serving.MaaSGatewayName {
 		t.Fatalf("route = %s", got)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish again: %+v", res)
 	}
 	if _, ok := modelSpec(t, mc)["router"]; ok || !routeGone(t, mc) {

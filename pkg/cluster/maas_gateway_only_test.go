@@ -262,7 +262,7 @@ func TestMaaSPublish_FromAnEarlierBuildsPublicationGoesThroughTheDefaultFirst(t 
 		t.Fatalf("route = %s", got)
 	}
 	// Unpublish then goes back to the default.
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	if gw := modelGateway(t, mc); len(gw) != 0 {
@@ -281,7 +281,7 @@ func TestMaaSUnpublish_RestoresTheRecordedRefs(t *testing.T) {
 	if got := modelRefsJSON(t, mc); got != tMaaSOnly {
 		t.Fatalf("refs after publish = %s", got)
 	}
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	if got, want := modelRefsJSON(t, mc), `[{"name":"team-gateway","namespace":"team"}]`; got != want {
@@ -301,7 +301,7 @@ func TestMaaSUnpublish_RefusesWhenSomeoneAddedARefWhilePublished(t *testing.T) {
 	mc := publishedMaaSCluster(t)
 	setModelRefs(mc, []any{tMaaSGatewayRef, tTeamGatewayRef})
 	mc.f.requests = nil
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "team/team-gateway") ||
 		!strings.Contains(res.Message, "oc patch llminferenceservice qwen35-0-8b -n proj") || !strings.Contains(res.Message, "Nothing was changed") {
 		t.Fatalf("unpublish = %+v", res)
@@ -315,7 +315,7 @@ func TestMaaSUnpublish_RefusesWhenSomeoneAddedARefWhilePublished(t *testing.T) {
 	// Following the message: the user sets the refs they want; Unpublish
 	// then leaves them alone and finishes.
 	setModelRefs(mc, []any{tTeamGatewayRef})
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish after the fix: %+v", res)
 	}
 	if got := modelRefsJSON(t, mc); got != `[{"name":"team-gateway","namespace":"team"}]` {
@@ -358,7 +358,7 @@ func TestMaaSPublish_RouteThatNeverBecomesMaaSOnlyIsPartlyPublished(t *testing.T
 		t.Fatalf("status = %+v, %v", st.Items, err)
 	}
 	mc.route.freeze(false)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	if got := routeParents(t, mc); got != "openshift-ai-inference" {
@@ -372,7 +372,7 @@ func TestMaaSPublish_RouteThatNeverBecomesMaaSOnlyIsPartlyPublished(t *testing.T
 func TestMaaSUnpublish_RouteThatNeverLeavesMaaSIsPartlyPublished(t *testing.T) {
 	mc := publishedMaaSCluster(t)
 	mc.route.freeze(true)
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || !strings.Contains(res.Message, "Partly published") || !strings.Contains(res.Message, "maas-default-gateway") {
 		t.Fatalf("unpublish = %+v", res)
 	}
@@ -381,7 +381,7 @@ func TestMaaSUnpublish_RouteThatNeverLeavesMaaSIsPartlyPublished(t *testing.T) {
 		t.Fatalf("status = %+v, %v", st.Items, err)
 	}
 	mc.route.freeze(false)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish again: %+v", res)
 	}
 	if st, _ := GetMaaSStatus(mc.c); len(st.Items) != 1 || st.Items[0].Published {
@@ -433,12 +433,12 @@ func TestMaaSStatus_SomeoneAddedAGatewayWhilePublished(t *testing.T) {
 	}
 	// Following it: Unpublish refuses with the same remedy, and after the
 	// user sets the refs, finishes.
-	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"})
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"})
 	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "oc patch llminferenceservice qwen35-0-8b -n proj") {
 		t.Fatalf("unpublish = %+v", res)
 	}
 	setModelRefs(mc, []any{tInferenceGatewayRef})
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish after setting the refs: %+v", res)
 	}
 }

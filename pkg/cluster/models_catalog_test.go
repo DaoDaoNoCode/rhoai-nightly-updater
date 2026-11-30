@@ -120,11 +120,12 @@ func TestModelCatalog_RetiredModelsAreKnownNotOffered(t *testing.T) {
 	}
 }
 
-// The Models tab's setup refuses a retired model before anything is
-// written; check and teardown still take it.
+// A retired model passes the request check for setup (whether the project
+// has the tool's model of it is read at setup), check and teardown.
 func TestValidateModelsRequest_RetiredModels(t *testing.T) {
 	for _, name := range []string{"qwen25-05b-instruct", "qwen3-1-7b", "granite-embedding-125m-english"} {
-		if got := ValidateModelsRequest(types.ModelsRequest{Action: "setup", Project: "proj", Model: name}); !strings.Contains(got, "was retired") {
+		// Setup is checked against the cluster: only in place (models_retired_test.go).
+		if got := ValidateModelsRequest(types.ModelsRequest{Action: "setup", Project: "proj", Model: name}); got != "" {
 			t.Errorf("setup %s: %q", name, got)
 		}
 		for _, action := range []string{"teardown", "check"} {

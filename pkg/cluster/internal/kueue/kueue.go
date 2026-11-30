@@ -146,21 +146,27 @@ type modelSize struct {
 // parse counts as 0 (a test checks that every one parses).
 func catalogModelSize() modelSize {
 	var m modelSize
-	ceil := func(v, unit float64) int { return int((v + unit - 1) / unit) }
 	for _, e := range serving.ModelCatalog {
 		if e.Retired {
 			continue // not set up any more
 		}
-		cpu, _ := serving.ParseQuantity(e.CPU)
-		req, _ := serving.ParseQuantity(e.MemoryRequest)
-		limit, _ := serving.ParseQuantity(e.Memory)
-		eph, _ := serving.ParseQuantity(e.EphemeralStorage)
-		m.CPUMilli = max(m.CPUMilli, ceil(cpu*1000, 1))
-		m.MemoryMi = max(m.MemoryMi, ceil(req, 1<<20))
-		m.MemoryLimitMi = max(m.MemoryLimitMi, ceil(limit, 1<<20))
-		m.EphemeralMi = max(m.EphemeralMi, ceil(eph, 1<<20))
+		s := sizeOf(e)
+		m.CPUMilli = max(m.CPUMilli, s.CPUMilli)
+		m.MemoryMi = max(m.MemoryMi, s.MemoryMi)
+		m.MemoryLimitMi = max(m.MemoryLimitMi, s.MemoryLimitMi)
+		m.EphemeralMi = max(m.EphemeralMi, s.EphemeralMi)
 	}
 	return m
+}
+
+// sizeOf is one catalog model's modelSize.
+func sizeOf(e serving.CatalogModel) modelSize {
+	ceil := func(v, unit float64) int { return int((v + unit - 1) / unit) }
+	cpu, _ := serving.ParseQuantity(e.CPU)
+	req, _ := serving.ParseQuantity(e.MemoryRequest)
+	limit, _ := serving.ParseQuantity(e.Memory)
+	eph, _ := serving.ParseQuantity(e.EphemeralStorage)
+	return modelSize{CPUMilli: ceil(cpu*1000, 1), MemoryMi: ceil(req, 1<<20), MemoryLimitMi: ceil(limit, 1<<20), EphemeralMi: ceil(eph, 1<<20)}
 }
 
 // Quota derives the ClusterQueue nominal limits so that everything this
@@ -204,10 +210,16 @@ func catalogModelSize() modelSize {
 // so only a new setup gets this size; the tab flags one with another
 // quota as made by an earlier version.
 func Quota() (cpu, memory, ephemeral string) {
-	m := catalogModelSize()
-	milli := 2*(headSize.CPUMilli+workerSize.CPUMilli) + submitterSize.CPUMilli + profileCPUMilli + sidecarCPUMilli + 2*m.CPUMilli
-	mi := 2*(headSize.MemoryMi+workerSize.MemoryMi) + submitterSize.MemoryMi + profileMemoryMi + sidecarMemoryMi + 2*m.MemoryMi
-	return fmt.Sprint((milli + 999) / 1000), fmt.Sprintf("%dGi", (mi+1023)/1024), fmt.Sprintf("%dGi", (2*m.EphemeralMi+1023)/1024)
+	milli, mi, ephMi := quotaWith(catalogModelSize())
+	return fmt.Sprint((milli + 999) / 1000), fmt.Sprintf("%dGi", (mi+1023)/1024), fmt.Sprintf("%dGi", (ephMi+1023)/1024)
+}
+
+// quotaWith is what everything Quota sizes for takes with model m: CPU in
+// millicores, memory and ephemeral storage in Mi.
+func quotaWith(m modelSize) (milli, mi, ephMi int) {
+	milli = 2*(headSize.CPUMilli+workerSize.CPUMilli) + submitterSize.CPUMilli + profileCPUMilli + sidecarCPUMilli + 2*m.CPUMilli
+	mi = 2*(headSize.MemoryMi+workerSize.MemoryMi) + submitterSize.MemoryMi + profileMemoryMi + sidecarMemoryMi + 2*m.MemoryMi
+	return milli, mi, 2 * m.EphemeralMi
 }
 
 func milliText(m int) string {

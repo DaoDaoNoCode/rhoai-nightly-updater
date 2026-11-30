@@ -773,6 +773,31 @@ func TestModelRegistrySample_IncompleteUntilVersionAndArtifactAreThere(t *testin
 	}
 }
 
+// A registry set up before 5.0.0 has the sample of then (Qwen2.5, the
+// default of then), which the registry cannot delete: it is the sample,
+// marked as from before 5.0.0, not "Not added" (which would offer a second
+// one that can never be removed).
+func TestModelRegistrySample_FromBefore500IsTheSample(t *testing.T) {
+	e := newMREnv(t)
+	if res, _ := runMR(t, e.u, types.ModelRegistryRequest{Action: "setup"}); !res.Success {
+		t.Fatal(res.Message)
+	}
+	e.reg.mu.Lock()
+	e.reg.models["qwen25-05b-instruct"] = map[string]any{"id": "7", "name": "qwen25-05b-instruct", "state": "LIVE"}
+	e.reg.mu.Unlock()
+	st, _ := GetModelRegistryStatus(e.sa, e.u)
+	if st.Sample == nil || !st.Sample.Registered || !st.Sample.Legacy || st.Sample.Model != "qwen25-05b-instruct" || !strings.Contains(st.Sample.URI, "Qwen2.5-0.5B-Instruct") {
+		t.Fatalf("sample %+v", st.Sample)
+	}
+	// Once the current sample is there too, it is the one shown.
+	e.reg.mu.Lock()
+	e.reg.models["qwen35-0-8b"] = map[string]any{"id": "9", "name": "qwen35-0-8b", "state": "LIVE"}
+	e.reg.mu.Unlock()
+	if st, _ = GetModelRegistryStatus(e.sa, e.u); st.Sample.Legacy || st.Sample.Model != "qwen35-0-8b" {
+		t.Fatalf("sample %+v", st.Sample)
+	}
+}
+
 // C4: a registry someone else made keeps its own lifecycle state.
 func TestModelRegistryStatus_ForeignKeepsItsLifecycle(t *testing.T) {
 	e := newMREnv(t)

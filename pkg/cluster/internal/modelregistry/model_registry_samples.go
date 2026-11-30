@@ -146,19 +146,33 @@ func isNotFound(err error) bool {
 // findModel fetches the sample by name (GET registered_model?name=); found is false when
 // no matching model exists.
 func findModel(a *mlflow.SampleAPI) (entity, bool, error) {
+	return findModelNamed(a, SampleName())
+}
+
+// findModelNamed is findModel for the model registered as name.
+func findModelNamed(a *mlflow.SampleAPI, name string) (entity, bool, error) {
 	var m entity
-	err := send(a, http.MethodGet, "/registered_model", url.Values{"name": {SampleName()}}, nil, &m)
+	err := send(a, http.MethodGet, "/registered_model", url.Values{"name": {name}}, nil, &m)
 	if isNotFound(err) {
 		return m, false, nil
 	}
 	return m, err == nil, err
 }
 
-// SampleStatus fetches the sample model from the registry at address.
+// SampleStatus fetches the sample model from the registry at address: the
+// current default model's, else the one a version before 5.0.0 registered
+// under the default of then (serving.LegacyDefaultModel), which the
+// registry cannot delete, so it is the registry's sample (Legacy).
 func SampleStatus(u *kube.Client, address string) *types.ModelRegistrySample {
 	s := &types.ModelRegistrySample{Model: SampleName(), Version: sampleVersion, URI: SampleURI()}
 	a := api(u, address)
 	m, found, err := findModel(a)
+	if err == nil && !found && SampleName() != serving.LegacyDefaultModel {
+		if m, found, err = findModelNamed(a, serving.LegacyDefaultModel); found {
+			legacy, _ := serving.CatalogEntry(serving.LegacyDefaultModel)
+			s.Model, s.URI, s.Legacy = legacy.Name, legacy.URI, true
+		}
+	}
 	switch {
 	case err != nil:
 		s.Problem = fmt.Sprintf("Cannot read the sample model: %v.", err)

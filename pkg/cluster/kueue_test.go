@@ -501,6 +501,18 @@ func TestKueueOptIn(t *testing.T) {
 	if err != nil || !st.OptIn.On || !st.OptIn.SetByTool || !st.OptIn.Profile.ManagedByTool {
 		t.Fatalf("status %+v %v", st.OptIn, err)
 	}
+	if st.OptIn.Profile.Outdated != "" {
+		t.Fatalf("this version's profile is outdated: %q", st.OptIn.Profile.Outdated)
+	}
+	// A profile an earlier version made (memory up to 14Gi, alpha.4's
+	// largest model) cannot take the larger models: outdated, naming them.
+	prof := f.get(kqProfile)
+	prof["spec"].(map[string]any)["identifiers"].([]any)[1].(map[string]any)["maxCount"] = "14Gi"
+	raw, _ := json.Marshal(prof)
+	f.putJSON(kqProfile, string(raw))
+	if st, _ = GetKueueStatus(u, u, "proj"); !strings.HasPrefix(st.OptIn.Profile.Outdated, "its ranges do not hold qwen35-2b, qwen35-4b, so a Kueue project cannot get those models") {
+		t.Fatalf("alpha.4 profile: %q", st.OptIn.Profile.Outdated)
+	}
 	res, _ = runKueueOp(t, u, types.KueueRequest{Action: "optout"})
 	if !res.Success {
 		t.Fatalf("opt-out: %+v", res)
@@ -587,6 +599,11 @@ func TestKueueStatus(t *testing.T) {
 	if st, _ = GetKueueStatus(u, u, "proj"); st.Objects[1].Outdated != "" || st.Samples[0].Outdated != "" {
 		t.Fatalf("unreadable: queue %+v, sample %+v", st.Objects[1], st.Samples[0])
 	}
+	// A larger quota than this version sets holds every model: not outdated.
+	setSizes(20, "80Gi", map[string]any{"requests": map[string]any{"cpu": "1", "memory": "5Gi"}, "limits": map[string]any{"cpu": "2", "memory": "8Gi"}})
+	if st, _ = GetKueueStatus(u, u, "proj"); st.Objects[1].Outdated != "" {
+		t.Fatalf("larger quota: queue %+v", st.Objects[1])
+	}
 	// 10 CPUs, 32Gi and 6Gi, before the model's rolling update was
 	// counted, is an earlier version's too.
 	setSizes(10, "32Gi", map[string]any{"requests": map[string]any{"cpu": "1", "memory": "5Gi"}, "limits": map[string]any{"cpu": "2", "memory": "8Gi"}})
@@ -594,18 +611,18 @@ func TestKueueStatus(t *testing.T) {
 	cq["spec"].(map[string]any)["resourceGroups"].([]any)[0].(map[string]any)["flavors"].([]any)[0].(map[string]any)["resources"].([]any)[2].(map[string]any)["nominalQuota"] = "6Gi"
 	raw, _ := json.Marshal(cq)
 	f.putJSON(cqPath, string(raw))
-	if st, _ = GetKueueStatus(u, u, "proj"); st.Objects[1].Outdated != "its quota is 10 CPUs, 32Gi of memory and 6Gi of ephemeral storage; this version sets 14 CPUs, 60Gi of memory and 27Gi of ephemeral storage" || st.Samples[0].Outdated != "" {
+	if st, _ = GetKueueStatus(u, u, "proj"); st.Objects[1].Outdated != "its quota is 10 CPUs, 32Gi of memory and 6Gi of ephemeral storage, too small for qwen35-0-8b, qwen35-2b, qwen35-4b with the samples and a workbench; this version sets 14 CPUs, 60Gi of memory and 27Gi of ephemeral storage" || st.Samples[0].Outdated != "" {
 		t.Fatalf("10 CPUs: queue %+v, sample %+v", st.Objects[1], st.Samples[0])
 	}
 	// 6 CPUs and 19Gi or 20Gi from 5.0.0 pre-releases (no model, no
 	// ephemeral storage) also signal an older version.
 	setSizes("6", "19Gi", map[string]any{"requests": map[string]any{"cpu": "1", "memory": "5Gi"}, "limits": map[string]any{"cpu": "2", "memory": "8Gi"}})
-	if st, _ = GetKueueStatus(u, u, "proj"); st.Objects[1].Outdated != "its quota is 6 CPUs, 19Gi of memory and no ephemeral storage; this version sets 14 CPUs, 60Gi of memory and 27Gi of ephemeral storage" {
+	if st, _ = GetKueueStatus(u, u, "proj"); st.Objects[1].Outdated != "its quota is 6 CPUs, 19Gi of memory and no ephemeral storage, too small for smollm2-135m-instruct, qwen35-0-8b, qwen35-2b, qwen35-4b, granite-embedding-english-r2 with the samples and a workbench; this version sets 14 CPUs, 60Gi of memory and 27Gi of ephemeral storage" {
 		t.Fatalf("19Gi: queue %+v", st.Objects[1])
 	}
 	setSizes("6", "11Gi", map[string]any{"requests": map[string]any{"cpu": "1", "memory": "2Gi"}, "limits": map[string]any{"cpu": "1", "memory": "2Gi"}})
 	st, _ = GetKueueStatus(u, u, "proj")
-	if st.Quota != "6 CPUs, 11Gi of memory and no ephemeral storage" || st.Objects[1].Outdated != "its quota is 6 CPUs, 11Gi of memory and no ephemeral storage; this version sets 14 CPUs, 60Gi of memory and 27Gi of ephemeral storage" ||
+	if st.Quota != "6 CPUs, 11Gi of memory and no ephemeral storage" || st.Objects[1].Outdated != "its quota is 6 CPUs, 11Gi of memory and no ephemeral storage, too small for smollm2-135m-instruct, qwen35-0-8b, qwen35-2b, qwen35-4b, granite-embedding-english-r2 with the samples and a workbench; this version sets 14 CPUs, 60Gi of memory and 27Gi of ephemeral storage" ||
 		st.Samples[0].Outdated != "its head and worker have other CPU and memory than this version sets (head 1 CPU and 5Gi requested, up to 2 CPUs and 8Gi; worker 1 CPU and 3Gi requested, up to 1 CPU and 6Gi)" {
 		t.Fatalf("outdated: quota %q, queue %+v, sample %+v", st.Quota, st.Objects[1], st.Samples[0])
 	}

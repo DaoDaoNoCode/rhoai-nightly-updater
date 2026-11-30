@@ -93,7 +93,7 @@ func TestMaaSStatus_AFailedRemovalIsAProblemWithItsError(t *testing.T) {
 func staleRecordCluster(t *testing.T) *modelsCluster {
 	t.Helper()
 	mc := publishedCluster(t)
-	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj"}); !res.Success {
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
 		t.Fatalf("unpublish: %+v", res)
 	}
 	rec, err := serving.ReadMaaSRecord(mc.c)

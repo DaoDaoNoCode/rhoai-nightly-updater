@@ -592,17 +592,20 @@ URL=$(oc get llminferenceservice qwen35-0-8b -n <project> -o jsonpath='{.status.
 curl -s -H "Authorization: Bearer $TOKEN" $URL/v1/models
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' $URL/v1/chat/completions \
   -d '{"model":"qwen35-0-8b","messages":[{"role":"user","content":"Say hello"}],"max_tokens":64}'
-# Qwen3: thinking is off by default; turn it on for one request (streamed: it can take over a minute)
+# Qwen3.5 2B: thinking is off by default; turn it on for one request (streamed: it can take over a minute).
+# Each model's token calls only that model: read the 2B's own.
+TOKEN=$(oc get secret default-name-qwen35-2b-sa -n <project> -o jsonpath='{.data.token}' | base64 -d)
 URL=$(oc get llminferenceservice qwen35-2b -n <project> -o jsonpath='{.status.url}')
 curl -N -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' $URL/v1/chat/completions \
   -d '{"model":"qwen35-2b","messages":[{"role":"user","content":"Is 1001 prime?"}],"max_tokens":1024,"stream":true,"chat_template_kwargs":{"enable_thinking":true}}'
-# The embedding model: one 768-number vector per input
+# The embedding model: one 768-number vector per input, with its own token
+TOKEN=$(oc get secret default-name-granite-embedding-english-r2-sa -n <project> -o jsonpath='{.data.token}' | base64 -d)
 URL=$(oc get llminferenceservice granite-embedding-english-r2 -n <project> -o jsonpath='{.status.url}')
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' $URL/v1/embeddings \
   -d '{"model":"granite-embedding-english-r2","input":["Red Hat OpenShift AI serves models."]}'
 ```
 
-`401`: no or expired token. `403`: the token cannot `get` the model (each model's token is only for its own model). The `model` field is the resource name, as the dashboard's playground expects. The Qwen3.5 2B token above is in `default-name-qwen35-2b-sa`, the embedding model's in `default-name-granite-embedding-english-r2-sa`. Requests that take longer than about a minute must stream (`"stream": true`, and `curl -N`), because the cloud load balancer in front of the gateway closes a connection that sends nothing for 60 seconds (the AWS default): a non-streamed one gets no answer and ends after about 60 seconds (HTTP code `000` in curl).
+`401`: no or expired token. `403`: the token cannot `get` the model (each model's token is only for its own model). The `model` field is the resource name, as the dashboard's playground expects. Requests that take longer than about a minute must stream (`"stream": true`, and `curl -N`), because the cloud load balancer in front of the gateway closes a connection that sends nothing for 60 seconds (the AWS default): a non-streamed one gets no answer and ends after about 60 seconds (HTTP code `000` in curl).
 
 | Symptom | Cause and fix |
 |---|---|
@@ -626,7 +629,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' $U
 | Model stays **Setting up**, "Waiting for a worker with room" | `FailedScheduling: Insufficient cpu/memory`. Free what the picker says the model reserves on one amd64 worker, or add a node; it starts by itself |
 | Model **Error**: "keeps crashing ... OOMKilled" | The memory limit was too small (each limit is the model's memory measured idle on RHOAI 3.6 with vLLM CPU 0.24, plus 1.7 to 2.7 GiB for load): `oc logs deploy/<model>-kserve -n <project> -c main --previous`, and report the model and its peak |
 | Qwen3.5 answers without `tool_calls`, or a tool request is refused | The model is served with `--enable-auto-tool-choice --tool-call-parser qwen3_coder` (the retired Qwen3 1.7B with `hermes`); the 0.8B model often answers in text instead, so use `qwen35-2b` or `qwen35-4b` for tools. Check the options in `oc get deploy qwen35-2b-kserve -n <project> -o yaml` (env `VLLM_ADDITIONAL_ARGS`) and the vLLM log for an unknown option |
-| The embedding model refuses an input | Its context is 512 tokens; split longer text |
+| The embedding model refuses an input | Its context is its `--max-model-len`: 8192 tokens for `granite-embedding-english-r2`, 512 for the retired `granite-embedding-125m-english`; split longer text |
 | A model reads "not created by this tool" although this tool set it up | A model is the tool's only when its UID is in the tool's record (snapshot ConfigMap, key `models`). A model a pre-release 3.0.0 build set up has none, nor one made again elsewhere under the name. Delete it yourself (`oc delete llminferenceservice <model> -n <project>`, after unpublishing it on the MaaS tab), then set it up again |
 | Model details: "has no token of its own yet", and Use it shows no commands | Set up before the token objects existed: **Set up again to create its token** (only the missing objects are made); the commands appear once the token Secret is recorded. "Off: ... enable-auth is false": someone turned token authentication off in the dashboard; turn it back on there |
 | Model details: under **vLLM options**, "This tool now sets up <model> with ...", or a message says to set the model up again | The row shows the options the model runs with (its `VLLM_ADDITIONAL_ARGS`); the note means this tool's catalog changed since it was set up (for example `--enable-force-include-usage`, which MaaS needs). **Set up again** in the model card's menu runs the model's setup again in place: the same LLMInferenceService (server-side apply guarded by its resourceVersion; one this tool did not create is refused), the same project and way it is reached, the catalog's current spec, and any missing token objects. KServe restarts the model when its spec changes (3 to 5 minutes). A model reached through MaaS stays published, and is published again when its publication is missing. Read-only users do not get the menu; it is disabled while another operation runs |

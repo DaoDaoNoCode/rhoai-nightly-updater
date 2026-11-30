@@ -566,6 +566,28 @@ nobody signs in again. The template changes two things:
    models (`qwen35-0-8b`, `qwen35-2b`, `qwen35-4b`) besides the retired ones,
    whose publications it still prunes; no new verb or resource.
 
+The model catalog changes (no template change of its own beyond the
+resource names above):
+
+- **Retired models** (`qwen25-05b-instruct`, `qwen3-1-7b`,
+  `granite-embedding-125m-english`) stay where they are set up, with a
+  "retired from the catalog" note: they are used, published, unpublished,
+  deleted and set up again in place as before, but not set up in a project
+  that has none. A model set up by 4.0.1 or earlier lacks
+  `--enable-force-include-usage`, so publish refuses it: **Set up again**
+  on the Models tab adds it (the model restarts).
+- **Recipes without a model** now set up Qwen3.5 0.8B. A run recorded by
+  5.0.0-alpha.4 or earlier resumes on its own model, and only where this
+  tool still has that model in the project.
+- **Kueue**: a ClusterQueue or the opt-in hardware profile made by an
+  earlier pre-release reads outdated when it is too small for a model
+  offered (the larger Qwen3.5 models): Clean up, then Set up again.
+- **Model registry**: a registry with the earlier sample (Qwen2.5) keeps it
+  as its sample; the registry cannot delete models, so no second one is
+  added.
+- **API clients** that delete, unpublish or check a model without naming
+  it are refused: name the model.
+
 What users notice:
 
 - **Cluster-admins** see every page as before.

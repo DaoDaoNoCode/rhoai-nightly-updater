@@ -854,7 +854,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
     <Stack hasGutter>
       {run && <StackItem><Card><CardBody><ProjectRunPanel run={run} idPrefix="user-env-run" /></CardBody></Card></StackItem>}
       <StackItem>
-        <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={offeredModels(status.data?.modelCatalog ?? [])} busy={running}
+        <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
           playgroundBlocked={recipePlaygroundBlocked(playground.data, project)} present={present}
           deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} details={details}
           connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}

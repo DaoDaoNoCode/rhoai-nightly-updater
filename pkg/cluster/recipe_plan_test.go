@@ -293,3 +293,58 @@ func TestRecipePlan_StepSecondsAreTheSteps(t *testing.T) {
 		}
 	}
 }
+
+// Resume of a run recorded before the upgrade, whose model (no model then:
+// Qwen2.5, the default of then) is retired: with no model of it from this
+// tool in the project, the plan refuses before any step runs; with the
+// tool's model there, it plans, and says what Resume does.
+func TestRecipePlan_ResumeOfARetiredModelIsCheckedFirst(t *testing.T) {
+	f, c := projectFake(t)
+	installedRHOAI(f)
+	f.putJSON(tRecipeNS, `{"metadata":{"labels":{"opendatahub.io/dashboard":"true"}}}`)
+	r, problems := recipe.ValidateRecorded([]byte(tRecipeBase + `{"rhoai":{"build":"latest","ifInstalled":"keep"},"dataScienceCluster":{"create":true},"project":{"mode":"existing","name":"recipe-dev"},"features":{"models":{"enabled":true}}}}`))
+	if len(problems) > 0 || r.Spec.Features.Models.Model != "qwen25-05b-instruct" {
+		t.Fatalf("recorded recipe %q: %v", r.Spec.Features.Models.Model, problems)
+	}
+	plan, _ := recipe.Plan(c, r, nil)
+	if !strings.Contains(problemText(plan), "Project recipe-dev has no model of it from this tool, so this run cannot finish") {
+		t.Fatalf("problems %s", problemText(plan))
+	}
+	path := "/apis/serving.kserve.io/v1alpha2/namespaces/recipe-dev/llminferenceservices/qwen25-05b-instruct"
+	f.putJSON(path, `{"metadata":{"name":"qwen25-05b-instruct","namespace":"recipe-dev","uid":"m-uid"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
+	recordModelFixture(f, path)
+	plan, _ = recipe.Plan(c, r, nil)
+	if strings.Contains(problemText(plan), "retired") {
+		t.Fatalf("problems %s", problemText(plan))
+	}
+	said := false
+	for _, w := range plan.Warnings {
+		said = said || strings.Contains(w.Message, "this run sets up qwen25-05b-instruct, which is retired from the catalog")
+	}
+	if !said {
+		t.Fatalf("warnings %+v", plan.Warnings)
+	}
+	if RecipeRetiredModel(r) != "Qwen2.5 0.5B Instruct (CPU)" {
+		t.Fatalf("retired model %q", RecipeRetiredModel(r))
+	}
+}
+
+// A project recipe's Resume whose model step would set up a retired model
+// refuses before any step when the tool has no model of it in the project;
+// its Clean up and a run with the model there go on.
+func TestProjectRecipe_ResumeOfARetiredModelIsCheckedFirst(t *testing.T) {
+	f, c := projectFake(t)
+	spec := types.ProjectRecipe{Project: "recipe-dev", Steps: []string{recipe.StepModel}, Model: "qwen3-1-7b"}
+	if got := ProjectRecipeRetiredModelProblem(c, spec); !strings.Contains(got, "has no model of it from this tool") {
+		t.Fatalf("problem %q", got)
+	}
+	if got := ProjectRecipeRetiredModelProblem(c, types.ProjectRecipe{Project: "recipe-dev", Steps: []string{recipe.StepModel}, Model: "qwen3-1-7b", Cleanup: true}); got != "" {
+		t.Fatalf("clean up: %q", got)
+	}
+	path := "/apis/serving.kserve.io/v1alpha2/namespaces/recipe-dev/llminferenceservices/qwen3-1-7b"
+	f.putJSON(path, `{"metadata":{"name":"qwen3-1-7b","namespace":"recipe-dev","uid":"m-uid"}}`)
+	recordModelFixture(f, path)
+	if got := ProjectRecipeRetiredModelProblem(c, spec); got != "" {
+		t.Fatalf("with the tool's model: %q", got)
+	}
+}

@@ -480,7 +480,7 @@ func TestModelsTeardown_DeletesTheModelThenTheGateway(t *testing.T) {
 	// uses another gateway, so it does not block.
 	mc.f.putJSON("/apis/serving.kserve.io/v1alpha2/namespaces/other/llminferenceservices/qwen35-0-8b", `{"spec":{"router":{"gateway":{"refs":[{"name":"maas-default-gateway","namespace":"openshift-ingress"}]}}}}`)
 	before := len(mc.f.mutations())
-	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Gateway: true, Project: "proj"})
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Gateway: true, Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success {
 		t.Fatalf("teardown: %+v", res)
 	}
@@ -741,7 +741,7 @@ func TestValidateModelsRequest(t *testing.T) {
 		"action must be setup, teardown, allow, disallow or check": {Action: "delete", Gateway: true},
 		"nothing to do: name the gateway, a project, or both":      {Action: "setup"},
 		"unknown model":                     {Action: "setup", Project: "p", Model: "llama"},
-		"releasedImage needs a model setup": {Action: "teardown", Project: "p", ReleasedImage: true},
+		"releasedImage needs a model setup": {Action: "teardown", Project: "p", Model: "qwen35-0-8b", ReleasedImage: true},
 		"allow takes a project only":        {Action: "allow", Gateway: true, Project: "p"},
 		"":                                  {Action: "setup", Gateway: true, Project: "p", ReleasedImage: true},
 	}
@@ -1321,7 +1321,7 @@ func TestGatewayTeardown_WaitsForRoutesOfModelsJustDeleted(t *testing.T) {
 			ensureMap(obj, "status")["listeners"] = []any{map[string]any{"name": "https-external", "attachedRoutes": attached}}
 		}
 	}
-	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Gateway: true, Project: "proj"})
+	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Gateway: true, Project: "proj", Model: "qwen35-0-8b"})
 	if !res.Success || mc.f.has(testGatewayPath) {
 		t.Fatalf("got %+v", res)
 	}

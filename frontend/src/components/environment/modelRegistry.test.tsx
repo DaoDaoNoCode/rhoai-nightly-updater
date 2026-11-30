@@ -171,6 +171,14 @@ describe("Model registry tab: the sample and refresh errors", () => {
     expect(sample).toHaveTextContent("Sample model qwen35-0-8b (the Models tab's default chat model), version v1");
   });
 
+  it("a registry from before 5.0.0 shows its Qwen2.5 sample as the sample, and offers no second one", async () => {
+    stub({ ...ready(), sample: { ...ready().sample!, model: "qwen25-05b-instruct", uri: "hf://Qwen/Qwen2.5-0.5B-Instruct:7ae557604adf67be50417f59c2c2f167def9a775", legacy: true, complete: false } });
+    renderAt("/test-resources?tab=model-registry");
+    const sample = await screen.findByRole("listitem", { name: /^Sample model/ });
+    expect(sample).toHaveTextContent("Sample model qwen25-05b-instruct, registered before 5.0.0");
+    expect(within(sample).queryByRole("button", { name: /Add the sample/ })).toBeNull();
+  });
+
   it("before setup the sample is named the same way (U4)", async () => {
     stub(absent);
     renderAt("/test-resources?tab=model-registry");

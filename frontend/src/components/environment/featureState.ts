@@ -430,11 +430,11 @@ const modelsBusy = (busy: Busy, part: "gateway" | "model", project?: string, mod
 export const DEFAULT_MODEL = "qwen35-0-8b";
 
 /** The note on a retired catalog model wherever it is listed. */
-export const RETIRED_NOTE = "Retired from the catalog: it can still be used and deleted, but not set up again.";
+export const RETIRED_NOTE = "Retired from the catalog: this model can still be used, set up again here and deleted, but it is not set up in other projects.";
 
 /** Why a retired model is not set up, naming what to choose instead. */
 export function retiredReason(c: CatalogModel | undefined): string | null {
-  return c?.retired ? `${c.displayName} was retired from this tool's catalog, so it is not set up any more. Choose another model.` : null;
+  return c?.retired ? `${c.displayName} was retired from this tool's catalog, so it is not set up where this tool has no model of it. Choose another model.` : null;
 }
 
 /** The catalog models a new setup may take (the retired ones left out). */

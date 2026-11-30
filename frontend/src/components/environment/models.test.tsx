@@ -30,7 +30,7 @@ const catalog: CatalogModel[] = [
     type: "chat", toolCalling: true, useCase: "Chat, Tool calling, Reasoning", description: "A chat model that can call tools.", downloadSize: "4.1 GB",
     args: `--max-model-len 4096 --enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3 --default-chat-template-kwargs '{"enable_thinking":false}'` },
   { name: "granite-embedding-english-r2", displayName: "Granite Embedding English R2 (CPU)", uri: "hf://ibm-granite/granite-embedding-english-r2:47ea694b257b703fee9253d75c2b1f2985180498", cpu: "2", memoryRequest: "3Gi", memory: "4Gi",
-    type: "embedding", embeddingDimension: 768, useCase: "Embeddings, Semantic search", description: "An English embedding model.", args: "--runner pooling --max-model-len 512", downloadSize: "250 MB" },
+    type: "embedding", embeddingDimension: 768, useCase: "Embeddings, Semantic search", description: "An English embedding model.", args: "--runner pooling --max-model-len 8192", downloadSize: "300 MB" },
 ];
 const withRoom = (name: string, capacityWarning: string) => catalog.map((c) => (c.name === name ? { ...c, capacityWarning } : c));
 const modelsStatus = (over: Partial<ModelsStatus> = {}): ModelsStatus => ({ dependencies: "True", preset: "v3-6-0-kserve-config-llm-template-cpu", imagePlan: "preset", catalog, ...over });
@@ -196,6 +196,16 @@ describe("Models runs and clean-up", () => {
     // Names in the token command: plain ones bare, anything else quoted.
     expect(modelTokenLine("dev", model("dev", { tokenSecret: "default-name-x-sa" }))).toContain("oc get secret default-name-x-sa -n dev ");
     expect(modelTokenLine("d$(id)", model("dev", { tokenSecret: "a'b" }))).toContain(`oc get secret 'a'\\''b' -n 'd$(id)' `);
+  });
+
+  it("an embedding model's input limit is its live --max-model-len, else the catalog's", () => {
+    const r2 = catalog.find((c) => c.name === "granite-embedding-english-r2")!;
+    const live = model("dev", { name: r2.name, tokenSecret: "default-name-granite-embedding-english-r2-sa", url: "https://inference.apps.example.com/dev/granite-embedding-english-r2" });
+    const { unmount } = render(<UseModel model={live} catalog={r2} project="dev" onMaaS={() => undefined} readOnly={false} baseReason={null} onSetUpAgain={() => undefined} />);
+    expect(screen.getByText(/Inputs longer than 8192 tokens are refused/)).toBeInTheDocument();
+    unmount();
+    render(<UseModel model={{ ...live, vllmArgs: "--runner pooling --max-model-len 512" }} catalog={r2} project="dev" onMaaS={() => undefined} readOnly={false} baseReason={null} onSetUpAgain={() => undefined} />);
+    expect(screen.getByText(/Inputs longer than 512 tokens are refused/)).toBeInTheDocument();
   });
 
   it("a model whose served name the backend withholds shows no commands", () => {
@@ -625,12 +635,16 @@ describe("Models tab", () => {
     expect(screen.queryByRole("option", { name: /Qwen3 1.7B/ })).not.toBeInTheDocument();
     cleanup();
     renderAt("/test-resources?tab=models&project=dev&model=qwen3-1-7b");
-    expect((await screen.findAllByText(/Retired from the catalog: it can still be used and deleted, but not set up again\./)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/Retired from the catalog: this model can still be used, set up again here and deleted/)).length).toBeGreaterThan(0);
+    // This tool's model of it is set up again in place: the token repair is offered, and says so.
+    const use = await screen.findByRole("region", { name: "Use it" });
+    expect(within(use).getByText(/set up again here in place, with the options of its catalog entry/)).toBeInTheDocument();
+    expect(within(use).getByRole("button", { name: "Set up again to create its token" })).not.toHaveAttribute("aria-disabled", "true");
     fireEvent.click(await screen.findByRole("button", { name: "Model" }));
     expect(await screen.findByRole("option", { name: /Qwen3 1.7B/ })).toHaveTextContent("Retired from the catalog");
     cleanup();
     renderAt("/test-resources?tab=models&project=other&model=qwen3-1-7b");
-    expect((await screen.findAllByText(/was retired from this tool's catalog, so it is not set up any more/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/was retired from this tool's catalog, so it is not set up where this tool has no model of it/)).length).toBeGreaterThan(0);
     // No way to reach it is offered, and its setup is not offered either.
     expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
   });
@@ -646,7 +660,7 @@ describe("Models tab", () => {
     fireEvent.click(await screen.findByRole("option", { name: /Granite Embedding/ }));
     const part = await screen.findByRole("listitem", { name: "Granite Embedding English R2 (CPU)" });
     expect(within(part).getByText(/An embedding model: it turns text into vectors of 768 numbers/)).toBeInTheDocument();
-    expect(within(part).getByText("--runner pooling --max-model-len 512")).toBeInTheDocument();
+    expect(within(part).getByText("--runner pooling --max-model-len 8192")).toBeInTheDocument();
     // One "Use case" row, as the dashboard names it; no "Type" and "For" saying the same twice.
     const details = part.querySelector<HTMLElement>('dl[aria-label="Model details"]')!;
     expect(within(details).getByText("Use case")).toBeInTheDocument();

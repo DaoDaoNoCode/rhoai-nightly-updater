@@ -312,7 +312,9 @@ export const ProjectRecipeCard: React.FC<{
   // target defaults to a permitted one, the catalog's default first.
   const targets = useCapabilityTargets(project, "models.setup");
   const permitted = (name: string) => !targets || !!targets[name]?.allowed;
-  const orderedCatalog = [...catalog.filter((m) => m.default), ...catalog.filter((m) => !m.default)];
+  // New runs take the models offered; a recorded run may name a retired one.
+  const offered = catalog.filter((m) => !m.retired);
+  const orderedCatalog = [...offered.filter((m) => m.default), ...offered.filter((m) => !m.default)];
   const defaultModel = orderedCatalog.find((m) => permitted(m.name) && !deployedModels.includes(m.name))?.name ?? orderedCatalog.find((m) => permitted(m.name))?.name ?? orderedCatalog[0]?.name ?? "";
   const chosenModel = model || defaultModel;
   const modelName = (name: string) => catalog.find((m) => m.name === name)?.displayName ?? name;
@@ -475,6 +477,11 @@ export const ProjectRecipeCard: React.FC<{
                           </HelperText>
                         </StackItem>
                       </Stack>
+                    </StackItem>
+                  )}
+                  {canResume && run.projectRecipe?.model && catalog.some((m) => m.name === run.projectRecipe?.model && m.retired) && (
+                    <StackItem>
+                      <Content component="p">This run sets up {modelName(run.projectRecipe.model)}, which is retired from the catalog: Resume finishes only where this tool already has that model in {project}.</Content>
                     </StackItem>
                   )}
                   {(canResume || canCleanup) && (

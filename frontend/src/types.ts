@@ -2145,6 +2145,8 @@ export interface ModelRegistrySample {
   state?: string;
   id?: string;
   uri: string;
+  /** Only the sample of before 5.0.0 is registered (model names it); the registry cannot delete it. */
+  legacy?: boolean;
   problem?: string;
 }
 
@@ -2479,6 +2481,8 @@ export interface RecipeRunStatus {
   cleanup?: CleanupRequest;
   /** Removing the offered distributed workloads setup also turns the dashboard's Kueue setting back, which the run turned on. */
   cleanupKueueSetting?: boolean;
+  /** The model the run sets up when the catalog retired it since the run started (Resume says so). */
+  retiredModel?: string;
   /** The projects recipes created (this run's and earlier ones') that the cluster has now, once no run runs. */
   projects?: RecipeOwnedProject[];
   /** Why those could not be read (none is offered then). */

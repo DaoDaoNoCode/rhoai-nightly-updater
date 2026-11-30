@@ -148,7 +148,7 @@ func TestModelsTeardown_ReleaseChecksAgainAfterAConflict(t *testing.T) {
 		setListeners(t, mc, namesList("openshift-ingress", "proj", "late"))
 		mc.f.putJSON("/apis/serving.kserve.io/v1alpha2/namespaces/proj/llminferenceservices/granite", `{"spec":{"router":{"route":{},"gateway":{}}}}`)
 	})
-	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj"})
+	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
 	if !*edited {
 		t.Fatal("the gateway was never written")
 	}

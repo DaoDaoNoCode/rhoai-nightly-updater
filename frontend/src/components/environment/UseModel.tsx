@@ -34,7 +34,7 @@ export const NotFoundNote: React.FC<{ name: string }> = ({ name }) => (
  * tool did not set up (its token is the dashboard's). Never the user's
  * own token: a model's pod is in a project its editors control.
  */
-const NoModelCommands: React.FC<{ model: ModelState; project: string; readOnly: boolean; baseReason: string | null; onSetUpAgain: () => void }> = ({ model, project, readOnly, baseReason, onSetUpAgain }) => {
+const NoModelCommands: React.FC<{ model: ModelState; retired: boolean; project: string; readOnly: boolean; baseReason: string | null; onSetUpAgain: () => void }> = ({ model, retired, project, readOnly, baseReason, onSetUpAgain }) => {
   const name = model.name!;
   if (model.managedByTool !== true) {
     return (
@@ -47,7 +47,7 @@ const NoModelCommands: React.FC<{ model: ModelState; project: string; readOnly: 
     <Stack hasGutter>
       <StackItem>
         <Content component="p">
-          The model has no token of its own yet, so there are no commands to call it: it was set up before this tool made the dashboard&apos;s token for each model. Setting it up again creates ServiceAccount <code>{tokenSA(name)}</code>, which may only call this model, and its token Secret <code>default-name-{tokenSA(name)}</code>; nothing else changes.
+          The model has no token of its own yet, so there are no commands to call it: it was set up before this tool made the dashboard&apos;s token for each model. Setting it up again creates ServiceAccount <code>{tokenSA(name)}</code>, which may only call this model, and its token Secret <code>default-name-{tokenSA(name)}</code>{retired ? <>. The model is retired from the catalog, so it is set up again here in place, with the options of its catalog entry (it restarts); it is not set up anywhere else.</> : "; nothing else changes."}
         </Content>
       </StackItem>
       <StackItem>
@@ -87,6 +87,8 @@ export const UseModel: React.FC<{ model: ModelState; catalog?: CatalogModel; pro
       </TabSection>
     );
   }
+  // The live model's own --max-model-len first: it runs with what it was set up with.
+  const inputLimit = maxTokens(model.vllmArgs) ?? maxTokens(c?.args);
   return (
     <TabSection title="Use it" id="models-use">
       {callCheckFailed(model) && (
@@ -120,7 +122,7 @@ export const UseModel: React.FC<{ model: ModelState; catalog?: CatalogModel; pro
                 <StackItem><NotFoundNote name={name} /></StackItem>
               </Stack>
             ) : !token ? (
-              <NoModelCommands model={model} project={project} readOnly={readOnly} baseReason={baseReason} onSetUpAgain={onSetUpAgain} />
+              <NoModelCommands model={model} retired={!!c?.retired} project={project} readOnly={readOnly} baseReason={baseReason} onSetUpAgain={onSetUpAgain} />
             ) : (
               <Stack hasGutter>
                 <StackItem>
@@ -130,7 +132,7 @@ export const UseModel: React.FC<{ model: ModelState; catalog?: CatalogModel; pro
                 </StackItem>
                 <StackItem><CopyableCode id="models-curl" label="the commands" code={embedding ? embeddingCurl(url, name, token) : modelCurl(url, name, token)} /></StackItem>
                 {!embedding && <StackItem><Content component="p">Requests that take longer than about a minute must stream (<code>{`"stream": true`}</code>), because the cloud load balancer closes a connection that sends nothing for 60 seconds (the AWS default).</Content></StackItem>}
-                {embedding && <StackItem><Content component="p">The answer holds one vector of {c?.embeddingDimension ?? "fixed"} numbers per input text, under <code>data[].embedding</code>. Inputs longer than {maxTokens(c?.args) ? `${maxTokens(c?.args)} tokens` : "the model's limit"} are refused.</Content></StackItem>}
+                {embedding && <StackItem><Content component="p">The answer holds one vector of {c?.embeddingDimension ?? "fixed"} numbers per input text, under <code>data[].embedding</code>. Inputs longer than {inputLimit ? `${inputLimit} tokens` : "the model's limit"} are refused.</Content></StackItem>}
                 <StackItem><NotFoundNote name={name} /></StackItem>
               </Stack>
             )}
