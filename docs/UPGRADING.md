@@ -542,7 +542,8 @@ namespace, which never deleted it; deploy and upgrade remove it.
 
 ## Upgrade to v5.0.0
 
-5.0.0 is a MAJOR release (template revision 8): run its `install.sh` (or
+5.0.0 is a MAJOR release (template revision 9; its pre-releases up to
+alpha.3 have revision 8 and need the redeploy too): run its `install.sh` (or
 `git checkout v5.0.0 && make upgrade`) as for 4.0.0. Sessions are kept;
 nobody signs in again. The template changes two things:
 
@@ -558,7 +559,9 @@ nobody signs in again. The template changes two things:
 2. **The ServiceAccount loses rules it no longer uses**: `get` on the MLflow
    samples' names, on ConfigMap `gen-ai-aa-custom-model-endpoints`, and on
    InferenceServices. The Playground and MLflow samples status now read with
-   the signed-in user's own token. It gains nothing.
+   the signed-in user's own token. It gains only `list` rules for reads:
+   the Observability tab's status (LokiStacks, PersesDashboards,
+   StorageClasses) and Diagnostics' Aggregated APIs (APIServices).
 
 What users notice:
 

@@ -21,7 +21,17 @@ var HandleDebug = withAuth(func(c *cluster.Client, w http.ResponseWriter, r *htt
 })
 
 // HandleDiagnostics runs cluster health checks and returns a diagnostic report.
-var HandleDiagnostics = withAuth(diagnosticsHandler(cluster.RunDiagnostics))
+// The route is admin-only (getRouteTiers), so the client also carries the
+// signed-in admin's own client (attachSignedInUser): what holds kserve
+// (ModelExpressServers) is read with it, as the leftovers fix reads it
+// later, so both see the same.
+var HandleDiagnostics = withAuth(func(c *cluster.Client, w http.ResponseWriter, r *http.Request) {
+	attachSignedInUser(c, r)
+	diagnosticsHandler(runDiagnostics)(c, w, r)
+})
+
+// runDiagnostics is what HandleDiagnostics runs (a test replaces it).
+var runDiagnostics = cluster.RunDiagnostics
 
 // HandleDiagnosticsGitOps is HandleDiagnostics in the gitops profile:
 // without the pull-secret check (cluster.DiagnoseClusterGitOps).

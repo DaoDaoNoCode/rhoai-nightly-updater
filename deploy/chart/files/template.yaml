@@ -221,6 +221,12 @@ objects:
       - apiGroups: ["admissionregistration.k8s.io"]
         resources: ["validatingwebhookconfigurations", "mutatingwebhookconfigurations"]
         verbs: ["list"]
+      # Aggregated APIs (diagnostics): the APIServices' Available
+      # condition. List only; an APIService holds no credential (SECURITY.md,
+      # "Reading APIServices").
+      - apiGroups: ["apiregistration.k8s.io"]
+        resources: ["apiservices"]
+        verbs: ["list"]
       # DSC schema check and the CRD conversion scans (diagnostics)
       - apiGroups: ["apiextensions.k8s.io"]
         resources: ["customresourcedefinitions"]
@@ -652,7 +658,7 @@ objects:
                 # Must match api.ExpectedTemplateRevision; bump both when a
                 # template change matters to the running code.
                 - name: TEMPLATE_REVISION
-                  value: "8"
+                  value: "9"
                 # The update check (GET /api/update-check).
                 - name: IMAGE_REPOSITORY
                   value: ${IMAGE_REPOSITORY}

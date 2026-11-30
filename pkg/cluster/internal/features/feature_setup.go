@@ -1340,13 +1340,28 @@ func restoreCheck(c *kube.Client, rec prereqRecord, dscRead rhoai.DSCRead, key s
 		return restoreVerdict{refusal: fmt.Sprintf("Cannot tell whether anything still uses %s, so it stays %s: %v.%s", key, componentOnState(key), err, kube.TemplateHint(err)), code: kube.ErrorCodeFromK8sErr(err)}
 	}
 	if len(users) > 0 {
-		shown := users
-		if len(shown) > 3 {
-			shown = append(append([]string{}, users[:3]...), fmt.Sprintf("%d more", len(users)-3))
-		}
-		return restoreVerdict{kept: fmt.Sprintf("%s (in use: %s)", key, kube.JoinTitles(shown))}
+		return restoreVerdict{kept: inUseKept(key, users)}
 	}
 	return restoreVerdict{restore: true, prev: prev}
+}
+
+// inUseKept words a component kept because users use it.
+func inUseKept(key string, users []string) string {
+	shown := users
+	if len(shown) > 3 {
+		shown = append(append([]string{}, users[:3]...), fmt.Sprintf("%d more", len(users)-3))
+	}
+	return fmt.Sprintf("%s (in use: %s)", key, kube.JoinTitles(shown))
+}
+
+// removalUsersNow is dsc.RemovalUsers (RestoreReviewedComponents names its
+// DataScienceCluster dsc).
+func removalUsersNow(c *kube.Client, key string) ([]string, error) { return dsc.RemovalUsers(c, key) }
+
+// usesRemovalUsers: restoreCheck decides key's users with dsc.RemovalUsers
+// (not the model registry or Kueue keys, which have their own lists).
+func usesRemovalUsers(key string) bool {
+	return !slices.Contains(envkit.ModelRegistryComponent.Keys, key) && key != envkit.KueueComponent.Keys[0]
 }
 
 // RestoreComponents turns the given components back to what they were
@@ -1444,11 +1459,25 @@ func RestoreReviewedComponents(c *kube.Client, keys []string, reviewed map[strin
 	for _, key := range todo {
 		for attempt := 1; ; attempt++ {
 			v := restoreVerdict{restore: true, prev: kube.FirstNonEmpty(rec.Components[key].Previous, "Removed")}
+			fresh := false
 			if checkedOn[key] != reads {
 				if v = restoreCheck(c, rec, dsc, key, reviewedOf(reviewed, key)); v.refusal != "" {
 					return stop(v.refusal, v.code)
 				}
 				checkedOn[key] = reads
+				fresh = true
+			}
+			// What uses the component is read again right before its
+			// write when the checks above were made earlier: a model or a
+			// ModelExpressServer made since would hang the module's removal.
+			if v.restore && !fresh && usesRemovalUsers(key) {
+				users, err := removalUsersNow(c, key)
+				if err != nil {
+					return stop(fmt.Sprintf("Cannot tell whether anything still uses %s, so it stays %s: %v.%s", key, componentOnState(key), err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err))
+				}
+				if len(users) > 0 {
+					v = restoreVerdict{kept: inUseKept(key, users)}
+				}
 			}
 			if !v.restore {
 				apply(key, v)
