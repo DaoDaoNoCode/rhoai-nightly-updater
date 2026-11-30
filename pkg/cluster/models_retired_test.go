@@ -253,9 +253,27 @@ func TestUpgrade_RequestsWithoutAModelAreRefused(t *testing.T) {
 	}
 }
 
-// The in-place setup of a retired model writes only the model it checked:
-// an apply that conflicts, after which the model is gone, does not create
-// it anew (no POST); the run says so plainly.
+// onRetiredWrite runs change once, under the fake's lock, just before
+// the first real (not dry-run) JSON Patch of the model at path: another
+// actor changing the model between the setup's check and its write.
+func onRetiredWrite(mc *modelsCluster, path string, change func(k fakeKey)) {
+	done := false
+	mc.f.beforeRequest = func(r *http.Request) {
+		if done || r.Method != http.MethodPatch || r.URL.Path != path || r.Header.Get("Content-Type") != "application/json-patch+json" || r.URL.Query().Get("dryRun") != "" {
+			return
+		}
+		done = true
+		mc.f.mu.Lock()
+		defer mc.f.mu.Unlock()
+		k, _ := parseFakePath(path)
+		change(k)
+	}
+}
+
+// The in-place setup of a retired model is one update of the model it
+// checked, never a create: a model deleted between the check and the
+// write stays absent (no POST, no create by the write itself), and the run
+// says so plainly.
 func TestUserProjectModel_RetiredSetUpAgainNeverCreates(t *testing.T) {
 	mc := newModelsCluster(t)
 	refuseFactsToTheUser(mc)
@@ -265,17 +283,9 @@ func TestUserProjectModel_RetiredSetUpAgainNeverCreates(t *testing.T) {
 	mc.f.mu.Lock()
 	before := len(mc.f.calls)
 	mc.f.mu.Unlock()
-	mc.f.beforeRequest = func(r *http.Request) {
-		if r.Method == http.MethodPatch && r.URL.Path == path && strings.HasPrefix(r.Header.Get("Content-Type"), "application/apply-patch") && r.URL.Query().Get("dryRun") == "" {
-			mc.f.mu.Lock()
-			k, _ := parseFakePath(path)
-			delete(mc.f.objects, k)
-			mc.f.fail["PATCH "+path] = http.StatusConflict
-			mc.f.mu.Unlock()
-		}
-	}
+	onRetiredWrite(mc, path, func(k fakeKey) { delete(mc.f.objects, k) })
 	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name})
-	if res.Success || !strings.Contains(res.Message, "set up again only in place, so it was not created anew") {
+	if res.Success || !strings.Contains(res.Message, "is gone: it was deleted while it was being set up again") || !strings.Contains(res.Message, "nothing was created") {
 		t.Fatalf("set up again over a model gone: %+v", res)
 	}
 	mc.f.mu.Lock()
@@ -285,9 +295,37 @@ func TestUserProjectModel_RetiredSetUpAgainNeverCreates(t *testing.T) {
 		if call.Method == http.MethodPost && strings.HasSuffix(call.Path, "/llminferenceservices") {
 			t.Fatalf("the retired model was created anew: %s %s", call.Method, call.Path)
 		}
+		if call.Path == path && call.Method == http.MethodPatch && call.ContentType != "application/json-patch+json" {
+			t.Fatalf("a write that can create was sent: %s %s", call.ContentType, call.Path)
+		}
 	}
 	if mc.f.has(path) {
 		t.Fatal("the retired model is there again")
+	}
+}
+
+// A model changed by someone else while it is set up again (here a
+// cluster-admin turns token authentication on, same UID) is not written
+// over with the stale plan: its token authentication stays on, nothing is
+// retried, and the run says to review it and try again.
+func TestUserProjectModel_RetiredSetUpAgainStopsWhenTheModelChanged(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	const name = "qwen3-1-7b"
+	userSetUpBeforeRetirement(t, mc, name)
+	path := testModelsBase + name
+	onRetiredWrite(mc, path, func(k fakeKey) {
+		meta := ensureMap(mc.f.objects[k], "metadata")
+		ensureMap(meta, "annotations")[serving.EnableAuthAnnot] = "true"
+		mc.f.bumpRV(meta)
+	})
+	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name})
+	if res.Success || !strings.Contains(res.Message, "changed while it was being set up again, so it was not written over. Review it and try again. Nothing was changed.") {
+		t.Fatalf("%+v", res)
+	}
+	ann := mc.f.get(path)["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if ann[serving.EnableAuthAnnot] != "true" {
+		t.Fatalf("token authentication was turned off: %v", ann)
 	}
 }
 

@@ -261,6 +261,27 @@ describe("a project recipe", () => {
     await waitFor(() => expect(model).toBeDisabled());
   });
 
+  it("keeps the Model step off, never on the action's answer, when no model is offered or the catalog is not read", async () => {
+    for (const catalog of [[{ name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct", retired: true }], undefined] as (CatalogModel[] | undefined)[]) {
+      stubUserApi({
+        "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: catalog }),
+        "/api/resources/projects/capabilities": (url: string) => {
+          const caps: ProjectCapabilities = contract.capabilitiesUser(new URL(url, "http://x").searchParams.get("project") ?? "team-a");
+          // Allowed as a whole, with no answer per model.
+          caps.actions["models.setup"] = { ...caps.actions["models.setup"], allowed: true, targets: undefined };
+          return jsonResponse(caps);
+        },
+      });
+      const { unmount } = render(<UserProjectView project="team-a" refreshKey={0} />);
+      const region = await card();
+      const model = await within(region).findByRole("checkbox", { name: "Model" });
+      // A step without a target follows the capabilities: once one is enabled, they are loaded.
+      await waitFor(() => expect(within(region).getAllByRole("checkbox").some((c) => !(c as HTMLInputElement).disabled)).toBe(true));
+      expect(model).toBeDisabled();
+      unmount();
+    }
+  });
+
   it("warns, and does not offer a run, while another member's run is not finished", async () => {
     stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { run: recordedRun("stopped", { user: "" }), blockedByOtherRun: true })) });
     render(<UserProjectView project="team-a" refreshKey={0} />);
