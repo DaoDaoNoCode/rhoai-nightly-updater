@@ -1222,10 +1222,17 @@ func optedOutDevBuilds(items []Deployment, operator *Deployment) []types.Dashboa
 	}
 	var out []types.DashboardDevImage
 	for _, d := range items {
-		if d.Metadata.UID == operator.Metadata.UID || (dashboardOwner(d) == "" && d.Metadata.Name != DeploymentName) {
+		owned := dashboardOwner(d) != ""
+		if d.Metadata.UID == operator.Metadata.UID || (!owned && d.Metadata.Name != DeploymentName) {
 			continue
 		}
-		if value, set := managedAfterRestore(d.Metadata.Annotations); !set || value != "false" {
+		// Revert applies a legacy record only on a Dashboard-owned
+		// workload: an ownerless one keeps its live opt-out.
+		value, set := d.Metadata.Annotations[ManagedAnnotation]
+		if owned {
+			value, set = managedAfterRestore(d.Metadata.Annotations)
+		}
+		if !set || value != "false" {
 			continue
 		}
 		for _, ct := range d.Spec.Template.Spec.Containers {
@@ -1241,10 +1248,25 @@ func optedOutDevBuilds(items []Deployment, operator *Deployment) []types.Dashboa
 }
 
 // devBuildOptOutText names a workload whose opt-out keeps it on a
-// Dashboard Dev build, and says how to proceed.
+// Dashboard Dev build, and says how to proceed. The build is named by its
+// identity (ParseBuild) and repository, never by the image reference.
 func devBuildOptOutText(ns string, image types.DashboardDevImage) string {
 	return fmt.Sprintf("Deployment %s is opted out of management (%s: \"false\", which this tool did not set or has no usable record of) and container %s still runs the Dashboard Dev build %s, which the operator does not replace. Remove the opt-out (%s), then Revert to default again",
-		image.Deployment, ManagedAnnotation, image.Container, kube.TruncateText(image.CurrentImage, 120), workloadOptOutCommand(ns, image.Deployment))
+		image.Deployment, ManagedAnnotation, image.Container, devBuildWords(image), workloadOptOutCommand(ns, image.Deployment))
+}
+
+// devBuildWords names a container's Dashboard Dev build: "PR #5 (RHOAI
+// build) of quay.io/<repository>", "main (ODH build) of ...", or, for a
+// session's target that no tag names, "of the session of ...".
+func devBuildWords(image types.DashboardDevImage) string {
+	repo := "quay.io/" + image.Repository
+	switch kind, pr, flavor := ParseBuild(image.Repository, image.CurrentImage); kind {
+	case "pr":
+		return fmt.Sprintf("PR #%d (%s) of %s", pr, dashboardFlavorLabel(flavor), repo)
+	case "main":
+		return fmt.Sprintf("main (%s) of %s", dashboardFlavorLabel(flavor), repo)
+	}
+	return "of the session of " + repo
 }
 
 // workloadOptOutCommand removes the opt-out from a dashboard workload.

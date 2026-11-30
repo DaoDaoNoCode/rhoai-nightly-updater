@@ -429,11 +429,16 @@ func TestDashboardRevertStopsAtAnOptOutOnTheDevBuild(t *testing.T) {
 	d := f.workloads["notebooks-ui"]
 	d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
 	f.workloads["notebooks-ui"] = d
-	want := "Deployment notebooks-ui is opted out of management (opendatahub.io/managed: \"false\", which this tool did not set or has no usable record of) and container notebooks-ui still runs the Dashboard Dev build quay.io/opendatahub/odh-mod-arch-notebooks:odh-pr-5@"
+	// The build by its identity, never the image reference (its digest).
+	want := "Deployment notebooks-ui is opted out of management (opendatahub.io/managed: \"false\", which this tool did not set or has no usable record of) and container notebooks-ui still runs the Dashboard Dev build PR #5 (RHOAI build) of quay.io/opendatahub/odh-mod-arch-notebooks,"
 	command := "oc annotate deployment/notebooks-ui -n " + fixtureAppsNS + " opendatahub.io/managed-"
 	result, err := RevertDashboardImage(c)
 	if err != nil || result.Success || !strings.Contains(result.Message, want) || !strings.Contains(result.Message, command) || f.operator.Metadata.Annotations[dashdev.SessionAnnotation] == "" {
 		t.Fatalf("revert=%+v err=%v", result, err)
+	}
+	activity := strings.Join(f.configMapWrites, "\n")
+	if strings.Contains(result.Message, "@sha256") || strings.Contains(activity, "odh-pr-5@") || !strings.Contains(activity, "still runs the Dashboard Dev build PR #5 (RHOAI build) of quay.io/opendatahub/odh-mod-arch-notebooks") {
+		t.Fatalf("message %q, activity %s", result.Message, activity)
 	}
 	if err := dashdev.RevertForOperation(c); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("RevertForOperation: %v", err)
@@ -615,6 +620,72 @@ func TestDashboardOwnerlessHostOnADevBuildIsAnOverride(t *testing.T) {
 			t.Fatalf("RevertForOperation: %v, writes %v", err, f.writes)
 		}
 	})
+}
+
+// An ownerless dashboard Deployment keeps its live opt-out: Revert restores
+// records only on Dashboard-owned workloads, so the legacy record's value
+// says nothing of what it will be. On a dev build it is an override.
+func TestDashboardOwnerlessHostWithALegacyRecordKeepsItsOptOut(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	d := f.workloads[dashdev.DeploymentName]
+	d.Metadata.OwnerReferences = nil
+	d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false", dashdev.LegacyOriginalManagedAnnotation: `{"present":false}`}
+	d.Spec.Template.Spec.Containers[0].Image = "quay.io/opendatahub/odh-dashboard:odh-pr-5@sha256:" + strings.Repeat("e", 64)
+	f.workloads[dashdev.DeploymentName] = d
+	if active, _, err := dashdev.ActiveOperator(c); err != nil || !active {
+		t.Fatalf("active=%v err=%v", active, err)
+	}
+	if err := dashdev.RevertForOperation(c); err == nil || !strings.Contains(err.Error(), "Deployment "+dashdev.DeploymentName+" is opted out of management") {
+		t.Fatalf("RevertForOperation: %v", err)
+	}
+}
+
+// A paused workload the user opted out, whose template has the release
+// image, never rolls its pods out: both reverts stop on it (the opt-out
+// shortcut comes after the pause check).
+func TestDashboardRevertStopsAtAPausedOptedOutWorkload(t *testing.T) {
+	paused := func(f *dashboardDevFixture) {
+		d := f.workloads["notebooks-ui"]
+		d.Metadata.Annotations = map[string]string{dashdev.ManagedAnnotation: "false"}
+		d.Spec.Paused = true
+		d.Status.UpdatedReplicas = 0
+		f.workloads["notebooks-ui"] = d
+	}
+	want := "Deployment notebooks-ui is paused (spec.paused)"
+	t.Run("Revert to default", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		paused(f)
+		if result, err := RevertDashboardImage(c); err != nil || result.Success || !strings.Contains(result.Message, want) {
+			t.Fatalf("revert: %+v %v", result, err)
+		}
+	})
+	t.Run("before an RHOAI operation", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		paused(f)
+		f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = "{" // something to end
+		if err := dashdev.RevertForOperation(c); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("RevertForOperation: %v", err)
+		}
+	})
+}
+
+// A corrupt session annotation on a Platform-owned operator without any
+// legacy record: Revert to default observes once too before it removes the
+// annotation, as the revert before an operation does.
+func TestDashboardRevertWithACorruptSessionObserves(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = "{"
+	delete(f.renders, "notebooks-ui")
+	d := f.workloads["notebooks-ui"]
+	d.Spec.Template.Spec.Containers[0].Image = "quay.io/opendatahub/odh-mod-arch-notebooks:odh-pr-5@sha256:" + strings.Repeat("e", 64)
+	f.workloads["notebooks-ui"] = d
+	result, err := RevertDashboardImage(c)
+	if err != nil || result.Success || !strings.Contains(result.Message, "notebooks-ui/notebooks-ui does not run the release image yet") {
+		t.Fatalf("revert: %+v %v", result, err)
+	}
+	if f.operator.Metadata.Annotations[dashdev.SessionAnnotation] != "{" {
+		t.Fatal("the corrupt annotation was removed before the release was seen")
+	}
 }
 
 // The check before an RHOAI operation reads the dashboard workloads once and

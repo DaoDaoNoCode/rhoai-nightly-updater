@@ -270,6 +270,28 @@ func TestHardResetRefusalAfterTheRevertSaysTheSessionEnded(t *testing.T) {
 	}
 }
 
+// A module CR that appears while the Dashboard Dev session ends (the
+// revert can take minutes; the DSC spec does not change) is seen: the
+// module operators are read again after the revert, and a new refusal says
+// that only the session was ended.
+func TestHardResetReadsTheModuleOperatorsAgainAfterTheRevert(t *testing.T) {
+	f, c := teardownWorld(t)
+	t.Cleanup(dsc.SetRevertDashboardDevForTest(func(*kube.Client) (string, error) {
+		serveModules(f)
+		return "The Dashboard Dev session ended in the specs: test.", nil
+	}))
+	res, _ := runHardReset(t, c, nil)
+	if res.Success || !strings.Contains(res.Message, "Kueue default-kueue: the tool cannot identify its module operator") ||
+		!strings.HasSuffix(res.Message, " Only the Dashboard Dev session was ended; the DataScienceCluster was not changed.") {
+		t.Fatalf("result = %+v", res)
+	}
+	for _, d := range f.callsTo(http.MethodDelete, dscV3Path) {
+		if !d.dryRun() {
+			t.Fatal("deleted the DSC")
+		}
+	}
+}
+
 // The delete is bound to the DSC as reviewed: a spec change since the
 // plan refuses it (conflict), nothing is deleted.
 func TestHardResetRefusesASpecChangedSinceTheReview(t *testing.T) {

@@ -103,8 +103,11 @@ type dashboardDevFixture struct {
 	operatorGets         int
 	onEnvPatch           func(*dashboardDevFixture)
 	discovery            map[string]string
-	reads                []string
-	patchPaths           []string
+	// configMapWrites are the bodies of every ConfigMap write (the
+	// activity log among them).
+	configMapWrites []string
+	reads           []string
+	patchPaths      []string
 }
 
 func dashboardFixtureDeployment(name, container, image, owner string) dashdev.Deployment {
@@ -417,6 +420,10 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != "PATCH" {
+		if strings.Contains(r.URL.Path, "/configmaps") {
+			body, _ := io.ReadAll(r.Body)
+			f.configMapWrites = append(f.configMapWrites, string(body))
+		}
 		io.WriteString(w, `{}`)
 		return
 	}

@@ -204,7 +204,7 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 	// follows (which always needs one check, a corrupt session or not): see
 	// the operator put the release images back (and no opted-out workload
 	// left on a Dashboard Dev build) first.
-	if !observed && (len(restored) > 0 || len(kept) > 0 || len(pending) > 0 || !needReady) {
+	if !observed && (len(restored) > 0 || len(kept) > 0 || len(pending) > 0 || !needReady || sessionErr != nil) {
 		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() {
 			if err := observe(c, name+" restoring the dashboard workloads", func(c *kube.Client) (bool, string, error) {
 				return restoredCheck(c, ns, name, owner.UID, session, needReady, &seen)
@@ -213,7 +213,7 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 			}
 			logs = append(logs, back("The dashboard workloads"))
 			observed = true
-		} else if len(pending) > 0 || !needReady {
+		} else if len(pending) > 0 || !needReady || sessionErr != nil {
 			stays := ""
 			if len(pending) > 0 {
 				stays = "; this tool's record of the opt-out of " + strings.Join(pending, ", ") + " stays"

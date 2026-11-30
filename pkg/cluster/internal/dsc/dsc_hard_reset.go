@@ -349,6 +349,16 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	}
 	if note != "" {
 		r.logs = append(r.logs, note)
+		// The revert can take minutes: a module CR made meanwhile changes
+		// what the teardown waits for, so the operators are read again.
+		const ended = " Only the Dashboard Dev session was ended; the DataScienceCluster was not changed."
+		ops, refusal, err = HardResetOperators(c, v.uid)
+		if err != nil {
+			return r.fail("check", "Cannot read the module CRs the DataScienceCluster owns and their operators: "+err.Error()+"."+ended, kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites")), nil
+		}
+		if refusal != "" {
+			return r.fail("check", "A hard reset is not possible: "+refusal+"."+ended, "prerequisites"), nil
+		}
 	}
 	// Last, right before the delete, again: the revert can take minutes (a
 	// model made meanwhile would hang the teardown), and the delete is bound

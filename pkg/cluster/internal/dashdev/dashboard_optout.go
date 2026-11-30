@@ -475,6 +475,11 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 	}
 	env := dashboardOperatorEnv(current)
 	for _, image := range images {
+		// A paused Deployment whose template has the release image never
+		// rolls its pods out to it, opted out or not.
+		if d := workloads[image.Deployment]; image.CurrentImage == env[image.EnvVar] && d.Spec.Paused && !DeploymentReady(d) {
+			return false, "", fmt.Errorf("%w: %s", errObserveFailed, pausedText(ns, image.Deployment))
+		}
 		if d := workloads[image.Deployment]; optedOut(&d) {
 			// The operator leaves it alone by design (Revert reports the
 			// annotation it could not remove), and waiting cannot change
@@ -487,9 +492,6 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 		}
 		if image.CurrentImage != env[image.EnvVar] {
 			return false, image.Deployment + "/" + image.Container + " does not run the release image yet", nil
-		}
-		if d := workloads[image.Deployment]; d.Spec.Paused && !DeploymentReady(d) {
-			return false, "", fmt.Errorf("%w: %s", errObserveFailed, pausedText(ns, image.Deployment))
 		}
 		if !DeploymentReady(workloads[image.Deployment]) {
 			if needReady {

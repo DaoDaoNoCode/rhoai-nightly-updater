@@ -734,9 +734,12 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   Dev page still waits for Ready. Both refuse a paused Deployment whose
   rollout is not done (`spec.paused`), naming it and `oc rollout resume`.
   The hard reset ends the session only after its refusal checks, so a
-  refusal still means nothing was changed; the check right before its
-  delete runs again after the revert and, when it refuses then, says that
-  only the session was ended.
+  refusal still means nothing was changed; the module operators and the
+  check right before its delete are read again after the revert and, when
+  they refuse then, say that only the session was ended. A corrupt session
+  annotation is removed only after one check. A message about an opt-out
+  on a Dashboard Dev build names the build (PR or main, flavor,
+  repository), not its image reference.
 - **Revert to default keeps its record of a legacy opt-out until the
   release is back.** A Revert that restored `opendatahub.io/managed` on a
   workload of this tool's legacy PR flow removed the record at once; when
