@@ -568,9 +568,11 @@ func KeycloakAdminKeyCommands(infra string, users []string) string {
 	b.WriteString("oc port-forward -n \"$NS\" svc/maas-api 18443:\"$PORT\" >/dev/null & PF=$!; sleep 2\n")
 	for _, u := range users {
 		hdr := "-H 'X-MaaS-Username: " + u + "' -H 'X-MaaS-Group: [\"system:authenticated\",\"" + keycloakUsersGroup + "\"]'"
-		b.WriteString("# " + u + ": list its active keys, then revoke each id listed\n")
 		if keycloakIsLegacyName(u) {
-			b.WriteString("# Caution: this lists every key owned by the name " + u + ", also an OpenShift user's of that name: revoke only keys created after the realm was connected that a test user made\n")
+			b.WriteString("# " + u + ": list its active keys, then revoke only keys you can attribute to the test user (made after the realm was connected)\n")
+			b.WriteString("# Caution: this lists every key owned by the name " + u + ", also an OpenShift user's of that name\n")
+		} else {
+			b.WriteString("# " + u + ": list its active keys, then revoke each id listed\n")
 		}
 		b.WriteString("curl -sk " + hdr + " -H 'Content-Type: application/json' \\\n  -d '{\"filters\":{\"username\":\"" + u + "\",\"status\":[\"active\"],\"includeEphemeral\":true}}' \"$SCHEME://localhost:18443/v1/api-keys/search\"\n")
 		b.WriteString("curl -sk " + hdr + " -X DELETE \"$SCHEME://localhost:18443/v1/api-keys/<id>\"\n")

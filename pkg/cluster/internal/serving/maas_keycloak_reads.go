@@ -663,15 +663,21 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 		// accepting the realm (DropVerified) and this read of its AuthPolicy
 		// succeeded: a listing before proves nothing.
 		readNow := gatewayErr == nil && gatewayRead
-		dropped := !st.Connected && rec.AuthIssuerPending == "" && !st.GatewayNamesRealm && (rec.Issuer == "" || (readNow && rec.DropVerified == rec.Issuer))
+		dropped := !st.Connected && rec.AuthIssuerPending == "" && !st.GatewayNamesRealm && readNow && rec.Issuer != "" && rec.DropVerified == rec.Issuer
 		line := "Try again to revoke the MaaS API keys of " + users + " (each with its own token); the MaaS gateway still accepts the realm"
 		switch {
+		case !st.Connected && rec.Issuer == "":
+			line = "This tool cannot check yet whether MaaS dropped the realm: no issuer of the realm is recorded. Run Clean up again; the commands that list the keys of " + users + " are shown once it can check"
 		case !st.Connected && gatewayErr != nil:
 			line = "This tool cannot check whether MaaS dropped the realm now; try again. The commands that list the keys of " + users + " are shown once it can"
 		case dropped:
 			infra, _ := MaaSInfraNamespace(c)
 			st.KeysCommands = KeycloakAdminKeyCommands(infra, rec.KeysUnverified)
-			line = "List the MaaS API keys of " + users + " with the commands and revoke any listed (MaaS no longer accepts the realm's tokens, so Clean up cannot check them), then forget them"
+			revoke := "revoke any listed"
+			if keycloakLegacyCaution(rec.KeysUnverified) != "" {
+				revoke = "revoke only keys you can attribute to the test user (made after the realm was connected)"
+			}
+			line = "List the MaaS API keys of " + users + " with the commands and " + revoke + " (MaaS no longer accepts the realm's tokens, so Clean up cannot check them), then forget them"
 		case !st.Connected:
 			line = "Run Clean up again: it waits until the MaaS gateway no longer accepts the realm, then gives the commands that list the keys of " + users
 		}

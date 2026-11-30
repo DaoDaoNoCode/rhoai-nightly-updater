@@ -777,6 +777,14 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		m.Step("keycloak-check", "success", "Nothing to clean up")
 		return m.Done("This tool's record names nothing of a test sign-in to clean up.")
 	}
+	// An issuer recovered from the tenant's mark is recorded: what the
+	// gateway wait and the key commands check stays known on a retry.
+	if rec.Issuer == "" && expected != "" {
+		rec.Issuer = expected
+		if err := writeKeycloakRecord(c, rec); err != nil {
+			return m.Fail("keycloak-check", err.Error()+" Nothing was changed.", keycloakCode(err), "record write failed")
+		}
+	}
 	m.Step("keycloak-check", "success", "Found what Set up created")
 	var kept []string
 
@@ -1095,8 +1103,13 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 			}
 			why = keyLines + "; a key made " + when + " cannot be ruled out, and keys outlive the realm"
 		}
-		msg := done + " Not verified: " + why + ". The MaaS gateway no longer accepts the realm: list their keys with the commands in the log (they do not cross the MaaS gateway), revoke any listed, then choose that you revoked them on the MaaS tab."
-		if caution := keycloakLegacyCaution(rec.KeysUnverified); caution != "" {
+		revoke := "revoke any listed"
+		caution := keycloakLegacyCaution(rec.KeysUnverified)
+		if caution != "" {
+			revoke = "revoke only keys you can attribute to the test user (made after the realm was connected)"
+		}
+		msg := done + " Not verified: " + why + ". The MaaS gateway no longer accepts the realm: list their keys with the commands in the log (they do not cross the MaaS gateway), " + revoke + ", then choose that you revoked them on the MaaS tab."
+		if caution != "" {
 			msg += " " + caution
 		}
 		res, _ := m.Fail("keycloak-keys", msg, "keys_unverified", "keys not verified")
@@ -1120,7 +1133,7 @@ func keycloakConfirmRefusal(c *kube.Client, rec KeycloakRecord, tenantNames bool
 	case rec.AuthIssuerPending != "" || (expected != "" && rec.DropVerified != expected):
 		return "the MaaS gateway was not yet seen to stop accepting the realm"
 	case expected == "":
-		return ""
+		return "no issuer of the realm is recorded, so this tool cannot check that MaaS dropped it"
 	}
 	auth, err := readKeycloakGatewayAuth(c, []string{expected})
 	switch {

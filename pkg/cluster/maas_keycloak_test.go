@@ -1693,7 +1693,9 @@ func TestKeycloakLegacyRealmRetryKeepsTheNames(t *testing.T) {
 	res, _ := k.run(t, "teardown")
 	if res.ErrorCode != "keys_unverified" || k.f.has(kcCR) || !strings.Contains(strings.Join(res.Logs, "\n"), "at least 100 active key(s) listed") ||
 		!strings.Contains(res.Message, "Caution: listing the keys of rnu-kc-org-admin, rnu-kc-org-member, rnu-kc-no-org shows every key owned by that user name") ||
-		!strings.Contains(strings.Join(res.Logs, "\n"), "# Caution: this lists every key owned by the name rnu-kc-org-admin") {
+		!strings.Contains(strings.Join(res.Logs, "\n"), "# Caution: this lists every key owned by the name rnu-kc-org-admin") ||
+		!strings.Contains(res.Message, "revoke only keys you can attribute to the test user (made after the realm was connected)") || strings.Contains(res.Message, "revoke any listed") ||
+		!strings.Contains(strings.Join(res.Logs, "\n"), "# rnu-kc-org-admin: list its active keys, then revoke only keys you can attribute") {
 		t.Fatalf("first: %+v", res)
 	}
 	res, _ = k.run(t, "teardown")
@@ -1726,4 +1728,56 @@ func TestKeycloakStatusHidesKeyCommandsWithoutAGatewayRead(t *testing.T) {
 	if st.KeysCommands != "" || !strings.HasPrefix(st.CleanupPlan[0], "This tool cannot check whether MaaS dropped the realm now; try again") {
 		t.Fatalf("failed read: %+v", st)
 	}
+}
+
+// Keys unverified with no issuer recorded: the status cannot check that
+// MaaS dropped the realm, so it gives no commands (and so no confirmation),
+// with or without a read of the AuthPolicy; the run refuses a confirmation.
+// An issuer Clean up recovers from the tenant's mark is recorded.
+func TestKeycloakNoIssuerNoKeyCommands(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" {
+		t.Fatalf("%+v", res)
+	}
+	rec := k.record(t)
+	rec.Issuer = ""
+	data, _ := json.Marshal(rec)
+	if err := serving.WriteKeycloakRecordForTest(k.u, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	for _, fail := range []bool{false, true} {
+		if fail {
+			k.f.fail["GET /apis/kuadrant.io/v1/namespaces/openshift-ingress/authpolicies"] = http.StatusInternalServerError
+		}
+		st, _ := GetKeycloakStatus(k.u)
+		if st.KeysCommands != "" || !strings.HasPrefix(st.CleanupPlan[0], "This tool cannot check yet whether MaaS dropped the realm") {
+			t.Fatalf("read failed %v: %+v", fail, st)
+		}
+	}
+	delete(k.f.fail, "GET /apis/kuadrant.io/v1/namespaces/openshift-ingress/authpolicies")
+	res, err := RunKeycloak(k.u, types.KeycloakRequest{Action: "teardown", ConfirmKeysRevoked: true}, func(UpdateStepEvent) {})
+	if err != nil || res.Success || len(k.record(t).KeysUnverified) != 3 {
+		t.Fatalf("confirmed without an issuer: %+v %v", res, err)
+	}
+}
+
+// Clean up records the issuer it recovers from the tenant's mark.
+func TestKeycloakCleanupRecordsTheIssuerFromTheMark(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	rec := k.record(t)
+	issuer := rec.Issuer
+	rec.Issuer = ""
+	data, _ := json.Marshal(rec)
+	if err := serving.WriteKeycloakRecordForTest(k.u, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := k.run(t, "teardown"); res.ErrorCode != "keys_unverified" || k.record(t).Issuer != issuer {
+		t.Fatalf("%+v %+v", res, k.record(t))
+	}
+	if st, _ := GetKeycloakStatus(k.u); st.KeysCommands == "" {
+		t.Fatalf("status: %+v", st)
+	}
+	k.finish(t)
 }
