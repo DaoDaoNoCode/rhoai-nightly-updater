@@ -156,8 +156,12 @@ func TestAPIServices_DeletionOnlyWhenServiceAndOwnerAreGone(t *testing.T) {
 		ev[name] = line
 	}
 	if got := ev["v1.leftover.example.io"]; !strings.HasSuffix(got, "; made by the CSV openshift-operators/leftover.v1 (olm.owner), which no longer exists; "+
-		"it is likely left over: if oc get csv -n openshift-operators shows no newer CSV of that operator, delete it yourself with oc delete apiservice v1.leftover.example.io") {
+		"its Service is still gone and nothing else owns it, so it is likely left over: if oc get csv -n openshift-operators shows no newer CSV of that operator, delete it yourself with oc delete apiservice v1.leftover.example.io") {
 		t.Errorf("leftover: %q", got)
+	}
+	// The Service was read again before the removal was suggested.
+	if n := len(f.requests("GET", svcPath("openshift-operators", "leftover-api"))); n != 1 {
+		t.Errorf("Service read %d times", n)
 	}
 	for name, owner := range map[string]string{
 		"v1.running.example.io":     "made by the CSV ops/running.v2 (olm.owner), which is present (phase Failed)",
@@ -337,5 +341,89 @@ func TestAPIServices_InBothProfiles(t *testing.T) {
 	}
 	if !full || !gitops {
 		t.Errorf("in the full profile: %v, in the gitops profile: %v", full, gitops)
+	}
+}
+
+// Removal needs evidence read now: a condition that still says
+// ServiceNotFound while the Service exists again, a Service that cannot be
+// read now, and an owner reference all keep the advice investigative.
+func TestAPIServices_RemovalNeedsFreshEvidence(t *testing.T) {
+	pinAPIServiceClock(t)
+	f, c := newFakeAPI(t)
+	serveAPIServices(f,
+		apiSvc{name: "v1.back.example.io", svc: "ops/back-api", status: "False", reason: "ServiceNotFound", labels: olmLabels("back.v1", "ops")},
+		apiSvc{name: "v1.unread.example.io", svc: "ops/unread-api", status: "False", reason: "ServiceNotFound", labels: olmLabels("unread.v1", "ops")},
+		apiSvc{name: "v1.owned.example.io", svc: "ops/owned-api", status: "False", reason: "ServiceNotFound", labels: olmLabels("owned.v1", "ops"),
+			owners: []map[string]any{{"kind": "Deployment", "name": "owned-operator"}}},
+	)
+	f.json("GET", svcPath("ops", "back-api"), http.StatusOK, `{"metadata":{"name":"back-api"}}`)
+	f.status("GET", svcPath("ops", "unread-api"), http.StatusInternalServerError, "InternalError")
+
+	out := diagnostics.CheckAPIServices(c)
+	assertWrites(t, f)
+	p := problemByID(out, "apiservice-unavailable")
+	if p == nil || len(p.Evidence) != 3 {
+		t.Fatalf("problems = %+v", out.Problems)
+	}
+	if strings.Contains(strings.Join(p.Evidence, ""), "oc delete") {
+		t.Errorf("a removal is suggested: %q", p.Evidence)
+	}
+	for i, want := range []string{
+		"which no longer exists; its Service exists again, so the API server has not checked it since: run Diagnostics again in a minute (no removal is suggested)",
+		"which no longer exists; owned by Deployment owned-operator: that owner may still manage it, so check it before removing anything",
+		"which no longer exists; its Service could not be read just now, so no removal is suggested: check its pods in ops",
+	} {
+		if !strings.HasSuffix(p.Evidence[i], want) {
+			t.Errorf("evidence %d = %q\nwant suffix %q", i, p.Evidence[i], want)
+		}
+	}
+	// An owner reference settles it without reading the Service again.
+	if n := len(f.requests("GET", svcPath("ops", "owned-api"))); n != 0 {
+		t.Errorf("owned Service read %d times", n)
+	}
+}
+
+// Whoever may write an APIService chooses its Service reference (the API
+// server checks it for presence only): a name that is not a valid
+// Kubernetes name never reaches a copyable command.
+func TestAPIServices_MalformedReferencesGetNoCommand(t *testing.T) {
+	pinAPIServiceClock(t)
+	f, c := newFakeAPI(t)
+	evil := []string{"bad name", "x;rm -rf /", "$(curl evil)", `a"b`, "c'd", "`id`"}
+	serveAPIServices(f,
+		apiSvc{name: "v1.spaced.example.io", svc: "ops/" + evil[0], status: "False", reason: "ServiceNotFound", labels: olmLabels("gone.v1", "ops")},
+		apiSvc{name: "v1.semi.example.io", svc: evil[1] + "/api", status: "False", reason: "MissingEndpoints"},
+		apiSvc{name: "v1.subst.example.io", svc: "ops/" + evil[2], status: "Unknown", reason: "ServiceAccessError"},
+		apiSvc{name: `v1.quote"d.example.io`, svc: "ops/" + evil[3], status: "False", reason: "FailedDiscoveryCheck", labels: olmLabels(evil[4], evil[5])},
+	)
+
+	out := diagnostics.CheckAPIServices(c)
+	assertWrites(t, f)
+	down, unknown := problemByID(out, "apiservice-unavailable"), problemByID(out, "apiservice-availability-unknown")
+	if down == nil || unknown == nil {
+		t.Fatalf("problems = %+v", out.Problems)
+	}
+	cmds := down.TechnicalCmd + "\n" + unknown.TechnicalCmd
+	for _, bad := range append(evil, "quote") {
+		if strings.Contains(cmds, bad) {
+			t.Errorf("a command carries %q:\n%s", bad, cmds)
+		}
+	}
+	for _, line := range append(append([]string{}, down.Evidence...), unknown.Evidence...) {
+		if !strings.Contains(line, "so no command is shown for it") {
+			t.Errorf("evidence does not say the reference is malformed: %q", line)
+		}
+		if strings.Contains(line, "oc delete") {
+			t.Errorf("a removal is suggested: %q", line)
+		}
+	}
+	// Valid parts still get their commands.
+	if !strings.Contains(cmds, "oc get apiservice v1.spaced.example.io -o yaml") || strings.Contains(cmds, "oc get service") {
+		t.Errorf("commands:\n%s", cmds)
+	}
+	// A malformed Service reference is not read again; a malformed CSV
+	// reference is not read.
+	if n := f.requestCount(); n != 2 {
+		t.Errorf("%d requests, want the list and the one valid CSV read", n)
 	}
 }

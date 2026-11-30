@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,7 +85,7 @@ type apiServiceObject struct {
 type unavailableAPI struct {
 	name, group, version string
 	service              string // namespace/name
-	serviceNS            string
+	serviceNS, svcName   string
 	status               string // False, Unknown, or "" when the condition is absent
 	reason               string
 	since                string
@@ -103,17 +104,57 @@ var apiServiceReasonText = map[string]string{
 	"FailedDiscoveryCheck": "the API server cannot reach it through its Service %s",
 }
 
+// Copyable commands: the API server checks an APIService's spec.service
+// for presence only (kube-aggregator pkg/apis/apiregistration/validation),
+// so whoever may write an APIService chooses those strings. A name goes
+// into a command only when it is a valid Kubernetes name (DNS-1123, which
+// has no character a shell treats specially); otherwise the command is
+// left out and the text says the reference is malformed.
+
+func validObjectName(s string) bool {
+	return len(s) <= 253 && components.DNS1123Subdomain.MatchString(s)
+}
+
+func validNamespace(s string) bool {
+	return len(s) <= 63 && components.DNS1123Label.MatchString(s)
+}
+
+// nameOK: the APIService's own name can go into a command.
+func (a unavailableAPI) nameOK() bool { return validObjectName(a.name) }
+
+// serviceOK: its Service reference can go into a command (a Service name
+// is a DNS-1035 label, so at most 63 characters).
+func (a unavailableAPI) serviceOK() bool {
+	return validNamespace(a.serviceNS) && validNamespace(a.svcName)
+}
+
+// shown is s for text: as it is when valid, quoted when not.
+func shown(s string, valid bool) string {
+	if valid {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
+func (a unavailableAPI) shownName() string    { return shown(a.name, a.nameOK()) }
+func (a unavailableAPI) shownService() string { return shown(a.service, a.serviceOK()) }
+func (a unavailableAPI) shownNS() string      { return shown(a.serviceNS, validNamespace(a.serviceNS)) }
+
+// csvRefOK: the olm.owner labels name a CSV that can be read and named in
+// a command.
+func csvRefOK(r csvRef) bool { return validNamespace(r.ns) && validObjectName(r.name) }
+
 func (a unavailableAPI) what() string {
 	if a.status == "False" {
 		if t, ok := apiServiceReasonText[a.reason]; ok {
-			return fmt.Sprintf(t, a.service)
+			return fmt.Sprintf(t, a.shownService())
 		}
-		return "the API server reports it unavailable through its Service " + a.service
+		return "the API server reports it unavailable through its Service " + a.shownService()
 	}
 	if a.status == "Unknown" {
-		return "the API server could not tell whether it is available through its Service " + a.service
+		return "the API server could not tell whether it is available through its Service " + a.shownService()
 	}
-	return "the API server has not reported whether it is available through its Service " + a.service
+	return "the API server has not reported whether it is available through its Service " + a.shownService()
 }
 
 // sinceText is when the condition last changed status, and how long ago.
@@ -200,7 +241,7 @@ func CheckAPIServices(c *kube.Client) CheckOutput {
 		remote++
 		a := unavailableAPI{
 			name: it.Metadata.Name, group: it.Spec.Group, version: it.Spec.Version,
-			service: svc.Namespace + "/" + svc.Name, serviceNS: svc.Namespace,
+			service: svc.Namespace + "/" + svc.Name, serviceNS: svc.Namespace, svcName: svc.Name,
 			labels: it.Metadata.Labels, annotations: it.Metadata.Annotations,
 		}
 		for _, o := range it.Metadata.OwnerReferences {
@@ -229,7 +270,7 @@ func CheckAPIServices(c *kube.Client) CheckOutput {
 	// not for those OpenShift manages, whose removal is never suggested.
 	var csvRefs []csvRef
 	for _, a := range down {
-		if r, ok := olmOwnerRef(a.labels); ok && !a.platformManaged() && !slices.Contains(csvRefs, r) {
+		if r, ok := olmOwnerRef(a.labels); ok && csvRefOK(r) && !a.platformManaged() && !slices.Contains(csvRefs, r) {
 			csvRefs = append(csvRefs, r)
 		}
 	}
@@ -240,9 +281,26 @@ func CheckAPIServices(c *kube.Client) CheckOutput {
 		csvs[r] = states[i]
 	}
 
+	// Removal is suggested only on evidence read now (removalCandidate):
+	// the Service is read again, as the condition may be older than a
+	// Service made again since.
+	var fresh []string
+	for _, a := range down {
+		if a.removalCandidate(csvs) && !slices.Contains(fresh, a.service) {
+			fresh = append(fresh, a.service)
+		}
+	}
+	exists := make([]bool, len(fresh))
+	freshErrs := make([]error, len(fresh))
+	kube.ParallelFor(len(fresh), 8, func(i int) { exists[i], freshErrs[i] = webhookServiceExists(c, fresh[i]) })
+	services := make(map[string]serviceNow, len(fresh))
+	for i, ref := range fresh {
+		services[ref] = serviceNow{exists: exists[i], err: freshErrs[i]}
+	}
+
 	now := wallNow()
 	if len(down) > 0 {
-		evidence, affected, cmd := apiServiceEvidence(down, csvs, now)
+		evidence, affected, cmd := apiServiceEvidence(down, csvs, services, now)
 		out.Problems = append(out.Problems, report.Problem{
 			ID:       "apiservice-unavailable",
 			Severity: "warning",
@@ -259,7 +317,7 @@ func CheckAPIServices(c *kube.Client) CheckOutput {
 		})
 	}
 	if len(unknown) > 0 {
-		evidence, affected, cmd := apiServiceEvidence(unknown, nil, now)
+		evidence, affected, cmd := apiServiceEvidence(unknown, nil, nil, now)
 		out.Problems = append(out.Problems, report.Problem{
 			ID:              "apiservice-availability-unknown",
 			Severity:        "info",
@@ -299,7 +357,7 @@ func apiServiceNames(as []unavailableAPI) string {
 	}
 	var names []string
 	for _, a := range as {
-		names = append(names, a.name)
+		names = append(names, a.shownName())
 	}
 	return ": " + strings.Join(names, ", ")
 }
@@ -313,11 +371,54 @@ const apiServiceLearnMore = "An APIService registers an API group and version wi
 	"and checks the Service, its endpoints and a discovery call; its Available condition and reason say what failed. " +
 	"Removing an APIService removes its API group from the cluster, so do it only when the operator that served it is gone."
 
+// serviceNow is a Service read again right now.
+type serviceNow struct {
+	exists bool
+	err    error
+}
+
+// removalCandidate: what the condition and the CSV say allows a removal,
+// so the Service is read again before suggesting it. The aggregator says
+// the Service is gone, the APIService was made by a CSV that is absent, no
+// owner reference names another owner, OpenShift does not manage it, and
+// every name is valid.
+func (a unavailableAPI) removalCandidate(csvs map[csvRef]csvState) bool {
+	ref, owned := olmOwnerRef(a.labels)
+	return csvs != nil && a.reason == "ServiceNotFound" && owned && csvRefOK(ref) && csvs[ref].presence == csvAbsent &&
+		len(a.owners) == 0 && !a.platformManaged() && a.nameOK() && a.serviceOK()
+}
+
+// apiServiceRemedy is what to do about an unavailable APIService.
+// Deleting it is suggested only when the Service is NotFound now too
+// (removalCandidate and services); otherwise the text investigates.
+func (a unavailableAPI) apiServiceRemedy(csvs map[csvRef]csvState, services map[string]serviceNow) string {
+	ref, owned := olmOwnerRef(a.labels)
+	pods := "; the backing service is down: check its pods in " + a.shownNS()
+	if a.reason != "ServiceNotFound" || !owned || csvs[ref].presence != csvAbsent {
+		return pods
+	}
+	switch {
+	case len(a.owners) > 0:
+		return "; owned by " + strings.Join(a.owners, ", ") + ": that owner may still manage it, so check it before removing anything"
+	case !a.removalCandidate(csvs):
+		return "; its references are not valid Kubernetes names, so no removal is suggested: inspect it by hand"
+	}
+	now := services[a.service]
+	switch {
+	case now.err != nil:
+		return "; its Service could not be read just now, so no removal is suggested: check its pods in " + a.shownNS()
+	case now.exists:
+		return "; its Service exists again, so the API server has not checked it since: run Diagnostics again in a minute (no removal is suggested)"
+	}
+	return "; its Service is still gone and nothing else owns it, so it is likely left over: if oc get csv -n " + ref.ns +
+		" shows no newer CSV of that operator, delete it yourself with oc delete apiservice " + a.name
+}
+
 // apiServiceEvidence renders one line per APIService (what the API server
 // reports, since when, its owner and what to do), the objects affected and
 // the commands that inspect them. csvs is nil for the Unknown list, which
-// gets no remedy.
-func apiServiceEvidence(as []unavailableAPI, csvs map[csvRef]csvState, now time.Time) (evidence, affected []string, cmd string) {
+// gets no remedy. Only valid names go into commands.
+func apiServiceEvidence(as []unavailableAPI, csvs map[csvRef]csvState, services map[string]serviceNow, now time.Time) (evidence, affected []string, cmd string) {
 	var cmds []string
 	add := func(c string) {
 		if !slices.Contains(cmds, c) {
@@ -325,14 +426,14 @@ func apiServiceEvidence(as []unavailableAPI, csvs map[csvRef]csvState, now time.
 		}
 	}
 	for _, a := range as {
-		line := fmt.Sprintf("APIService %s: %s%s", a.name, a.what(), a.sinceText(now))
+		line := fmt.Sprintf("APIService %s: %s%s", a.shownName(), a.what(), a.sinceText(now))
 		ref, owned := olmOwnerRef(a.labels)
 		platform := a.platformManaged()
 		switch {
 		case platform:
-			line += "; OpenShift manages it: do not delete it, check its cluster operator and the pods of " + a.serviceNS
+			line += "; OpenShift manages it: do not delete it, check its cluster operator and the pods of " + a.shownNS()
 		case owned:
-			line += "; made by the CSV " + ref.String() + " (olm.owner)" + apiServiceCSVText(csvs, ref)
+			line += "; made by the CSV " + shown(ref.String(), csvRefOK(ref)) + " (olm.owner)" + apiServiceCSVText(csvs, ref)
 		default:
 			if hints := a.ownerHints(); len(hints) > 0 {
 				line += "; " + strings.Join(hints, ", ")
@@ -341,19 +442,24 @@ func apiServiceEvidence(as []unavailableAPI, csvs map[csvRef]csvState, now time.
 			}
 		}
 		if csvs != nil && !platform {
-			if a.reason == "ServiceNotFound" && owned && csvs[ref].presence == csvAbsent {
-				line += "; it is likely left over: if oc get csv -n " + ref.ns + " shows no newer CSV of that operator, delete it yourself with oc delete apiservice " + a.name
-			} else {
-				line += "; the backing service is down: check its pods in " + a.serviceNS
-			}
+			line += a.apiServiceRemedy(csvs, services)
+		}
+		if !a.nameOK() {
+			line += "; its name is not a valid Kubernetes name, so no command is shown for it"
+		}
+		if !a.serviceOK() {
+			line += "; its Service reference is malformed (not a valid Kubernetes name), so no command is shown for it"
 		}
 		evidence = append(evidence, line)
-		affected = append(affected, "APIService "+a.name)
-		add(fmt.Sprintf("oc get apiservice %s -o yaml", a.name))
-		svcNS, svcName, _ := strings.Cut(a.service, "/")
-		add(fmt.Sprintf("oc get service %s -n %s", svcName, svcNS))
-		add("oc get pods -n " + svcNS)
-		if owned {
+		affected = append(affected, "APIService "+a.shownName())
+		if a.nameOK() {
+			add(fmt.Sprintf("oc get apiservice %s -o yaml", a.name))
+		}
+		if a.serviceOK() {
+			add(fmt.Sprintf("oc get service %s -n %s", a.svcName, a.serviceNS))
+			add("oc get pods -n " + a.serviceNS)
+		}
+		if owned && validNamespace(ref.ns) {
 			add("oc get csv -n " + ref.ns)
 		}
 		if platform {

@@ -46,7 +46,10 @@ is out of date" until it is redeployed.
   `oc get apiservice <name> -o yaml` and the commands for its Service, pods
   and CSVs. A down aggregated API breaks API discovery and keeps namespaces
   from finishing deletion. It suggests deleting an APIService only when its
-  Service is gone and its CSV is absent, never for one OpenShift manages.
+  Service is still gone when read again, its CSV is absent and no owner
+  reference names another owner, never for one OpenShift manages. Only
+  valid Kubernetes names go into its commands (the API server checks an
+  APIService's Service reference for presence only).
   `Available` `Unknown` or not set is listed as info. It deletes nothing. New
   ServiceAccount rule (owner-approved 2026-11-30): `list` on
   `apiregistration.k8s.io` `apiservices`, in `deploy/template.yaml` and the
