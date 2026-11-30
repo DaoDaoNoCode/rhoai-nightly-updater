@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeycloakStatus } from "../../types";
@@ -180,7 +180,7 @@ describe("MaaS test sign-in (Keycloak)", () => {
   it("keys that Clean up could not verify: first, with only the ways to finish the clean-up", () => {
     // As the backend reports it after a Clean up with Keycloak stopped: recorded, the parts missing, no Set up planned.
     const unverified: KeycloakStatus = {
-      ...fresh, recorded: true, keysUnverified: ["rnu-kc:org-member"], keysCommands: "oc port-forward -n redhat-ai-gateway-infra svc/maas-api 18443:8443",
+      ...fresh, recorded: true, connected: true, keysUnverified: ["rnu-kc:org-member"], keysCommands: "oc port-forward -n redhat-ai-gateway-infra svc/maas-api 18443:8443",
       setupPlan: [], setupWaits: true, setupBlockedReason: "Clean up is not finished: the MaaS API keys of rnu-kc:org-member are not verified as revoked. Finish it before you set up the test sign-in again.",
       cleanupPlan: ["Try again to revoke the MaaS API keys of rnu-kc:org-member"],
     };
@@ -198,6 +198,22 @@ describe("MaaS test sign-in (Keycloak)", () => {
     expect(forget?.title).toBe("Finish the clean-up without checking the keys?");
     // Not "try again to revoke": this dialog forgets them.
     expect(forget?.changes).toHaveLength(1);
+  });
+
+  it("gives the key commands and the confirmation only once the gateway was seen to drop the realm", () => {
+    const base: KeycloakStatus = {
+      ...fresh, recorded: true, connected: false, keysUnverified: ["rnu-kc:org-member"],
+      setupPlan: [], setupWaits: true, cleanupPlan: ["Run Clean up again: it waits until the MaaS gateway no longer accepts the realm"],
+    };
+    renderSection({ ...base, keysCommands: "" });
+    expect(screen.getByText(/a listing now would prove nothing/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "I revoked them, finish clean-up" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Run Clean up again" })).not.toHaveAttribute("aria-disabled", "true");
+    cleanup();
+    renderSection({ ...base, keysCommands: "oc port-forward -n redhat-ai-gateway-infra svc/maas-api 18443:8443" });
+    expect(screen.getByRole("button", { name: "I revoked them, finish clean-up" })).not.toHaveAttribute("aria-disabled", "true");
+    // MaaS no longer accepts the realm: Clean up cannot revoke them any more.
+    expect(screen.getByRole("button", { name: "Run Clean up again" })).toHaveAttribute("aria-disabled", "true");
   });
 
   it("takes what Set up waits for from the backend, and says it in the backend's words", () => {

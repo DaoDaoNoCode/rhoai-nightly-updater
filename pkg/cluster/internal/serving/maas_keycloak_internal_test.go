@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -94,8 +95,17 @@ func TestKeycloakUserNamesCannotBeOpenShiftUsers(t *testing.T) {
 			t.Errorf("%s refused", u.Username)
 		}
 	}
-	if strings.Contains(keycloakUserProfile, "username-prohibited-characters") {
-		t.Fatal("the user profile refuses a ':' in a user name")
+	if strings.Contains(keycloakUserProfile, "username-prohibited-characters") || !strings.Contains(keycloakUserProfile, `"pattern":{"pattern":"^rnu-kc:[a-z-]+$"`) {
+		t.Fatal("the user profile does not allow exactly rnu-kc:<kind>")
+	}
+	for _, u := range keycloakUsers {
+		if !regexp.MustCompile(`^rnu-kc:[a-z-]+$`).MatchString(u.Username) {
+			t.Errorf("%s does not match the profile's pattern", u.Username)
+		}
+	}
+	realm := keycloakRealmImportObject("v2beta1", "h", "o")["spec"].(map[string]any)["realm"].(map[string]any)
+	if realm["editUsernameAllowed"] != false || realm["registrationAllowed"] != false {
+		t.Fatalf("realm: %v %v", realm["editUsernameAllowed"], realm["registrationAllowed"])
 	}
 	imp := keycloakRealmImportObject("v2beta1", "maas.example.com", "7c1e5f0a-2b3d-4e6f-8a9b-0c1d2e3f4a5b")
 	users := imp["spec"].(map[string]any)["realm"].(map[string]any)["users"].([]any)

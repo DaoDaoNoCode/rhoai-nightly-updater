@@ -43,14 +43,20 @@ Template revision 8: a full redeploy ([UPGRADING.md](docs/UPGRADING.md#upgrade-t
   set, and points MaaS only at a host whose Route the default router
   admitted for it (the host is predictable). Clean up revokes the test
   users' API keys with their own tokens first (never the admin's OpenShift
-  token), removes the realm from the tenant, and waits until Kuadrant reports
-  the gateway's AuthPolicy enforced without it or the gateway refuses a test
-  user's token. A key made between the revocation and that moment cannot be
-  ruled out, so Clean up then ends with the test users unverified and the
-  commands that list and revoke their keys without crossing the MaaS gateway,
-  until the admin confirms (a confirmation counts only once the gateway no
-  longer accepts the realm). The test users' names contain a ":", which no
-  OpenShift User may have, since MaaS owns keys by user name alone; it removes `spec.oidc` only while it
+  token), removes the realm from the tenant, and waits until the gateway's
+  AuthPolicy no longer names it and Kuadrant reports it enforced (or, without
+  that status, the gateway refuses a test user's token twice in a row), with
+  no test-user token still accepted. A key made between the revocation and
+  that moment cannot be ruled out. So Clean up then ends with the test users
+  unverified, and only then gives the commands that list and revoke their
+  keys without crossing the MaaS gateway. The admin's confirmation counts
+  only after a Clean up verified the drop. The test users are named
+  `rnu-kc:<kind>`: MaaS owns keys by user name alone, and the OpenShift OAuth
+  server allows no User name with ":" (unless it starts with `b64:`). On a
+  cluster that signs users in through external OIDC instead of the OAuth
+  server, that guarantee does not hold. A realm an earlier build imported
+  (users `rnu-kc-<kind>`) gets its keys listed, not revoked. Set up refuses to
+  go on with such a realm. it removes `spec.oidc` only while it
   is this tool's, and keeps the namespace and the operator. Every
   read and change uses the admin's own token; no ServiceAccount permission
   and no template change. New user-token requests (owner sign-off at golden

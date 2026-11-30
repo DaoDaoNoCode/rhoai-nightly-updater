@@ -275,6 +275,10 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	if rec, err = ReadKeycloakRecord(c); err != nil {
 		return m.Fail("keycloak-check", err.Error()+" Nothing was changed.", keycloakCode(err), "record read failed")
 	}
+	if keycloakLegacyRealm(rec) {
+		return m.Fail("keycloak-check", "The realm was imported by an earlier build of this tool, whose test users are named rnu-kc-<kind> (a name an OpenShift user can also have). Clean up, then set up again. Nothing was changed.", "conflict", "legacy realm")
+	}
+	rec.UserScheme = keycloakUserPrefix
 	if ok, msg := ten.ready(); !ok {
 		return m.Fail("keycloak-check", "MaaS's tenant is not Ready ("+kube.TruncateText(msg, 300)+"). Nothing was changed.", "prerequisites", "tenant not ready")
 	}
@@ -689,7 +693,7 @@ func keycloakConnectTenant(m *Run, rec *KeycloakRecord, issuer, next string) *ty
 		return res
 	}
 	// Keys may exist from the patch on: recorded before it.
-	rec.WasConnected = true
+	rec.WasConnected, rec.DropVerified = true, ""
 	if err := writeKeycloakRecord(c, *rec); err != nil {
 		res, _ := m.Fail("keycloak-tenant", err.Error(), keycloakCode(err), "record write failed")
 		return res
@@ -787,7 +791,7 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 	// test user unverified, and only the admin's confirmation, once the
 	// gateway no longer accepts the realm, clears them.
 	m.Step("keycloak-keys", "running", "Revoking the test users' MaaS API keys, each with its own Keycloak token")
-	var keyCommands, keyLines string
+	var keyLines string
 	// sweptAt: when a sweep ended while the tenant accepted the realm.
 	var sweptAt time.Time
 	tenantNames := tenFound && expected != "" && len(ten.Spec.OIDC) > 0 && ten.issuer() == expected
@@ -831,35 +835,43 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		_, data, found, serr := readKeycloakSecret(c, keycloakRealmSecret)
 		var lines, outstanding []string
 		problems := false
+		legacy := keycloakLegacyRealm(rec)
 		for _, u := range keycloakUsers {
+			// A realm an earlier build imported has the legacy names: their
+			// keys are listed, never revoked (revokeKeycloakUserKeys).
+			name := u.Username
+			if legacy {
+				name = keycloakLegacyName(u)
+			}
 			var left keycloakKeysLeft
 			switch {
 			case why != "":
-				left = keycloakKeysLeft{user: u.Username, problem: why}
+				left = keycloakKeysLeft{user: name, problem: why}
 			case herr != nil || host == "":
-				left = keycloakKeysLeft{user: u.Username, problem: "the MaaS gateway has no host name" + errSuffixText(herr)}
+				left = keycloakKeysLeft{user: name, problem: "the MaaS gateway has no host name" + errSuffixText(herr)}
 			case serr != nil || !found:
-				left = keycloakKeysLeft{user: u.Username, problem: "the realm's Secret is unreadable"}
+				left = keycloakKeysLeft{user: name, problem: "the realm's Secret is unreadable"}
 			default:
-				left = revokeKeycloakUserKeys(c.Context(), host, issuer, data[keycloakClientSecretKey], u, data[u.Key])
+				left = revokeKeycloakUserKeys(c.Context(), host, issuer, data[keycloakClientSecretKey], name, data[u.Key], legacy)
 			}
-			line := fmt.Sprintf("%s: %d revoked", u.Username, left.revoked)
+			line := fmt.Sprintf("%s: %d revoked", name, left.revoked)
 			if left.problem != "" {
 				line += "; not verified (" + left.problem + ")"
 				problems = true
 			}
 			if left.problem != "" || tenantNames {
-				outstanding = append(outstanding, u.Username)
+				outstanding = append(outstanding, name)
 			}
 			lines = append(lines, line)
 		}
 		if tenantNames {
 			sweptAt = kube.Clock().Now()
 		}
-		// A name an earlier build recorded (an alpha.4 candidate named its
-		// test users rnu-kc-<kind>) stays until confirmed.
+		// A legacy name an earlier build recorded (rnu-kc-<kind>) stays
+		// until confirmed; nothing else from the record is carried over, so
+		// only these exact names reach the printed commands.
 		for _, name := range rec.KeysUnverified {
-			if _, ok := keycloakUser(name); !ok && !slices.Contains(outstanding, name) {
+			if keycloakIsLegacyName(name) && !slices.Contains(outstanding, name) {
 				outstanding = append(outstanding, name)
 			}
 		}
@@ -870,15 +882,17 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 			return m.Fail("keycloak-keys", err.Error(), keycloakCode(err), "record write failed")
 		}
 		if len(outstanding) > 0 {
-			infra, _ := MaaSInfraNamespace(c)
-			keyCommands = KeycloakAdminKeyCommands(infra, outstanding)
-			msg := keyLines + ". MaaS accepts the realm's tokens until Clean up removes the realm from the tenant, so a key made after this cannot be ruled out. Clean up goes on; list and revoke them by hand at the end (the commands do not cross the MaaS gateway)"
+			// The commands come only at the end, once the gateway was seen
+			// to stop accepting the realm: a listing before that proves
+			// nothing.
+			msg := keyLines + ". MaaS accepts the realm's tokens until Clean up removes the realm from the tenant, so a key made after this cannot be ruled out"
 			if problems || !tenantNames {
-				msg = "Not verified: " + keyLines + ". Clean up goes on; revoke them by hand (the commands do not cross the MaaS gateway)"
+				msg = "Not verified: " + keyLines
 			}
-			m.Logs = append(m.Logs, msg+":\n"+keyCommands)
+			msg += ". Clean up goes on: it waits until the MaaS gateway no longer accepts the realm, then gives the commands that list the keys"
+			m.Logs = append(m.Logs, msg)
 			if m.Emit != nil {
-				m.Emit(types.UpdateStepEvent{Step: "keycloak-keys", Status: "failed", Message: msg, Detail: keyCommands, ErrorCode: "keys_unverified"})
+				m.Emit(types.UpdateStepEvent{Step: "keycloak-keys", Status: "failed", Message: msg, ErrorCode: "keys_unverified"})
 			}
 		} else {
 			m.Step("keycloak-keys", "success", keyLines)
@@ -940,11 +954,18 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 	var dropNote string
 	wasPending := rec.AuthIssuerPending != ""
 	if len(issuers) > 0 {
-		ok, drop, err := keycloakWaitGatewayDrop(c, rec, expected, issuers, wasPending)
+		evidence := wasPending || rec.WasConnected || len(rec.KeysUnverified) > 0
+		ok, drop, err := keycloakWaitGatewayDrop(c, rec, expected, issuers, evidence)
 		if err != nil || !ok {
 			return m.Fail("keycloak-tenant", drop.timeoutText(keycloakAuthTimeout, err)+" "+next, "timeout", "authpolicy wait")
 		}
 		droppedAt, dropNote = kube.Clock().Now(), drop.evidence()
+		if evidence && expected != "" && rec.DropVerified != expected {
+			rec.DropVerified = expected
+			if err := writeKeycloakRecord(c, rec); err != nil {
+				return m.Fail("keycloak-tenant", err.Error(), keycloakCode(err), "record write failed")
+			}
+		}
 		if rec.AuthIssuerPending != "" {
 			rec.AuthIssuerPending = ""
 			if err := writeKeycloakRecord(c, rec); err != nil {
@@ -1073,9 +1094,10 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 			}
 			why = keyLines + "; a key made " + when + " cannot be ruled out, and keys outlive the realm"
 		}
-		msg := done + " Not verified: " + why + ". List their keys with the commands in the log (they do not cross the MaaS gateway), revoke any listed, then choose that you revoked them on the MaaS tab."
+		msg := done + " Not verified: " + why + ". The MaaS gateway no longer accepts the realm: list their keys with the commands in the log (they do not cross the MaaS gateway), revoke any listed, then choose that you revoked them on the MaaS tab."
 		res, _ := m.Fail("keycloak-keys", msg, "keys_unverified", "keys not verified")
-		res.Logs = append(res.Logs, keyCommands)
+		infra, _ := MaaSInfraNamespace(c)
+		res.Logs = append(res.Logs, KeycloakAdminKeyCommands(infra, rec.KeysUnverified))
 		return res, nil
 	}
 	return m.Done(done)
@@ -1083,14 +1105,15 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 
 // keycloakConfirmRefusal says why the admin's confirmation that the test
 // users' keys are revoked is not used ("" when it is): it counts only once
-// the MaaS gateway no longer accepts the realm, since until then a test
-// user can still make a key after the admin listed them. A failed read
-// refuses it.
+// an earlier Clean up saw the MaaS gateway stop accepting the realm with
+// the same evidence its wait needs (DropVerified), since until then a test
+// user can still make a key after the admin listed them, and the commands
+// are given only after that. A failed read refuses it.
 func keycloakConfirmRefusal(c *kube.Client, rec KeycloakRecord, tenantNames bool, expected string) string {
 	switch {
 	case tenantNames:
 		return "the tenant still accepts the realm's tokens"
-	case rec.AuthIssuerPending != "":
+	case rec.AuthIssuerPending != "" || (expected != "" && rec.DropVerified != expected):
 		return "the MaaS gateway was not yet seen to stop accepting the realm"
 	case expected == "":
 		return ""
@@ -1110,16 +1133,18 @@ func keycloakConfirmRefusal(c *kube.Client, rec KeycloakRecord, tenantNames bool
 type keycloakGatewayDrop struct {
 	auth  keycloakGatewayAuth
 	probe keycloakProbe
+	// rejections: consecutive polls whose probe got 401.
+	rejections int
 }
 
 // evidence says how the gateway was seen to stop accepting the realm,
 // beyond its AuthPolicy no longer naming it.
 func (d keycloakGatewayDrop) evidence() string {
 	switch {
-	case d.probe.state == "rejected":
-		return " (it refuses a test user's token)"
 	case d.auth.enforced:
 		return " (Kuadrant reports its AuthPolicy enforced without the realm)"
+	case d.rejections >= 2:
+		return " (it refused a test user's token twice in a row, and its AuthPolicy still does not name the realm)"
 	}
 	return ""
 }
@@ -1133,20 +1158,26 @@ func (d keycloakGatewayDrop) timeoutText(timeout time.Duration, err error) strin
 	case d.probe.state == "accepted":
 		return fmt.Sprintf("The MaaS gateway's AuthPolicy no longer names the realm, but after %s the gateway still accepts a test user's token (%s), so Keycloak is kept (MaaS still trusts it).", timeout, d.probe.why)
 	}
-	return fmt.Sprintf("The MaaS gateway's AuthPolicy no longer names the realm, but after %s Kuadrant does not report it enforced for its current generation, and a test user's token could not show that the gateway refuses the realm (%s), so Keycloak is kept (MaaS may still trust it). Check oc get authpolicy -n %s -o jsonpath='{.items[*].status.conditions}'.", timeout, kube.FirstNonEmpty(d.probe.why, "not tried"), inferenceGatewayNamespace)
+	return fmt.Sprintf("The MaaS gateway's AuthPolicy no longer names the realm, but after %s Kuadrant does not report it enforced for its current generation, and the gateway did not refuse a test user's token twice in a row (%s), so Keycloak is kept (MaaS may still trust it). Check oc get authpolicy -n %s -o jsonpath='{.items[*].status.conditions}'.", timeout, kube.FirstNonEmpty(d.probe.why, "not tried"), inferenceGatewayNamespace)
 }
 
 // keycloakWaitGatewayDrop waits, bounded by keycloakAuthTimeout on the
 // injected clock, until the MaaS gateway no longer accepts the realm: its
-// AuthPolicy names none of issuers and, when pending (this tool removed an
-// issuer from the tenant and has not yet seen the gateway apply that), the
-// gateway applied it: Kuadrant reports the policy Enforced at its
-// generation, or the gateway refuses a test user's token (401). A token the
-// gateway still accepts (200 or 403) keeps the wait going whatever the
-// status says. The token is asked for once per wait, after the removal,
-// from the live and admitted issuer only (keycloakLiveIssuer), and goes only
-// to the read-only GET /maas-api/v1/api-keys/config: no key is ever made.
-func keycloakWaitGatewayDrop(c *kube.Client, rec KeycloakRecord, expected string, issuers []string, pending bool) (bool, keycloakGatewayDrop, error) {
+// AuthPolicy names none of issuers and, with evidence (the realm was ever
+// connected, or this tool removed it), more than that spec: no test user's
+// token is accepted (200 or 403 keep it waiting) and either Kuadrant
+// reports the policy Enforced at its generation, or, without that status,
+// the gateway refused a test user's token on two consecutive polls (a poll
+// interval apart) and a read of the AuthPolicy right after still does not
+// name the realm. Enforced at a generation means Kuadrant saw the
+// AuthConfigs built from that policy Ready; Authorino's AuthConfig status
+// has no generation of its own, so this is Kuadrant's word, not proof that
+// every gateway replica applied it, and a single 401 (one route, one
+// replica) is not taken as proof either. The token is asked for once per
+// wait, from the live and admitted issuer only (keycloakLiveIssuer), and
+// goes only to the read-only GET /maas-api/v1/api-keys/config: no key is
+// ever made.
+func keycloakWaitGatewayDrop(c *kube.Client, rec KeycloakRecord, expected string, issuers []string, evidence bool) (bool, keycloakGatewayDrop, error) {
 	var last keycloakGatewayDrop
 	var host, token string
 	tried := false
@@ -1156,8 +1187,12 @@ func keycloakWaitGatewayDrop(c *kube.Client, rec KeycloakRecord, expected string
 			return false, err
 		}
 		last.auth = auth
-		if auth.names || !pending {
-			return !auth.names, nil
+		if auth.names {
+			last.rejections = 0
+			return false, nil
+		}
+		if !evidence {
+			return true, nil
 		}
 		if !tried {
 			tried = true
@@ -1169,12 +1204,26 @@ func keycloakWaitGatewayDrop(c *kube.Client, rec KeycloakRecord, expected string
 			last.probe = keycloakGatewayProbe(cc.Context(), host, token)
 		}
 		switch last.probe.state {
-		case "rejected":
-			return true, nil
 		case "accepted":
+			last.rejections = 0
+			return false, nil
+		case "rejected":
+			last.rejections++
+		default:
+			last.rejections = 0
+		}
+		if auth.enforced {
+			return true, nil
+		}
+		if last.rejections < 2 {
 			return false, nil
 		}
-		return auth.enforced, nil
+		again, err := readKeycloakGatewayAuth(cc, issuers)
+		if err != nil {
+			return false, err
+		}
+		last.auth = again
+		return !again.names, nil
 	})
 	return ok, last, err
 }
@@ -1199,11 +1248,15 @@ func keycloakProbeToken(c *kube.Client, rec KeycloakRecord, expected string) (ho
 		return "", "", "the MaaS gateway has no host name" + errSuffixText(err)
 	}
 	u := keycloakUsers[0]
+	name := u.Username
+	if keycloakLegacyRealm(rec) {
+		name = keycloakLegacyName(u)
+	}
 	clientSecret, password, err := keycloakSecrets(c, u)
 	if err != nil {
 		return "", "", "the realm's Secret is unreadable"
 	}
-	token, err = keycloakPasswordToken(c.Context(), issuer, clientSecret, u.Username, password)
+	token, err = keycloakPasswordToken(c.Context(), issuer, clientSecret, name, password)
 	if err != nil {
 		return "", "", err.Error()
 	}

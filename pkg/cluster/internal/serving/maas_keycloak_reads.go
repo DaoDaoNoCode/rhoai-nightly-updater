@@ -657,11 +657,18 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	}
 	if len(rec.KeysUnverified) > 0 {
 		st.KeysUnverified = rec.KeysUnverified
-		infra, _ := MaaSInfraNamespace(c)
-		st.KeysCommands = KeycloakAdminKeyCommands(infra, rec.KeysUnverified)
-		line := "Try again to revoke the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " (each with its own token), or forget them once you revoked them by hand"
-		if !st.Connected {
-			line = "List the MaaS API keys of " + strings.Join(rec.KeysUnverified, ", ") + " with the commands and revoke any listed (MaaS no longer accepts the realm's tokens, so Clean up cannot check them), then forget them"
+		users := strings.Join(rec.KeysUnverified, ", ")
+		// The commands are given only once a Clean up saw the gateway stop
+		// accepting the realm (DropVerified): a listing before proves nothing.
+		dropped := !st.Connected && rec.AuthIssuerPending == "" && !st.GatewayNamesRealm && (rec.Issuer == "" || rec.DropVerified == rec.Issuer)
+		line := "Try again to revoke the MaaS API keys of " + users + " (each with its own token); the MaaS gateway still accepts the realm"
+		switch {
+		case dropped:
+			infra, _ := MaaSInfraNamespace(c)
+			st.KeysCommands = KeycloakAdminKeyCommands(infra, rec.KeysUnverified)
+			line = "List the MaaS API keys of " + users + " with the commands and revoke any listed (MaaS no longer accepts the realm's tokens, so Clean up cannot check them), then forget them"
+		case !st.Connected:
+			line = "Run Clean up again: it waits until the MaaS gateway no longer accepts the realm, then gives the commands that list the keys of " + users
 		}
 		st.CleanupPlan = append([]string{line}, st.CleanupPlan...)
 	}

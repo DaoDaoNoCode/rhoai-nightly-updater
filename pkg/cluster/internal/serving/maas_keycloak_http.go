@@ -430,9 +430,13 @@ type keycloakKeysLeft struct {
 // before it is. An empty list is trusted only once a strict-auth route
 // (GET /v1/api-keys/config) accepted the same token: the search route
 // answers an empty list to a request with no identity at all.
-func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret string, u keycloakTestUser, password string) keycloakKeysLeft {
-	out := keycloakKeysLeft{user: u.Username}
-	token, err := keycloakPasswordToken(ctx, issuer, clientSecret, u.Username, password)
+//
+// listOnly (a legacy name, rnu-kc-<kind>, which an OpenShift user can also
+// have, and MaaS owns keys by name only): the keys are listed and counted,
+// never revoked; they stay for the admin to check by hand.
+func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret, name, password string, listOnly bool) keycloakKeysLeft {
+	out := keycloakKeysLeft{user: name}
+	token, err := keycloakPasswordToken(ctx, issuer, clientSecret, name, password)
 	if err != nil {
 		out.problem = err.Error()
 		return out
@@ -452,7 +456,7 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 	// again until it lists nothing new (bounded).
 	for range 20 {
 		body, _ := json.Marshal(map[string]any{
-			"filters":    map[string]any{"username": u.Username, "status": []string{"active"}, "includeEphemeral": true},
+			"filters":    map[string]any{"username": name, "status": []string{"active"}, "includeEphemeral": true},
 			"pagination": map[string]any{"limit": 100, "offset": 0},
 		})
 		status, data, err := keycloakDo(ctx, keycloakHTTPClient, http.MethodPost, search, "application/json", body, token)
@@ -474,13 +478,17 @@ func revokeKeycloakUserKeys(ctx context.Context, host, issuer, clientSecret stri
 		}
 		var todo []string
 		for _, k := range *list.Data {
-			if k.ID == "" || k.Username != u.Username {
+			if k.ID == "" || k.Username != name {
 				out.problem = "the key list names a key that is not this test user's; nothing more was revoked"
 				return out
 			}
 			if !revoked[k.ID] {
 				todo = append(todo, k.ID)
 			}
+		}
+		if listOnly {
+			out.problem = fmt.Sprintf("%d active key(s) listed, none revoked: %s can also be an OpenShift user's name, and MaaS owns keys by name only, so check whose they are and revoke them by hand", len(*list.Data), name)
+			return out
 		}
 		if len(todo) == 0 {
 			if len(*list.Data) > 0 {

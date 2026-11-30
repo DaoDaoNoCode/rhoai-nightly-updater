@@ -112,7 +112,8 @@ var keycloakOperator = envkit.OperatorSpec{
 // as system:serviceaccount:<ns>:<name> already carry ":". Keycloak refuses
 // ":" in a user name only through its username-prohibited-characters
 // validator (release/26.6 UsernameProhibitedCharactersValidator.java L44),
-// which this realm's user profile leaves out. Each email keeps a plain
+// which this realm's user profile replaces with a pattern that allows only
+// rnu-kc:<kind>; editUsernameAllowed and registrationAllowed are off. Each email keeps a plain
 // local part, since ":" is not allowed there unquoted.
 type keycloakTestUser struct {
 	Username, Kind, Key, Description string
@@ -127,6 +128,26 @@ var keycloakUsers = []keycloakTestUser{
 	{keycloakUserPrefix + "org-admin", "org-admin", "password-org-admin", "In the test organization, with the role admins (MaaS's organization admin)", "Org", "Admin", true, true},
 	{keycloakUserPrefix + "org-member", "org-member", "password-org-member", "In the test organization, without a role", "Org", "Member", true, false},
 	{keycloakUserPrefix + "no-org", "no-org", "password-no-org", "In no organization: MaaS sees a plain user", "No", "Org", false, false},
+}
+
+// keycloakLegacyName is u's name in a realm an earlier build (an alpha.4
+// candidate) imported: rnu-kc-<kind>, a name an OpenShift user can have.
+func keycloakLegacyName(u keycloakTestUser) string { return "rnu-kc-" + u.Kind }
+
+// keycloakIsLegacyName: name is one of the three earlier test user names.
+func keycloakIsLegacyName(name string) bool {
+	for _, u := range keycloakUsers {
+		if keycloakLegacyName(u) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// keycloakLegacyRealm: the recorded realm was imported by an earlier build,
+// so its test users have the legacy names.
+func keycloakLegacyRealm(rec KeycloakRecord) bool {
+	return rec.UserScheme == "" && (rec.RealmDone || rec.RealmImportUID != "")
 }
 
 // keycloakEmail is a test user's email: its kind under "rnu-kc-".
@@ -207,8 +228,17 @@ type KeycloakRecord struct {
 	// has not yet seen leave the gateway's AuthPolicy: every Clean up waits
 	// for that before it deletes Keycloak.
 	AuthIssuerPending string `json:"authIssuerPending,omitempty"`
-	At                string `json:"at,omitempty"`
-	By                string `json:"by,omitempty"`
+	// DropVerified is the issuer a Clean up saw the MaaS gateway stop
+	// accepting, with evidence beyond its AuthPolicy's spec
+	// (keycloakWaitGatewayDrop); Set up clears it when it connects the
+	// realm. The admin's confirmation of the keys counts only with it.
+	DropVerified string `json:"dropVerified,omitempty"`
+	// UserScheme is the prefix of the realm's test user names
+	// (keycloakUserPrefix); a realm an earlier build imported has none and
+	// its users are named rnu-kc-<kind> (keycloakLegacyName).
+	UserScheme string `json:"userScheme,omitempty"`
+	At         string `json:"at,omitempty"`
+	By         string `json:"by,omitempty"`
 }
 
 // Empty: nothing Clean up removes is recorded (the namespace and the
@@ -401,7 +431,7 @@ func keycloakPlaceholder(key string) string {
 // attributes in tokens only with such a policy (seen in the run log and the
 // spike on RHBK 26.6).
 const keycloakUserProfile = `{"unmanagedAttributePolicy":"ADMIN_EDIT","attributes":[` +
-	`{"name":"username","displayName":"${username}","validations":{"length":{"min":3,"max":255},"up-username-not-idn-homograph":{}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
+	`{"name":"username","displayName":"${username}","validations":{"pattern":{"pattern":"^rnu-kc:[a-z-]+$","error-message":"rnu-kc:<kind>"},"length":{"min":3,"max":255},"up-username-not-idn-homograph":{}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
 	`{"name":"email","displayName":"${email}","validations":{"email":{},"length":{"max":255}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
 	`{"name":"firstName","displayName":"${firstName}","permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},` +
 	`{"name":"lastName","displayName":"${lastName}","permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false}],"groups":[]}`
@@ -459,6 +489,7 @@ func keycloakRealmImportObject(api, gatewayHost, orgID string) map[string]any {
 			"placeholders":   placeholders,
 			"realm": map[string]any{
 				"realm": keycloakRealm, "enabled": true, "accessTokenLifespan": 3600,
+				"editUsernameAllowed": false, "registrationAllowed": false,
 				"components": map[string]any{
 					"org.keycloak.userprofile.UserProfileProvider": []any{map[string]any{
 						"providerId": "declarative-user-profile", "subComponents": map[string]any{},
