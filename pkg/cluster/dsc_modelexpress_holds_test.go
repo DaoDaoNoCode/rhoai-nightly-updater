@@ -388,3 +388,42 @@ func TestModelExpressServerCheckWithoutASignedInUserBlocks(t *testing.T) {
 		t.Fatalf("listed ModelExpressServers %d times", n)
 	}
 }
+
+// Clean up reads what uses kserve again right before its write: a
+// ModelExpressServer or a model made after the first check (here, between
+// the two lists) keeps kserve on, and nothing is written.
+func TestRestoreComponentsRechecksHoldersRightBeforeTheWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, list, want string
+		put              func(pc *prereqCluster)
+	}{
+		{"ModelExpressServer", mesListPath, "ModelExpressServer team/mx", func(pc *prereqCluster) { putMES(pc.f, false, true) }},
+		{"LLMInferenceService", llmisvcListPath, "LLMInferenceService p/late", func(pc *prereqCluster) {
+			pc.f.putJSON("/apis/serving.kserve.io/v1alpha2/namespaces/p/llminferenceservices/late", `{"metadata":{"name":"late","namespace":"p"}}`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := newPrereqCluster(t)
+			if res, _ := runPrereqs(t, pc.c, "models"); !res.Success {
+				t.Fatalf("setup: %+v", res)
+			}
+			serveMES(pc.f)
+			lists := 0
+			pc.f.beforeServe = func(method, path string) {
+				if method == http.MethodGet && path == tc.list {
+					if lists++; lists == 2 {
+						tc.put(pc)
+					}
+				}
+			}
+			n := len(pc.f.mutations())
+			res, err := features.RestoreComponents(pc.c, []string{"kserve"})
+			if err != nil || !res.Success || !strings.Contains(res.Message, "Not turned back: kserve (in use: "+tc.want+")") {
+				t.Fatalf("restore: %+v %v", res, err)
+			}
+			if lists != 2 || len(pc.f.mutations()) != n || componentState(pc.f, "kserve") == "Removed" {
+				t.Fatalf("lists %d, kserve %s, writes %d", lists, componentState(pc.f, "kserve"), len(pc.f.mutations())-n)
+			}
+		})
+	}
+}
