@@ -43,6 +43,10 @@ func serveMES(f *resourceFake) {
 		f.groups = map[string]string{}
 	}
 	f.groups[mesGroupPath] = mesGroupDoc
+	if f.listKinds == nil {
+		f.listKinds = map[string]string{}
+	}
+	f.listKinds["modelexpressservers"] = "ModelExpressServerList"
 }
 
 // putMES stores ModelExpressServer team/mx (and serves its API): deleting
@@ -60,6 +64,15 @@ func putMES(f *resourceFake, deleting, finalizer bool) {
 		"metadata": meta, "spec": map[string]any{"metadataBackend": map[string]any{"redis": map[string]any{"url": "redis://user:hunter2@redis:6379"}}}})
 }
 
+// putMESMode stores ModelExpressServer team/mx with spec.security.mode
+// mode and no finalizer, running.
+func putMESMode(f *resourceFake, mode string) {
+	serveMES(f)
+	f.put(rhoai.NamespacedPath("modelexpress.opendatahub.io/v1alpha1", "modelexpressservers", mesNamespace, mesServerName), map[string]any{
+		"metadata": map[string]any{"name": mesServerName, "namespace": mesNamespace},
+		"spec":     map[string]any{"security": map[string]any{"mode": mode}}})
+}
+
 // The plan (the preview, with the ServiceAccount) blocks every removal of
 // kserve while a ModelExpressServer exists: the hard reset and the toggle.
 func TestKServeRemovalBlockedByAModelExpressServer(t *testing.T) {
@@ -70,10 +83,11 @@ func TestKServeRemovalBlockedByAModelExpressServer(t *testing.T) {
 		if got := blockOf(plan, "kserve"); !slices.Contains(got, mesHangText) {
 			t.Fatalf("%s: kserve blocked for %q (all %+v)", tc.action, got, plan.Blocked)
 		}
-		// The list asks for metadata only: the spec (a Redis URL with
-		// credentials, here) never reaches the tool.
+		// The list is read with the signed-in admin's token; the check
+		// decodes only metadata and spec.security.mode (mesItem), so the
+		// Redis URL in the spec here goes no further than the read.
 		calls := f.callsTo(http.MethodGet, mesListPath)
-		if len(calls) == 0 || !strings.Contains(calls[0].Accept, "as=PartialObjectMetadataList") {
+		if len(calls) == 0 || calls[0].Token != fakeUserToken {
 			t.Fatalf("%s: list calls %+v", tc.action, calls)
 		}
 	}
@@ -207,6 +221,15 @@ func TestKServeModelExpressServerReadsFailClosed(t *testing.T) {
 			f.groups[mesVersionPath] = `{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"modelexpress.opendatahub.io/v1alpha1","resources":[{"kind":"ModelExpressServer"}]}`
 			f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
 		}, "has a resource without a name"},
+		{"404, version discovery with another apiVersion", func(f *resourceFake) {
+			serveMES(f)
+			f.groups[mesVersionPath] = `{"kind":"APIResourceList","apiVersion":"v2","groupVersion":"modelexpress.opendatahub.io/v1alpha1","resources":[]}`
+			f.fail = map[string]int{"GET " + mesListPath: http.StatusNotFound}
+		}, "is not this version's resource list"},
+		{"a null item", mesListAnswer(`{"kind":"ModelExpressServerList","apiVersion":"modelexpress.opendatahub.io/v1alpha1","items":[null]}`), "an item has no name or namespace"},
+		{"an item without a namespace", mesListAnswer(`{"kind":"ModelExpressServerList","items":[{"metadata":{"name":"mx","finalizers":[]}}]}`), "an item has no name or namespace"},
+		{"not a list", mesListAnswer(`{"kind":"ModelExpressServer","items":[]}`), "the answer is not a list"},
+		{"no kind", mesListAnswer(`{"items":[]}`), "the answer is not a list"},
 		{"no items", func(f *resourceFake) {
 			serveMES(f)
 			f.intercept = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
@@ -435,6 +458,72 @@ func TestKServeHolderReadForbiddenSaysToRedeploy(t *testing.T) {
 	f.fail = map[string]int{"GET " + llmisvcListPath: http.StatusForbidden}
 	got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve")
 	if len(got) != 1 || !strings.HasPrefix(got[0], "could not check what still uses kserve: ") || !strings.Contains(got[0], "deploy/template.yaml") {
+		t.Fatalf("kserve blocked for %q", got)
+	}
+}
+
+// mesListAnswer makes the ModelExpressServer list answer body.
+func mesListAnswer(body string) func(f *resourceFake) {
+	return func(f *resourceFake) {
+		serveMES(f)
+		f.intercept = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+			if r.Method == http.MethodGet && r.URL.Path == mesListPath {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+				return true
+			}
+			return false
+		}
+	}
+}
+
+// A running server with spec.security.mode enforce holds kserve before its
+// operator has added the finalizer (it is about to); one in disabled mode
+// (the default) does not.
+func TestModelExpressServerPendingEnforceHoldsKServe(t *testing.T) {
+	t.Run("enforce", func(t *testing.T) {
+		f, c := managerWorld(t, nil)
+		putMESMode(f, "enforce")
+		if got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve"); !reflect.DeepEqual(got, []string{mesHangText}) {
+			t.Fatalf("kserve blocked for %q", got)
+		}
+	})
+	t.Run("disabled", func(t *testing.T) {
+		f, c := managerWorld(t, nil)
+		putMESMode(f, "disabled")
+		if got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve"); got != nil {
+			t.Fatalf("kserve blocked for %q", got)
+		}
+	})
+	t.Run("enforce, being deleted without the finalizer", func(t *testing.T) {
+		f, c := managerWorld(t, nil)
+		serveMES(f)
+		f.put(rhoai.NamespacedPath("modelexpress.opendatahub.io/v1alpha1", "modelexpressservers", mesNamespace, mesServerName), map[string]any{
+			"metadata": map[string]any{"name": mesServerName, "namespace": mesNamespace, "deletionTimestamp": mesDeletedAt},
+			"spec":     map[string]any{"security": map[string]any{"mode": "enforce"}}})
+		if got := blockOf(mustPlan(t, c, "hard-reset", "", "", true), "kserve"); got != nil {
+			t.Fatalf("kserve blocked for %q", got)
+		}
+	})
+}
+
+// A sign-in that ends after the admin gate (401 to the user's token on the
+// ModelExpressServer list) makes the check say it could not complete and
+// to sign in again, as Diagnostics' leftovers show it, not that "the
+// operation stopped".
+func TestModelExpressServerCheckSaysToSignInAgainOn401(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	serveMES(f)
+	f.failAs = map[string]int{fakeUserToken + " GET " + mesListPath: http.StatusUnauthorized}
+	_, err := dsc.ComponentUsers(c, "kserve")
+	if err == nil || !strings.Contains(err.Error(), "could not complete") || !strings.Contains(err.Error(), "log in again") || strings.Contains(err.Error(), "operation stopped") {
+		t.Fatalf("err = %v", err)
+	}
+	if kube.ErrorCodeFromK8sErr(err) != "sign_in_ended" {
+		t.Fatalf("code = %q", kube.ErrorCodeFromK8sErr(err))
+	}
+	got := blockOf(mustPlan(t, c, "toggle", "kserve", "Removed", false), "kserve")
+	if len(got) != 1 || !strings.Contains(got[0], "could not complete") || strings.Contains(got[0], "operation stopped") {
 		t.Fatalf("kserve blocked for %q", got)
 	}
 }

@@ -66,6 +66,10 @@ type resourceFake struct {
 	// error can quote the object it refuses. Tests use it to check that no
 	// secret sent in a request comes back in a message.
 	failEcho map[string]int
+	// listKinds gives the list answers of these resources (by plural) the
+	// kind an API server sets ("ModelExpressServerList"); the others have
+	// none.
+	listKinds map[string]string
 	// echoed are the request bodies failEcho quoted.
 	echoed []string
 	// onMergePatch, when set, sees each merge patch and the object it
@@ -462,7 +466,11 @@ func (f *resourceFake) serve(w http.ResponseWriter, r *http.Request) {
 					items = append(items, obj)
 				}
 			}
-			f.write(w, 200, map[string]any{"items": items})
+			answer := map[string]any{"items": items}
+			if kind := f.listKinds[k.plural]; kind != "" {
+				answer["kind"], answer["apiVersion"] = kind, k.gv
+			}
+			f.write(w, 200, answer)
 			return
 		}
 		obj := f.objects[k]
