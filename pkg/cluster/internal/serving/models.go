@@ -1102,6 +1102,8 @@ type modelsRun struct {
 	logs     []string
 	activity string
 	target   string
+	// pruned: the writes that dropped gone MaaS publications first (Run.pruned).
+	pruned []string
 }
 
 func (m *modelsRun) step(id, status, msg string) {
@@ -1124,6 +1126,7 @@ func (m *modelsRun) innerSteps(id string) func(types.UpdateStepEvent) {
 }
 
 func (m *modelsRun) fail(id, msg, code, activity string) (*types.OperationResponse, error) {
+	msg = afterPrune(msg, m.pruned)
 	if m.emit != nil {
 		m.emit(types.UpdateStepEvent{Step: id, Status: "failed", Message: msg, ErrorCode: code})
 	}
@@ -1228,7 +1231,8 @@ func RunModels(c *kube.Client, req types.ModelsRequest, onStep func(types.Update
 	}
 	// Projects of MaaS publications that are gone leave the MaaS gateway
 	// (maas_prune.go).
-	m.logs = append(m.logs, ReleaseGoneMaaSProjects(c)...)
+	logs, pruned := ReleaseGoneMaaSProjects(c)
+	m.logs, m.pruned = append(m.logs, logs...), pruned
 	switch req.Action {
 	case "teardown":
 		return m.teardown(req)

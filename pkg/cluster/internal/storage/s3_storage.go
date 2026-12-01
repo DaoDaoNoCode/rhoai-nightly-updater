@@ -639,18 +639,47 @@ func S3Status(c *kube.Client) types.ResourceState {
 	return state
 }
 
+// S3Observed is what a read of the S3 storage saw: its status, whether
+// namespace seaweedfs exists, and the error of a read of the namespace or
+// the SeaweedFS Deployment that failed (nil when both were read; a 404 is
+// a read). A failed read leaves Deployed false without saying the storage
+// is gone.
+type S3Observed struct {
+	State           types.ResourceState
+	NamespaceExists bool
+	ReadErr         error
+}
+
+// ObserveS3 reads the S3 storage as S3Status does, keeping what it saw.
+func ObserveS3(c *kube.Client) S3Observed {
+	var o S3Observed
+	o.State, _, _ = s3StatusAndEndpoints(c, &o)
+	return o
+}
+
 // S3StatusAndEndpoints returns the status of the S3 storage and its
 // endpoints (for the teardown dependency check). The error is non-nil when
 // the endpoints could not be read. It does not look at storage an earlier
 // version set up in namespace minio (see readLegacyStorage).
 func S3StatusAndEndpoints(c *kube.Client) (types.ResourceState, S3Endpoints, error) {
+	return s3StatusAndEndpoints(c, nil)
+}
+
+// s3StatusAndEndpoints is S3StatusAndEndpoints, noting in obs (when not
+// nil) what it saw.
+func s3StatusAndEndpoints(c *kube.Client, obs *S3Observed) (types.ResourceState, S3Endpoints, error) {
+	if obs == nil {
+		obs = &S3Observed{}
+	}
 	state := types.ResourceState{Namespace: S3Namespace}
 
 	ns, err := lookupS3Namespace(c)
 	if err != nil {
+		obs.ReadErr = err
 		state.Message = "Cannot read the S3 storage status: " + err.Error()
 		return state, S3Endpoints{}, nil
 	}
+	obs.NamespaceExists = ns.Exists
 	if !ns.Exists {
 		state.Message = "Not deployed"
 		return state, S3Endpoints{}, nil
@@ -723,6 +752,7 @@ func S3StatusAndEndpoints(c *kube.Client) (types.ResourceState, S3Endpoints, err
 				state.Leftovers = s3Leftovers(c)
 			}
 		} else {
+			obs.ReadErr = deployErr
 			state.Message = fmt.Sprintf("Cannot read the SeaweedFS deployment: %v", deployErr)
 		}
 		if !ns.Managed {

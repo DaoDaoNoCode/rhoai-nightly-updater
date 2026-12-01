@@ -43,6 +43,10 @@ type Run struct {
 	// moved names the objects whose field ownership this run's dry runs
 	// moved to server-side apply (envkit.MovedRecords).
 	moved envkit.MovedRecords
+	// pruned are the writes the start of this run made to drop
+	// publications that are gone (ReleaseGoneMaaSProjects): a failure
+	// names them (afterPrune).
+	pruned []string
 }
 
 // Moved is where this run's writes note the field ownership they move
@@ -61,6 +65,7 @@ func (m *Run) Step(id, status, msg string) {
 }
 
 func (m *Run) Fail(id, msg, code, activity string) (*types.OperationResponse, error) {
+	msg = afterPrune(msg, m.pruned)
 	if m.Emit != nil {
 		m.Emit(types.UpdateStepEvent{Step: id, Status: "failed", Message: msg, ErrorCode: code})
 	}
@@ -192,7 +197,8 @@ func RunMaaSAnnotated(c *kube.Client, req types.MaaSRequest, annotations map[str
 	}
 	// Projects of publications that are gone leave the MaaS gateway first
 	// (maas_prune.go).
-	m.Logs = append(m.Logs, ReleaseGoneMaaSProjects(c)...)
+	logs, pruned := ReleaseGoneMaaSProjects(c)
+	m.Logs, m.pruned = append(m.Logs, logs...), pruned
 	switch req.Action {
 	case "setup":
 		return m.setup(req.Database)

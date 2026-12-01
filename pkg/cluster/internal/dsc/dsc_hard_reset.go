@@ -348,11 +348,15 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	if err != nil {
 		return r.fail("check", "Could not end the Dashboard Dev session, so the hard reset was not started: "+err.Error()+". The DataScienceCluster was not changed.", operatorErrorCodeDashboardDevActive), nil
 	}
+	// What a stop before the delete has changed: nothing, or the ended
+	// Dashboard Dev session.
+	unchanged := " Nothing was changed."
 	if note != "" {
 		r.logs = append(r.logs, note)
 		// The revert can take minutes: a module CR made meanwhile changes
 		// what the teardown waits for, so the operators are read again.
 		const ended = " Only the Dashboard Dev session was ended; the DataScienceCluster was not changed."
+		unchanged = ended
 		ops, refusal, err = HardResetOperators(c, v.uid)
 		if err != nil {
 			return r.fail("check", "Cannot read the module CRs the DataScienceCluster owns and their operators: "+err.Error()+"."+ended, kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites")), nil
@@ -366,11 +370,7 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	// to the DSC as read now.
 	fresh, freshMeta, refusal, code := v.deleteCheck(c, p.holderChecks)
 	if refusal != "" {
-		changed := " Nothing was changed."
-		if note != "" {
-			changed = " Only the Dashboard Dev session was ended; the DataScienceCluster was not changed."
-		}
-		return r.fail("check", refusal+changed, code), nil
+		return r.fail("check", refusal+unchanged, code), nil
 	}
 	// The kept fields this tool's field managers own, and its annotation
 	// marks on kept fields, from that same read: what the delete takes away.
@@ -384,7 +384,7 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	// Recorded before the delete it is bound to (the delete's
 	// resourceVersion precondition refuses a DSC changed meanwhile).
 	if err := record.SaveDSCHardResetRecord(c, rec); err != nil {
-		return r.fail("check", "Cannot record the DataScienceCluster this reset creates, so the reset could not be finished after a failure: "+err.Error()+". Nothing was changed.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")), nil
+		return r.fail("check", "Cannot record the DataScienceCluster this reset creates, so the reset could not be finished after a failure: "+err.Error()+"."+unchanged, kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")), nil
 	}
 	rv := freshMeta.ResourceVersion
 	kept := ""
@@ -397,9 +397,9 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	if _, _, err := kube.DeleteWithOptions(c, path, dscDeleteOptions(v.uid, rv), false); err != nil {
 		record.ClearDSCHardResetRecord(c)
 		if kube.IsK8sNotFound(err) || kube.IsK8sConflict(err) {
-			return r.fail("delete", "DataScienceCluster "+v.name+" changed, or was deleted or replaced, since the last check, so nothing was changed by this reset. Reload the page and review it again.", "conflict"), nil
+			return r.fail("delete", "DataScienceCluster "+v.name+" changed, or was deleted or replaced, since the last check, so this reset did not delete it."+unchanged+" Reload the page and review it again.", "conflict"), nil
 		}
-		return r.fail("delete", "Deleting the DataScienceCluster failed: "+rhoai.ConversionMessage(err)+". Nothing was changed.", kube.ErrorCodeFromK8sErr(err)), nil
+		return r.fail("delete", "Deleting the DataScienceCluster failed: "+rhoai.ConversionMessage(err)+"."+unchanged, kube.ErrorCodeFromK8sErr(err)), nil
 	}
 	record.Action(c, "hard-reset-dsc", v.name+": deleted (uid "+v.uid+") for a hard reset", true)
 	r.step("delete", "success", "Deleted DataScienceCluster "+v.name+" (propagation Background); the operator marks its modules Removed")

@@ -423,6 +423,24 @@ describe("Recipes page", () => {
     expect(screen.getByRole("dialog", { name: "Resume recipe dev?" })).toHaveTextContent("This run sets up Qwen2.5 0.5B Instruct (CPU), which is retired from the catalog: Resume finishes only where this tool already has that model");
   });
 
+  it("a refused Resume says this resume started no steps, not that nothing has run", async () => {
+    const status = runStatus({ state: "failed", finishedAt: new Date().toISOString(), steps: steps(5, "failed", "The model did not start.") }, { retiredModel: "Qwen2.5 0.5B Instruct (CPU)" });
+    stubApi({
+      ...editorReads,
+      "GET /api/recipes/run": () => jsonResponse(status),
+      "POST /api/recipes/resume": () => jsonResponse({ error: "The recipe cannot run.", errorCode: "validation", problems: [{ field: "spec.features.models.model", message: "Project dev has no model of it from this tool, so this run cannot finish; this resume started no steps." }] }, 422),
+    });
+    renderPage(<RecipesPage />, "/recipes");
+    await settleApps();
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    const dialog = screen.getByRole("dialog", { name: "Resume recipe dev?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Resume" }));
+    await settle();
+    expect(within(dialog).getByText("The run did not resume: this resume started no steps, and what earlier attempts set up stays. Fix this, then resume it.")).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(/Nothing has run/);
+  });
+
   it("failed: the step's message and Resume, which continues where it stopped", async () => {
     let status = runStatus({
       state: "failed", errorCode: "timeout", finishedAt: new Date().toISOString(),

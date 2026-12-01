@@ -730,6 +730,26 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Results say only what was observed (rc.1 claims audit).** A hard reset
+  that stops after ending a Dashboard Dev session (saving its record or the
+  DataScienceCluster delete fails) says the session was ended instead of
+  "Nothing was changed". Observability Clean up reports the usage-logs
+  Secret, SeaweedFS user and bucket as it found each (kept, deleted, gone
+  with the storage, or not checkable) and keeps its record when the S3
+  storage cannot be read, so Clean up again checks them. A Models or MaaS
+  refusal that follows the start's drop of gone MaaS publications names
+  what that drop changed. A refused recipe Resume says this resume started
+  no steps, not that nothing has run. A playground that failed and that
+  this tool did not set up points to the dashboard's Gen AI studio.
+- **A retired model is never advised to be deleted.** The MaaS spec-change
+  refusal asks to change the fields back instead of deleting the model and
+  setting it up again, and the Models tab's Delete confirmation warns that
+  Set up cannot bring a retired model back.
+- **Set up turns a DataScienceCluster component on from a fresh read.** The
+  managementState patch carries the resourceVersion of a read right before
+  it, is read again on a conflict, and the record keeps the value from that
+  read, so Clean up puts back what was there.
+
 - **Deploy a model and the recipe's Model step are off while a model's setup
   would refuse.** A project's capabilities checked only that KServe is
   turned on, so both looked allowed while KServe had not run its dependency
