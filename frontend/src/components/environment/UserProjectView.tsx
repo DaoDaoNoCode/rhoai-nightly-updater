@@ -640,14 +640,17 @@ function recipePlaygroundBlocked(read: ProjectRead<PlaygroundStatus>, project: s
 }
 
 /**
- * Why a recipe's MLflow sample data step cannot succeed now: MLflow is not
- * available (not deployed, not ready, no address), in the samples read's
- * own words, as the MLflow sample data part says it; null when it is.
- * The step's own check (pkg/cluster/internal/mlflow) fails the same way.
+ * Why a recipe's MLflow sample data step (and its removal by Clean up)
+ * cannot succeed now: MLflow is not available (not deployed, not ready, no
+ * address), in the samples read's own words for a user (it says who sets
+ * MLflow up when that is the reason), as the MLflow sample data part says
+ * it; null when it is. The step's own check (pkg/cluster/internal/mlflow)
+ * fails the same way. Not read, or a failed read, is no claim.
  */
-function recipeSamplesBlocked(samples: MLflowSamplesStatus | null, project: string): StepBlock | null {
-  if (!samples || samples.project !== project) return { short: "Checking whether MLflow is available.", checking: true };
-  return samples.available ? null : { short: `${samples.reason || "MLflow is not available."} ${ADMIN_SETS_UP}` };
+function recipeSamplesBlocked(read: ProjectRead<MLflowSamplesStatus>, project: string): StepBlock | null {
+  const samples = read.data;
+  if (!samples || samples.project !== project) return unreadBlock(read, { short: "Checking whether MLflow is available." }, "whether MLflow is available");
+  return samples.available ? null : { short: samples.reason || "MLflow is not available." };
 }
 
 const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundStatus>; busy: boolean; start: StartAction; recipe?: PartRecipe | null }> = ({ project, read, busy, start, recipe }) => {
@@ -735,7 +738,7 @@ const SamplesPart: React.FC<{ project: string; read: ProjectRead<MLflowSamplesSt
   let body: React.ReactNode;
   if (read.error && !data) body = <ReadProblem what="the MLflow sample data" error={read.error} onRetry={read.reload} />;
   else if (!data) body = <LinesSkeleton what="the MLflow sample data" lines={2} />;
-  else if (!data.available) body = <Note>{data.reason || "MLflow is not available."} {ADMIN_SETS_UP}</Note>;
+  else if (!data.available) body = <Note>{data.reason || "MLflow is not available."}</Note>;
   else {
     body = (
       <Stack hasGutter>
@@ -1024,7 +1027,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
       {run && <StackItem><Card><CardBody><ProjectRunPanel run={run} idPrefix="user-env-run" /></CardBody></Card></StackItem>}
       <StackItem>
         <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
-          blocked={{ "project-s3": recipeStorageBlocked(storage, project, storageRepair.allowed), "project-pipeline-server": recipePipelineBlocked(status, project), workbench: recipeWorkbenchBlocked(workbench, project), playground: recipePlaygroundBlocked(playground, project), "mlflow-samples": recipeSamplesBlocked(samples.data, project) }} present={present}
+          blocked={{ "project-s3": recipeStorageBlocked(storage, project, storageRepair.allowed), "project-pipeline-server": recipePipelineBlocked(status, project), workbench: recipeWorkbenchBlocked(workbench, project), playground: recipePlaygroundBlocked(playground, project), "mlflow-samples": recipeSamplesBlocked(samples, project) }} present={present}
           deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} modelBlocked={modelBlocked} details={details}
           connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}
           onActivity={setActivity} onRunEnd={onRunEnd} />

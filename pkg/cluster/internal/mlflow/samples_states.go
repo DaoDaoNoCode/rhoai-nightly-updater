@@ -25,6 +25,9 @@ func SampleStates(c *kube.Client, project string) (*types.MLflowSamplesStatus, e
 	st := &types.MLflowSamplesStatus{Project: project, Samples: []types.SampleStatus{}}
 	if t == nil {
 		st.Reason = reason
+		if c.ProjectUser() {
+			st.Reason = UserSampleReason(reason)
+		}
 		return st, nil
 	}
 	st.Available, st.MLflowURL = true, t.UI

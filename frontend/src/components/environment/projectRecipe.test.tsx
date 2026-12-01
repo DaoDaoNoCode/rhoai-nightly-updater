@@ -472,8 +472,9 @@ describe("a project recipe", () => {
   });
 });
 
-/** The samples read while MLflow is not deployed, as pkg/cluster/internal/mlflow SampleTarget answers it. */
-const mlflowNotDeployed = () => jsonResponse({ project: "team-a", available: false, reason: "MLflow is not deployed. Set it up first.", samples: [] });
+/** The samples read while MLflow is not deployed, as pkg/cluster/internal/mlflow answers it to a user (UserSampleReason). */
+const NOT_DEPLOYED = "MLflow is not deployed on this cluster. A cluster-admin sets it up.";
+const mlflowNotDeployed = () => jsonResponse({ project: "team-a", available: false, reason: NOT_DEPLOYED, samples: [] });
 
 describe("the MLflow sample data step while MLflow is not available", () => {
   it("is disabled with the samples read's reason and who sets MLflow up", async () => {
@@ -485,12 +486,12 @@ describe("the MLflow sample data step while MLflow is not available", () => {
     const region = await card();
     const samples = await within(region).findByRole("checkbox", { name: "MLflow sample data" });
     // The reason shows only once the user's role allows the step: the block, not RBAC, disables it.
-    expect(await within(region).findByText("MLflow is not deployed. Set it up first. A cluster-admin sets this up.")).toBeInTheDocument();
+    expect(await within(region).findByText(NOT_DEPLOYED)).toBeInTheDocument();
     expect(samples).toBeDisabled();
     expect(within(region).queryByText("Example data in the project's MLflow workspace.", { exact: false })).toBeNull();
   });
 
-  it("waits, without a claim, while the samples are not read yet or their read failed", async () => {
+  it("waits, without a claim, while the samples are not read yet, and shows the read's error with Try again when it failed", async () => {
     stubUserApi({
       "/api/resources/projects/capabilities": capabilities,
       "/api/resources/samples/mlflow": () => new Promise<Response>(() => {}),
@@ -508,7 +509,10 @@ describe("the MLflow sample data step while MLflow is not available", () => {
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     region = await card();
-    expect(await within(region).findByText("Checking whether MLflow is available.")).toBeInTheDocument();
+    expect(await within(region).findByText(/Cannot check whether MLflow is available: The API server did not answer\./)).toBeInTheDocument();
+    expect(within(region).queryByText("Checking whether MLflow is available.")).toBeNull();
+    expect(within(region).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(within(region).getByRole("checkbox", { name: "MLflow sample data" })).toBeDisabled();
     expect(within(region).queryByText(/MLflow is not/)).toBeNull();
   });
 
@@ -524,8 +528,8 @@ describe("the MLflow sample data step while MLflow is not available", () => {
   it("says next to Resume that a failed run's MLflow step cannot be set up now", async () => {
     const failed = recordedRun("failed", {
       projectRecipe: { project: "team-a", projectUid: "u", steps: ["mlflow-samples"] },
-      steps: [{ id: "mlflow-samples", title: "MLflow sample data", status: "failed", errorCode: "prerequisites", message: "MLflow is not deployed. Set it up first.", typicalSeconds: 60, maxSeconds: 900 }],
-      stopReason: "Step 1 of 1 (MLflow sample data) failed: MLflow is not deployed. Set it up first. Nothing was changed; Resume tries again.",
+      steps: [{ id: "mlflow-samples", title: "MLflow sample data", status: "failed", errorCode: "prerequisites", message: `${NOT_DEPLOYED} Nothing was changed.`, typicalSeconds: 60, maxSeconds: 900 }],
+      stopReason: `Step 1 of 1 (MLflow sample data) failed: ${NOT_DEPLOYED} Nothing was changed.`,
     });
     stubUserApi({
       "/api/resources/projects/capabilities": capabilities,
@@ -534,7 +538,7 @@ describe("the MLflow sample data step while MLflow is not available", () => {
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const region = await card();
-    expect(await within(region).findByText("Resume cannot set up MLflow sample data now. MLflow is not deployed. Set it up first. A cluster-admin sets this up.")).toBeInTheDocument();
+    expect(await within(region).findByText(`Resume cannot set up MLflow sample data now. ${NOT_DEPLOYED}`)).toBeInTheDocument();
     expect(within(region).getByRole("button", { name: "Resume" })).toBeInTheDocument();
   });
 
@@ -567,7 +571,7 @@ describe("the MLflow sample data step while MLflow is not available", () => {
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     region = await card();
-    expect(await within(region).findByText("MLflow is not deployed. Set it up first. A cluster-admin sets this up.")).toBeInTheDocument();
+    expect(await within(region).findByText(NOT_DEPLOYED)).toBeInTheDocument();
     expect(within(region).getByRole("button", { name: "Resume" })).toBeInTheDocument();
     expect(within(region).queryByText(/Resume cannot set up/)).toBeNull();
   });

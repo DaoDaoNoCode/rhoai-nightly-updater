@@ -35,7 +35,7 @@ import type { CatalogModel, ConnectionWorkbench, ProjectRecipeCleanupPreview, Pr
 import { cancelOperation, cleanupProjectRecipe, getProjectRecipe, previewProjectRecipeCleanup, resumeProjectRecipe, runProjectRecipe, stopProjectRecipe, toApiError } from "../../services/api";
 import { useLatestRequest } from "../../hooks/useLatestRequest";
 import { useResourcePolling } from "./useResourceStatus";
-import { useCapabilityTargets, useProjectCapability, type CapabilityTarget } from "./projectActions";
+import { CAPABILITY_CHECKING, CAPABILITY_UNKNOWN, useCapabilityLookup, useCapabilityTargets, useProjectCapability, type CapabilityTarget } from "./projectActions";
 import { ConfirmActionModal } from "../ConfirmActionModal";
 import { RelativeTime } from "../RelativeTime";
 import { RunStatusLabel, runStateStatus, runStatusText, runStepStatus, type RunStatus } from "./resourceStatus";
@@ -327,6 +327,8 @@ export const ProjectRecipeCard: React.FC<{
   // The models the user may deploy here (per-target capabilities); the
   // target defaults to a permitted one, the catalog's default first.
   const targets = useCapabilityTargets(project, "models.setup");
+  // What the user may run now, for each step of a recorded run (Resume checks them all again).
+  const capabilityOf = useCapabilityLookup(project);
   const permitted = (name: string) => !targets || !!targets[name]?.allowed;
   // A model the user may deploy and the model step would not refuse.
   const deployable = (name: string) => permitted(name) && !modelBlocked[name];
@@ -410,6 +412,7 @@ export const ProjectRecipeCard: React.FC<{
   // never a bare Resume: what it still removes may need confirming anew.
   const canResume = !!run && !running && run.state !== "succeeded" && status.canControl && !run.projectRecipe?.cleanup;
   const canCleanup = !!run && !running && status.canControl && (status.cleanup?.length ?? 0) > 0;
+  const partTitleOf = (id: string) => (!run?.projectRecipe?.cleanup ? run?.steps.find((s) => s.id === id)?.title : undefined) ?? titleOf(id);
   // A step Resume runs again (not done before) that cannot succeed now is said next to Resume; one still being checked is not.
   const resumeBlocked = canResume ? run.steps.filter((s) => s.status !== "success" && s.status !== "skipped").flatMap((s) => {
     const b = blocked[s.id];
@@ -417,6 +420,24 @@ export const ProjectRecipeCard: React.FC<{
     const model = s.id === "model" ? run.projectRecipe?.model : undefined;
     return model && modelBlocked[model] ? [`Resume cannot set up ${s.title} now. ${modelBlocked[model]}`] : [];
   }) : [];
+  // Resume checks every step of the run again with the user's role (pkg/api
+  // projectRecipeRefusal), done ones too, and refuses the whole run for any
+  // step refused now: such a step disables Resume, with why. A step whose
+  // answer is still unknown claims nothing.
+  const resumeRefused = canResume ? run.steps.flatMap((s) => {
+    const action = stepOf(s.id)?.action;
+    if (!action) return [];
+    const a = capabilityOf(action, s.id === "model" ? run.projectRecipe?.model : undefined);
+    if (a.allowed || !a.reason || a.reason === CAPABILITY_CHECKING || a.reason === CAPABILITY_UNKNOWN) return [];
+    // A cluster-admin's step they do not set up themselves passes when the run did it already.
+    if (a.code === "not_for_cluster_admins" && (s.status === "success" || s.status === "skipped")) return [];
+    return [`${s.title}: ${/[.!?]$/.test(a.reason) ? a.reason : `${a.reason}.`}`];
+  }) : [];
+  // Clean up removes MLflow sample data first (the steps in reverse): while it cannot, the clean-up would stop there and remove nothing.
+  const samplesBlock = blocked["mlflow-samples"];
+  const cleanupBlocked = canCleanup && (status.cleanup ?? []).includes("mlflow-samples") && samplesBlock && !samplesBlock.checking
+    ? `Clean up cannot remove ${partTitleOf("mlflow-samples")} now. ${samplesBlock.short} Clean up starts with it, so it would remove nothing.`
+    : null;
   const phase = run ? phaseOf(status, run) : null;
   const told = run && phase ? outcomeOf(phase, run, status.canControl) : null;
   // An outcome with nothing to add to the run's label (another member sees no reason) is left out.
@@ -426,7 +447,7 @@ export const ProjectRecipeCard: React.FC<{
   const live = phase === "running" || phase === "stopping" || phase === "cancelling";
   const runSteps = run && <RunSteps run={run} live={live} stopping={phase === "stopping" || phase === "cancelling"} progress={status.progress} />;
   // The parts the run set up, by the titles of its own steps (the model's with its name), for the Clean up dialog.
-  const partTitle = (id: string) => (!cleanupRun ? run?.steps.find((s) => s.id === id)?.title : undefined) ?? titleOf(id);
+  const partTitle = partTitleOf;
 
   return (
     <Card component="section" aria-labelledby={RECIPE_CARD_ID}>
@@ -441,7 +462,7 @@ export const ProjectRecipeCard: React.FC<{
           {blockedByOther && (
             <StackItem>
               <Alert variant="warning" isInline title="Another member's recipe run isn't finished">
-                <Content component="p">Ask them or a cluster-admin to resume or clean it up. Then you can start a new run here.</Content>
+                <Content component="p">Whoever started it (a member of this project) or a cluster-admin can resume it or clean it up. Then you can start a new run here.</Content>
               </Alert>
             </StackItem>
           )}
@@ -513,9 +534,19 @@ export const ProjectRecipeCard: React.FC<{
                       <Content component="p">This run sets up {modelName(run.projectRecipe.model)}, which is retired from the catalog: Resume finishes only where this tool already has that model in {project}.</Content>
                     </StackItem>
                   )}
-                  {resumeBlocked.length > 0 && (
+                  {resumeRefused.length > 0 && (
+                    <StackItem>
+                      <Content component="p">Resume cannot run now: every step of the run is checked again, and some are refused. {resumeRefused.join(" ")}</Content>
+                    </StackItem>
+                  )}
+                  {resumeRefused.length === 0 && resumeBlocked.length > 0 && (
                     <StackItem>
                       <Content component="p">{resumeBlocked.join(" ")}</Content>
+                    </StackItem>
+                  )}
+                  {cleanupBlocked && (
+                    <StackItem>
+                      <Content component="p">{cleanupBlocked}</Content>
                     </StackItem>
                   )}
                   {(canResume || canCleanup) && (
@@ -523,12 +554,12 @@ export const ProjectRecipeCard: React.FC<{
                       <ActionList>
                         {canResume && (
                           <ActionListItem>
-                            <Button variant="secondary" size="sm" isAriaDisabled={!!lockedWhy || !!acting} isLoading={acting === "resume"} onClick={() => void act("resume", "The run did not resume", () => resumeProjectRecipe(project, run.id))}>Resume</Button>
+                            <Button variant="secondary" size="sm" isAriaDisabled={!!lockedWhy || !!acting || resumeRefused.length > 0} isLoading={acting === "resume"} onClick={() => void act("resume", "The run did not resume", () => resumeProjectRecipe(project, run.id))}>Resume</Button>
                           </ActionListItem>
                         )}
                         {canCleanup && (
                           <ActionListItem>
-                            <Button variant="secondary" isDanger size="sm" isAriaDisabled={!!lockedWhy || !!acting} isLoading={acting === "cleanup"}
+                            <Button variant="secondary" isDanger size="sm" isAriaDisabled={!!lockedWhy || !!acting || !!cleanupBlocked} isLoading={acting === "cleanup"}
                               onClick={() => void act("cleanup", "Cannot check what Clean up removes", async () => {
                                 const asked = { project, runId: run.id };
                                 setConnectionConfirmed(false);

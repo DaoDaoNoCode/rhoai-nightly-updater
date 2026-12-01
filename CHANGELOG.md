@@ -730,6 +730,25 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A project recipe's Resume and Clean up are offered only when they can
+  run, and MLflow's reasons are worded for the user (rc.2).** Resume was
+  offered while the user could no longer run a step of the run (Resume
+  checks every step again, done ones too, and refused the whole run); it is
+  now disabled with the steps refused and why. Clean up was offered while
+  MLflow could not take the removal of the run's sample data, which Clean up
+  removes first, so it removed nothing; it is now disabled with why. A
+  failed or stopped run no longer says "Resume tries again" for MLflow
+  sample data (the card says next to Resume whether it can), and a Clean up
+  says "Clean up again once MLflow is available" instead of Resume. A user
+  who is not a cluster-admin now reads "MLflow is not deployed on this
+  cluster. A cluster-admin sets it up." instead of "Set it up first. A
+  cluster-admin sets this up.", no added "A cluster-admin sets this up." for
+  MLflow that is not ready or being deleted, and no "MLflow link above" that
+  their page does not show. A failed MLflow read on the recipe's step shows
+  its error with Try again instead of "Checking whether MLflow is
+  available." for good. Another member's unfinished run now says
+  "Whoever started it (a member of this project) or a cluster-admin can
+  resume it or clean it up." instead of "Ask them".
 - **A project recipe's S3 storage and pipeline server steps say why they
   cannot run (rc.2).** The Project S3 storage step was offered while the
   project's storage was being deleted, not this tool's, still starting or in

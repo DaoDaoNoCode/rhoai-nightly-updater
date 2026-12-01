@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { UserProjectView } from "./UserProjectView";
-import { projectStatus, stubUserApi } from "../../test/userFixtures";
+import { projectRecipe, projectStatus, stubUserApi } from "../../test/userFixtures";
 import { jsonResponse } from "../../test/apiStub";
 import { contract } from "../../test/contract";
-import type { CatalogModel, ModelExposures, ModelState, PlaygroundStatus, ProjectCapabilities, ProjectStorageStatus, WorkbenchState, WorkbenchStatus } from "../../types";
+import type { CatalogModel, ModelExposures, ModelState, PlaygroundStatus, ProjectCapabilities, ProjectStorageStatus, RecipeRun, WorkbenchState, WorkbenchStatus } from "../../types";
 
 // The rc.2 sweep of a user's project view: a control is offered only when
 // its action would not be refused by state the page already read, and a
@@ -380,5 +380,93 @@ describe("the Pipelines part before a pipeline server", () => {
     render(<UserProjectView project="team-a" refreshKey={0} />);
     pipelines = await screen.findByRole("region", { name: "Pipelines" });
     expect(await within(pipelines).findByText(/^No pipeline server in team-a\. The project's S3 storage is being deleted; once it is set up again and ready, its pipeline server can be set up here\./)).toBeInTheDocument();
+  });
+});
+
+const NOT_READY = "MLflow is not ready.";
+
+/** A run of team-a by the user, ended as given, with these steps. */
+function run(state: RecipeRun["state"], steps: RecipeRun["steps"]): RecipeRun {
+  return {
+    id: "0123456789abcdef", operationId: "fedcba9876543210", bootId: "b", user: "dev-user", startedAt: "2026-11-26T10:00:00Z", state,
+    recipe: {} as RecipeRun["recipe"], projectRecipe: { project: "team-a", projectUid: "u", steps: steps.map((s) => s.id) }, steps,
+  };
+}
+
+describe("Clean up and Resume of a recorded run", () => {
+  it("disables Clean up while MLflow cannot take the removal of its sample data, which Clean up starts with", async () => {
+    const done = run("failed", [
+      { id: "workbench", title: "Workbench", status: "success", typicalSeconds: 30, maxSeconds: 900 },
+      { id: "mlflow-samples", title: "MLflow sample data", status: "success", typicalSeconds: 60, maxSeconds: 900 },
+    ]);
+    stubUserApi({
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: done, cleanup: ["workbench", "mlflow-samples"] })),
+      "/api/resources/samples/mlflow": () => jsonResponse({ project: "team-a", available: false, reason: NOT_READY, samples: [] }),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText("Clean up cannot remove MLflow sample data now. MLflow is not ready. Clean up starts with it, so it would remove nothing.")).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Clean up" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("offers Clean up while MLflow is available, or when the run added no sample data", async () => {
+    const done = run("failed", [{ id: "workbench", title: "Workbench", status: "success", typicalSeconds: 30, maxSeconds: 900 }]);
+    stubUserApi({
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: done, cleanup: ["workbench"] })),
+      "/api/resources/samples/mlflow": () => jsonResponse({ project: "team-a", available: false, reason: NOT_READY, samples: [] }),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    const cleanup = await within(region).findByRole("button", { name: "Clean up" });
+    await waitFor(() => expect(within(region).getByText(NOT_READY)).toBeInTheDocument());
+    expect(cleanup).not.toHaveAttribute("aria-disabled", "true");
+    expect(within(region).queryByText(/Clean up cannot remove/)).toBeNull();
+  });
+
+  it("disables Resume, with why, when the user may no longer run a step of the run, a done one too", async () => {
+    const caps = contract.capabilitiesUser("team-a");
+    caps.actions["project-s3.setup"] = { ...caps.actions["project-s3.setup"], allowed: false, reason: "Ask an admin of project team-a to give you the admin role there.", code: "missing_permissions" };
+    const stopped = run("stopped", [
+      { id: "project-s3", title: "Project S3 storage", status: "success", typicalSeconds: 60, maxSeconds: 600 },
+      { id: "workbench", title: "Workbench", status: "pending", typicalSeconds: 30, maxSeconds: 900 },
+    ]);
+    stubUserApi({
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: stopped, cleanup: ["project-s3"] })),
+      "/api/resources/projects/capabilities": () => jsonResponse(caps),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText("Resume cannot run now: every step of the run is checked again, and some are refused. Project S3 storage: Ask an admin of project team-a to give you the admin role there.")).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Resume" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("keeps Resume offered while what the user may do is still being checked", async () => {
+    const stopped = run("stopped", [{ id: "workbench", title: "Workbench", status: "pending", typicalSeconds: 30, maxSeconds: 900 }]);
+    stubUserApi({
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: stopped })),
+      "/api/resources/projects/capabilities": () => new Promise<Response>(() => {}),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByRole("button", { name: "Resume" })).not.toHaveAttribute("aria-disabled", "true");
+    expect(within(region).queryByText(/Resume cannot run now/)).toBeNull();
+  });
+
+  it("tells another member who can finish their run, without naming them", async () => {
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { run: { ...run("stopped", []), user: "" }, blockedByOtherRun: true })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText("Whoever started it (a member of this project) or a cluster-admin can resume it or clean it up. Then you can start a new run here.")).toBeInTheDocument();
+    expect(within(region).queryByText(/Ask them/)).toBeNull();
+  });
+});
+
+describe("the MLflow sample data part", () => {
+  it("says the samples read's reason as it is, without adding who sets MLflow up to a reason that is not about setting it up", async () => {
+    stubUserApi({ "/api/resources/samples/mlflow": () => jsonResponse({ project: "team-a", available: false, reason: NOT_READY, samples: [] }) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const part = await screen.findByRole("region", { name: "MLflow sample data" });
+    expect(await within(part).findByText(NOT_READY)).toBeInTheDocument();
+    expect(within(part).queryByText(/A cluster-admin sets this up/)).toBeNull();
   });
 });

@@ -1012,7 +1012,8 @@ func runAddSamples(project string) runFunc {
 			return fail(fmt.Sprintf("Cannot read the MLflow samples in %s (%s). Nothing was changed.", project, kube.FactReadProblem(err)), kube.ErrorCodeOr(err, "prerequisites"))
 		}
 		if !st.Available {
-			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed; Resume tries again.", "prerequisites")
+			// Not "Resume tries again": the card says next to Resume whether it can.
+			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed.", "prerequisites")
 		}
 		ids, repairs, unknown := addableSamples(st)
 		res := &types.OperationResponse{Success: true, Message: samplesInMessage(project, repairs)}
@@ -1159,7 +1160,8 @@ func runRemoveSamples(project string, ids []string, identities map[string]string
 			return fail(fmt.Sprintf("Cannot read the MLflow samples in %s (%s). Nothing was changed.", project, kube.FactReadProblem(err)), kube.ErrorCodeOr(err, "prerequisites"))
 		}
 		if !st.Available {
-			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed; Resume tries again.", "prerequisites")
+			// A Clean up offers Clean up again, never Resume.
+			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was removed; Clean up again once MLflow is available.", "prerequisites")
 		}
 		if msg := unreadableSamples(st, ids); msg != "" {
 			return fail(msg, "unknown")

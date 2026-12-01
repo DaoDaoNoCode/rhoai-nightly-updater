@@ -564,6 +564,29 @@ func TestProjectRecipe_CleanupSampleReadErrorIsNotGone(t *testing.T) {
 	}
 }
 
+// MLflow not available: an Add stops without "Resume tries again" (the
+// card says what Resume can do), a Clean up names Clean up again, which it
+// offers instead of Resume (rc.2).
+func TestProjectRecipe_SamplesWithoutMLflowSayWhatGoesOn(t *testing.T) {
+	installProjectSeams(t)
+	c := testClient()
+	sampleStates = func(*kube.Client, string) (*types.MLflowSamplesStatus, error) {
+		return &types.MLflowSamplesStatus{Reason: "MLflow is not ready.", Samples: []types.SampleStatus{}}, nil
+	}
+	add := projectStepOf(t, ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{StepMLflowSamples}}), StepMLflowSamples)
+	res, err := add.Run(c, &State{}, func(types.UpdateStepEvent) {})
+	if err != nil || res.Success || res.Message != "MLflow is not ready. Nothing was changed." {
+		t.Errorf("add: %+v %v", res, err)
+	}
+	spec := types.ProjectRecipe{Project: "p", Steps: []string{StepMLflowSamples}, Cleanup: true, Samples: []string{"training"},
+		SampleIdentities: map[string]string{"training": "experiment=7,model=1700000000000"}}
+	remove := projectStepOf(t, ProjectSteps(spec), StepMLflowSamples)
+	res, err = remove.Run(c, &State{}, func(types.UpdateStepEvent) {})
+	if err != nil || res.Success || res.Message != "MLflow is not ready. Nothing was removed; Clean up again once MLflow is available." {
+		t.Errorf("remove: %+v %v", res, err)
+	}
+}
+
 // Only what this run's Add made is the run's: a sample another MLflow
 // client made between the recipe's read and its Add (the Add then finds
 // it there and succeeds; its creation time is before the Add started), or
