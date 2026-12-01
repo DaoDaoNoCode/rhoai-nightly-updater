@@ -385,3 +385,36 @@ func TestFinishLegacyRecordCreatesWithoutMarks(t *testing.T) {
 		t.Fatal("record left")
 	}
 }
+
+// The reset created its DSC (restoring-marks) and that DSC was deleted
+// since: Finish refuses to create it again, so the page offers no Finish,
+// only Dismiss, and says why and what Create DataScienceCluster does.
+func TestHardResetWhoseCreatedDSCIsGoneOffersOnlyDismiss(t *testing.T) {
+	f, c := ownedFieldsWorld(t)
+	rec := types.DSCHardResetRecord{Name: "default-dsc", APIVersion: rhoai.DSCGroup + "/v3", Object: `{"apiVersion":"` + rhoai.DSCGroup + `/v3"}`, OperatorCSV: "rhods-operator.3.6.0",
+		StartedAt: "2026-11-30T10:00:00Z", Phase: types.DSCHardResetRestoring, NewUID: liveDSCUIDOf(t, f),
+		FieldOwners: []types.DSCFieldOwner{{Manager: kueueManager, Path: []string{"spec", "components", "kueue", "managementState"}}}}
+	f.put(operationRecordPath(), map[string]any{"data": map[string]any{}})
+	writeRecord(t, f, rec)
+	f.mu.Lock()
+	k, _ := parseFakePath(dscV3Path)
+	delete(f.objects, k)
+	f.mu.Unlock()
+	m, err := GetDSCManager(c)
+	if err != nil || m.Exists || m.PendingHardReset == nil {
+		t.Fatalf("manager = %+v, %v", m, err)
+	}
+	p := m.PendingHardReset
+	if p.Token != "" || !strings.Contains(p.Blocked, "which is gone now") || !strings.Contains(p.Blocked, "Create DataScienceCluster creates the release default") ||
+		strings.Contains(p.Blocked, "Nothing was changed") || !p.CanDismiss || p.DismissToken == "" {
+		t.Fatalf("pending = %+v: only Dismiss is offered, with the reason", p)
+	}
+	// What the server does with the create the page used to offer.
+	res, _ := FinishDSCHardReset(c, types.DSCFinishRequest{Name: "default-dsc", Token: dsc.PendingHardResetToken(&rec, dsc.FinishCreate, "")})
+	if res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "which is gone now") {
+		t.Fatalf("finish = %+v", res)
+	}
+	if posts := f.callsTo(http.MethodPost, dscV3List); len(posts) != 0 {
+		t.Fatalf("created: %+v", posts)
+	}
+}

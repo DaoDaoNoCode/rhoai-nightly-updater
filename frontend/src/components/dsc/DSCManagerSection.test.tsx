@@ -484,6 +484,18 @@ describe("DSCManagerSection", () => {
     expect(screen.queryByRole("button", { name: "Finish the hard reset" })).not.toBeInTheDocument();
   });
 
+  it("offers only Dismiss when the DataScienceCluster a hard reset created is gone", async () => {
+    const pending = { name: "my-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", operatorVersion: "3.6.0", user: "admin", startedAt: "2026-11-30T10:00:00Z", token: "", dismissToken: "eeeeeeeeeeeeeeeeeeeeeeee", fieldMarks: 1, canDismiss: true,
+      blocked: "The recorded hard reset already created its DataScienceCluster, which is gone now, so Finish creates nothing. Create DataScienceCluster creates the release default again, without the old name and namespaces." };
+    stubApi({ "GET /api/components/dsc": { exists: false, state: "no-dsc", dscCount: 0, conditions: [], nodes: [], mismatches: [], pendingHardReset: pending } });
+    renderSection();
+    expect(await screen.findByText("A hard reset left its record behind")).toBeInTheDocument();
+    expect(screen.getByText(/which is gone now, so Finish creates nothing/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Finish the hard reset" })).not.toBeInTheDocument();
+    expect(screen.queryByText("The DataScienceCluster it creates")).not.toBeInTheDocument();
+    expect(isOff(screen.getByRole("button", { name: "Dismiss this hard reset" }))).toBe(false);
+  });
+
   it("offers to take the DataScienceCluster a hard reset created before it recorded the create", async () => {
     const pending = { name: "default-dsc", apiVersion: "datasciencecluster.opendatahub.io/v3", newObject: "kind: DataScienceCluster\n", operatorVersion: "3.6.0", user: "admin", startedAt: "2026-11-30T10:00:00Z", token: "cccccccccccccccccccccccc", adopt: true };
     const api = stubApi({

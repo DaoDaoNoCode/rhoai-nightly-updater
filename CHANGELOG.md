@@ -730,6 +730,14 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A hard reset whose new DataScienceCluster was deleted offers only
+  Dismiss.** When a hard reset had created its DataScienceCluster and that
+  one was deleted later, the Components page said the reset never created
+  a replacement and offered **Finish the hard reset**, which the server then
+  refused. The page now offers what the server does: it says the reset's
+  DataScienceCluster is gone, that **Create DataScienceCluster** creates the
+  release default again without the old name and namespaces, and offers
+  **Dismiss this hard reset**.
 - **Deploy a model and the recipe's Model step give the real reason they are
   off.** When the whole action was refused (a prerequisite missing, a cluster
   operation running, the project being deleted), they said that what you may
