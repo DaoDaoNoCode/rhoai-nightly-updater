@@ -262,6 +262,11 @@ func TestModelsSetup_RefusesBeforeWritingAnything(t *testing.T) {
 				"spec":{"components":{"kserve":{"managementState":"Managed"}}},
 				"status":{"conditions":[{"type":"KserveLLMInferenceServiceDependencies","status":"False","message":"LeaderWorkerSet missing"}]}}`)
 		}, "prerequisites", "KserveLLMInferenceServiceDependencies=False (LeaderWorkerSet missing)"},
+		"kserve still starting": {func(mc *modelsCluster) {
+			mc.f.putJSON("/apis/datasciencecluster.opendatahub.io/v2/datascienceclusters/default-dsc", `{
+				"spec":{"components":{"kserve":{"managementState":"Managed"}}},
+				"status":{"conditions":[{"type":"KserveLLMInferenceServiceDependencies","status":"False","reason":"AwaitingReadiness","message":"kserve has not reported its status yet"}]}}`)
+		}, "prerequisites", "KServe is still starting: it has not finished checking what LLMInferenceServices need. Try again in a few minutes."},
 		"no preset prefix": {func(mc *modelsCluster) {
 			mc.f.putJSON("/apis/apps/v1/namespaces/redhat-ods-applications/deployments/llmisvc-controller-manager", `{"spec":{"template":{"spec":{"containers":[{"name":"manager"}]}}}}`)
 		}, "prerequisites", "sets no LLM_INFERENCE_SERVICE_CONFIG_PREFIX"},

@@ -30,12 +30,15 @@ import { RelativeTime } from "./RelativeTime";
  * and its latest progress (GET /api/operation), not each step, so that is
  * what this shows, refreshed by the app's operation poll. Once the
  * operation ends it says how, when the backend reports it (lastCompleted).
+ * A project action is followed in the poll's list of running project
+ * actions (a cluster-admin's answer: who started it and its latest progress).
  */
 export const ServerOperationModal: React.FC<{ operation: ServerOperation; onClose: () => void }> = ({ operation, onClose }) => {
   const titleId = React.useId();
   const { server } = useOperation();
   const { status } = useClusterStatus();
-  const live = server.inProgress && server.operation?.id === operation.id ? server.operation : null;
+  const live = (server.inProgress && server.operation?.id === operation.id ? server.operation : null)
+    ?? server.projectActions?.find((a) => a.operation?.id === operation.id)?.operation ?? null;
   // The latest answer about it, kept once it ends.
   const [seen, setSeen] = useState(operation);
   if (live && live !== seen) setSeen(live);
@@ -60,6 +63,12 @@ export const ServerOperationModal: React.FC<{ operation: ServerOperation; onClos
                   ) : "Finished"}
                 </DescriptionListDescription>
               </DescriptionListGroup>
+              {op.project && (
+                <DescriptionListGroup>
+                  <DescriptionListTerm>Project</DescriptionListTerm>
+                  <DescriptionListDescription><code className="pf-v6-u-text-break-word">{op.project}</code></DescriptionListDescription>
+                </DescriptionListGroup>
+              )}
               <DescriptionListGroup>
                 <DescriptionListTerm>Started by</DescriptionListTerm>
                 <DescriptionListDescription>{op.user ? `${op.user}${you ? " (you)" : ""}` : "Unknown"}</DescriptionListDescription>

@@ -12,6 +12,7 @@
     {
       "deployed": true,
       "displayName": "Qwen3.5 0.8B (CPU)",
+      "exposure": "default-gateway",
       "imageKind": "preset",
       "managedByTool": true,
       "message": "Running",
@@ -19,6 +20,19 @@
       "namespace": "team-a",
       "ready": true,
       "url": "https://qwen.apps.example.com"
+    },
+    {
+      "deployed": true,
+      "displayName": "Qwen2.5 0.5B Instruct (CPU)",
+      "exposure": "internal",
+      "imageKind": "preset",
+      "internalUrl": "http://qwen25-05b-instruct-kserve-workload-svc.team-a.svc.cluster.local:8000",
+      "managedByTool": true,
+      "message": "Running",
+      "name": "qwen25-05b-instruct",
+      "namespace": "team-a",
+      "ready": true,
+      "tokenAuthOff": true
     }
   ],
   "pipelineServers": [

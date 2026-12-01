@@ -419,7 +419,11 @@ install shows "deployment is out of date" until it is redeployed.
   checked, published, unpublished, deleted, cleaned up, and set up again in
   place exactly as their entry says (which gives a model set up by 4.0.1 or
   earlier `--enable-force-include-usage` and its token, so it can be
-  published). A recorded recipe run that sets one up resumes only where
+  published). A project's admin or editor does the same on their own
+  Environment view for a model of their project this tool set up there
+  (inside the cluster, token authentication off), with their own
+  permissions; any other retired model there is a cluster-admin's to set
+  up again. A recorded recipe run that sets one up resumes only where
   this tool already has it in the project, checked before any step. A
   recipe with no model now sets up Qwen3.5 0.8B; runs and MaaS records
   written by 5.0.0-alpha.4 or earlier that name no model keep meaning
@@ -724,6 +728,30 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A running project action's banner offers View progress.** A banner for
+  an action this tab did not start (another tab, the API, another person)
+  had only Cancel. A cluster-admin's View progress opens the read-only view
+  of what the server records (project, who started it, its latest
+  progress), which follows the action until it ends. A user's opens their
+  Environment page on the action's project, which now reads the project's
+  parts as often as during its own actions while one runs there, and reads
+  everything again once it ends; there is no link on that page itself, or
+  where the Environment page is off (gitops profile).
+
+- **Models prerequisites follow KServe's dependency check.** On RHOAI 3.7
+  KServe's dependency check names Red Hat Connectivity Link for every
+  LLMInferenceService, inside the cluster too, and **Set up what Models
+  needs** then said it was set up without a word about it. Set up now reads
+  the check again once KServe runs and installs what it names that the
+  chosen way of reaching a model uses: cert-manager always, Connectivity
+  Link for a gateway or MaaS. A model reached inside the cluster does not
+  use Connectivity Link (live on 3.7: it is Ready and answers without it),
+  so Set up and the tab say KServe reports it not installed, as a note.
+  What the check names that this tool does not install is a note for a
+  cluster-admin too. Set up waits until KServe has run the check (and
+  fails, without naming anything to install, when it does not run in
+  time). A model setup while KServe is still starting says so ("try again
+  in a few minutes") instead of naming missing dependencies.
 - **A model's failing container is named by its role in plain words.** The
   setup, a project's model action and the Models tab said "container main
   (the model's runtime)" and "container storage-initializer (KServe's
@@ -2245,6 +2273,11 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Known issues
 
+- **Connectivity Link named at the last moment.** For a model reached
+  through MaaS, when KServe first names Red Hat Connectivity Link on the
+  ready wait's last read, after Set up planned what it names, Set up ends
+  set up with a note that it is missing instead of installing it; Set up
+  again installs it.
 - **Qwen3.5 on an older CPU preset image.** Qwen3.5 needs a vLLM CPU image of
   Red Hat AI Inference 3.5.0 or later. Choosing an older CPU preset image (or
   a `VLLM_CPU_IMAGE` that old) makes the model restart over and over; use the

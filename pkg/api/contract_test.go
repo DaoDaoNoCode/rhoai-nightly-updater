@@ -271,7 +271,12 @@ func stubContractData(t *testing.T) {
 				APIRoute: "https://ds-pipeline-dspa-team-a.apps.example.com", UIRoute: "https://rh-ai.apps.example.com/develop-train/pipelines/definitions/team-a", Message: "Running",
 				ManagedByTool: true, ConnectionState: cluster.ConnectionPresent}},
 			Models: []types.ModelState{{ResourceState: types.ResourceState{Deployed: true, Ready: true, Namespace: project, Name: "qwen35-0-8b", Message: "Running", ManagedByTool: true},
-				DisplayName: "Qwen3.5 0.8B (CPU)", URL: "https://qwen.apps.example.com", ImageKind: "preset"}},
+				DisplayName: "Qwen3.5 0.8B (CPU)", URL: "https://qwen.apps.example.com", ImageKind: "preset", Exposure: "default-gateway"},
+				// A retired model a project model action set up (inside the
+				// cluster, token authentication off): Set up again in place.
+				{ResourceState: types.ResourceState{Deployed: true, Ready: true, Namespace: project, Name: "qwen25-05b-instruct", Message: "Running", ManagedByTool: true},
+					DisplayName: "Qwen2.5 0.5B Instruct (CPU)", InternalURL: "http://qwen25-05b-instruct-kserve-workload-svc.team-a.svc.cluster.local:8000", ImageKind: "preset",
+					Exposure: "internal", TokenAuthOff: true}},
 			InferenceServices: []types.ProjectInferenceService{{Name: "iris", Ready: false, Message: "Loading", URL: "https://iris.apps.example.com"}},
 		}, nil
 	}

@@ -48,7 +48,19 @@
       "label": "Deploy a model",
       "missing": [],
       "targets": {
+        "granite-embedding-125m-english": {
+          "allowed": true,
+          "missing": []
+        },
         "granite-embedding-english-r2": {
+          "allowed": true,
+          "missing": []
+        },
+        "qwen25-05b-instruct": {
+          "allowed": true,
+          "missing": []
+        },
+        "qwen3-1-7b": {
           "allowed": true,
           "missing": []
         },

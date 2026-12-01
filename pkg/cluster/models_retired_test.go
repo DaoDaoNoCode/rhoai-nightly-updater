@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -99,14 +100,69 @@ func TestRetiredModel_PruneRemovesItsPublication(t *testing.T) {
 	}
 }
 
-// A user's project model action deploys only the models offered; it
-// still deletes a retired one.
+// A user's project model action deletes a retired model, and takes its
+// setup to the cluster (whether the project has the tool's model of it).
 func TestValidateProjectModelRequest_RetiredModels(t *testing.T) {
-	if got := serving.ValidateProjectModelRequest(types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "team-a", Model: "qwen25-05b-instruct"}); !strings.Contains(got, "was retired") {
+	if got := serving.ValidateProjectModelRequest(types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "team-a", Model: "qwen25-05b-instruct"}); got != "" {
 		t.Errorf("setup: %q", got)
 	}
 	if got := serving.ValidateProjectModelRequest(types.ProjectModelRequest{Action: serving.ProjectModelTeardown, Project: "team-a", Model: "qwen25-05b-instruct"}); got != "" {
 		t.Errorf("teardown: %q", got)
+	}
+}
+
+// userSetUpBeforeRetirement deploys retired model name in proj with a
+// project user's own action, as a build before its retirement did.
+func userSetUpBeforeRetirement(t *testing.T, mc *modelsCluster, name string) {
+	t.Helper()
+	i := slices.IndexFunc(serving.ModelCatalog, func(m serving.CatalogModel) bool { return m.Name == name })
+	if i < 0 || !serving.ModelCatalog[i].Retired {
+		t.Fatalf("%s is not a retired catalog model", name)
+	}
+	serving.ModelCatalog[i].Retired = false
+	defer func() { serving.ModelCatalog[i].Retired = true }()
+	putModelDeploymentFor(mc, name)
+	if res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("user setup of %s before its retirement: %+v", name, res)
+	}
+}
+
+// A project editor sets up again, in place, the retired model this tool
+// set up in their project (here as a build without the usage flag left
+// it): the retired entry is applied exactly, flag included, with the
+// user's own token. A project without it, or with someone else's model of
+// that name, gets none.
+func TestUserProjectModel_SetUpAgainInPlaceOfARetiredModel(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	const name = "qwen25-05b-instruct"
+	userSetUpBeforeRetirement(t, mc, name)
+	stripUsageFlag(mc, name)
+	u := projectModelUser(mc)
+	if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name}); !res.Success {
+		t.Fatalf("set up again: %+v", res)
+	}
+	main := mc.f.get(testModelsBase + name)["spec"].(map[string]any)["template"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	if got := envOf(main)["VLLM_ADDITIONAL_ARGS"]; got != "--max-model-len 4096 --enable-force-include-usage" {
+		t.Fatalf("args after set up again: %q", got)
+	}
+	for _, w := range modelWritesOf(mc) {
+		if !strings.Contains(w, "/namespaces/proj/llminferenceservices") {
+			t.Errorf("set up again wrote %s", w)
+		}
+	}
+	before := len(modelWritesOf(mc))
+	// A new setup of a retired model: refused before anything is written.
+	if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: "qwen3-1-7b"}); res.Success || !strings.Contains(res.Message, "was retired") || !strings.Contains(res.Message, "Nothing was changed") {
+		t.Fatalf("new retired setup: %+v", res)
+	}
+	// Someone else's model of a retired name: left alone.
+	mc.f.putJSON(testModelsBase+"granite-embedding-125m-english", `{"metadata":{"name":"granite-embedding-125m-english","namespace":"proj","uid":"theirs"}}`)
+	if res, _ := runProjectModelForTest(t, u, types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: "granite-embedding-125m-english"}); res.Success || !strings.Contains(res.Message, "that this tool did not create") {
+		t.Fatalf("foreign model: %+v", res)
+	}
+	if got := modelWritesOf(mc)[before:]; len(got) != 0 {
+		t.Fatalf("refusals wrote %v", got)
 	}
 }
 
@@ -194,5 +250,116 @@ func TestUpgrade_RequestsWithoutAModelAreRefused(t *testing.T) {
 	}
 	if !mc.f.has(testModelsBase+"qwen25-05b-instruct") || !mc.f.has(testModelsBase+"qwen35-0-8b") || !mc.f.has(tMaaSRefs+"qwen25-05b-instruct") {
 		t.Fatal("a request without a model changed something")
+	}
+}
+
+// onRetiredWrite runs change once, under the fake's lock, just before
+// the first real (not dry-run) JSON Patch of the model at path: another
+// actor changing the model between the setup's check and its write.
+func onRetiredWrite(mc *modelsCluster, path string, change func(k fakeKey)) {
+	done := false
+	mc.f.beforeRequest = func(r *http.Request) {
+		if done || r.Method != http.MethodPatch || r.URL.Path != path || r.Header.Get("Content-Type") != "application/json-patch+json" || r.URL.Query().Get("dryRun") != "" {
+			return
+		}
+		done = true
+		mc.f.mu.Lock()
+		defer mc.f.mu.Unlock()
+		k, _ := parseFakePath(path)
+		change(k)
+	}
+}
+
+// The in-place setup of a retired model is one update of the model it
+// checked, never a create: a model deleted between the check and the
+// write stays absent (no POST, no create by the write itself), and the run
+// says so plainly.
+func TestUserProjectModel_RetiredSetUpAgainNeverCreates(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	const name = "qwen25-05b-instruct"
+	userSetUpBeforeRetirement(t, mc, name)
+	path := testModelsBase + name
+	mc.f.mu.Lock()
+	before := len(mc.f.calls)
+	mc.f.mu.Unlock()
+	onRetiredWrite(mc, path, func(k fakeKey) { delete(mc.f.objects, k) })
+	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name})
+	if res.Success || !strings.Contains(res.Message, "is gone: it was deleted while it was being set up again") || !strings.Contains(res.Message, "nothing was created") {
+		t.Fatalf("set up again over a model gone: %+v", res)
+	}
+	mc.f.mu.Lock()
+	calls := mc.f.calls[before:]
+	mc.f.mu.Unlock()
+	for _, call := range calls {
+		if call.Method == http.MethodPost && strings.HasSuffix(call.Path, "/llminferenceservices") {
+			t.Fatalf("the retired model was created anew: %s %s", call.Method, call.Path)
+		}
+		if call.Path == path && call.Method == http.MethodPatch && call.ContentType != "application/json-patch+json" {
+			t.Fatalf("a write that can create was sent: %s %s", call.ContentType, call.Path)
+		}
+	}
+	if mc.f.has(path) {
+		t.Fatal("the retired model is there again")
+	}
+}
+
+// A model changed by someone else while it is set up again (here a
+// cluster-admin turns token authentication on, same UID) is not written
+// over with the stale plan: its token authentication stays on, nothing is
+// retried, and the run says to review it and try again.
+func TestUserProjectModel_RetiredSetUpAgainStopsWhenTheModelChanged(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	const name = "qwen3-1-7b"
+	userSetUpBeforeRetirement(t, mc, name)
+	path := testModelsBase + name
+	onRetiredWrite(mc, path, func(k fakeKey) {
+		meta := ensureMap(mc.f.objects[k], "metadata")
+		ensureMap(meta, "annotations")[serving.EnableAuthAnnot] = "true"
+		mc.f.bumpRV(meta)
+	})
+	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name})
+	if res.Success || !strings.Contains(res.Message, "changed while it was being set up again, so it was not written over. Review it and try again. Nothing was changed.") {
+		t.Fatalf("%+v", res)
+	}
+	ann := mc.f.get(path)["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if ann[serving.EnableAuthAnnot] != "true" {
+		t.Fatalf("token authentication was turned off: %v", ann)
+	}
+}
+
+// A retired model with token authentication is a cluster-admin's to set
+// up again: the refusal never suggests deleting it (it could not be
+// deployed again here).
+func TestUserProjectModel_RetiredWithTokenAuthPointsToAClusterAdmin(t *testing.T) {
+	mc := newModelsCluster(t)
+	const name = "qwen3-1-7b"
+	setUpBeforeRetirement(t, mc, types.ModelsRequest{Action: "setup", Project: "proj", Model: name, Exposure: "internal"})
+	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name})
+	if res.Success || !strings.Contains(res.Message, "they set it up again on the Models tab") || strings.Contains(res.Message, "Delete it") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// The project status says how each model is reached, so the user view can
+// tell a retired model it may set up again (inside the cluster) from a
+// cluster-admin's.
+func TestGetProjectStatus_SaysHowEachModelIsReached(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	userSetUpBeforeRetirement(t, mc, "qwen25-05b-instruct")
+	setUpBeforeRetirement(t, mc, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj", Model: "qwen3-1-7b"})
+	mc.f.putProject("proj")
+	st, err := GetProjectStatus(mc.c, projectModelUser(mc), "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, m := range st.Models {
+		got[m.Name] = m.Exposure
+	}
+	if got["qwen25-05b-instruct"] != "internal" || got["qwen3-1-7b"] != "default-gateway" {
+		t.Fatalf("exposures %v", got)
 	}
 }

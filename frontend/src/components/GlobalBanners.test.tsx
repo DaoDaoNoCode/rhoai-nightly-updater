@@ -1,6 +1,7 @@
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useLocation } from "react-router-dom";
 import { GlobalBanners } from "./GlobalBanners";
 import { USER_PERMISSIONS, renderWithApp, settleApps } from "../test/providers";
 import { ApiError } from "../services/api";
@@ -10,6 +11,10 @@ import { contract } from "../test/contract";
 import { stubApi } from "../test/apiStub";
 import { useRegisterBackgroundRun } from "./ProgressViews";
 import { useOperation } from "../state/AppState";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const remoteUpdate: ServerOperation = {
   id: "op1", type: "update", label: "Update to nightly", user: "qa-user",
@@ -276,6 +281,88 @@ describe("the banners of running project actions", () => {
     const others = titles.findIndex((t) => t.includes("started by dave"));
     expect(interrupted).toBeGreaterThanOrEqual(0);
     expect(others).toBeGreaterThan(interrupted);
+    await settleApps();
+  });
+
+  // The address, to see where a link went.
+  const Where: React.FC = () => {
+    const { pathname, search } = useLocation();
+    return <span data-testid="where">{pathname + search}</span>;
+  };
+  const actionsOf = (alert: HTMLElement) => within(alert).queryAllByRole("button").map((b) => b.textContent);
+
+  it("offer a user View progress on the action's project in their Environment page, before Cancel, and none on that very page", async () => {
+    renderWithApp(<><GlobalBanners /><Where /></>, { permissions: async () => USER_PERMISSIONS, operation: async () => withOwnHere() }, "/");
+    await settleApps();
+    const own = alertOf(await screen.findByText(`Your action (Set up the workbench) in project team-b has been running since ${clock}.`));
+    const other = alertOf(screen.getByText(`An action (Set up the workbench) has been running in project team-a since ${clock}.`));
+    expect(actionsOf(own)).toEqual(["View progress", "Cancel"]);
+    // Another person's action in their project: its project's page, which shows only what the user may read.
+    expect(actionsOf(other)).toEqual(["View progress"]);
+
+    fireEvent.click(within(own).getByRole("button", { name: "View progress" }));
+    await settleApps();
+    expect(screen.getByTestId("where")).toHaveTextContent("/test-resources?project=team-b");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // That page shows team-b: its banner has no link there; team-a's keeps one.
+    expect(actionsOf(alertOf(screen.getByText(/^Your action \(Set up the workbench\) in project team-b/)))).toEqual(["Cancel"]);
+    fireEvent.click(within(alertOf(screen.getByText(/^An action \(Set up the workbench\) has been running in project team-a/))).getByRole("button", { name: "View progress" }));
+    await settleApps();
+    expect(screen.getByTestId("where")).toHaveTextContent("/test-resources?project=team-a");
+    expect(actionsOf(alertOf(screen.getByText(/^An action \(Set up the workbench\)/)))).toEqual([]);
+    await settleApps();
+  });
+
+  it("offer a user no View progress where the Environment page is off (gitops profile)", async () => {
+    renderWithApp(<GlobalBanners />, {
+      permissions: async () => USER_PERMISSIONS,
+      operation: async () => withOwnHere(),
+      version: async () => ({ version: "v5.0.0", commit: "c", buildDate: "d", templateOutdated: false, profile: "gitops" }),
+    }, "/");
+    await settleApps();
+    const own = alertOf(await screen.findByText(/^Your action \(Set up the workbench\) in project team-b/));
+    expect(actionsOf(own)).toEqual(["Cancel"]);
+    expect(screen.queryByRole("button", { name: "View progress" })).not.toBeInTheDocument();
+    await settleApps();
+  });
+
+  it("open a cluster-admin's read-only view of what the server records, which follows the latest progress until the action ends", async () => {
+    // A fake clock from the start, so the app's operation poll runs when the test says.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const action: ServerOperation = {
+      id: "op-a", type: "playground", label: "Set up the playground", user: "alice", startedAt, project: "team-a", projectUid: "uid-team-a", scope: "project",
+      cancellable: true, cancelNote: note, step: "install", stepStatus: "running", updatedAt: startedAt,
+      message: "Asking the dashboard to set up the playground in team-a",
+    };
+    let answer: OperationStatusResponse = { inProgress: false, operation: null, operations: [action] };
+    renderWithApp(<GlobalBanners />, { operation: async () => answer }, "/test-resources");
+    await settleApps();
+    const banner = alertOf(await screen.findByText(`Set up the playground in project team-a, started by alice at ${clock}.`));
+    // A view, not a page: offered on every page, the Environment page too.
+    expect(actionsOf(banner)).toEqual(["View progress", "Cancel"]);
+    fireEvent.click(within(banner).getByRole("button", { name: "View progress" }));
+    let dialog = await screen.findByRole("dialog", { name: "Set up the playground" });
+    expect(dialog).toHaveTextContent("Projectteam-a");
+    expect(dialog).toHaveTextContent("Started byalice");
+    expect(dialog).toHaveTextContent("Latest progressAsking the dashboard to set up the playground in team-a.");
+    expect(within(dialog).getByText("Running")).toBeInTheDocument();
+    // Closed, the focus goes back to the link.
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).find((b) => b.textContent === "Close")!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(document.activeElement).toBe(within(alertOf(screen.getByText(/^Set up the playground in project team-a/))).getByRole("button", { name: "View progress" })));
+
+    fireEvent.click(within(alertOf(screen.getByText(/^Set up the playground in project team-a/))).getByRole("button", { name: "View progress" }));
+    dialog = await screen.findByRole("dialog", { name: "Set up the playground" });
+    // The next poll brings the next step's progress.
+    answer = { ...answer, operations: [{ ...action, step: "ready", message: "Waiting until the playground is ready (typically 1 to 2 minutes)" }] };
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(dialog).toHaveTextContent("Latest progressWaiting until the playground is ready (typically 1 to 2 minutes).");
+    // It ends: it leaves the list, and the view says so (a project action has no lastCompleted).
+    answer = { inProgress: false, operation: null, operations: [] };
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(dialog).toHaveTextContent("StateFinished");
+    expect(within(dialog).getByText("It is no longer running")).toBeInTheDocument();
+    expect(screen.queryByText(/^Set up the playground in project team-a/)).not.toBeInTheDocument();
     await settleApps();
   });
 

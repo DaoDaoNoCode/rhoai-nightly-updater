@@ -620,3 +620,19 @@ func TestProjectModelWaitFailureIsNeutral(t *testing.T) {
 		t.Errorf("result: %q", res.Message)
 	}
 }
+
+// A project user's setup while KServe is still starting says so, not that
+// dependencies are missing.
+func TestProjectModel_KServeStillStarting(t *testing.T) {
+	mc := newModelsCluster(t)
+	mc.f.putJSON("/apis/datasciencecluster.opendatahub.io/v2/datascienceclusters/default-dsc", `{
+		"spec":{"components":{"kserve":{"managementState":"Managed"}}},
+		"status":{"conditions":[{"type":"KserveLLMInferenceServiceDependencies","status":"False","reason":"AwaitingReadiness","message":"kserve has not reported its status yet"}]}}`)
+	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: "qwen35-0-8b"})
+	if res.Success || res.Message != serving.KServeStartingWords+" Nothing was changed." && !strings.HasPrefix(res.Message, serving.KServeStartingWords) {
+		t.Fatalf("%+v", res)
+	}
+	if strings.Contains(res.Message, "dependencies are missing") {
+		t.Fatalf("%+v", res)
+	}
+}

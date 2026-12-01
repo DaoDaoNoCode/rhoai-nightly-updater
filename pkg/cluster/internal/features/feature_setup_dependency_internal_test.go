@@ -1,0 +1,45 @@
+package features
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
+)
+
+// Connectivity Link that KServe's dependency check names is installed for
+// a model reached through a gateway or MaaS; for one reached inside the
+// cluster it is a note (the part is ready). cert-manager is installed
+// whatever the exposure.
+func TestDependencyInstalls_ByExposure(t *testing.T) {
+	msg := "Red Hat Connectivity Link not installed; cert-manager operator not installed"
+	named := components.ParseMissingDependencies(msg)
+	has := func(ops []envkit.OperatorSpec, id string) bool {
+		return slices.ContainsFunc(ops, func(o envkit.OperatorSpec) bool { return o.ID == id })
+	}
+	for exposure, rhcl := range map[string]bool{"": false, serving.ExposureInternal: false, serving.ExposureDefault: true, serving.ExposureGateway: true, serving.ExposureMaaS: true} {
+		fs := featureSetupFor("models", exposure)
+		ops := withNamedDependencies(fs.operators, named, fs.dependencyInstalls)
+		if has(ops, serving.RHCLOperator.ID) != rhcl || !has(ops, certManagerOperator.ID) {
+			t.Errorf("%q: operators %v", exposure, ops)
+		}
+	}
+	fs := featureSetupFor("models", serving.ExposureInternal)
+	p := &featurePlan{fs: fs, dscName: "default-dsc", depStatus: "False", depMsg: "Red Hat Connectivity Link not installed"}
+	if pt := dependencyPart(p); pt.State != "ready" || !strings.Contains(pt.Message, "models reached inside the cluster do not use it") {
+		t.Errorf("part %+v", pt)
+	}
+	if note, manual := dependencyNote(p, p.depMsg); manual || !strings.HasPrefix(note, "KServe reports Red Hat Connectivity Link not installed;") {
+		t.Errorf("note %q, manual %v", note, manual)
+	}
+	// What this tool does not install, or cannot read, is for a cluster-admin.
+	for _, m := range []string{"Some Operator not installed", "Red Hat Connectivity Link subscription check failed: forbidden"} {
+		p.depMsg = m
+		if pt := dependencyPart(p); pt.State != "manual" || !strings.Contains(pt.Message, "which this tool does not install") {
+			t.Errorf("%q: part %+v", m, pt)
+		}
+	}
+}

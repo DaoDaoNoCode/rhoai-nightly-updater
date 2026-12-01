@@ -67,12 +67,45 @@ describe("a user's models", () => {
     const api = stub();
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const models = await screen.findByRole("region", { name: "Models" });
-    const del = await within(models).findByRole("button", { name: "Delete" });
+    const row = (await within(models).findByText("Qwen3.5 0.8B (CPU)")).closest("tr") as HTMLElement;
+    const del = within(row).getByRole("button", { name: "Delete" });
     await waitFor(() => expect(del).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(del);
     const dialog = await screen.findByRole("dialog", { name: /Delete Qwen3.5 0.8B \(CPU\) in team-a/ });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(api.bodies["POST /api/resources/models/project/stream"]).toEqual([{ action: "teardown", project: "team-a", model: "qwen35-0-8b" }]));
+  });
+
+  it("sets up again, in place, a retired model this page can set up; another one is a cluster-admin's", async () => {
+    const retired: CatalogModel[] = [
+      { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", uri: "hf://q", cpu: "4", memoryRequest: "6Gi", memory: "8Gi", type: "chat", useCase: "Chat", description: "", args: "", downloadSize: "1.0 GB", retired: true },
+      { name: "qwen3-1-7b", displayName: "Qwen3 1.7B (CPU, tool calling)", uri: "hf://r", cpu: "4", memoryRequest: "12Gi", memory: "14Gi", type: "chat", useCase: "Chat", description: "", args: "", downloadSize: "4.1 GB", retired: true },
+    ];
+    // The contract's rows as the backend gives them: Qwen2.5 inside the cluster with token authentication off (Set up again here),
+    // and the gateway-reached model of the contract as a retired Qwen3 (a cluster-admin's).
+    const base = projectStatus("team-a");
+    const qwen25 = base.models!.find((m) => m.name === "qwen25-05b-instruct")!;
+    const viaGateway = base.models!.find((m) => m.name === "qwen35-0-8b")!;
+    expect(qwen25.exposure).toBe("internal");
+    expect(viaGateway.exposure).toBe("default-gateway");
+    const api = stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...base, modelCatalog: [...CATALOG, ...retired], models: [qwen25, { ...viaGateway, name: "qwen3-1-7b", displayName: "Qwen3 1.7B (CPU, tool calling)" }] }),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const models = await screen.findByRole("region", { name: "Models" });
+    const row = async (name: string) => (await within(models).findByText(name)).closest("tr") as HTMLElement;
+    const q25 = await row("Qwen2.5 0.5B Instruct (CPU)");
+    const q3 = await row("Qwen3 1.7B (CPU, tool calling)");
+    expect(q25).toHaveTextContent("Retired from the catalog: this model can still be used, set up again here and deleted");
+    expect(within(q3).queryByRole("button", { name: "Set up again" })).toBeNull();
+    expect(q3).toHaveTextContent("A cluster-admin sets it up again on the Models tab.");
+    const again = within(q25).getByRole("button", { name: "Set up again" });
+    await waitFor(() => expect(again).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(again);
+    const dialog = await screen.findByRole("dialog", { name: /Set up Qwen2.5 0.5B Instruct \(CPU\) again in team-a/ });
+    expect(dialog).toHaveTextContent("set up again in place, with the options of its retired catalog entry (it restarts)");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set up again" }));
+    await waitFor(() => expect(api.bodies["POST /api/resources/models/project/stream"]).toEqual([{ action: "setup", project: "team-a", model: "qwen25-05b-instruct", exposure: "internal" }]));
   });
 
   it("reads the Playground part again when the action ends, so it offers the model just deployed", async () => {
@@ -160,6 +193,25 @@ describe("a user's models", () => {
       expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("qwen35-0-8b");
       unmount();
     }
+  });
+
+  it("Deploy a model follows the models offered: a user allowed only a retired model's setup cannot open it", async () => {
+    const caps = contract.capabilitiesUser("team-a");
+    const refused = { allowed: false, missing: ["create"], reason: QWEN_DENIED, code: "missing_permissions" };
+    caps.actions["models.setup"] = { ...caps.actions["models.setup"], allowed: false, reason: "Deploy a model in team-a needs permissions.", code: "missing_permissions",
+      targets: { "smollm2-135m-instruct": refused, "qwen35-0-8b": refused, "qwen25-05b-instruct": { allowed: true, missing: [] } } };
+    const retired: CatalogModel = { name: "qwen25-05b-instruct", displayName: "Qwen2.5 0.5B Instruct (CPU)", uri: "hf://q", cpu: "4", memoryRequest: "6Gi", memory: "8Gi", type: "chat", useCase: "Chat", description: "", args: "", downloadSize: "1.0 GB", retired: true };
+    stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: [...CATALOG, retired] }),
+      "/api/resources/projects/capabilities": () => jsonResponse(caps),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const models = await screen.findByRole("region", { name: "Models" });
+    const deploy = await within(models).findByRole("button", { name: "Deploy a model" });
+    await waitFor(() => expect(deploy).toHaveAttribute("aria-disabled", "true"));
+    // The retired model's own row action answers for that model.
+    const q25 = (await within(models).findByText("Qwen2.5 0.5B Instruct (CPU)")).closest("tr") as HTMLElement;
+    await waitFor(() => expect(within(q25).getByRole("button", { name: "Set up again" })).not.toHaveAttribute("aria-disabled", "true"));
   });
 
   it("enables each model's Delete by its own answer", async () => {
