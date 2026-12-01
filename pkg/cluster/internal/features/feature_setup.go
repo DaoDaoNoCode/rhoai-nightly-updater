@@ -103,6 +103,11 @@ type featureSetup struct {
 	// operators (KserveLLMInferenceServiceDependencies), waited on while it
 	// names one of operators ("" none).
 	dependency string
+	// dependencyInstalls are the operators of dependencyOperators that Set
+	// up installs when dependency names them, and without which it does
+	// not end set up; one it names that is not here is not needed for
+	// this setup (featureSetupFor decides, by how a model is reached).
+	dependencyInstalls []envkit.OperatorSpec
 	// kuadrant: a Kuadrant CR is made after the operators (Models routed
 	// through a gateway: featureSetupFor).
 	kuadrant bool
@@ -132,6 +137,14 @@ func featureSetupFor(id, exposure string) featureSetup {
 		fs.operators = append(append([]envkit.OperatorSpec(nil), fs.operators...), serving.RHCLOperator)
 		fs.kuadrant = true
 	}
+	// Every operator KServe's dependency check names that this tool
+	// installs, whatever the exposure. KServe's module marks its
+	// Connectivity Link check optional (kserve-module dependencies.go,
+	// availSeverityNone), and its controller needs the AuthPolicy CRD only
+	// for a model with token authentication (router_preconditions_odh.go):
+	// to leave Connectivity Link out for "internal", set this to
+	// certManagerOperator alone for it.
+	fs.dependencyInstalls = dependencyOperators
 	return fs
 }
 
@@ -480,7 +493,7 @@ func planFeature(c *kube.Client, fs featureSetup, r clusterReads) *featurePlan {
 	// requires differs between RHOAI versions, so the condition decides.
 	ops := fs.operators
 	if fs.dependency != "" && p.depStatus == "False" {
-		ops = withNamedDependencies(ops, components.ParseMissingDependencies(p.depMsg))
+		ops = withNamedDependencies(ops, components.ParseMissingDependencies(p.depMsg), fs.dependencyInstalls)
 	}
 	for _, op := range ops {
 		p.operators = append(p.operators, planFeatureOperator(c, p, op, r))
@@ -634,11 +647,16 @@ func operatorAPIServed(c *kube.Client, op envkit.OperatorSpec) (bool, error) {
 // dependencyPart is KServe's own view of its operators.
 func dependencyPart(p *featurePlan) types.MaaSPart {
 	pt := types.MaaSPart{ID: "dependencies", Title: "KServe's dependency check"}
-	missing := components.ParseMissingDependencies(p.depMsg)
-	var others []string
-	for _, m := range missing {
-		if !p.installs(m) {
+	var missing, unneeded, others []string
+	for _, m := range components.ParseMissingDependencies(p.depMsg) {
+		switch {
+		case !p.needed(m):
+			unneeded = append(unneeded, m)
+		case !p.installs(m):
 			others = append(others, m)
+			missing = append(missing, m)
+		default:
+			missing = append(missing, m)
 		}
 	}
 	switch {
@@ -650,7 +668,9 @@ func dependencyPart(p *featurePlan) types.MaaSPart {
 		pt.State, pt.Message = "unknown", "Not read"
 	case len(others) > 0:
 		pt.State = "manual"
-		pt.Message = fmt.Sprintf("KServe also reports missing: %s, which this tool does not install. A cluster-admin installs %s (the Components page shows the details); until then, KServe refuses LLMInferenceServices.", strings.Join(others, ", "), kube.Verb(len(others), "it", "them"))
+		pt.Message = fmt.Sprintf("KServe also reports missing: %s, which this tool does not install. A cluster-admin installs %s (the Components page shows the details); until then, KServe reports its LLMInferenceService dependencies as not met.", strings.Join(others, ", "), kube.Verb(len(others), "it", "them"))
+	case len(missing) == 0 && len(unneeded) > 0:
+		pt.State, pt.Message = "ready", fmt.Sprintf("KServe's check names %s, which %s set up this way does not need.", strings.Join(unneeded, " and "), p.fs.title)
 	case len(missing) > 0:
 		names := strings.Join(missing, " and ")
 		pt.State, pt.Message = "waiting", fmt.Sprintf("Waits for %s: KServe reports %s. Set up installs %s, then waits until KServe sees %s.", names, kube.Verb(len(missing), "it isn't installed", "they aren't installed"), kube.Verb(len(missing), "it", "them"), kube.Verb(len(missing), "it", "them"))
@@ -675,17 +695,36 @@ func operatorNamed(op envkit.OperatorSpec, mention string) bool {
 	return false
 }
 
-// withNamedDependencies is ops with each operator of dependencyOperators
-// that missing names, once, after them.
-func withNamedDependencies(ops []envkit.OperatorSpec, missing []string) []envkit.OperatorSpec {
+// withNamedDependencies is ops with each operator of installs that
+// missing names, once, after them.
+func withNamedDependencies(ops []envkit.OperatorSpec, missing []string, installs []envkit.OperatorSpec) []envkit.OperatorSpec {
 	out := slices.Clone(ops)
-	for _, dep := range dependencyOperators {
+	for _, dep := range installs {
 		named := slices.ContainsFunc(missing, func(m string) bool { return operatorNamed(dep, m) })
 		if named && !slices.ContainsFunc(out, func(o envkit.OperatorSpec) bool { return o.ID == dep.ID }) {
 			out = append(out, dep)
 		}
 	}
 	return out
+}
+
+// needed: the plan needs what a condition's mention names: anything but an
+// operator of dependencyOperators that it does not install
+// (fs.dependencyInstalls).
+func (p *featurePlan) needed(mention string) bool {
+	for _, dep := range dependencyOperators {
+		if operatorNamed(dep, mention) {
+			return slices.ContainsFunc(p.fs.dependencyInstalls, func(o envkit.OperatorSpec) bool { return o.ID == dep.ID })
+		}
+	}
+	return true
+}
+
+// needsAny: a condition message names something the plan needs, or names
+// nothing this tool recognises (its words are then all there is).
+func (p *featurePlan) needsAny(msg string) bool {
+	missing := components.ParseMissingDependencies(msg)
+	return len(missing) == 0 || slices.ContainsFunc(missing, p.needed)
 }
 
 // installs: the plan installs (or has) the operator a condition names.
@@ -1101,9 +1140,9 @@ func ensureKuadrant(m *serving.Run, rec *prereqRecord, recorded bool, apiWait ti
 }
 
 // waitPrerequisitesReady waits until every component turned on reports
-// Ready and, for KServe, until its dependency condition no longer names an
-// operator this setup installs. A condition that is never reported is not a
-// failure (an older RHOAI does not report it).
+// Ready and, for KServe, until its dependency condition has been checked
+// and no longer names an operator this setup installs. A condition that is
+// never reported is not a failure (an older RHOAI does not report it).
 func waitPrerequisitesReady(m *serving.Run, p *featurePlan) (*types.OperationResponse, error) {
 	note, r, err := waitReady(m, []*featurePlan{p}, prerequisiteReadyTimeout, false)
 	if r != nil || err != nil {
@@ -1111,16 +1150,14 @@ func waitPrerequisitesReady(m *serving.Run, p *featurePlan) (*types.OperationRes
 	}
 	if note != "" {
 		// KServe names what it misses only once it runs (a fresh cluster
-		// turns it on in this setup): install what it names now, and wait
-		// again.
-		added, r, err := installNamedDependencies(m, []*featurePlan{p})
-		if r != nil || err != nil {
+		// turns it on in this setup): install what it names now, then wait
+		// again, which reads the condition again: the result is what
+		// KServe reports then, not what it reported before.
+		if r, err = installNamedDependencies(m, []*featurePlan{p}); r != nil || err != nil {
 			return r, err
 		}
-		if added {
-			if note, r, err = waitReady(m, []*featurePlan{p}, prerequisiteReadyTimeout, false); r != nil || err != nil {
-				return r, err
-			}
+		if note, r, err = waitReady(m, []*featurePlan{p}, prerequisiteReadyTimeout, false); r != nil || err != nil {
+			return r, err
 		}
 	}
 	if note != "" {
@@ -1153,12 +1190,11 @@ func planComponents(plans []*featurePlan) []componentPlan {
 // requires differs between RHOAI versions. Each is planned from a fresh
 // read (as Set up plans it), dry-run, then installed and waited for on its
 // own step; it joins its plan's operators, so the next wait waits until
-// KServe sees it. added: something was installed.
-func installNamedDependencies(m *serving.Run, plans []*featurePlan) (bool, *types.OperationResponse, error) {
+// KServe sees it.
+func installNamedDependencies(m *serving.Run, plans []*featurePlan) (*types.OperationResponse, error) {
 	c := m.Client
 	var r clusterReads
 	read := false
-	added := false
 	for _, p := range plans {
 		if p.fs.dependency == "" {
 			continue
@@ -1168,8 +1204,7 @@ func installNamedDependencies(m *serving.Run, plans []*featurePlan) (bool, *type
 		}
 		fresh := planFeature(c, p.fs, r)
 		if fresh.refusal != "" {
-			resp, err := m.Fail("ready", fresh.refusal, kube.FirstNonEmpty(fresh.code, "prerequisites"), "check failed")
-			return false, resp, err
+			return m.Fail("ready", fresh.refusal, kube.FirstNonEmpty(fresh.code, "prerequisites"), "check failed")
 		}
 		for _, o := range fresh.operators {
 			if slices.ContainsFunc(p.operators, func(x operatorPlan) bool { return x.op.ID == o.op.ID }) {
@@ -1177,26 +1212,26 @@ func installNamedDependencies(m *serving.Run, plans []*featurePlan) (bool, *type
 			}
 			if o.install != nil {
 				if _, err := envkit.CreateOperatorObjects(c, o.install, true); err != nil {
-					resp, err := m.Fail(o.op.ID, fmt.Sprintf("KServe reports %s missing, but the API server rejects its install: %v. Nothing was changed.%s", o.op.Title, err, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dry run failed")
-					return false, resp, err
+					// Set up changed the cluster before this check
+					// (components, operators): only this one is not made.
+					return m.Fail(o.op.ID, fmt.Sprintf("KServe reports %s missing, but the API server rejects its install: %v. %s was not installed; what was set up before stays.%s", o.op.Title, err, o.op.Title, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dry run failed")
 				}
 			}
 			rec := r.rec
 			if resp, err := ensureOperator(m, &rec, o); resp != nil || err != nil {
-				return false, resp, err
+				return resp, err
 			}
 			r.rec = rec
 			p.operators = append(p.operators, o)
-			added = true
 		}
 	}
-	return added, nil, nil
+	return nil, nil
 }
 
 // stillMissingText says that a setup did what this tool can, while KServe
 // still reports missing (its condition's words): never "is set up".
 func stillMissingText(what, missing string) string {
-	return fmt.Sprintf("What this tool installs for %s is there, but KServe still reports missing: %s. This tool does not install that: a cluster-admin installs it (the Components page shows the details). Until then, models cannot be set up.", what, missing)
+	return fmt.Sprintf("What this tool installs for %s is there, but KServe still reports missing: %s. This tool does not install that: a cluster-admin installs it (the Components page shows the details). Until then, KServe reports its LLMInferenceService dependencies as not met.", what, missing)
 }
 
 // waitReady is the "ready" step of plans: one wait, under one deadline,
@@ -1211,8 +1246,10 @@ func waitReady(m *serving.Run, plans []*featurePlan, timeout time.Duration, cut 
 	cps := planComponents(plans)
 	m.Step("ready", "running", fmt.Sprintf("Waiting for RHOAI's operator to report %s ready (usually 1 to 3 minutes)", kube.JoinTitles(componentKeys(cps))))
 	last := ""
-	// refused stops the wait; extra is what the ready hooks still wait for.
+	// refused stops the wait; extra is what the ready hooks still wait for;
+	// checking: KServe has not run its dependency check yet.
 	refused, extra := "", ""
+	checking := false
 	var dsc rhoai.DSCRead
 	done, err := kube.WaitForGone(c, timeout, envkit.PollInterval, func(cc *kube.Client) (bool, error) {
 		r, err := rhoai.ReadFirstDSC(cc)
@@ -1220,6 +1257,7 @@ func waitReady(m *serving.Run, plans []*featurePlan, timeout time.Duration, cut 
 			return false, err
 		}
 		dsc = r
+		checking = false
 		var waiting []string
 		for _, cp := range cps {
 			if s, msg := componentReadyCondition(r.Object, []string{cp.key}); s != "True" && (s == "False" || cp.turnOn) {
@@ -1231,7 +1269,12 @@ func waitReady(m *serving.Run, plans []*featurePlan, timeout time.Duration, cut 
 				continue
 			}
 			s, msg := serving.DSCConditionStatus(r.Object, p.fs.dependency)
-			if s == "False" {
+			switch {
+			case s == "False" && serving.DependencyCheckStarting(r.Object, p.fs.dependency):
+				// What it names comes once it has checked.
+				checking = true
+				waiting = append(waiting, "KServe has not finished checking what it needs yet")
+			case s == "False":
 				for _, mention := range components.ParseMissingDependencies(msg) {
 					if p.installs(mention) {
 						waiting = append(waiting, fmt.Sprintf("KServe does not see %s yet", mention))
@@ -1281,7 +1324,7 @@ func waitReady(m *serving.Run, plans []*featurePlan, timeout time.Duration, cut 
 				failed = true
 			}
 		}
-		if failed || strings.Contains(last, "KServe does not see") {
+		if failed || checking || strings.Contains(last, "KServe does not see") {
 			hint := ""
 			if strings.Contains(last, "KServe does not see") {
 				hint = " KServe checks its operators again only from time to time: the Diagnostics page offers to restart its operator when it still reports an installed operator missing."
@@ -1301,7 +1344,7 @@ func waitReady(m *serving.Run, plans []*featurePlan, timeout time.Duration, cut 
 		if p.fs.dependency == "" {
 			continue
 		}
-		if s, msg := serving.DSCConditionStatus(dsc.Object, p.fs.dependency); s == "False" {
+		if s, msg := serving.DSCConditionStatus(dsc.Object, p.fs.dependency); s == "False" && p.needsAny(msg) {
 			note = strings.TrimPrefix(note+"; "+kube.TruncateText(kube.FirstNonEmpty(msg, "not met"), 300), "; ")
 		}
 	}

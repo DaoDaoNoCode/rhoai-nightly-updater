@@ -724,15 +724,18 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
-- **Models prerequisites install what KServe names.** On RHOAI 3.7 KServe
-  requires Red Hat Connectivity Link for every LLMInferenceService, inside
-  the cluster too, but **Set up what Models needs** installed it only for a
-  model reached through a gateway and then said it was set up while KServe
-  still reported it missing. Set up now installs every operator KServe's
-  dependency check names that this tool installs (read again once KServe
-  runs), whatever the exposure; one it cannot install is named, and the run
-  does not end as set up. A model setup while KServe is still starting says
-  so ("try again in a few minutes") instead of naming missing dependencies.
+- **Models prerequisites install what KServe names.** On RHOAI 3.7 KServe's
+  dependency check names Red Hat Connectivity Link for every
+  LLMInferenceService, inside the cluster too, but **Set up what Models
+  needs** installed it only for a model reached through a gateway and then
+  said it was set up while KServe still reported it missing. Set up now
+  installs every operator KServe's dependency check names that this tool
+  installs (read again once KServe runs), whatever the exposure; one it
+  cannot install is named, and the run does not end as set up. Set up waits
+  until KServe has run that check (and fails, without naming anything to
+  install, when it does not run in time). A model setup while KServe is
+  still starting says so ("try again in a few minutes") instead of naming
+  missing dependencies.
 - **A model's failing container is named by its role in plain words.** The
   setup, a project's model action and the Models tab said "container main
   (the model's runtime)" and "container storage-initializer (KServe's

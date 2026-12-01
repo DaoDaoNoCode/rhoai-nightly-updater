@@ -298,16 +298,14 @@ func RunPrerequisitesSet(c *kube.Client, items []SetItem, onStep func(types.Upda
 		}
 		note = n
 		if note != "" {
-			// What KServe names once it runs (installNamedDependencies).
-			added, r, err := installNamedDependencies(m, plans)
-			if r != nil || err != nil {
+			// What KServe names once it runs (installNamedDependencies),
+			// then what it reports after that.
+			if r, err := installNamedDependencies(m, plans); r != nil || err != nil {
 				return r, err
 			}
-			if added {
-				timeout = within(c, prerequisiteReadyTimeout)
-				if note, r, err = waitReady(m, plans, timeout, timeout < prerequisiteReadyTimeout); r != nil || err != nil {
-					return r, err
-				}
+			timeout = within(c, prerequisiteReadyTimeout)
+			if note, r, err = waitReady(m, plans, timeout, timeout < prerequisiteReadyTimeout); r != nil || err != nil {
+				return r, err
 			}
 		}
 	}

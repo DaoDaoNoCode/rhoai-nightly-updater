@@ -820,21 +820,22 @@ func ModelItems(c *kube.Client, models []LLMISvcObject, visible map[string]bool,
 // KServeComponent is the DataScienceCluster component that serves models.
 var KServeComponent = envkit.FeatureComponent{Feature: "Model serving (KServe)", Keys: []string{"kserve"}}
 
-// llmDependencies reads the DataScienceCluster condition that says whether
-// LLMInferenceService's dependencies are met: "True", "False" or "" (not
-// reported: unknown), with its message.
 // KServeStartingWords: KServe's dependency check has not run yet.
 const KServeStartingWords = "KServe is still starting: it has not finished checking what LLMInferenceServices need. Try again in a few minutes."
 
-// kserveStarting: KServe's dependency condition says that the module has
-// not reported yet (reason AwaitingReadiness, or a message saying it has
-// not reported its status yet), not that something is missing.
-func kserveStarting(dsc map[string]any) bool {
+// DependencyCheckStarting: the DataScienceCluster condition typ (one of
+// KServe's dependency checks) says that the KServe module has not reported
+// it yet, not that something is missing. RHOAI's operator sets it False
+// with reason AwaitingReadiness ("Submodule is enabled (Managed) but the
+// module operator has not reported its status yet") while the module's own
+// condition is missing (opendatahub-operator modules_controller_actions.go,
+// mirrorSubmoduleConditions); the message is matched too.
+func DependencyCheckStarting(dsc map[string]any, typ string) bool {
 	status, _ := dsc["status"].(map[string]any)
 	conds, _ := status["conditions"].([]any)
 	for _, raw := range conds {
 		cond, _ := raw.(map[string]any)
-		if t, _ := cond["type"].(string); t != LLMDependenciesCondition {
+		if t, _ := cond["type"].(string); t != typ {
 			continue
 		}
 		reason, _ := cond["reason"].(string)
@@ -844,6 +845,9 @@ func kserveStarting(dsc map[string]any) bool {
 	return false
 }
 
+// llmDependencies reads the DataScienceCluster condition that says whether
+// LLMInferenceService's dependencies are met: "True", "False" or "" (not
+// reported: unknown), with its message.
 func llmDependencies(dsc map[string]any) (string, string) {
 	status, _ := dsc["status"].(map[string]any)
 	conds, _ := status["conditions"].([]any)
@@ -876,7 +880,7 @@ func ModelsBlock(dsc rhoai.DSCRead) (*types.ComponentBlock, string) {
 	if deps == "False" && onlyConnectivityLinkMissing(msg) {
 		return nil, deps
 	}
-	if deps == "False" && kserveStarting(dsc.Object) {
+	if deps == "False" && DependencyCheckStarting(dsc.Object, LLMDependenciesCondition) {
 		return &types.ComponentBlock{Component: "kserve", Reason: KServeStartingWords}, deps
 	}
 	if deps == "False" {
