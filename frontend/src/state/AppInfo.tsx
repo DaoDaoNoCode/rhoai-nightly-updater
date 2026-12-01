@@ -348,30 +348,38 @@ export interface MutationBlock {
   running?: string;
 }
 
-/** useMutationBlocker with what is running, for a page that tells a running operation from a refusal. */
+/**
+ * useMutationBlocker with what is running, for a page that tells a running
+ * operation from a refusal. The same object while neither text changes.
+ */
 export function useMutationBlock(options: { ignoreReconcile?: boolean } = {}): MutationBlock | null {
   const { reason } = usePermissions();
   const { run, server, state } = useOperation();
   const { status } = useClusterStatus();
   // A run of the Environment page: between the parts of a Set up the backend lock is free.
   const background = useBackgroundRun();
-  const wait = (running: string, still = running): MutationBlock => ({ reason: `${still}. Wait for it to finish.`, running });
-  if (reason) return { reason };
-  if (background) return wait(`${background.title} is running`, `${background.title} is still running`);
-  if (options.ignoreReconcile && !isRunning(run) && !server.inProgress) return null;
-  if (isRunning(run) && run.source === "stream") {
-    const name = operationName(run).toLowerCase();
-    return wait(`Your ${name} is running`, `Your ${name} is still running`);
-  }
-  if (server.inProgress) {
-    return wait(server.operation ? describeServerOperation(server.operation, status?.cluster.user) : "Another operation is changing this cluster");
-  }
-  if (isRunning(run)) return wait(`${operationName(run)} is running`, `${operationName(run)} is still running`);
-  if (state.reconcile.active) {
-    const phase = status?.csv.phase || "installing";
-    return wait(`The operator is still being installed after the last ${state.reconcile.kind} (CSV ${phase}, ${formatElapsed(state.reconcile.startTime)})`);
-  }
-  return null;
+  const block = ((): MutationBlock | null => {
+    const wait = (running: string, still = running): MutationBlock => ({ reason: `${still}. Wait for it to finish.`, running });
+    if (reason) return { reason };
+    if (background) return wait(`${background.title} is running`, `${background.title} is still running`);
+    if (options.ignoreReconcile && !isRunning(run) && !server.inProgress) return null;
+    if (isRunning(run) && run.source === "stream") {
+      const name = operationName(run).toLowerCase();
+      return wait(`Your ${name} is running`, `Your ${name} is still running`);
+    }
+    if (server.inProgress) {
+      return wait(server.operation ? describeServerOperation(server.operation, status?.cluster.user) : "Another operation is changing this cluster");
+    }
+    if (isRunning(run)) return wait(`${operationName(run)} is running`, `${operationName(run)} is still running`);
+    if (state.reconcile.active) {
+      const phase = status?.csv.phase || "installing";
+      return wait(`The operator is still being installed after the last ${state.reconcile.kind} (CSV ${phase}, ${formatElapsed(state.reconcile.startTime)})`);
+    }
+    return null;
+  })();
+  const blockReason = block?.reason;
+  const running = block?.running;
+  return useMemo(() => (blockReason === undefined ? null : { reason: blockReason, ...(running !== undefined ? { running } : {}) }), [blockReason, running]);
 }
 
 /**

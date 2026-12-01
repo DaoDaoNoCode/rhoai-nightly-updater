@@ -25,7 +25,7 @@ import { operatorManaged } from "../gitops";
 
 /** Backend refusals that guarantee nothing changed on the cluster (pkg/cluster operations). */
 const NOTHING_CHANGED_CODES = new Set(["dashboard_dev_active", "downgrade_requires_confirmation", "validation", "prerequisites", "prerequisites_unknown", "catalog_image_pull", "cluster_busy", "lock_unavailable", "gitops_managed"]);
-import { isRunning, operationName } from "../state/operation";
+import { isRunning, operationName, pipelineTitle } from "../state/operation";
 import { useClusterStatus, useOperation } from "../state/AppState";
 
 const COMPLETE_TITLES: Record<ReconcileKind, string> = {
@@ -102,7 +102,7 @@ export const OperationProgress: React.FC = () => {
   }
 
   if (running) {
-    return <UpdatePipeline steps={run.steps} active startedAt={run.startedAt} operationType={run.kind} startedBy={startedBy} gitOps={gitOps} />;
+    return <UpdatePipeline steps={run.steps} active startedAt={run.startedAt} operationType={run.kind} title={pipelineTitle(run)} startedBy={startedBy} gitOps={gitOps} />;
   }
 
   const outcome = run?.outcome;
@@ -143,7 +143,7 @@ export const OperationProgress: React.FC = () => {
       {/* A failed run keeps its step list, with the failed step's details. */}
       {run && outcome?.status === "failed" && !notStarted && run.steps.length > 0 && (
         <StackItem>
-          <UpdatePipeline steps={run.steps} active={false} operationType={run.kind} startedBy={startedBy} gitOps={gitOps} />
+          <UpdatePipeline steps={run.steps} active={false} operationType={run.kind} title={pipelineTitle(run)} startedBy={startedBy} gitOps={gitOps} />
         </StackItem>
       )}
 

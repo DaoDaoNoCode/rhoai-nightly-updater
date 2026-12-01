@@ -1,8 +1,10 @@
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { UpdatePanel } from "./UpdatePanel";
 import { OperationProgress } from "./OperationProgress";
-import { useClusterStatus, useOperation } from "../state/AppState";
+import { useClusterStatus, useOperation, type StreamHandlers } from "../state/AppState";
+import { useMutationBlock, type MutationBlock } from "../state/AppInfo";
 import { ADMIN_PERMISSIONS, nightlyStatus, renderWithApp, settleApps } from "../test/providers";
 import { BACKGROUND_POLL_MS } from "../constants";
 
@@ -91,6 +93,54 @@ describe("the checklist's operation item", () => {
     const li = item(/^alice is running/);
     expect(li).toHaveTextContent(`alice is running "Update to nightly". Its progress is shown above; you can start another once it finishes.`);
     expect(within(li).getByLabelText("Note")).toBeInTheDocument();
+    await settleApps();
+  });
+
+  it("a first install is announced and titled as an install, also after its first step", async () => {
+    let handlers: StreamHandlers | null = null;
+    const Stepper: React.FC = () => {
+      const op = useOperation();
+      return <button onClick={() => op.start("update", (h) => { handlers = h; return new AbortController(); })}>start install</button>;
+    };
+    const fresh = nightlyStatus({ csv: { name: "", version: "", phase: "Not Found" }, nightly: undefined });
+    const app = renderWithApp(<><Stepper /><OperationProgress /><FromAppState /></>, { status: async () => structuredClone(fresh) });
+    await app.settled();
+    fireEvent.click(screen.getByRole("button", { name: "start install" }));
+    await app.settled();
+    expect(screen.getByTestId("live-region-polite")).toHaveTextContent("Install started.");
+    act(() => handlers!.onStep({ step: "validate_prerequisites", status: "running", message: "Checking", elapsedMs: 1 }));
+    expect(screen.getByRole("heading", { name: "Install in progress" })).toBeInTheDocument();
+    await settleApps();
+  });
+
+  it("a run taken over from the server keeps the server's name: its record does not say it installs", async () => {
+    const fresh = nightlyStatus({ csv: { name: "", version: "", phase: "Not Found" }, nightly: undefined });
+    const app = renderWithApp(<><OperationProgress /><FromAppState /></>, {
+      status: async () => structuredClone(fresh),
+      operation: async () => ({ inProgress: true, operation: { id: "op-1", type: "update", label: "Update to nightly", user: "me", startedAt: new Date(START).toISOString(), step: "validate_prerequisites", stepStatus: "running", message: "Checking" } }),
+    });
+    await app.settled();
+    expect(screen.getByRole("heading", { name: /^Update in progress/ })).toBeInTheDocument();
+    await settleApps();
+  });
+
+  it("useMutationBlock keeps its object while its texts stay the same (the checklist does not recompute)", async () => {
+    const seen: (MutationBlock | null)[] = [];
+    const Probe: React.FC = () => {
+      const [, setN] = useState(0);
+      seen.push(useMutationBlock());
+      return <button onClick={() => setN((n) => n + 1)}>render again</button>;
+    };
+    const app = renderWithApp(<><Starter /><Probe /></>);
+    await app.settled();
+    fireEvent.click(screen.getByRole("button", { name: "start" }));
+    await app.settled();
+    fireEvent.click(screen.getByRole("button", { name: "render again" }));
+    fireEvent.click(screen.getByRole("button", { name: "render again" }));
+    // Renders with the same texts got the same object.
+    const running = seen.filter((b): b is MutationBlock => !!b?.running);
+    expect(running.length).toBeGreaterThan(2);
+    expect(new Set(running).size).toBe(1);
     await settleApps();
   });
 
