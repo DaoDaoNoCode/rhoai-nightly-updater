@@ -55,6 +55,9 @@ type projectRecipeFake struct {
 	// needsPart: a Clean up step's Check finds its part only when the
 	// Clean up carries a UID for it (as removalCheck does).
 	needsPart bool
+	// cleanupCheck: what a Clean up step's Check answers, by step, in place
+	// of the fake's own answer.
+	cleanupCheck map[string]cluster.RecipeCheck
 }
 
 // newProjectRecipeFake: users alice and bob are editors of team-a and
@@ -145,6 +148,9 @@ func newProjectRecipeFake(t *testing.T) *projectRecipeFake {
 			steps[i].Check = func(*cluster.Client, *cluster.RecipeState) (cluster.RecipeCheck, error) {
 				f.mu.Lock()
 				defer f.mu.Unlock()
+				if chk, ok := f.cleanupCheck[id]; ok && spec.Cleanup {
+					return chk, nil
+				}
 				if f.needsPart && spec.Cleanup && !slices.ContainsFunc(spec.Parts, func(p types.RecipeCreatedPart) bool { return p.Part == id && p.UID != "" }) {
 					return cluster.RecipeCheck{Done: true, Reason: "it is not the one the run created."}, nil
 				}
@@ -484,6 +490,51 @@ func TestProjectRecipeCleanup(t *testing.T) {
 	w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+run.ID+`"}`)
 	if w.Code != http.StatusConflict || decodeError(t, w)["errorCode"] != "nothing_to_clean" {
 		t.Fatalf("second clean up: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// MLflow not deployed (rc.2): the Clean up's sample data step is skipped
+// with its own note, never "Nothing to remove", which the activity log says
+// too, and Clean up goes on to remove the other parts; it ends cleaned up.
+func TestProjectRecipeCleanupSkipsSamplesWithoutMLflow(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	var details []string
+	var mu sync.Mutex
+	origActivity := recordRecipeActivity
+	t.Cleanup(func() { recordRecipeActivity = origActivity })
+	recordRecipeActivity = func(_ *cluster.Client, _, detail string, _ bool) {
+		mu.Lock()
+		details = append(details, detail)
+		mu.Unlock()
+	}
+	startProjectRecipe(t, "workbench", "mlflow-samples")
+	f.wait(t)
+	setup := f.record(t)
+	const note = "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Data MLflow kept on its own volume was deleted with it. Nothing was removed here."
+	f.mu.Lock()
+	f.cleanupCheck = map[string]cluster.RecipeCheck{"mlflow-samples": {Done: true, Reason: "cannot be reached while MLflow is not deployed; skipped", Note: note}}
+	f.mu.Unlock()
+	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+setup.ID+`"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
+	}
+	f.wait(t)
+	run := f.record(t)
+	if run.State != types.RecipeRunSucceeded || len(run.Steps) != 2 || run.Steps[0].ID != "mlflow-samples" {
+		t.Fatalf("clean up run: %s %+v", run.State, run.Steps)
+	}
+	if s := run.Steps[0]; s.Status != types.RecipeStepSkipped || s.Message != note {
+		t.Errorf("sample data step: %+v", s)
+	}
+	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench", "mlflow-samples", "workbench"}) {
+		t.Errorf("ran %v", ran)
+	}
+	if st := projectRecipeStatus(nil, "team-a", "uid-team-a", "alice", false); len(st.Cleanup) != 0 {
+		t.Errorf("a clean up that ended offers %v", st.Cleanup)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.ContainsFunc(details, func(d string) bool { return strings.Contains(d, note) }) {
+		t.Errorf("activity %q has no line for the skipped sample data", details)
 	}
 }
 

@@ -1586,6 +1586,10 @@ func (p *playgroundRun) checkPlayground(wanted []types.PlaygroundModelRef) ([]ty
 		return stop(fmt.Sprintf("Project %s has no ready chat model the playground can use. Left out: %s. %s", p.project, strings.Join(leftOut, ", "), PlaygroundAlternatives), "no_model", "no usable model")
 	}
 	if chat == 0 {
+		if p.c.ProjectUser() {
+			// No Models tab, and no MaaS model offered: what they can do.
+			return stop(fmt.Sprintf("Project %s has no ready chat model for the playground to use. Add one in the RHOAI dashboard, or ask a cluster-admin to expose one through the inference gateway.", p.project), "no_model", "no model")
+		}
 		return stop(fmt.Sprintf("Project %s has no ready chat model for the playground to use. Set up a model on the Models tab first (or choose a Models as a Service model, if you have a subscription).", p.project), "no_model", "no model")
 	}
 	for _, m := range leftOut {

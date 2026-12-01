@@ -875,6 +875,92 @@ install shows "deployment is out of date" until it is redeployed.
   both), Migrate storage is disabled with it, and the banner says that
   pipeline servers on the old storage cannot reach their artifacts while its
   server is not running.
+- **A project recipe's Clean up finishes while MLflow is not deployed
+  (rc.2).** A run that added MLflow sample data could not be cleaned up once
+  MLflow was removed from the cluster: Clean up starts with the sample data,
+  stopped there and removed nothing, by anyone. When MLflow is not deployed
+  (its CR read succeeded and found none), Clean up now skips the sample data
+  with "MLflow is not deployed on this cluster, so this run's sample data
+  cannot be reached and was not checked. Data MLflow kept on its own volume
+  was deleted with it. Nothing was removed here.", writes the same line to
+  the activity log, and removes the other parts; its preview lists the
+  sample data as "cannot be reached while MLflow is not deployed; skipped".
+  MLflow that is not ready, being deleted, without an address, or that
+  cannot be read still stops Clean up before anything is removed, and Clean
+  up stays disabled then.
+- **A project recipe's Resume and Clean up are offered only when they can
+  run, and MLflow's reasons are worded for the user (rc.2).** Resume was
+  offered while the user could no longer run a step of the run (Resume
+  checks every step again, done ones too, and refused the whole run); it is
+  now disabled with the steps refused and why. Clean up was offered while
+  MLflow could not take the removal of the run's sample data, which Clean up
+  removes first, so it removed nothing; it is now disabled with why. A
+  failed or stopped run no longer says "Resume tries again" for MLflow
+  sample data (the card says next to Resume whether it can), and a Clean up
+  says "Clean up again once MLflow is available" instead of Resume. A user
+  who is not a cluster-admin now reads "MLflow is not deployed on this
+  cluster. A cluster-admin sets it up." instead of "Set it up first. A
+  cluster-admin sets this up.", no added "A cluster-admin sets this up." for
+  MLflow that is not ready or being deleted, and no "MLflow link above" that
+  their page does not show. A failed MLflow read on the recipe's step shows
+  its error with Try again instead of "Checking whether MLflow is
+  available." for good. Another member's unfinished run now says
+  "Whoever started it (a member of this project) or a cluster-admin can
+  resume it or clean it up." instead of "Ask them".
+- **A project recipe's S3 storage and pipeline server steps say why they
+  cannot run (rc.2).** The Project S3 storage step was offered while the
+  project's storage was being deleted, not this tool's, still starting or in
+  need of a repair, and the run then stopped at it; it is now disabled with
+  why (a repair names Repair under S3 storage, or the project's admins for an
+  editor). The pipeline server step read "Already set up" for a pipeline
+  server this tool did not set up or one on the cluster's shared storage,
+  which its setup refuses; it now says so. A failed read shows its error
+  with Try again. A run stopped at storage that is not ready now says
+  whether it is still starting or needs a repair, and who runs it, instead
+  of "Repair it on the Environment page". The Pipelines part no longer says
+  a pipeline server can be set up on storage this tool did not create or on
+  storage being deleted.
+- **A project's playground is offered only while the cluster can make one
+  (rc.2).** For a user who is not a cluster-admin, Set up playground and a
+  project recipe's Playground step were offered while the playground's
+  operator was not ready or the dashboard's Gen AI studio was missing or not
+  running, which the setup refuses at once; both are now disabled with the
+  admin tab's reason (an unknown state is not a reason). When the project's
+  models could not be read, the Playground part said the project "needs a
+  ready chat model" and the recipe step "Needs a chat model the playground
+  can reach"; both now show the read's problem with Try again and claim
+  nothing. A playground this tool did not set up reads "not changed" in the
+  recipe instead of "Already set up". The setup's refusal for a project
+  without a chat model no longer sends a project user to the Models tab:
+  "Add one in the RHOAI dashboard, or ask a cluster-admin to expose one
+  through the inference gateway."
+- **A project's models are offered only as their project actions accept them
+  (rc.2).** For a user who is not a cluster-admin, Delete was offered for a
+  model published to Models as a Service (the delete refuses it); it is now
+  disabled with "A cluster-admin unpublishes it first." The Deploy a model
+  dialog, and a project recipe's Model choice, offered a model already in
+  the project in a shape their setup refuses (not this tool's, being
+  deleted, published to Models as a Service, reached through a gateway, or
+  with token authentication on): Deploy is now disabled with the setup's
+  reason, and the recipe's choice is disabled with it. The delete's
+  confirmation names the token Secret and ServiceAccount when this tool made
+  them, instead of "its token objects if it has them", and "Deploy a small
+  CPU model of this tool's catalog here" is said only while Deploy a model is
+  offered to the user.
+- **A project's workbench is offered only as its setup and delete accept it
+  (rc.2).** On the Environment page of a user who is not a cluster-admin,
+  Set up workbench was offered while Set up would refuse the project's
+  storage (not this tool's, being deleted, or mounted by another workbench or
+  pod), Delete storage while another workbench or pod mounted the kept
+  storage, and the workbench Delete let its "Also delete its storage" box be
+  ticked for storage in use or not this tool's, which refused the whole
+  Delete. Each is now disabled with the check's own reason, said once under
+  the part, and the box is offered only for this tool's storage. The
+  project recipe's Workbench step is disabled with the same reason (or the
+  plan's problem), says a workbench this tool did not create or one being
+  deleted is not changed rather than "Already set up", waits without a claim
+  while the workbench is read, and shows the read's error with Try again
+  when it fails.
 - **A project recipe no longer offers MLflow sample data while MLflow is not
   available.** On the Environment page, Run a recipe in this project offered
   the MLflow sample data step while MLflow was not deployed (or not ready),

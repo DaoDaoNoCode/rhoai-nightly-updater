@@ -18,7 +18,7 @@ import {
   Stack,
   StackItem,
 } from "@patternfly/react-core";
-import type { CatalogModel, ModelExposures, ProjectModelRequest } from "../../types";
+import type { CatalogModel, ModelExposures, ModelState, ProjectModelRequest } from "../../types";
 import { getModelExposures, toApiError, type ApiError } from "../../services/api";
 import { useCapabilityTargets, useProjectCapability } from "./projectActions";
 import { LinesSkeleton } from "./Loading";
@@ -28,6 +28,25 @@ import { runtimeImageWords } from "./modelsConfirm";
 export interface DeployProjectModelChoice {
   title: string;
   req: ProjectModelRequest;
+}
+
+/**
+ * Why a project action (the user view's Deploy, a project recipe's model
+ * step) refuses to set up model m that is in the project already, or null:
+ * the same order and rules as pkg/cluster/internal/serving's project setup
+ * (not this tool's, being deleted, published to Models as a Service,
+ * reached another way, token authentication on). Only a model of the same
+ * name is checked; none in the project is null.
+ */
+export function projectModelRefusal(m: ModelState | undefined, project: string): string | null {
+  if (!m?.deployed) return null;
+  const name = m.name ?? "";
+  if (!m.managedByTool) return `Project ${project} already has a model named ${name} that this tool did not create; it is left unchanged.`;
+  if (m.terminating) return `${name} in ${project} is still being deleted. Deploy it again once it is gone.`;
+  if (m.maasPublished) return `${name} in ${project} is published to Models as a Service, which a cluster-admin manages.`;
+  if (m.exposure && m.exposure !== "internal") return `${name} in ${project} is reached ${m.exposure === "maas" ? "through Models as a Service" : "through a gateway"}, which a cluster-admin manages.`;
+  if (!m.tokenAuthOff) return `${name} in ${project} has token authentication, which a cluster-admin manages. Delete it here and deploy it again, or ask a cluster-admin.`;
+  return null;
 }
 
 /** Who deploys what this dialog does not (pkg/cluster/internal/serving ClusterAdminModelWords). */
@@ -43,11 +62,11 @@ export const CLUSTER_ADMIN_MODELS = "A cluster-admin deploys models reached thro
 export const DeployProjectModel: React.FC<{
   project: string;
   catalog: CatalogModel[];
-  /** The models already in the project: setting one up again keeps the image it runs, which the plan does not know. */
-  deployed?: string[];
+  /** The models already in the project: setting one up again keeps the image it runs, which the plan does not know, and one in a shape this page does not set up is refused (projectModelRefusal). */
+  models?: ModelState[];
   onDeploy: (choice: DeployProjectModelChoice) => void;
   onClose: () => void;
-}> = ({ project, catalog, deployed = [], onDeploy, onClose }) => {
+}> = ({ project, catalog, models = [], onDeploy, onClose }) => {
   const targets = useCapabilityTargets(project, "models.setup");
   // The catalog's default, unless the user may not deploy it and may deploy another: then the first they may.
   const [model, setModel] = useState(() => {
@@ -73,9 +92,11 @@ export const DeployProjectModel: React.FC<{
   const error = answer.model === model ? answer.error : null;
   const internal = exposures?.options.find((o) => o.key === "internal");
   const entry = catalog.find((m) => m.name === model);
-  const canDeploy = !!internal && setupCap.allowed;
+  const inProject = models.find((m) => m.name === model);
+  const refusal = projectModelRefusal(inProject, project);
+  const canDeploy = !!internal && setupCap.allowed && !refusal;
   // The image the plan already resolves to: the choice of the released image is offered only while it would run the preset's.
-  const plan = deployed.includes(model) ? undefined : exposures?.imagePlan;
+  const plan = inProject ? undefined : exposures?.imagePlan;
   const offerReleased = !plan || plan === "preset";
 
   return (
@@ -119,6 +140,7 @@ export const DeployProjectModel: React.FC<{
             </StackItem>
           )}
           {!setupCap.allowed && setupCap.reason && <StackItem><HelperText><HelperTextItem variant="warning">{setupCap.reason}</HelperTextItem></HelperText></StackItem>}
+          {setupCap.allowed && refusal && <StackItem><HelperText><HelperTextItem variant="warning">{refusal}</HelperTextItem></HelperText></StackItem>}
         </Stack>
       </ModalBody>
       <ModalFooter>

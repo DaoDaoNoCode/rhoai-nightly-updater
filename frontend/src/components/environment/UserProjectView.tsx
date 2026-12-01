@@ -22,11 +22,11 @@ import type { MLflowSampleId, MLflowSamplesStatus, ModelState, PlaygroundStatus,
 import { getMLflowSamples, getPlayground, getProjectStatus, getProjectStorage, getWorkbench, toApiError, type ApiError } from "../../services/api";
 import { Checkbox, TextInput } from "@patternfly/react-core";
 import { ConfirmActionModal } from "../ConfirmActionModal";
-import { keptStorage, workbenchSettling, workbenchStatusOf } from "./workbenchState";
+import { keptStorage, storageInUseText, workbenchIn, workbenchSettling, workbenchSetUpReason, workbenchStatusOf, workbenchUnreadable } from "./workbenchState";
 import { CapabilityReasons, ProjectActionButton, ProjectCapabilitiesProvider, ProjectRunPanel, useProjectCapability, useProjectRun, WORKBENCH_DELETE_STORAGE, WORKBENCH_KEEP_STORAGE, type ProjectRunRequest } from "./projectActions";
 import { FORBIDDEN_FOR_USER_BODY, FORBIDDEN_FOR_USER_TITLE, describeError, isNotForUser } from "../../errors";
 import { EnvStatusLabel, envStatus } from "./resourceStatus";
-import { IDLE, RETIRED_ADMIN_NOTE, RETIRED_NOTE, modelsWithoutPortText, offeredModels, playgroundIn } from "./featureState";
+import { IDLE, RETIRED_ADMIN_NOTE, RETIRED_NOTE, modelsWithoutPortText, offeredModels, playgroundClusterBlock, playgroundIn } from "./featureState";
 import { playgroundSettling } from "./usePlaygroundStatus";
 import { isTerminating, terminalReason } from "./resourceRow";
 import { useResourcePolling } from "./useResourceStatus";
@@ -34,7 +34,7 @@ import { useLatestRequest } from "../../hooks/useLatestRequest";
 import { PipelineSample } from "./PipelineSample";
 import { SAMPLE_INFO, sampleLabel, sampleNote } from "./samples";
 import { LinesSkeleton } from "./Loading";
-import { DeployProjectModel } from "./DeployProjectModel";
+import { DeployProjectModel, projectModelRefusal } from "./DeployProjectModel";
 import { ProjectRecipeCard, type RecipeActivity, type StepBlock } from "./ProjectRecipeCard";
 import { HEADING_FOCUS_STYLE, PART_HEADING } from "./partHeadings";
 
@@ -206,7 +206,11 @@ const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus
   const storageSetup = useProjectCapability(project, "project-s3.setup");
   // Whether the user sets the pipeline server up here once the storage is ready (an admin or editor of the project).
   const pipelineSetup = useProjectCapability(project, "project-pipeline-server.setup");
-  const noServer = storage?.deployed
+  const noServer = storage?.terminating
+    ? `No pipeline server in ${project}. The project's S3 storage is being deleted; once it is set up again and ready, its pipeline server can be set up here. ${pipelineSetup.allowed ? DASHBOARD_HINT : IN_PROJECT_HINT}`
+    : storage?.deployed && !storage.managedByTool
+      ? `No pipeline server in ${project}. Its S3 storage objects were not created by this tool, so no pipeline server is set up on them here. ${IN_PROJECT_HINT}`
+    : storage?.deployed
     ? `No pipeline server in ${project}. Once the project's S3 storage is ready, its pipeline server can be set up here. ${pipelineSetup.allowed ? DASHBOARD_HINT : IN_PROJECT_HINT}`
     : storage && storageSetup.allowed
       ? `No pipeline server in ${project}. Set up the project's S3 storage first; then its pipeline server can be set up here. ${DASHBOARD_HINT}`
@@ -412,6 +416,15 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
   const retired = (m: ModelState) => (data?.modelCatalog ?? []).some((c) => c.name === m.name && c.retired);
   // A retired model is set up again here only in place, in the shape this page sets up (inside the cluster, token authentication off, not published); otherwise a cluster-admin's (Models tab).
   const retiredHere = (m: ModelState) => retired(m) && m.exposure === "internal" && !!m.tokenAuthOff && !m.maasPublished;
+  // Deploy a model offers the catalog's models, not the retired ones (each row's Set up again answers for its own model).
+  const offeredTarget = { any: true as const, among: offeredModels(data?.modelCatalog ?? []).map((c) => c.name) };
+  const deployCap = useProjectCapability(project, "models.setup", offeredTarget);
+  // A published model's Delete is refused (serving's project teardown): a cluster-admin unpublishes it first.
+  const published = (m: ModelState) => (m.maasPublished ? `${m.name} in ${project} is published to Models as a Service. A cluster-admin unpublishes it first.` : null);
+  // What the delete removes besides the model: the token objects this tool made (they are owned by it), named when it recorded them.
+  const deleted = (m: ModelState) => (m.tokenSecret
+    ? `Model ${m.name} in ${project}, with its token Secret ${m.tokenSecret} and ServiceAccount ${m.tokenServiceAccount ?? m.tokenSecret}`
+    : m.tokenAuthOff ? `Model ${m.name} in ${project}` : `Model ${m.name} in ${project}, with any token objects it owns`);
   let body: React.ReactNode;
   if (read.error && !data) body = <ReadProblem what="the models" error={read.error} onRetry={read.reload} />;
   else if (!data) body = <LinesSkeleton what="the models" lines={2} />;
@@ -451,9 +464,9 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
                       <FlexItem><Content component="small">A cluster-admin sets it up again on the Models tab.</Content></FlexItem>
                     )}
                     {m.managedByTool && !m.terminating && m.name && (
-                      <ProjectActionButton project={project} action="models.teardown" target={m.name} busy={busy} variant="link" isDanger
+                      <ProjectActionButton project={project} action="models.teardown" target={m.name} busy={busy} variant="link" isDanger blockedReason={published(m)}
                         onClick={() => start(`Delete ${m.displayName || m.name} in ${project}`, { kind: "models", req: { action: "teardown", project, model: m.name } },
-                          { changes: [`Model ${m.name} in ${project}, with its token objects if it has them`], label: "Delete" })}>
+                          { changes: [deleted(m)], label: "Delete" })}>
                         Delete
                       </ProjectActionButton>
                     )}
@@ -489,8 +502,6 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
           </Tbody>
         </Table>
       ) : null;
-    // Deploy a model offers the catalog's models, not the retired ones (each row's Set up again answers for its own model).
-    const offeredTarget = { any: true as const, among: offeredModels(data.modelCatalog ?? []).map((c) => c.name) };
     const deploy = (data.modelCatalog ?? []).length > 0 && !data.modelsProblem && (
       <ProjectActionButton project={project} action="models.setup" target={offeredTarget} busy={busy} variant="secondary" onClick={onDeploy}>
         Deploy a model
@@ -498,12 +509,15 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
     );
     body = (
       <Stack hasGutter>
-        {!llm && !isvc && <StackItem><Note>No models in {project}. Deploy a small CPU model of this tool&apos;s catalog here, or add one in the RHOAI dashboard.</Note></StackItem>}
+        {!llm && !isvc && <StackItem><Note>{deploy && deployCap.allowed
+          ? `No models in ${project}. Deploy a small CPU model of this tool's catalog here, or add one in the RHOAI dashboard.`
+          : `No models in ${project}. ${IN_PROJECT_HINT}`}</Note></StackItem>}
         {llm && <StackItem>{llm}</StackItem>}
         {isvc && <StackItem>{isvc}</StackItem>}
         {deploy && <StackItem>{deploy}</StackItem>}
         <CapabilityReasons project={project} actions={[...(deploy ? [{ action: "models.setup", target: offeredTarget }] : []),
-          ...models.filter((m) => m.managedByTool && !m.terminating && m.name).map((m) => ({ action: "models.teardown", target: m.name }))]} />
+          ...models.filter((m) => m.managedByTool && !m.terminating && m.name).map((m) => ({ action: "models.teardown", target: m.name }))]}
+          notes={models.filter((m) => m.managedByTool && !m.terminating && m.name).map(published)} />
       </Stack>
     );
   }
@@ -525,16 +539,99 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
   return <Part title="Models" id={PART_HEADING.models} recipe={recipe}>{body}</Part>;
 };
 
+/** text as a sentence: with its final full stop. */
+const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
+
 /**
- * Why a recipe's playground step cannot succeed now: none of the project's
- * chat models can be used by the playground (a model the recipe sets up is
- * reached only inside the cluster); null when one can. The Playground
- * part's Set up has the same rule (Models as a Service models are not
- * offered to users), and pkg/api playgroundUsable decides the same.
+ * A recipe step's block while the read that decides it has no answer: still
+ * reading (the step waits, claiming nothing), or the read failed (its
+ * error, with Try again, as the part below says it; still no claim).
  */
-function recipePlaygroundBlocked(pg: PlaygroundStatus | null, project: string): StepBlock | null {
+function unreadBlock<T>(read: ProjectRead<T>, checking: Omit<StepBlock, "checking">, what: string): StepBlock {
+  if (read.error) return { short: `Cannot check ${what}: ${sentence(read.error.message)}`, checking: true, ...(isNotForUser(read.error) ? {} : { retry: read.reload }) };
+  return { ...checking, checking: true };
+}
+
+/**
+ * Why a recipe's Project S3 storage step cannot succeed now, from the
+ * storage read, as its check (pkg/cluster/internal/recipe checkProjectS3)
+ * stops: storage being deleted, objects this tool did not record, storage
+ * still starting or needing a repair (repairable: the user may run Repair);
+ * null when it can (or it is there: present). Not read is no claim.
+ */
+function recipeStorageBlocked(read: ProjectRead<ProjectStorageStatus>, project: string, repairable: boolean): StepBlock | null {
+  const st = read.data;
+  if (!st || st.project !== project) return unreadBlock(read, { short: "Checking the project's S3 storage." }, "the project's S3 storage");
+  if (st.problem) return { short: `Cannot check the project's S3 storage: ${sentence(st.problem)}`, checking: true, ...(st.problemCode === "forbidden_for_user" || st.problemCode === "forbidden" ? {} : { retry: read.reload }) };
+  if (st.terminating) return { short: `The S3 storage of ${project} is being deleted. The recipe can set it up once it is gone.` };
+  if (!st.deployed || st.readyForPipelineServer) return null;
+  if (!st.managedByTool) return { short: `Project ${project} has S3 storage objects this tool did not record; the recipe does not change them.` };
+  if (storageSettling(st)) return { short: `The S3 storage of ${project} is still starting.` };
+  return { short: repairable ? `The S3 storage of ${project} needs a repair: run Repair under S3 storage below.` : `The S3 storage of ${project} needs a repair, which an admin of ${project} runs.` };
+}
+
+/**
+ * Why a recipe's pipeline server step cannot succeed now: the project has a
+ * pipeline server this tool did not set up on the project's storage (one of
+ * someone else's, or this tool's on the cluster's shared storage), or one
+ * being deleted, which its setup refuses; null when it can.
+ */
+function recipePipelineBlocked(read: ProjectRead<ProjectStatus>, project: string): StepBlock | null {
+  const st = read.data;
+  if (!st || st.project !== project) return unreadBlock(read, { short: "Checking the pipeline server." }, "the pipeline server");
+  if (st.pipelineServersProblem) return { short: `Cannot check the pipeline server: ${sentence(st.pipelineServersProblem)}`, checking: true, retry: read.reload };
+  const server = projectServer(st, project);
+  if (!server || (!server.deployed && !server.terminating)) return null;
+  if (server.terminating) return { short: `The pipeline server in ${project} is being deleted. The recipe can set it up once it is gone.` };
+  if (!server.managedByTool) return { short: `Project ${project} already has a pipeline server (${server.name}) that this tool did not set up; the recipe does not change it.` };
+  if (!server.projectStorage) return { short: `The pipeline server in ${project} uses the cluster's shared S3 storage and stays on it; a cluster-admin manages it.` };
+  return null;
+}
+
+/**
+ * Why a recipe's workbench step cannot succeed now, from the workbench read:
+ * its check stops at a workbench this tool did not create or one being
+ * deleted (pkg/cluster/internal/recipe checkProjectWorkbench), and its
+ * setup refuses what the Workbench part's Set up does (workbenchSetUpReason:
+ * the component off, no plan, storage it cannot use); null when it can.
+ */
+function recipeWorkbenchBlocked(read: ProjectRead<WorkbenchStatus>, project: string): StepBlock | null {
+  const wb = read.data;
+  if (!wb || wb.project !== project) return unreadBlock(read, { short: "Checking the workbench." }, "the workbench");
+  const item = workbenchIn(wb, project);
+  if (item?.terminating) return { short: `Workbench ${item.name || "nightly-workbench"} in ${project} is being deleted. The recipe can set it up once it is gone.` };
+  if (item?.deployed && !item.managedByTool) return { short: `Project ${project} has a workbench ${item.name || "nightly-workbench"} that this tool did not create; the recipe does not change it.` };
+  if (item?.deployed) return null;
+  // Not read: unknown, never a refusal.
+  if (workbenchUnreadable(wb, project)) return { short: "The workbench in this project cannot be read now.", checking: true, retry: read.reload };
+  const reason = workbenchSetUpReason(wb, project);
+  return reason ? { short: reason } : null;
+}
+
+/**
+ * Why a recipe's playground step cannot succeed now: a playground this tool
+ * did not set up, or one being deleted (the setup refuses both), the
+ * cluster's own block (playgroundClusterBlock: its component, Gen AI studio,
+ * its operator), or none of the project's chat models can be used by the
+ * playground (a model the recipe sets up is reached only inside the
+ * cluster); null when it can. The Playground part's Set up has the same
+ * rules (Models as a Service models are not offered to users), and pkg/api
+ * playgroundUsable decides the same. Models or a playground that could not
+ * be read are unknown: no claim.
+ */
+function recipePlaygroundBlocked(read: ProjectRead<PlaygroundStatus>, project: string): StepBlock | null {
   const heading = "Why the playground cannot be set up";
-  if (!pg || pg.project !== project) return { short: "Checking which models the playground can use.", why: { heading, body: "The page is still reading the project's models." }, checking: true };
+  const pg = read.data;
+  if (!pg || pg.project !== project) return unreadBlock(read, { short: "Checking which models the playground can use.", why: { heading, body: "The page is still reading the project's models." } }, "which models the playground can use");
+  const item = playgroundIn(pg, project);
+  if (item?.terminating) return { short: `The playground in ${project} is being deleted. The recipe can set it up once it is gone.` };
+  if (item?.deployed && !item.managedByTool) return { short: `Project ${project} already has a playground that this tool did not set up; the recipe does not change it.` };
+  if (item?.deployed) return null;
+  const cluster = playgroundClusterBlock(pg);
+  if (cluster) return { short: cluster };
+  const retry = (code?: string) => (code === "forbidden" || code === "forbidden_for_user" ? {} : { retry: read.reload });
+  if (pg.apiProblem) return { short: `Cannot check the playground: ${sentence(pg.apiProblem)}`, checking: true, ...retry(pg.apiCode) };
+  if (pg.modelsProblem) return { short: `Cannot check which models the playground can use: ${sentence(pg.modelsProblem)}`, checking: true, retry: read.reload };
   const usable = (pg.models ?? []).some((m) => m.source === "namespace" && m.ready && m.chat && !m.unusable);
   return usable ? null : {
     short: "Needs a chat model the playground can reach.",
@@ -543,14 +640,17 @@ function recipePlaygroundBlocked(pg: PlaygroundStatus | null, project: string): 
 }
 
 /**
- * Why a recipe's MLflow sample data step cannot succeed now: MLflow is not
- * available (not deployed, not ready, no address), in the samples read's
- * own words, as the MLflow sample data part says it; null when it is.
- * The step's own check (pkg/cluster/internal/mlflow) fails the same way.
+ * Why a recipe's MLflow sample data step (and its removal by Clean up)
+ * cannot succeed now: MLflow is not available (not deployed, not ready, no
+ * address), in the samples read's own words for a user (it says who sets
+ * MLflow up when that is the reason), as the MLflow sample data part says
+ * it; null when it is. The step's own check (pkg/cluster/internal/mlflow)
+ * fails the same way. Not read, or a failed read, is no claim.
  */
-function recipeSamplesBlocked(samples: MLflowSamplesStatus | null, project: string): StepBlock | null {
-  if (!samples || samples.project !== project) return { short: "Checking whether MLflow is available.", checking: true };
-  return samples.available ? null : { short: `${samples.reason || "MLflow is not available."} ${ADMIN_SETS_UP}` };
+function recipeSamplesBlocked(read: ProjectRead<MLflowSamplesStatus>, project: string): StepBlock | null {
+  const samples = read.data;
+  if (!samples || samples.project !== project) return unreadBlock(read, { short: "Checking whether MLflow is available." }, "whether MLflow is available");
+  return samples.available ? null : { short: samples.reason || "MLflow is not available.", ...(samples.notDeployed ? { cleanupSkips: true } : {}) };
 }
 
 const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundStatus>; busy: boolean; start: StartAction; recipe?: PartRecipe | null }> = ({ project, read, busy, start, recipe }) => {
@@ -560,12 +660,22 @@ const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundSt
   const models = ready.filter((m) => !m.unusable);
   const hasChat = models.some((m) => m.chat);
   const withoutPort = ready.filter((m) => m.chat && m.unusable);
+  // What the cluster refuses the setup for (its operator, Gen AI studio), whatever the models.
+  const cluster = read.data ? playgroundClusterBlock(read.data) : null;
   let body: React.ReactNode;
   if (read.error && !read.data) body = <ReadProblem what="the playground" error={read.error} onRetry={read.reload} />;
   else if (!read.data) body = <LinesSkeleton what="the playground" lines={1} />;
   else if (!item && read.data.apiProblem) body = <PartProblem what="the playground" code={read.data.apiCode} message={read.data.apiProblem} onRetry={read.reload} />;
   else if (!item && read.data.blocked) body = <Note>{read.data.blocked.reason}</Note>;
-  else if (!item || (!item.deployed && !item.terminating)) {
+  else if ((!item || (!item.deployed && !item.terminating)) && read.data.modelsProblem) {
+    // The models could not be read: what the playground could use is unknown, so nothing is claimed or offered.
+    body = (
+      <Stack hasGutter>
+        <StackItem><Note>No playground in {project}.</Note></StackItem>
+        <StackItem><PartProblem what="the models the playground can use" message={read.data.modelsProblem} onRetry={read.reload} /></StackItem>
+      </Stack>
+    );
+  } else if (!item || (!item.deployed && !item.terminating)) {
     body = (
       <Stack hasGutter>
         <StackItem>
@@ -586,13 +696,13 @@ const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundSt
         {(hasChat || withoutPort.length > 0) && (
           <StackItem>
             <ProjectActionButton project={project} action="playground.setup" busy={busy} variant="primary"
-              blockedReason={hasChat ? null : `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL}`}
+              blockedReason={cluster ?? (hasChat ? null : `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL}`)}
               onClick={() => start(`Set up the playground in ${project}`, { kind: "playground", req: { action: "setup", project, models: models.map((m) => ({ name: m.name, source: m.source })) } })}>
               Set up playground
             </ProjectActionButton>
           </StackItem>
         )}
-        {hasChat && <CapabilityReasons project={project} actions={[{ action: "playground.setup" }]} />}
+        {(hasChat || withoutPort.length > 0) && <CapabilityReasons project={project} actions={hasChat ? [{ action: "playground.setup" }] : []} notes={[cluster]} />}
       </Stack>
     );
   } else {
@@ -628,7 +738,7 @@ const SamplesPart: React.FC<{ project: string; read: ProjectRead<MLflowSamplesSt
   let body: React.ReactNode;
   if (read.error && !data) body = <ReadProblem what="the MLflow sample data" error={read.error} onRetry={read.reload} />;
   else if (!data) body = <LinesSkeleton what="the MLflow sample data" lines={2} />;
-  else if (!data.available) body = <Note>{data.reason || "MLflow is not available."} {ADMIN_SETS_UP}</Note>;
+  else if (!data.available) body = <Note>{data.reason || "MLflow is not available."}</Note>;
   else {
     body = (
       <Stack hasGutter>
@@ -702,15 +812,21 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
   const deleteStorage = useProjectCapability(project, "workbench.teardown", WORKBENCH_DELETE_STORAGE);
   const wbRun = (action: "setup" | "start" | "stop" | "teardown" | "delete-storage", deleteStorage = false): ProjectRunRequest => ({ kind: "workbench", req: { action, project, ...(deleteStorage ? { deleteStorage } : {}) } });
   const storageName = item?.storage?.name ?? "nightly-workbench-storage";
+  // Delete's choice to delete the storage too: only this tool's storage, and not while another workbench or pod mounts it (the teardown refuses both).
+  const ownStorage = !!item?.storage?.managedByTool;
+  const storageInUse = storageInUseText(item?.storage?.usedBy);
   let body: React.ReactNode;
   if (read.error && !data) body = <ReadProblem what="the workbench" error={read.error} onRetry={read.reload} />;
   else if (!data) body = <LinesSkeleton what="the workbench" lines={1} />;
   else if (data.blocked) body = <Note>{data.blocked.reason}</Note>;
   else if (data.unsupported) body = <Note>{data.unsupported}</Note>;
   else if (!item || !exists) {
-    const setupText = data.plan
+    // What Set up refuses now (the storage it would use, the workbench not read), as the admin's tab decides it; the plan's own problem is the text below.
+    const setUpBlocked = data.plan ? workbenchSetUpReason(data, project) : null;
+    const keptInUse = kept ? storageInUseText(kept.usedBy) : null;
+    const setupText = data.plan && !setUpBlocked
       ? `No workbench of this tool in ${project}. Set up creates nightly-workbench with ${data.plan.image} on hardware profile ${data.plan.hardwareProfile} and ${kept ? `the kept storage ${kept.name} with its files` : `${data.plan.storageSize} of storage`}.`
-      : `No workbench of this tool in ${project}. ${data.planProblem ?? ""}`;
+      : `No workbench of this tool in ${project}.${data.plan ? "" : ` ${data.planProblem ?? ""}`}`;
     body = (
       <Stack hasGutter>
         <StackItem><Note>{setupText}</Note></StackItem>
@@ -719,14 +835,15 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
             <Flex gap={{ default: "gapSm" }}>
               {data.plan && (
                 <FlexItem>
-                  <ProjectActionButton project={project} action="workbench.setup" busy={busy} variant="primary" onClick={() => start(`Set up the workbench in ${project}`, wbRun("setup"))}>
+                  <ProjectActionButton project={project} action="workbench.setup" busy={busy} variant="primary" blockedReason={setUpBlocked}
+                    onClick={() => start(`Set up the workbench in ${project}`, wbRun("setup"))}>
                     Set up workbench
                   </ProjectActionButton>
                 </FlexItem>
               )}
               {kept && (
                 <FlexItem>
-                  <ProjectActionButton project={project} action="workbench.delete-storage" busy={busy} variant="secondary" isDanger
+                  <ProjectActionButton project={project} action="workbench.delete-storage" busy={busy} variant="secondary" isDanger blockedReason={keptInUse}
                     onClick={() => start(`Delete the kept storage in ${project}`, wbRun("delete-storage"),
                       { changes: [`Storage ${kept.name} in ${project} and the files on it`], label: "Delete storage" })}>
                     Delete storage
@@ -736,7 +853,8 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
             </Flex>
           </StackItem>
         )}
-        <CapabilityReasons project={project} actions={[...(data.plan ? [{ action: "workbench.setup" }] : []), ...(kept ? [{ action: "workbench.delete-storage" }] : [])]} />
+        <CapabilityReasons project={project} actions={[...(data.plan ? [{ action: "workbench.setup" }] : []), ...(kept ? [{ action: "workbench.delete-storage" }] : [])]}
+          notes={[setUpBlocked, keptInUse && setUpBlocked !== kept?.setupBlockedReason && keptInUse]} />
       </Stack>
     );
   } else {
@@ -767,11 +885,15 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
               <FlexItem>
                 <ProjectActionButton project={project} action="workbench.teardown" target={WORKBENCH_KEEP_STORAGE} busy={busy} variant="secondary" isDanger
                   onClick={() => start(`Delete the workbench in ${project}`, wbRun("teardown"), {
-                    changes: [`Workbench ${item.name} in ${project}; its storage ${storageName} is kept for the next Set up`], label: "Delete",
-                    choice: {
-                      label: `Also delete its storage ${storageName} and the files on it`, run: (checked) => wbRun("teardown", checked), changes: [`Storage ${storageName} and the files on it`],
-                      disabledReason: deleteStorage.allowed ? null : deleteStorage.reason,
-                    },
+                    changes: [ownStorage || !item.storage
+                      ? `Workbench ${item.name} in ${project}; its storage ${storageName} is kept for the next Set up`
+                      : `Workbench ${item.name} in ${project}; its storage ${storageName}, which this tool did not create, stays`], label: "Delete",
+                    ...(ownStorage ? {
+                      choice: {
+                        label: `Also delete its storage ${storageName} and the files on it`, run: (checked: boolean) => wbRun("teardown", checked), changes: [`Storage ${storageName} and the files on it`],
+                        disabledReason: storageInUse ?? (deleteStorage.allowed ? null : deleteStorage.reason),
+                      },
+                    } : {}),
                   })}>
                   Delete
                 </ProjectActionButton>
@@ -848,6 +970,8 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
   const workbench = useProjectRead(loadWorkbench, project, refreshKey, workbenchSettling, reading);
   const storage = useProjectRead(loadStorage, project, refreshKey, storageSettling, reading);
   const reads = [status, playground, samples, workbench, storage];
+  // Whether the user runs the storage's Repair themselves (an admin of the project), for the recipe's storage step.
+  const storageRepair = useProjectCapability(project, "project-s3.repair");
   const server = projectServer(status.data, project);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [choiceChecked, setChoiceChecked] = useState(false);
@@ -868,11 +992,16 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
   const present: Record<string, boolean> = {
     // Ready and this tool's, as the pipeline server's Set up needs it; storage that is not (yet) is left to the recipe's own check.
     "project-s3": !!storage.data?.readyForPipelineServer,
-    "project-pipeline-server": !!server?.deployed,
-    workbench: !!workbenchItem?.deployed,
-    playground: !!playgroundItem?.deployed,
+    "project-pipeline-server": !!server?.deployed && !!server.managedByTool && !!server.projectStorage && !server.terminating,
+    workbench: !!workbenchItem?.deployed && !!workbenchItem.managedByTool && !workbenchItem.terminating,
+    playground: !!playgroundItem?.deployed && !!playgroundItem.managedByTool && !playgroundItem.terminating,
     "mlflow-samples": !!samples.data?.available && samples.data.samples.length > 0 && samples.data.samples.every((s) => !s.actions.includes("add")),
   };
+  // The catalog models the recipe's model step would refuse to set up (in the project in another shape), with why.
+  const modelBlocked = Object.fromEntries((status.data?.models ?? []).flatMap((m) => {
+    const why = m.name ? projectModelRefusal(m, project) : null;
+    return why ? [[m.name as string, why]] : [];
+  }));
   const plan = workbench.data?.plan;
   const details: Record<string, string> = {
     "project-s3": `S3 storage (SeaweedFS) in ${project}, reachable only inside the cluster`,
@@ -898,8 +1027,8 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
       {run && <StackItem><Card><CardBody><ProjectRunPanel run={run} idPrefix="user-env-run" /></CardBody></Card></StackItem>}
       <StackItem>
         <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
-          blocked={{ playground: recipePlaygroundBlocked(playground.data, project), "mlflow-samples": recipeSamplesBlocked(samples.data, project) }} present={present}
-          deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} details={details}
+          blocked={{ "project-s3": recipeStorageBlocked(storage, project, storageRepair.allowed), "project-pipeline-server": recipePipelineBlocked(status, project), workbench: recipeWorkbenchBlocked(workbench, project), playground: recipePlaygroundBlocked(playground, project), "mlflow-samples": recipeSamplesBlocked(samples, project) }} present={present}
+          deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} modelBlocked={modelBlocked} details={details}
           connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}
           onActivity={setActivity} onRunEnd={onRunEnd} />
       </StackItem>
@@ -916,7 +1045,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
       <StackItem><PlaygroundPart project={project} read={playground} busy={busy} start={start} recipe={recipeOn("playground")} /></StackItem>
       <StackItem><SamplesPart project={project} read={samples} busy={busy} start={start} recipe={recipeOn("mlflow-samples")} /></StackItem>
       {deploying && (
-        <DeployProjectModel project={project} catalog={offeredModels(status.data?.modelCatalog ?? [])} deployed={(status.data?.models ?? []).map((m) => m.name ?? "")} onClose={() => setDeploying(false)}
+        <DeployProjectModel project={project} catalog={offeredModels(status.data?.modelCatalog ?? [])} models={status.data?.models ?? []} onClose={() => setDeploying(false)}
           onDeploy={(choice) => { setDeploying(false); startRun(choice.title, { kind: "models", req: choice.req }); }} />
       )}
       {pending && (

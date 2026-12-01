@@ -83,6 +83,12 @@ export function useProjectCapability(project: string, action: string, target?: C
   return capabilityOf(useContext(CapabilitiesContext), project, action, target);
 }
 
+/** useProjectCapability for a list of actions that changes (a run's steps): the answer of any action and target in project. */
+export function useCapabilityLookup(project: string): (action: string, target?: CapabilityTarget) => ProjectCapabilityAnswer {
+  const value = useContext(CapabilitiesContext);
+  return (action, target) => capabilityOf(value, project, action, target);
+}
+
 /** The answer of useProjectCapability, from the context's value. */
 function capabilityOf(value: CapabilitiesValue | null, project: string, action: string, target?: CapabilityTarget): ProjectCapabilityAnswer {
   if (!value || value.project !== project) return { allowed: false, reason: CAPABILITY_UNKNOWN };

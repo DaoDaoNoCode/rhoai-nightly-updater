@@ -148,12 +148,14 @@ const DemoRemovedForUserMessage = "Removed in MLflow. A cluster-admin restores i
 
 // SamplesStatusForUser is st as a user who is not a cluster-admin gets it:
 // a demo removed in MLflow offers no Add (theirs would be refused: the
-// experiment exists) and says who restores it.
+// experiment exists) and says who restores it, and why MLflow cannot take
+// sample data is in their words (UserSampleReason).
 func SamplesStatusForUser(st *types.MLflowSamplesStatus) *types.MLflowSamplesStatus {
 	if st == nil {
 		return nil
 	}
 	out := *st
+	out.Reason = UserSampleReason(st.Reason)
 	out.Samples = slices.Clone(st.Samples)
 	for i, s := range out.Samples {
 		if s.ID == SampleGenAIDemo && s.State == "removed" {

@@ -32,9 +32,15 @@ function exposures(capacity: "fits" | "may-not-fit" = "fits"): ModelExposures {
   };
 }
 
+/** team-a's status with qwen35-0-8b as this page sets it up (inside the cluster, token authentication off): the contract's is reached through the gateway, which its setup here refuses. */
+function statusWithOwnQwen() {
+  const st = projectStatus("team-a");
+  return { ...st, modelCatalog: CATALOG, models: (st.models ?? []).map((m) => (m.name === "qwen35-0-8b" ? { ...m, exposure: "internal" as const, tokenAuthOff: true, url: undefined } : m)) };
+}
+
 function stub(capacity: "fits" | "may-not-fit" = "fits") {
   return stubUserApi({
-    "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: CATALOG }),
+    "/api/resources/status": () => jsonResponse(statusWithOwnQwen()),
     "/api/resources/models/exposures": () => jsonResponse(exposures(capacity)),
   });
 }
@@ -120,7 +126,7 @@ describe("a user's models", () => {
       models: deployed ? [{ name: "qwen35-0-8b", source: "namespace", status: "Running", ready: true, chat: true }] : [],
     });
     const api = stubUserApi({
-      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: CATALOG }),
+      "/api/resources/status": () => jsonResponse(statusWithOwnQwen()),
       "/api/resources/models/exposures": () => jsonResponse(exposures()),
       "/api/resources/playground": () => jsonResponse(playground()),
       "POST /api/resources/models/project/stream": () => stream.response,

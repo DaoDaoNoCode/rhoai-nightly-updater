@@ -2758,10 +2758,15 @@ type MLflowSamplesStatus struct {
 	Project string `json:"project"`
 	// Available is false while MLflow is not deployed or not ready, or has
 	// no URL; Reason says which, and Samples is empty.
-	Available bool           `json:"available"`
-	Reason    string         `json:"reason,omitempty"`
-	MLflowURL string         `json:"mlflowURL,omitempty"`
-	Samples   []SampleStatus `json:"samples"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+	// NotDeployed: MLflow is not deployed on the cluster (its CR read
+	// succeeded and answered NotFound), not merely unavailable. A project
+	// recipe's Clean up skips the run's sample data then (it cannot be
+	// reached); every other reason stops it.
+	NotDeployed bool           `json:"notDeployed,omitempty"`
+	MLflowURL   string         `json:"mlflowURL,omitempty"`
+	Samples     []SampleStatus `json:"samples"`
 }
 
 // PipelineSampleSpec is GET /api/resources/samples/pipeline/spec: the

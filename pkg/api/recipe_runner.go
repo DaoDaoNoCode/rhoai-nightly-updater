@@ -1105,7 +1105,7 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 		}
 		if refusal != nil {
 			if chk, err := step.Check(c, st); err == nil && chk.Done && chk.Blocked == "" {
-				return types.RecipeStepSkipped, kubeFirst(step.SkipNote, "Already set up: ") + chk.Reason, "", nil
+				return types.RecipeStepSkipped, x.skipped(step, chk), "", nil
 			}
 			return types.RecipeStepPending, "", "", refusal
 		}
@@ -1125,7 +1125,7 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 	case chk.Blocked != "":
 		return types.RecipeStepFailed, chk.Blocked, "prerequisites", nil
 	case chk.Done:
-		return types.RecipeStepSkipped, kubeFirst(step.SkipNote, "Already set up: ") + chk.Reason, "", nil
+		return types.RecipeStepSkipped, x.skipped(step, chk), "", nil
 	}
 	res, err := step.Run(c, st, emit)
 	switch {
@@ -1139,6 +1139,17 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 		return types.RecipeStepFailed, res.Message, res.ErrorCode, nil
 	}
 	return types.RecipeStepSuccess, res.Message, "", nil
+}
+
+// skipped is the message of a step its check found done: its skip note
+// and why, or the check's own note, which the activity log says too (a
+// part skipped without being checked is worth a line of its own).
+func (x *recipeExec) skipped(step cluster.RecipeStep, chk cluster.RecipeCheck) string {
+	if chk.Note == "" {
+		return kubeFirst(step.SkipNote, "Already set up: ") + chk.Reason
+	}
+	x.activity(kubeFirst(x.kind, "recipe"), "skipped "+step.Title+": "+chk.Note, true)
+	return chk.Note
 }
 
 // stepStopped is the message of a step its context stopped.
