@@ -218,7 +218,7 @@ func TestModelCheck_ExposureMismatchOfARetiredModelKeepsIt(t *testing.T) {
 	if err != nil || !strings.Contains(chk.Blocked, "already reached only inside the cluster, not through the cluster's default gateway") {
 		t.Fatalf("%+v %v", chk, err)
 	}
-	if strings.Contains(chk.Blocked, "Delete it") || !strings.Contains(chk.Blocked, "Change how the recipe reaches it") ||
+	if strings.Contains(chk.Blocked, "Delete it") || !strings.Contains(chk.Blocked, "start a new recipe run with a model the catalog offers") || strings.Contains(chk.Blocked, "Change how the recipe reaches it") ||
 		!strings.Contains(chk.Blocked, "a model the catalog offers") || !strings.Contains(chk.Blocked, "cannot be undone") {
 		t.Fatalf("advice for a retired model: %q", chk.Blocked)
 	}

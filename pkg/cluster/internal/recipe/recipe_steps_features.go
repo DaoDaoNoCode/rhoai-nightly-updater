@@ -524,7 +524,7 @@ func exposureMismatch(s *State, st types.ModelState, want string) string {
 	// A retired model deleted cannot be set up again (a new setup of it
 	// is refused), so the advice keeps it.
 	if serving.RetiredModelName(name) {
-		return reached + " Change how the recipe reaches it, or run the recipe with a model the catalog offers. Do not delete it to set it up again: the model is retired from the catalog, so deleting it cannot be undone."
+		return reached + " This run cannot finish: clean it up and start a new recipe run with a model the catalog offers. Do not delete the model to set it up again: it is retired from the catalog, so deleting it cannot be undone."
 	}
 	return reached + " Delete it on the Models tab and run the recipe again, or change how the recipe reaches it."
 }
