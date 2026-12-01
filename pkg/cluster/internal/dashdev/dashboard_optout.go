@@ -580,6 +580,42 @@ func pausedText(ns, name string) string {
 	return fmt.Sprintf("Deployment %s is paused (spec.paused), so its pods do not roll out to the release; resume it with %s, then retry", name, kube.ShellCommand("oc", "rollout", "resume", "deployment/"+name, "-n", ns))
 }
 
+// deployRefusal is why Deploy refuses on the operator's own state, ""
+// when it does not: one rule for Deploy's preflight and the status
+// (DashboardOverride.DeployBlockedReason), so the page does not offer a
+// Deploy that is refused. release is the installed RHOAI release; ""
+// (unknown) skips the check that the session's release is still the
+// installed one, which Deploy then makes itself (fail closed).
+func deployRefusal(operator *Deployment, release string) string {
+	opName := operator.Metadata.Name
+	if dashboardOperatorReplicas(operator) == 0 {
+		return opName + " is scaled to 0 replicas (the pause of earlier versions of this tool (up to 5.0.0-alpha.3), or a change outside the tool). Click Revert to default to scale it back up, then deploy again."
+	}
+	session, err := SessionOf(operator)
+	if err != nil {
+		return err.Error() + ". Click Revert to default to return the operator to the Platform, then deploy again."
+	}
+	if session != nil && session.legacyPause() {
+		return "The Dashboard Dev session on " + opName + " was started by an older version that paused the operator. Click Revert to default, then deploy again."
+	}
+	if session == nil {
+		switch owner := controllerOwner(operator); {
+		case optedOut(operator) || owner == nil:
+			return opName + " is already opted out of Platform management outside Dashboard Dev (opendatahub.io/managed: \"false\", or no owner). Click Revert to default to return it to the Platform, then deploy again."
+		case !owner.isPlatform():
+			return opName + " is controlled by " + owner.String() + " (" + owner.APIVersion + "), not by a Platform, so the tool cannot tell how it is restored."
+		}
+		return ""
+	}
+	if session.ReleaseVersion == "" {
+		return "The session does not record the RHOAI release it started on, so an update since cannot be ruled out. Click Revert to default, then deploy again."
+	}
+	if reasons := dashboardStaleReasons(session, release); len(reasons) > 0 {
+		return kube.SentenceStart(strings.Join(reasons, "; ")) + " since the session started. Click Revert to default to apply the new release, then deploy again."
+	}
+	return ""
+}
+
 // DeployMain deploys the latest main build of the given flavor ("" means
 // the RHOAI build) with the installed operator.
 func DeployMain(c *kube.Client, flavor string) (*types.OperationResponse, error) {
@@ -630,27 +666,15 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	}
 	opName := operator.Metadata.Name
 	logs = append(logs, fmt.Sprintf("Dashboard operator: Deployment %s (%s)", operator.Ref(), target.Operator.Via))
-	if dashboardOperatorReplicas(operator) == 0 {
-		return fail(opName+" is scaled to 0 replicas (the pause of earlier versions of this tool (up to 5.0.0-alpha.3), or a change outside the tool). Click Revert to default to scale it back up, then deploy again. No changes were made.", "prerequisites")
+	if why := deployRefusal(operator, ""); why != "" {
+		return fail(why+" No changes were made.", "prerequisites")
 	}
-	session, err := SessionOf(operator)
-	if err != nil {
-		return fail(err.Error()+". Click Revert to default to return the operator to the Platform, then deploy again.", "prerequisites")
-	}
-	if session != nil && session.legacyPause() {
-		return fail("The Dashboard Dev session on "+opName+" was started by an older version that paused the operator. Click Revert to default, then deploy again. No changes were made.", "prerequisites")
-	}
+	session, _ := SessionOf(operator) // an unreadable session is refused above
 	newSession := session == nil
 	var owner *dashboardDevOwner
 	if newSession {
 		// The owner is recorded before the opt-out makes the Platform drop it.
 		owner = controllerOwner(operator)
-		switch {
-		case optedOut(operator) || owner == nil:
-			return fail(opName+" is already opted out of Platform management outside Dashboard Dev (opendatahub.io/managed: \"false\", or no owner). Click Revert to default to return it to the Platform, then deploy again. No changes were made.", "prerequisites")
-		case !owner.isPlatform():
-			return fail(opName+" is controlled by "+owner.String()+" ("+owner.APIVersion+"), not by a Platform, so the tool cannot tell how it is restored. No changes were made.", "prerequisites")
-		}
 	} else {
 		owner = session.Owner
 		// The opted-out operator kept the old release's env through the
@@ -660,11 +684,8 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 		if err != nil {
 			return fail("Cannot tell whether RHOAI was updated since the session started: "+err.Error()+". Click Revert to default, then deploy again. No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
 		}
-		if session.ReleaseVersion == "" {
-			return fail("The session does not record the RHOAI release it started on, so an update since cannot be ruled out. Click Revert to default, then deploy again. No changes were made.", "prerequisites")
-		}
-		if reasons := dashboardStaleReasons(session, release); len(reasons) > 0 {
-			return fail(kube.SentenceStart(strings.Join(reasons, "; "))+" since the session started. Click Revert to default to apply the new release, then deploy again. No changes were made.", "prerequisites")
+		if why := deployRefusal(operator, release); why != "" {
+			return fail(why+" No changes were made.", "prerequisites")
 		}
 	}
 	platforms, _, err := listPlatforms(c)

@@ -730,6 +730,15 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Dashboard Dev no longer offers a Deploy the server refuses.** While the
+  session panel showed a state Deploy refuses (RHOAI updated during the
+  session, the operator at 0 replicas from an older version's pause, an
+  opt-out made outside Dashboard Dev, a session that cannot be read),
+  Deploy and the "Deploy ... again" link stayed enabled and the deploy then
+  failed. The state read now carries Deploy's own refusal, the same rule
+  Deploy checks, and both controls are disabled with that reason; Revert to
+  default stays available. An installed release that cannot be read is not
+  shown as a reason (Deploy still checks it).
 - **Clean up usage logs no longer says "Nothing was changed." when its
   first write may have been applied.** The DSCInitialization patch that
   removes the monitoring fields (and marks them put back) said nothing

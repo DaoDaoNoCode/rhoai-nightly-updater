@@ -1171,6 +1171,8 @@ export interface DashboardOverride {
   /** RHOAI changed during the session. */
   stale: boolean;
   staleReasons?: string[] | null;
+  /** Why Deploy refuses on the operator's state (Revert to default first); absent when it does not or the release is unknown. */
+  deployBlockedReason?: string;
   warnings?: string[] | null;
   components?: DashboardOverrideComponent[] | null;
   lastAction?: DashboardDevAction;

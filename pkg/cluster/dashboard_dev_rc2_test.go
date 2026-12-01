@@ -95,3 +95,72 @@ func TestDashboardDeployNamesWhatItChangedBeforeAFailedOptOut(t *testing.T) {
 		}
 	})
 }
+
+// rc.2 D1: the status carries the reason Deploy refuses on the operator's
+// state (DeployBlockedReason), the same text as Deploy's refusal, so the
+// page does not offer it. An unknown installed release is not a reason.
+func TestDashboardStatusCarriesTheDeployRefusal(t *testing.T) {
+	refused := func(t *testing.T, c *Client) string {
+		t.Helper()
+		result, err := dashdev.DeployBuild(c, "pr", 5, "")
+		if err != nil || result.Success || !strings.HasSuffix(result.Message, " No changes were made.") {
+			t.Fatalf("deploy=%+v err=%v", result, err)
+		}
+		return strings.TrimSuffix(result.Message, " No changes were made.")
+	}
+	reason := func(t *testing.T, c *Client) string {
+		t.Helper()
+		override, err := DashboardOverrideSummary(c)
+		if err != nil || override == nil {
+			t.Fatalf("override=%+v err=%v", override, err)
+		}
+		return override.DeployBlockedReason
+	}
+	t.Run("none", func(t *testing.T) {
+		_, c := newDashboardDevFixture(t)
+		mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
+		if got := reason(t, c); got != "" {
+			t.Fatalf("reason %q without a session", got)
+		}
+		mustDeploy(t, c, "pr", 5, "")
+		if got := reason(t, c); got != "" {
+			t.Fatalf("reason %q in a current session", got)
+		}
+	})
+	t.Run("stale", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
+		mustDeploy(t, c, "pr", 5, "")
+		f.release = "9.9.9"
+		got := reason(t, c)
+		if got == "" || got != refused(t, c) || !strings.Contains(got, "Revert to default") {
+			t.Fatalf("reason %q", got)
+		}
+	})
+	t.Run("paused", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		zero := 0
+		f.operator.Spec.Replicas = &zero
+		got := reason(t, c)
+		if got == "" || got != refused(t, c) {
+			t.Fatalf("reason %q", got)
+		}
+	})
+	t.Run("opted-out-outside", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
+		got := reason(t, c)
+		if got == "" || got != refused(t, c) {
+			t.Fatalf("reason %q", got)
+		}
+	})
+	t.Run("release-unknown", func(t *testing.T) {
+		f, c := newDashboardDevFixture(t)
+		mockDashboardTags(t, allFixtureTags("odh-pr-5")...)
+		mustDeploy(t, c, "pr", 5, "")
+		f.release = ""
+		if got := reason(t, c); got != "" {
+			t.Fatalf("an unknown release is shown as a reason: %q", got)
+		}
+	})
+}
