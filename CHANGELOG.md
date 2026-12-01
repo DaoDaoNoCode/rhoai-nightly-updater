@@ -737,11 +737,17 @@ install shows "deployment is out of date" until it is redeployed.
   DataScienceCluster gone with nothing to finish. Only a refusal of the
   delete (a 4xx but 408) now clears the record at once. Otherwise the delete
   asks the API server to give up after 30 seconds, and the reset reads the
-  DataScienceCluster until the delete can no longer be applied (1 minute 30
-  seconds after it was sent): gone or being deleted, the reset goes on and
-  waits for it; still there and unchanged after that, nothing was changed
-  and the record goes; unreadable, or the reset stopped, the record stays and
-  the result says the outcome is unknown and what to check.
+  DataScienceCluster for 1 minute 30 seconds after it was sent: gone or being
+  deleted, the reset goes on and waits for it. Still there and not being
+  deleted after that, the reset stops and keeps its record, since the API
+  server (a 504 says it may still be processing the request) may still apply
+  the delete: the result says when it was read last and that this cannot be
+  ruled out, and the Components page offers Dismiss while the
+  DataScienceCluster stays and Finish the hard reset once it is gone.
+  Unreadable, or the reset stopped, the record stays too and the result says
+  the outcome is unknown and what to check. The Components page's card of a
+  record whose DataScienceCluster is still there no longer says the reset
+  "changed nothing".
 - **Distributed workloads Set up leaves the Ray samples out while ray is
   off.** With the DataScienceCluster's ray component off, Set up offered the
   RayCluster sample ticked and the server then refused the whole setup. The

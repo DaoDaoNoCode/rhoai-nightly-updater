@@ -14,8 +14,8 @@ import (
 // The hard reset's delete of the DataScienceCluster without a definite
 // answer (rc.2, HR-1): only a refusal of the delete clears the record at
 // once; after a lost answer, a timeout or a 5xx the DataScienceCluster is
-// read until the API server can no longer apply the delete, and the
-// record goes only when it is still there, unchanged, after that.
+// read until the delete's bound, and the record stays whatever the reads
+// find (the API server may still apply the delete).
 
 // dscDeletedAt marks the stored DataScienceCluster as being deleted, as
 // the API server does with a delete of an object with finalizers (f.mu
@@ -134,9 +134,13 @@ func TestHardResetRefusedDeleteClearsTheRecord(t *testing.T) {
 }
 
 // The delete fails with a 5xx, and the DataScienceCluster is still there,
-// not being deleted, once the API server can no longer apply the delete:
-// only then is the record cleared, and the result says nothing changed.
-func TestHardResetUnansweredDeleteNotAppliedClearsTheRecordAfterItsBound(t *testing.T) {
+// not being deleted, when read after the delete's bound: this tool's bound
+// is its own, and an API server that answered with a 5xx may still apply
+// the delete, so the reset stops and keeps its record (rc.2 review), and
+// the result does not claim that nothing changed. The Components page
+// shows the record with Dismiss only, saying the DataScienceCluster is
+// still there.
+func TestHardResetUnansweredDeleteNotAppliedKeepsTheRecordAfterItsBound(t *testing.T) {
 	f, c := managerWorld(t, nil)
 	f.fail["DELETE "+dscV3Path] = http.StatusServiceUnavailable
 	var sent, lastRead time.Time
@@ -148,18 +152,51 @@ func TestHardResetUnansweredDeleteNotAppliedClearsTheRecordAfterItsBound(t *test
 			lastRead = kube.Clock().Now()
 		}
 	}
-	res, _ := runHardReset(t, c, nil)
-	if res.Success || !strings.Contains(res.Message, "is still there and not being deleted, and the API server can no longer apply that delete") || !strings.Contains(res.Message, "Nothing was changed") {
+	res, steps := runHardReset(t, c, nil)
+	if res.Success || !strings.Contains(res.Message, "Read at ") || !strings.Contains(res.Message, "it was still there and not being deleted; this tool cannot rule out that the API server still applies the delete") ||
+		!strings.Contains(res.Message, "The reset stopped here and keeps its record") || !strings.Contains(res.Message, "If the DataScienceCluster stays, dismiss the recorded hard reset on the Components page") ||
+		!strings.Contains(res.Message, "Finish the hard reset") || strings.Contains(res.Message, "Nothing was changed") || strings.Contains(res.Message, "can no longer apply") {
 		t.Fatalf("result = %+v", res)
 	}
-	if hardResetRecordOf(t, f) != "" {
-		t.Fatal("the record of a reset that deleted nothing is kept")
+	if !strings.Contains(stepMessages(steps), "to see whether the delete was applied") || strings.Contains(stepMessages(steps), "can no longer apply") {
+		t.Fatalf("steps = %s", stepMessages(steps))
+	}
+	if hardResetRecordOf(t, f) == "" {
+		t.Fatal("the record is gone while the API server may still apply the delete")
 	}
 	if sent.IsZero() || lastRead.Sub(sent) < record.PendingCreateBound {
 		t.Fatalf("decided %s after the delete, before its bound %s", lastRead.Sub(sent), record.PendingCreateBound)
 	}
 	if obj := f.get(dscV3Path); obj == nil || ensureMap(obj, "metadata")["deletionTimestamp"] != nil {
 		t.Fatal("the DSC should be untouched")
+	}
+	m, err := GetDSCManager(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := m.PendingHardReset
+	if p == nil || p.Token != "" || !p.CanDismiss || p.Blocked != "DataScienceCluster default-dsc, which the hard reset was to delete, is still there and is not being deleted; only the reset's record is left. If the DataScienceCluster is deleted after all, Finish the hard reset is offered." {
+		t.Fatalf("pending = %+v", p)
+	}
+}
+
+// The same unanswered delete, applied after the reset stopped reading:
+// the kept record offers Finish the hard reset once the DataScienceCluster
+// is gone.
+func TestHardResetUnansweredDeleteThatLandsAfterItsBoundOffersFinish(t *testing.T) {
+	f, c := managerWorld(t, nil)
+	f.fail["DELETE "+dscV3Path] = http.StatusServiceUnavailable
+	if res, _ := runHardReset(t, c, nil); res.Success || hardResetRecordOf(t, f) == "" {
+		t.Fatalf("result = %+v, record %q", res, hardResetRecordOf(t, f))
+	}
+	f.deleteObject(dscV3Path)
+	m, err := GetDSCManager(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := m.PendingHardReset
+	if p == nil || p.Token == "" || p.Blocked != "" {
+		t.Fatalf("pending = %+v", p)
 	}
 }
 
