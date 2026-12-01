@@ -730,6 +730,14 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Set up of a feature's prerequisites no longer changes a
+  DataScienceCluster replaced since its check.** Set up checks the
+  DataScienceCluster (Argo CD ownership, the components' states), then reads
+  it again right before each write, also after a conflict. A
+  DataScienceCluster deleted and created again in between was patched
+  without that check. Set up now stops with a conflict when the one it
+  reads is not the one it checked (another UID), before it records or
+  changes anything in it; Set up again checks the new one.
 - **The MaaS tab no longer offers Set up when GatewayClass
   `openshift-default` belongs to another controller.** Setup refuses such a
   class, but the status did not check it, so the tab offered a Set up that

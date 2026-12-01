@@ -225,23 +225,14 @@ func dscComponentManager(key string) string {
 	return envkit.DSCComponentManager(key)
 }
 
-// patchDSCComponent sets spec.components.<key>.managementState of the
-// DataScienceCluster (a merge patch as the component's field manager; a
-// server-side dry run with dryRun). Nothing else of the component changes.
-// With a resourceVersion, the API server refuses the patch (409) when the
-// DataScienceCluster changed since it was read. It returns the object the
-// API server answered with.
-func patchDSCComponent(c *kube.Client, key, state, resourceVersion string, dryRun bool) (map[string]any, error) {
-	path, err := rhoai.DataScienceClusterPath(c)
-	if err != nil {
-		return nil, err
-	}
-	return patchDSCComponentAt(c, path, key, state, resourceVersion, dryRun)
-}
-
-// patchDSCComponentAt is patchDSCComponent with the DataScienceCluster's
-// path already resolved.
-func patchDSCComponentAt(c *kube.Client, path, key, state, resourceVersion string, dryRun bool) (map[string]any, error) {
+// patchDSCComponentAt sets spec.components.<key>.managementState of the
+// DataScienceCluster dsc, at the API version it was read at (a merge patch as the component's field
+// manager; a server-side dry run with dryRun). Nothing else of the
+// component changes. With a resourceVersion, the API server refuses the
+// patch (409) when the DataScienceCluster changed since it was read. It
+// returns the object the API server answered with.
+func patchDSCComponentAt(c *kube.Client, dsc reviewedDSC, key, state, resourceVersion string, dryRun bool) (map[string]any, error) {
+	path := fmt.Sprintf(rhoai.DSCListFmt, dsc.version) + "/" + dsc.name
 	body := map[string]any{"spec": map[string]any{"components": map[string]any{key: map[string]any{"managementState": state}}}}
 	if resourceVersion != "" {
 		body["metadata"] = map[string]any{"resourceVersion": resourceVersion}
@@ -351,17 +342,20 @@ type operatorPlan struct {
 // on reads before any write. refusal is set when it cannot run; part
 // problems that do not block are in the parts.
 type featurePlan struct {
-	fs                featureSetup
-	rec               prereqRecord
-	dsc               rhoai.DSCRead
-	dscName, argoApp  string // argoApp: argo.managedBy
-	argo              argo.Tracking
-	components        []componentPlan
-	operators         []operatorPlan
-	depStatus, depMsg string
-	refusal, code     string
-	parts             []types.MaaSPart
-	plan              []string
+	fs               featureSetup
+	rec              prereqRecord
+	dsc              rhoai.DSCRead
+	dscName, argoApp string // argoApp: argo.managedBy
+	// dscUID and dscVersion are the DataScienceCluster the check reviewed
+	// (and the API version it read it at): the writes go to that one only.
+	dscUID, dscVersion string
+	argo               argo.Tracking
+	components         []componentPlan
+	operators          []operatorPlan
+	depStatus, depMsg  string
+	refusal, code      string
+	parts              []types.MaaSPart
+	plan               []string
 }
 
 func (p *featurePlan) refuse(msg, code string) {
@@ -419,6 +413,8 @@ func planFeature(c *kube.Client, fs featureSetup, r clusterReads) *featurePlan {
 	if r.dscErr == nil && r.dsc.Object != nil && len(fs.components) > 0 {
 		meta, _ := r.dsc.Object["metadata"].(map[string]any)
 		p.dscName, _ = meta["name"].(string)
+		p.dscUID, _ = meta["uid"].(string)
+		p.dscVersion = r.dsc.Version
 		p.argo = argo.TrackingOf(c, r.dsc.Object, rhoai.DSCGroup, "DataScienceCluster")
 		p.argoApp = p.argo.ManagedBy()
 		for _, fc := range fs.components {
@@ -810,7 +806,7 @@ func RunPrerequisites(c *kube.Client, req types.PrerequisitesRequest, onStep fun
 		if !cp.turnOn {
 			continue
 		}
-		if _, err := patchDSCComponent(c, cp.key, cp.fc.OnState(), "", true); err != nil {
+		if _, err := patchDSCComponentAt(c, p.reviewed(), cp.key, cp.fc.OnState(), "", true); err != nil {
 			return m.Fail("prerequisites", fmt.Sprintf("The API server rejects setting %s to %s in the DataScienceCluster: %v. Nothing was changed.%s", cp.key, cp.fc.OnState(), err, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dry run failed")
 		}
 	}
@@ -830,7 +826,7 @@ func RunPrerequisites(c *kube.Client, req types.PrerequisitesRequest, onStep fun
 	components := func() (*types.OperationResponse, error) {
 		// One enablement ID per component, kept when a conflict records it again.
 		ids := map[string]string{}
-		return turnOnComponents(m, p.components, p.dscName, func(prev map[string]string, drop []string) error {
+		return turnOnComponents(m, p.components, p.reviewed(), func(prev map[string]string, drop []string) error {
 			rec := p.rec
 			rec.Components = maps.Clone(rec.Components)
 			if rec.Components == nil {
@@ -898,6 +894,13 @@ func onStateOf(cps []componentPlan) string {
 	return "Managed"
 }
 
+// reviewedDSC is the DataScienceCluster a plan's check reviewed.
+type reviewedDSC struct{ name, uid, version string }
+
+func (p *featurePlan) reviewed() reviewedDSC {
+	return reviewedDSC{p.dscName, p.dscUID, p.dscVersion}
+}
+
 func componentKeys(cps []componentPlan) []string {
 	var out []string
 	for _, cp := range cps {
@@ -913,8 +916,12 @@ func componentKeys(cps []componentPlan) []string {
 // before; a change in between (409) is read again, at most three reads.
 // record, called after each read before its patches, records those values
 // (prev, by key) and forgets the components found on since the check
-// (drop), which are not patched.
-func turnOnComponents(m *serving.Run, cps []componentPlan, dscName string, record func(prev map[string]string, drop []string) error) (*types.OperationResponse, error) {
+// (drop), which are not patched. Every read must be the DataScienceCluster
+// the check reviewed (dsc: its UID): one replaced since then never passed
+// the check (ownership, GitOps, its components), so it is neither recorded
+// nor patched.
+func turnOnComponents(m *serving.Run, cps []componentPlan, dsc reviewedDSC, record func(prev map[string]string, drop []string) error) (*types.OperationResponse, error) {
+	dscName := dsc.name
 	var on []string
 	var pending []componentPlan
 	for _, cp := range cps {
@@ -944,6 +951,9 @@ func turnOnComponents(m *serving.Run, cps []componentPlan, dscName string, recor
 			return readFailed(err)
 		}
 		meta, _ := read.Object["metadata"].(map[string]any)
+		if uid, _ := meta["uid"].(string); uid == "" || uid != dsc.uid {
+			return m.Fail("dsc", fmt.Sprintf("DataScienceCluster %s was deleted or replaced since the check, so this tool did not change the new one.%s Set up again: it checks the DataScienceCluster there is now.", dscName, changed()), "conflict", "dsc replaced")
+		}
 		rv, _ := meta["resourceVersion"].(string)
 		prev := map[string]string{}
 		var todo []componentPlan
@@ -963,7 +973,7 @@ func turnOnComponents(m *serving.Run, cps []componentPlan, dscName string, recor
 		}
 		pending = nil
 		for i, cp := range todo {
-			answer, err := patchDSCComponent(m.Client, cp.key, cp.fc.OnState(), rv, false)
+			answer, err := patchDSCComponentAt(m.Client, dsc, cp.key, cp.fc.OnState(), rv, false)
 			if kube.IsK8sConflict(err) && attempt < 3 {
 				m.Logs = append(m.Logs, "The DataScienceCluster changed since it was read; reading it again.")
 				pending = todo[i:]
@@ -1549,10 +1559,11 @@ func RestoreReviewedComponents(c *kube.Client, keys []string, reviewed map[strin
 			// the PATCH.
 			meta, _ := dsc.Object["metadata"].(map[string]any)
 			rv, _ := meta["resourceVersion"].(string)
-			path, err := rhoai.DataScienceClusterPath(c)
-			if err != nil {
-				return stop(fmt.Sprintf("Cannot find the DataScienceCluster to turn %s back: %v.%s", key, err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err))
+			name, _ := meta["name"].(string)
+			if name == "" {
+				return stop(fmt.Sprintf("Cannot find the DataScienceCluster to turn %s back: no DataScienceCluster exists.", key), "")
 			}
+			target := reviewedDSC{name: name, version: dsc.Version}
 			if !fresh {
 				if u := restoreUsersVerdict(c, dsc, key); u.refusal != "" {
 					return stop(u.refusal, u.code)
@@ -1561,7 +1572,7 @@ func RestoreReviewedComponents(c *kube.Client, keys []string, reviewed map[strin
 					break
 				}
 			}
-			answer, err := patchDSCComponentAt(c, path, key, v.prev, rv, false)
+			answer, err := patchDSCComponentAt(c, target, key, v.prev, rv, false)
 			if err == nil {
 				if answer != nil {
 					dsc.Object = answer
