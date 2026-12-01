@@ -173,3 +173,54 @@ func TestMaaSStatus_PublishBlockedOnOldRHCLWithOtherSubscriptions(t *testing.T) 
 		t.Fatalf("a failed list gave a reason: %q", got)
 	}
 }
+
+// rc.2 W1: a write of this tool's subscription that fails without proof
+// that nothing was applied (a 500 here) does not claim the value is
+// unchanged; a refusal before it is applied (a 422) still does.
+func TestMaaSSubscriptionChanges_SayWhatAFailedWriteLeft(t *testing.T) {
+	custom := &types.MaaSLimit{Preset: "custom", Rates: []types.MaaSTokenRate{{Limit: 500, Window: "1m"}}}
+	cases := []struct {
+		name      string
+		req       types.MaaSRequest
+		prep      func(t *testing.T, mc *modelsCluster)
+		unknown   string
+		unchanged string
+	}{
+		{"change limit", types.MaaSRequest{Action: "change-limit", Project: "proj", Model: "qwen35-0-8b", Limit: custom}, nil,
+			"Whether the new limit was applied is unknown", "The limit is unchanged"},
+		{"change access", types.MaaSRequest{Action: "change-access", Access: &types.MaaSAudience{Users: []string{"alice"}}}, nil,
+			"Whether it was changed is unknown, and MaaSAuthPolicy rhoai-nightly-updater-access was not changed", "This tool changed no configuration"},
+		{"priority", types.MaaSRequest{Action: "subscription-priority"}, func(t *testing.T, mc *modelsCluster) { setSubPriority(t, mc, 10) },
+			"Whether its priority changed is unknown", "Its priority is unchanged"},
+	}
+	for _, tc := range cases {
+		for _, status := range []int{http.StatusInternalServerError, http.StatusUnprocessableEntity} {
+			t.Run(tc.name+" "+http.StatusText(status), func(t *testing.T) {
+				mc := publishedCluster(t)
+				if tc.prep != nil {
+					tc.prep(t, mc)
+				}
+				// The real write only: not its dry run, nor the
+				// field-ownership upgrade (a JSON patch) before it.
+				mc.f.intercept = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+					if r.Method != http.MethodPatch || r.URL.Path != tMaaSSub || r.URL.Query().Get("dryRun") != "" || strings.HasPrefix(r.Header.Get("Content-Type"), "application/json-patch+json") {
+						return false
+					}
+					mc.f.status(w, status, "injected failure")
+					return true
+				}
+				res, _ := runMaaSOp(t, mc.c, tc.req)
+				if res.Success {
+					t.Fatalf("res = %+v", res)
+				}
+				want, not := tc.unknown, tc.unchanged
+				if status == http.StatusUnprocessableEntity {
+					want, not = tc.unchanged, tc.unknown
+				}
+				if !strings.Contains(res.Message, want) || strings.Contains(res.Message, not) {
+					t.Fatalf("message = %q, want %q and not %q", res.Message, want, not)
+				}
+			})
+		}
+	}
+}

@@ -2,6 +2,7 @@ package serving
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -46,6 +47,15 @@ func maasPublished(c *kube.Client) (maasToolSub, []MaaSPub, string, string) {
 	return cur, live, "", ""
 }
 
+// maasApplyNotApplied: the real apply of applyMaaSObject failed with err
+// before anything was written: the API server refused it
+// (kube.WriteNotApplied), the object is not this tool's, or it kept
+// changing between reads. Any other failure may have been applied.
+func maasApplyNotApplied(err error) bool {
+	_, foreign := errors.AsType[*envkit.ForeignObjectError](err)
+	return foreign || errors.Is(err, envkit.ErrObjectChanged) || kube.WriteNotApplied(err)
+}
+
 // changeLimit sets the token limit of the published model name in project.
 // Steps: "check", "limit", "ready".
 func (m *Run) changeLimit(project, name string, req *types.MaaSLimit) (*types.OperationResponse, error) {
@@ -88,6 +98,9 @@ func (m *Run) changeLimit(project, name string, req *types.MaaSLimit) (*types.Op
 	m.Step("check", "success", fmt.Sprintf("%s in %s can change from %s to %s.", name, project, before.Text(), limit.Text()))
 	m.Step("limit", "running", "Changing the model's entry in the subscription")
 	if err := applyMaaSObject(c, desc, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub, false, nil); err != nil {
+		if !maasApplyNotApplied(err) {
+			return m.Fail("limit", fmt.Sprintf("Failed to update %s: %v. Whether the new limit was applied is unknown: the MaaS tab shows the limit in force once it reads it again, and running it again is safe.", desc, err), MaaSWriteCode(err), "apply failed")
+		}
 		return m.Fail("limit", fmt.Sprintf("Failed to update %s: %v. The limit is unchanged; run it again to retry.", desc, err), MaaSWriteCode(err), "apply failed")
 	}
 	m.Step("limit", "success", fmt.Sprintf("%s lists %s in %s with %s.", desc, name, project, limit.Text()))
@@ -139,6 +152,9 @@ func (m *Run) changeAccess(req *types.MaaSAudience) (*types.OperationResponse, e
 	m.Step("check", "success", fmt.Sprintf("Who can use the published models can change from %s to %s.", cur.audience.Text(), aud.Text()))
 	m.Step("access", "running", "Changing the subscription's owners and the authorization policy's subjects")
 	if err := applyMaaSObject(c, subDesc, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub, false, nil); err != nil {
+		if !maasApplyNotApplied(err) {
+			return m.Fail("access", fmt.Sprintf("Failed to update %s: %v. Whether it was changed is unknown, and %s was not changed: the MaaS tab shows who can use the models once it reads them again.", subDesc, err, authDesc), MaaSWriteCode(err), "apply failed")
+		}
 		return m.Fail("access", fmt.Sprintf("Failed to update %s: %v. %s", subDesc, err, m.NothingChanged()), MaaSWriteCode(err), "apply failed")
 	}
 	if err := applyMaaSObject(c, authDesc, maasAccessPath(c, "MaaSAuthPolicy"), maasAccessCreatePath(c, "MaaSAuthPolicy"), auth, false, nil); err != nil {
@@ -185,6 +201,9 @@ func (m *Run) setSubscriptionPriority() (*types.OperationResponse, error) {
 	if err := patchMaaSSubscriptionPriority(c, cur.meta.ResourceVersion, false); err != nil {
 		if kube.IsK8sConflict(err) {
 			return m.Fail("priority", desc+" changed since it was read, so it was not changed. Run it again.", "conflict", "subscription changed")
+		}
+		if !kube.WriteNotApplied(err) {
+			return m.Fail("priority", fmt.Sprintf("Failed to update %s: %v. Whether its priority changed is unknown: the MaaS tab shows it once it reads it again, and running it again is safe.", desc, err), MaaSWriteCode(err), "patch failed")
 		}
 		return m.Fail("priority", fmt.Sprintf("Failed to update %s: %v. Its priority is unchanged; run it again to retry.", desc, err), MaaSWriteCode(err), "patch failed")
 	}

@@ -730,6 +730,15 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **MaaS Change limit, Change who can use them and Set to the lowest
+  priority no longer claim "unchanged" after a write that may have been
+  applied.** When the write of this tool's subscription failed without an
+  answer that proves it was refused (a timeout, a 5xx, a lost connection),
+  the outcome said the limit or priority was unchanged, or "Nothing was
+  changed.". It now says the outcome is unknown, that the MaaS tab shows
+  the current value once it reads it again, and (for the limit and the
+  priority) that running it again is safe. A refusal by the API server
+  still says nothing changed.
 - **Publish is not offered on Connectivity Link 1.4.x while others'
   subscriptions exist.** Below the MaaS docs' minimum (1.5), Publish
   refuses while MaaS has other subscriptions (a caller in two or more can
