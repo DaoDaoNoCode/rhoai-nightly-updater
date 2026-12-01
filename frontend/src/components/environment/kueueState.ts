@@ -88,9 +88,23 @@ export function kueueInfrastructureHref(k: KueueStatus | null): string | undefin
   return base?.startsWith("https://") ? `${base.replace(/\/$/, "")}/observe-and-monitor/infrastructure` : undefined;
 }
 
-/** Setup Pending the UI kicks off for a project (RayCluster sample on, RayJob off). */
+/**
+ * Why the samples cannot be chosen: the DataScienceCluster's ray component is known to be off (rayBlocked), and the
+ * server refuses a setup with samples then. Null while ray is on or its state is unknown (the server checks it).
+ */
+export function kueueSamplesBlocked(k: KueueStatus | null): string | null {
+  return k?.rayBlocked ? `The samples need ray (KubeRay runs them). ${k.rayBlocked.reason}` : null;
+}
+
+/** The samples a setup sends: those ticked, none while kueueSamplesBlocked. */
+export function kueueSamplesChosen(p: { rayCluster: boolean; rayJob: boolean }, k: KueueStatus | null): { rayCluster: boolean; rayJob: boolean } {
+  const off = !!kueueSamplesBlocked(k);
+  return { rayCluster: p.rayCluster && !off, rayJob: p.rayJob && !off };
+}
+
+/** Setup Pending the UI kicks off for a project (RayCluster sample on unless ray is known to be off, RayJob off). */
 export const kueueSetupPending = (project: string, k: KueueStatus | null): Pending => ({
-  kind: "setup-kueue", project, rayCluster: true, rayJob: false, rayImage: k?.defaultRayImage || KUEUE_DEFAULT_IMAGE,
+  kind: "setup-kueue", project, rayCluster: !kueueSamplesBlocked(k), rayJob: false, rayImage: k?.defaultRayImage || KUEUE_DEFAULT_IMAGE,
 });
 
 /** FeatureState for Distributed workloads on the tab and Overview. */

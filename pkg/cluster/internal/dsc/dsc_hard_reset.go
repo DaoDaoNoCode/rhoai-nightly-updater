@@ -394,12 +394,36 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	r.step("check", "success", fmt.Sprintf("DataScienceCluster %s can be reset: %d components are torn down and the release default of operator %s is created%s", v.name, len(p.plan.TornDown), v.op.Version, kept))
 
 	r.step("delete", "running", "Deleting DataScienceCluster "+v.name)
-	if _, _, err := kube.DeleteWithOptions(c, path, dscDeleteOptions(v.uid, rv), false); err != nil {
-		record.ClearDSCHardResetRecord(c)
-		if kube.IsK8sNotFound(err) || kube.IsK8sConflict(err) {
-			return r.fail("delete", "DataScienceCluster "+v.name+" changed, or was deleted or replaced, since the last check, so this reset did not delete it."+unchanged+" Reload the page and review it again.", "conflict"), nil
+	sent := kube.Clock().Now()
+	if err := deleteDSCBounded(c, path, dscDeleteOptions(v.uid, rv), sent); err != nil {
+		if dscDeleteRefused(err) {
+			record.ClearDSCHardResetRecord(c)
+			if kube.IsK8sNotFound(err) || kube.IsK8sConflict(err) {
+				return r.fail("delete", "DataScienceCluster "+v.name+" changed, or was deleted or replaced, since the last check, so this reset did not delete it."+unchanged+" Reload the page and review it again.", "conflict"), nil
+			}
+			return r.fail("delete", "Deleting the DataScienceCluster failed: "+rhoai.ConversionMessage(err)+"."+unchanged, kube.ErrorCodeFromK8sErr(err)), nil
 		}
-		return r.fail("delete", "Deleting the DataScienceCluster failed: "+rhoai.ConversionMessage(err)+"."+unchanged, kube.ErrorCodeFromK8sErr(err)), nil
+		// No definite answer (the answer lost, a timeout, a 5xx): the API
+		// server may have applied the delete, or may still apply it until
+		// its bound. The record goes only when the DSC, read after that
+		// bound, is still the one reviewed and not being deleted.
+		why, bound := rhoai.ConversionMessage(err), sent.Add(record.PendingCreateBound)
+		until := bound.UTC().Format(time.RFC3339)
+		r.step("delete", "running", fmt.Sprintf("Deleting DataScienceCluster %s got no definite answer (%s); reading it until the API server can no longer apply the delete (%s)", v.name, why, until))
+		switch outcome, readErr := awaitDSCDeleteOutcome(c, path, v.uid, bound); outcome {
+		case dscDeleteNotApplied:
+			record.ClearDSCHardResetRecord(c)
+			return r.fail("delete", fmt.Sprintf("Deleting DataScienceCluster %s got no definite answer (%s). It is still there and not being deleted, and the API server can no longer apply that delete, so this reset did not delete it.%s", v.name, why, unchanged), kube.ErrorCodeFromK8sErr(err)), nil
+		case dscDeleteUnknown:
+			code := kube.NonEmpty(kube.ErrorCodeFromK8sErr(readErr), "timeout")
+			if c.Context().Err() != nil {
+				code = "interrupted"
+			}
+			record.Action(c, "hard-reset-dsc", v.name+": the delete got no definite answer, and whether it was applied is unknown", false)
+			return r.fail("delete", fmt.Sprintf("Deleting DataScienceCluster %s got no definite answer (%s), and whether the API server applied it is unknown: %v. The reset stopped here and keeps its record. Check the DataScienceCluster with oc get datasciencecluster %s -o yaml. If it is still there and not being deleted after %s, this reset did not delete it: dismiss the recorded hard reset on the Components page. If it is gone or being deleted, the delete was applied. %s",
+				v.name, why, readErr, v.name, until, finishHelp(createYAML)), code), nil
+		}
+		r.step("delete", "running", "DataScienceCluster "+v.name+" is being deleted or is gone: the delete was applied")
 	}
 	record.Action(c, "hard-reset-dsc", v.name+": deleted (uid "+v.uid+") for a hard reset", true)
 	r.step("delete", "success", "Deleted DataScienceCluster "+v.name+" (propagation Background); the operator marks its modules Removed")
@@ -436,6 +460,74 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	}
 	slog.Info("dsc hard reset", "dsc", v.name, "user", kube.GetUser(c))
 	return &types.OperationResponse{Success: true, Message: msg, Logs: r.logs}, nil
+}
+
+// deleteDSCBounded sends the hard reset's delete of the DSC at path (opts:
+// dscDeleteOptions). It asks the API server to give up on it after
+// kube.CreateTimeout and is not sent later than createSendWindow after sent,
+// so a delete the API server applies is applied within
+// record.PendingCreateBound of sent (awaitDSCDeleteOutcome).
+func deleteDSCBounded(c *kube.Client, path string, opts map[string]any, sent time.Time) error {
+	ctx, cancel := kube.Clock().WithDeadline(c.Context(), sent.Add(createSendWindow))
+	defer cancel()
+	_, _, err := kube.DeleteWithOptionsTimeout(c.WithContext(ctx), path, opts, kube.CreateTimeout)
+	return err
+}
+
+// dscDeleteRefused reports whether a delete of the DSC that failed with err
+// deleted nothing: the API server refused it outright (createRefused: a 4xx
+// but 408), or this tool did not send it. The client sends a DELETE again
+// only after a 429, which the API server answers before it handles the
+// request (kube retryWait), so a 404 or 409 answers the only delete it
+// handled, never one it applied before.
+func dscDeleteRefused(err error) bool {
+	var unsent *kube.UnsentRequestError
+	return createRefused(err) || errors.As(err, &unsent)
+}
+
+// dscDeleteOutcome is what reads of the DSC tell about a delete of it that
+// got no definite answer.
+type dscDeleteOutcome int
+
+const (
+	// dscDeleteApplied: the DSC is gone, being deleted, or replaced (another UID).
+	dscDeleteApplied dscDeleteOutcome = iota
+	// dscDeleteNotApplied: read after the delete's bound, it is still the
+	// one deleted, and not being deleted.
+	dscDeleteNotApplied
+	// dscDeleteUnknown: no read after the bound succeeded, or the reset was
+	// stopped.
+	dscDeleteUnknown
+)
+
+// awaitDSCDeleteOutcome reads the DSC at path (uid: the one deleted) every
+// hardResetPollInterval after a delete without a definite answer, until it
+// is gone or being deleted, or the API server can no longer apply the
+// delete (bound): only a read that starts at or after bound tells that the
+// delete was not applied. A read that fails before bound is tried again;
+// one at or after it, or a stop, leaves the outcome unknown, and the error
+// says why.
+func awaitDSCDeleteOutcome(c *kube.Client, path, uid string, bound time.Time) (dscDeleteOutcome, error) {
+	stopped := func() error { return fmt.Errorf("the reset was stopped (%s)", stopCause(c.Context())) }
+	for {
+		readAt := kube.Clock().Now()
+		meta, found, err := kube.ReadObjectMeta(c, path)
+		switch {
+		case err != nil && c.Context().Err() != nil:
+			return dscDeleteUnknown, stopped()
+		case err != nil && !readAt.Before(bound):
+			return dscDeleteUnknown, fmt.Errorf("it could not be read (%w)", err)
+		case err != nil:
+			// Tried again at the next poll.
+		case !found || meta.UID != uid || meta.DeletionTimestamp != "":
+			return dscDeleteApplied, nil
+		case !readAt.Before(bound):
+			return dscDeleteNotApplied, nil
+		}
+		if kube.Clock().Sleep(c.Context(), hardResetPollInterval) != nil {
+			return dscDeleteUnknown, stopped()
+		}
+	}
 }
 
 // firstLine is s up to its first line break.
