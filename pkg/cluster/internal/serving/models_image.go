@@ -614,7 +614,7 @@ func ModelsStatus(c *kube.Client, dsc rhoai.DSCRead, dscErr error, models []LLMI
 		st.Catalog = append(st.Catalog, m.CatalogModel)
 	}
 	if dscErr == nil {
-		st.Blocked, st.Dependencies = ModelsBlock(dsc)
+		st.Blocked, st.Dependencies = ModelsBlock(dsc, "")
 	}
 	if st.Blocked == nil && errors.Is(modelsErr, ErrLLMISvcAPIMissing) {
 		st.Blocked = &types.ComponentBlock{Component: "kserve", Reason: "Model serving is not installed yet: this cluster has no LLMInferenceService API. If KServe was just turned on, wait for the operator; otherwise check the Components page."}

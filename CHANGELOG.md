@@ -766,6 +766,22 @@ install shows "deployment is out of date" until it is redeployed.
   fails, without naming anything to install, when it does not run in
   time). A model setup while KServe is still starting says so ("try again
   in a few minutes") instead of naming missing dependencies.
+- **A model's setup follows KServe's dependency check as Set up what Models
+  needs does.** A model setup (Models tab, recipe step, a project's model)
+  refused whenever the check named anything but Connectivity Link ("KServe
+  cannot serve LLMInferenceServices yet"), while Set up what Models needs
+  ended set up with a note for the same report; on OpenShift KServe reports
+  the check as informational. A model setup now stops only while KServe has
+  not run the check yet, or while it names what Set up what Models needs
+  installs for the model's way of being reached (cert-manager always,
+  Connectivity Link through a gateway or MaaS), and points to **Set up what
+  Models needs**; otherwise it goes on with the same note. For an operator
+  this tool does not install, the note quotes KServe and says only that
+  this tool does not block on it. A project user's refusal and note name
+  neither the operator nor KServe's message. For a model reached through
+  MaaS, the confirmation of Set up what Models needs now lists Connectivity
+  Link up front (the MaaS tab still makes its Kuadrant instance), instead of
+  Set up installing it only once KServe named it.
 - **A model's failing container is named by its role in plain words.** The
   setup, a project's model action and the Models tab said "container main
   (the model's runtime)" and "container storage-initializer (KServe's
@@ -2287,11 +2303,6 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Known issues
 
-- **Connectivity Link named at the last moment.** For a model reached
-  through MaaS, when KServe first names Red Hat Connectivity Link on the
-  ready wait's last read, after Set up planned what it names, Set up ends
-  set up with a note that it is missing instead of installing it; Set up
-  again installs it.
 - **Qwen3.5 on an older CPU preset image.** Qwen3.5 needs a vLLM CPU image of
   Red Hat AI Inference 3.5.0 or later. Choosing an older CPU preset image (or
   a `VLLM_CPU_IMAGE` that old) makes the model restart over and over; use the

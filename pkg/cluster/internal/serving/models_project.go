@@ -185,26 +185,29 @@ func readText(c *kube.Client, what string, err error) string {
 
 // projectModelsBlock is why no model can be set up from the
 // DataScienceCluster (read with the facts client), with its errorCode, or
-// "": KServe is off, or the LLMInferenceService dependencies are reported
-// missing. A DataScienceCluster that cannot be read refuses (fail closed).
-// The words carry neither the DataScienceCluster's name nor its condition
-// message (the ServiceAccount's reads).
-func projectModelsBlock(c *kube.Client) (string, string) {
+// "": KServe is off, it has not checked its dependencies yet, or it names
+// what Set up what Models needs installs for a model reached inside the
+// cluster (ModelsBlock). Otherwise note is what the check names that does
+// not stop the model (Dependencies.ProjectNote). A DataScienceCluster that
+// cannot be read refuses (fail closed). The words carry neither the
+// DataScienceCluster's name nor its condition message (the ServiceAccount's
+// reads).
+func projectModelsBlock(c *kube.Client) (msg, code, note string) {
 	dsc, err := rhoai.ReadFirstDSC(c.Facts())
 	if err != nil {
 		kube.LogFactReadFailure("cannot read the DataScienceCluster for a project's model", "DataScienceCluster", err)
-		return fmt.Sprintf("Cannot read whether model serving is turned on (%s).", kube.FactReadProblem(err)), envkit.ErrorCodePrerequisitesUnknown
+		return fmt.Sprintf("Cannot read whether model serving is turned on (%s).", kube.FactReadProblem(err)), envkit.ErrorCodePrerequisitesUnknown, ""
 	}
-	block, _ := ModelsBlock(dsc)
+	block, _ := ModelsBlock(dsc, ExposureInternal)
 	switch {
 	case block == nil:
-		return "", ""
+		return "", "", ReadDependencies(dsc.Object, DependencyInstalls(ExposureInternal)).ProjectNote()
 	case envkit.ComponentBlock(dsc, KServeComponent) != nil:
-		return "Model serving (KServe) is not turned on on this cluster. A cluster-admin turns it on (Components page).", "prerequisites"
+		return "Model serving (KServe) is not turned on on this cluster. A cluster-admin turns it on (Components page).", "prerequisites", ""
 	case block.Reason == KServeStartingWords:
-		return KServeStartingWords, "prerequisites"
+		return KServeStartingWords, "prerequisites", ""
 	}
-	return "KServe cannot serve LLMInferenceServices yet: the DataScienceCluster reports that their dependencies are missing. A cluster-admin installs them (Components page).", "prerequisites"
+	return ProjectDependencyWords, "prerequisites", ""
 }
 
 // check plans the model (no write): the project, model serving, the API,
@@ -221,7 +224,8 @@ func (r *projectModelRun) check() (*modelPlan, []string, *types.OperationRespons
 	if msg != "" {
 		return stop(msg+" Nothing was changed.", code, "project check failed")
 	}
-	if msg, code := projectModelsBlock(c); msg != "" {
+	msg, code, depNote := projectModelsBlock(c)
+	if msg != "" {
 		return stop(msg+" Nothing was changed.", code, "models blocked")
 	}
 	if v := rhoai.ServedVersions(c, llmisvcGroup, nil); v.Discovered && !slices.Contains(v.Versions, "v1alpha2") {
@@ -304,6 +308,9 @@ func (r *projectModelRun) check() (*modelPlan, []string, *types.OperationRespons
 		r.step("check", "running", "Hardware profile: none, because "+why+".")
 	}
 	var notes []string
+	if depNote != "" {
+		notes = append(notes, depNote)
+	}
 	if words := CapacityFactWords(entry, ModelCapacityFact(c, entry, project)); words != "" {
 		notes = append(notes, words+" The setup still runs.")
 	}

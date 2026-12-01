@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
@@ -686,25 +685,6 @@ func GetModelExposures(c *kube.Client, project, model string) (*types.ModelExpos
 	}
 	out, _ := planExposures(c, project, labels, entry, true)
 	return out, "", ""
-}
-
-// onlyConnectivityLinkMissing: KServe's dependency condition names Red Hat
-// Connectivity Link (Kuadrant) as missing, and nothing else.
-func onlyConnectivityLinkMissing(msg string) bool {
-	missing := components.ParseMissingDependencies(msg)
-	if len(missing) == 0 {
-		return false
-	}
-	rhcl := map[string]bool{}
-	for _, n := range []string{RHCLOperator.Title, RHCLOperator.Pkg, RHCLOperator.SubName, "Kuadrant", "Connectivity Link"} {
-		rhcl[components.NormalizeOperatorName(n)] = true
-	}
-	for _, m := range missing {
-		if !rhcl[components.NormalizeOperatorName(m)] {
-			return false
-		}
-	}
-	return true
 }
 
 // authNeededRefusal is why a setup through a gateway stops while

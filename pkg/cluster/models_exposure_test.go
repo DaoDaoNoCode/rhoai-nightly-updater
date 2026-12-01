@@ -408,18 +408,27 @@ func TestModelsSetup_PullFailureThatRecovers(t *testing.T) {
 	}
 }
 
-// Kuadrant reported missing alone does not block models (internal-only
-// works without it); anything else missing still does.
-func TestModelsBlock_ConnectivityLinkAloneIsNoBlock(t *testing.T) {
+// Connectivity Link reported missing blocks only a model reached through a
+// gateway or MaaS (Set up installs it for those); cert-manager blocks every
+// exposure; an operator this tool does not install blocks none.
+func TestModelsBlock_FollowsWhatSetUpInstalls(t *testing.T) {
 	dsc := func(msg string) rhoai.DSCRead {
 		return rhoai.DSCRead{Object: map[string]any{"metadata": map[string]any{"name": "default-dsc"}, "spec": map[string]any{"components": map[string]any{"kserve": map[string]any{"managementState": "Managed"}}},
 			"status": map[string]any{"conditions": []any{map[string]any{"type": serving.LLMDependenciesCondition, "status": "False", "message": msg}}}}}
 	}
-	if b, deps := serving.ModelsBlock(dsc("Red Hat Connectivity Link is not installed")); b != nil || deps != "False" {
-		t.Errorf("rhcl only: %+v %s", b, deps)
+	for _, exposure := range []string{"", serving.ExposureInternal} {
+		if b, deps := serving.ModelsBlock(dsc("Red Hat Connectivity Link is not installed"), exposure); b != nil || deps != "False" {
+			t.Errorf("%q: rhcl only: %+v %s", exposure, b, deps)
+		}
 	}
-	if b, _ := serving.ModelsBlock(dsc("cert-manager Operator for Red Hat OpenShift is not installed")); b == nil {
+	if b, _ := serving.ModelsBlock(dsc("Red Hat Connectivity Link is not installed"), serving.ExposureMaaS); b == nil || !strings.Contains(b.Reason, "Set up what Models needs") {
+		t.Errorf("rhcl for maas: %+v", b)
+	}
+	if b, _ := serving.ModelsBlock(dsc("cert-manager Operator for Red Hat OpenShift is not installed"), serving.ExposureInternal); b == nil {
 		t.Error("cert-manager missing is a block")
+	}
+	if b, _ := serving.ModelsBlock(dsc("LeaderWorkerSet operator is not installed"), serving.ExposureDefault); b != nil {
+		t.Errorf("an operator this tool does not install: %+v", b)
 	}
 }
 

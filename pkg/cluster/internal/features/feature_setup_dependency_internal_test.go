@@ -7,6 +7,7 @@ import (
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 )
 
@@ -23,22 +24,29 @@ func TestDependencyInstalls_ByExposure(t *testing.T) {
 	for exposure, rhcl := range map[string]bool{"": false, serving.ExposureInternal: false, serving.ExposureDefault: true, serving.ExposureGateway: true, serving.ExposureMaaS: true} {
 		fs := featureSetupFor("models", exposure)
 		ops := withNamedDependencies(fs.operators, named, fs.dependencyInstalls)
-		if has(ops, serving.RHCLOperator.ID) != rhcl || !has(ops, certManagerOperator.ID) {
+		if has(ops, serving.RHCLOperator.ID) != rhcl || !has(ops, serving.CertManagerOperator.ID) {
 			t.Errorf("%q: operators %v", exposure, ops)
 		}
 	}
 	fs := featureSetupFor("models", serving.ExposureInternal)
-	p := &featurePlan{fs: fs, dscName: "default-dsc", depStatus: "False", depMsg: "Red Hat Connectivity Link not installed"}
+	p := &featurePlan{fs: fs, dscName: "default-dsc"}
+	setDep := func(msg string) {
+		p.depStatus, p.depMsg = "False", msg
+		p.dsc = rhoai.DSCRead{Object: map[string]any{"status": map[string]any{"conditions": []any{
+			map[string]any{"type": serving.LLMDependenciesCondition, "status": "False", "message": msg}}}}}
+	}
+	setDep("Red Hat Connectivity Link not installed")
 	if pt := dependencyPart(p); pt.State != "ready" || !strings.Contains(pt.Message, "models reached inside the cluster do not use it") {
 		t.Errorf("part %+v", pt)
 	}
-	if note, manual := dependencyNote(p, p.depMsg); manual || !strings.HasPrefix(note, "KServe reports Red Hat Connectivity Link not installed;") {
+	if note, manual := dependencyNote(p, p.dsc.Object); manual || !strings.HasPrefix(note, "KServe reports Red Hat Connectivity Link not installed;") {
 		t.Errorf("note %q, manual %v", note, manual)
 	}
-	// What this tool does not install, or cannot read, is for a cluster-admin.
+	// What this tool does not install, or cannot read, is for a
+	// cluster-admin: KServe's words, and that this tool does not block on it.
 	for _, m := range []string{"Some Operator not installed", "Red Hat Connectivity Link subscription check failed: forbidden"} {
-		p.depMsg = m
-		if pt := dependencyPart(p); pt.State != "manual" || !strings.Contains(pt.Message, "which this tool does not install") {
+		setDep(m)
+		if pt := dependencyPart(p); pt.State != "manual" || !strings.Contains(pt.Message, `KServe reports "`+m+`".`) || !strings.Contains(pt.Message, "does not block on it") {
 			t.Errorf("%q: part %+v", m, pt)
 		}
 	}

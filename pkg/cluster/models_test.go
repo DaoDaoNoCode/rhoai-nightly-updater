@@ -260,8 +260,8 @@ func TestModelsSetup_RefusesBeforeWritingAnything(t *testing.T) {
 		"llm dependencies false": {func(mc *modelsCluster) {
 			mc.f.putJSON("/apis/datasciencecluster.opendatahub.io/v2/datascienceclusters/default-dsc", `{
 				"spec":{"components":{"kserve":{"managementState":"Managed"}}},
-				"status":{"conditions":[{"type":"KserveLLMInferenceServiceDependencies","status":"False","message":"LeaderWorkerSet missing"}]}}`)
-		}, "prerequisites", "KserveLLMInferenceServiceDependencies=False (LeaderWorkerSet missing)"},
+				"status":{"conditions":[{"type":"KserveLLMInferenceServiceDependencies","status":"False","message":"cert-manager operator not installed"}]}}`)
+		}, "prerequisites", "KserveLLMInferenceServiceDependencies=False: cert-manager operator not installed). Set up what Models needs"},
 		"kserve still starting": {func(mc *modelsCluster) {
 			mc.f.putJSON("/apis/datasciencecluster.opendatahub.io/v2/datascienceclusters/default-dsc", `{
 				"spec":{"components":{"kserve":{"managementState":"Managed"}}},
