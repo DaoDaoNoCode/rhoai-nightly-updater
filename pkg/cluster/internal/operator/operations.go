@@ -602,12 +602,10 @@ func updateDeleteCSV(c *kube.Client, currentCSV types.CSVInfo, recovery *Recover
 	// Delete the CSV and its InstallPlan so OLM installs the target as a
 	// fresh CSV; a same-version build is not an upgrade OLM would perform.
 	emit(types.UpdateStepEvent{Step: "delete_csv", Status: "running", Message: "Deleting old CSV and InstallPlan"})
-	if ipName := recovery.installPlanName(); ipName != "" {
-		ipPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, ipName)
-		if _, err := c.DeleteIfExists(ipPath); err != nil {
-			return fail("Cannot delete old InstallPlan: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
-		}
-		*logs = append(*logs, fmt.Sprintf("OK: InstallPlan %s deleted", ipName))
+	if line, err := recovery.deleteReviewedInstallPlan(c); err != nil {
+		return fail("Cannot delete old InstallPlan: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
+	} else if line != "" {
+		*logs = append(*logs, line)
 	}
 	if currentCSV.Name != "" {
 		csv, gone, err := recovery.deleteReviewedCSV(c, currentCSV.Name)

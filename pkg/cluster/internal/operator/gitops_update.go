@@ -233,12 +233,10 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 
 	// --- Step 6: delete_csv ---
 	emit(types.UpdateStepEvent{Step: "delete_csv", Status: "running", Message: "Deleting old CSV and InstallPlan"})
-	if ipName := recovery.installPlanName(); ipName != "" {
-		ipPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, ipName)
-		if _, err := c.DeleteIfExists(ipPath); err != nil {
-			return fail("Cannot delete old InstallPlan: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
-		}
-		*logs = append(*logs, fmt.Sprintf("OK: InstallPlan %s deleted", ipName))
+	if line, err := recovery.deleteReviewedInstallPlan(c); err != nil {
+		return fail("Cannot delete old InstallPlan: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
+	} else if line != "" {
+		*logs = append(*logs, line)
 	}
 	if uid := recovery.preCSVs[currentCSV.Name]; currentCSV.Name != "" && uid != "" {
 		recovery.NoteCSVRemoved(currentCSV.Name)

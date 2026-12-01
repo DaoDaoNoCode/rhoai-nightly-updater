@@ -101,9 +101,10 @@ func (f *fakeOLM) installed(csv string, spec map[string]any) *fakeOLM {
 	full := map[string]any{"channel": "stable-3.x", "installPlanApproval": "Automatic", "name": rhoai.SubName, "source": rhoai.CatalogName, "sourceNamespace": rhoai.CatalogNS}
 	maps.Copy(full, spec)
 	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.SubName, "uid": "uid-sub-installed"}, "spec": full,
-		"status": map[string]any{"state": "AtLatestKnown", "currentCSV": csv, "installedCSV": csv, "installPlanRef": map[string]any{"name": "install-old"}}}
+		"status": map[string]any{"state": "AtLatestKnown", "currentCSV": csv, "installedCSV": csv, "installPlanRef": map[string]any{"name": "install-old", "uid": "uid-install-old"}}}
 	f.addCSV(csv, "Succeeded")
-	f.installPlans["install-old"] = map[string]any{"spec": map[string]any{"clusterServiceVersionNames": []string{csv}}, "status": map[string]any{"phase": "Complete"}}
+	f.installPlans["install-old"] = map[string]any{"metadata": map[string]any{"name": "install-old", "uid": "uid-install-old"},
+		"spec": map[string]any{"clusterServiceVersionNames": []string{csv}}, "status": map[string]any{"phase": "Complete"}}
 	f.catalog = map[string]any{"metadata": map[string]any{"name": rhoai.CatalogName, "uid": "uid-catalog-installed"},
 		"spec": map[string]any{"image": "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6@sha256:old"}}
 	return f
@@ -287,6 +288,10 @@ func (f *fakeOLM) serve(w http.ResponseWriter, r *http.Request) {
 		case !ok:
 			notFound(w)
 		case r.Method == http.MethodDelete:
+			if !uidPreconditionMet(body, ip) {
+				uidConflict(w)
+				return
+			}
 			delete(f.installPlans, last)
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodPatch:

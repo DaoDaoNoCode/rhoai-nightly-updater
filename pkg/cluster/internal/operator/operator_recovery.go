@@ -193,11 +193,41 @@ func createRestored(c *kube.Client, collection string, obj map[string]any) error
 	return nil
 }
 
-func (r *Recovery) installPlanName() string {
+// installPlanRef is the InstallPlan the Subscription recorded before the
+// first change referenced (status.installPlanRef, an ObjectReference that
+// OLM fills in with the plan's uid).
+func (r *Recovery) installPlanRef() (name, uid string) {
 	status, _ := r.Subscription["status"].(map[string]any)
 	ref, _ := status["installPlanRef"].(map[string]any)
-	name, _ := ref["name"].(string)
-	return name
+	name, _ = ref["name"].(string)
+	uid, _ = ref["uid"].(string)
+	return name, uid
+}
+
+// deleteReviewedInstallPlan deletes the old InstallPlan the operation
+// checked (installPlanRef), bound to its UID: a plan someone else created
+// under that name meanwhile fails the delete with 409 and is left in place,
+// as is a plan whose reference names no UID. Deleting it only tidies up
+// (OLM makes a new plan for the new Subscription), so either is a log line,
+// not a stop. It returns the log line, if any.
+func (r *Recovery) deleteReviewedInstallPlan(c *kube.Client) (string, error) {
+	name, uid := r.installPlanRef()
+	if name == "" {
+		return "", nil
+	}
+	if uid == "" {
+		return fmt.Sprintf("Warning: InstallPlan %s was left in place: the Subscription's reference to it names no UID to bind its deletion to", name), nil
+	}
+	_, err := kube.DeleteWithUID(c, rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, name), uid)
+	switch {
+	case err == nil:
+		return fmt.Sprintf("OK: InstallPlan %s deleted", name), nil
+	case kube.IsK8sNotFound(err):
+		return fmt.Sprintf("OK: InstallPlan %s was already gone", name), nil
+	case kube.IsK8sConflict(err):
+		return fmt.Sprintf("Warning: InstallPlan %s was replaced by another plan after the operation checked it, so it was left in place; check it (oc get installplan %s -n %s -o yaml)", name, name, rhoai.SubNS), nil
+	}
+	return "", err
 }
 
 func (r *Recovery) NoteAttemptCSV(name string) {

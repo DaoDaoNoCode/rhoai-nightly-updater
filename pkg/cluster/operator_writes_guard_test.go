@@ -7,6 +7,7 @@ package cluster
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -319,5 +320,67 @@ func TestUpdateDeletesOnlyTheSubscriptionAndCatalogItChecked(t *testing.T) {
 			defer f.mu.Unlock()
 			tc.check(t, f)
 		})
+	}
+}
+
+// Update deletes the old InstallPlan only while it is the plan the
+// Subscription recorded before the first change referenced (a UID
+// precondition, as for the CSV). A plan someone else created under that
+// name meanwhile is not deleted: the API server answers 409, the plan is
+// left in place and the log says so. The plan's delete only tidies up, so
+// Update goes on; under GitOps as well.
+func TestUpdateDeletesOnlyTheInstallPlanItChecked(t *testing.T) {
+	ipPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, "install-old")
+	for name, fake := range map[string]func(t *testing.T) *fakeOLM{
+		"update": func(t *testing.T) *fakeOLM {
+			f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+			f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+			return f
+		},
+		"update under GitOps": gitOpsFake,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fake(t)
+			image := testNightlyImage
+			if name == "update under GitOps" {
+				image = gitOpsImage
+			}
+			replaced := false
+			f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+				if !replaced && r.Method == http.MethodDelete && r.URL.Path == ipPath {
+					// Put in place just before the delete, which the fake
+					// then serves as the API server does.
+					f.installPlans["install-old"] = map[string]any{"metadata": map[string]any{"name": "install-old", "uid": "admin-plan"},
+						"spec": map[string]any{"clusterServiceVersionNames": []string{"example-operator.v1"}}, "status": map[string]any{"phase": "RequiresApproval"}}
+					replaced = true
+				}
+				return false
+			}
+			r, err := operator.UpdateStream(f.client(context.Background()), image, func(UpdateStepEvent) {})
+			if err != nil || !replaced {
+				t.Fatalf("err=%v, delete reached=%v", err, replaced)
+			}
+			if !r.Success || !slices.ContainsFunc(r.Logs, func(l string) bool { return strings.Contains(l, "InstallPlan install-old was replaced") }) {
+				t.Fatalf("result = %+v", r)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if ip := f.installPlans["install-old"]; ip == nil || ip["metadata"].(map[string]any)["uid"] != "admin-plan" {
+				t.Fatalf("the replacement InstallPlan was deleted: %v", ip)
+			}
+		})
+	}
+}
+
+// Without the replacement, the plan the Subscription referenced is deleted.
+func TestUpdateDeletesTheInstallPlanItChecked(t *testing.T) {
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+	f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+	r, err := operator.UpdateStream(f.client(context.Background()), testNightlyImage, func(UpdateStepEvent) {})
+	if err != nil || !r.Success || !slices.Contains(r.Logs, "OK: InstallPlan install-old deleted") {
+		t.Fatalf("result = %+v err=%v", r, err)
+	}
+	if _, ok := f.installPlans["install-old"]; ok {
+		t.Fatal("the old InstallPlan was not deleted")
 	}
 }

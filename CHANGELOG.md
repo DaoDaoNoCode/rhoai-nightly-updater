@@ -761,6 +761,13 @@ install shows "deployment is out of date" until it is redeployed.
   delete is now bound to the CSV's UID recorded before the first change; a
   replacement is left in place, by the operation and by its restore, and the
   operation stops and says so.
+- **Update deletes only the old InstallPlan it checked.** Update (and Update
+  under GitOps) deleted the InstallPlan the Subscription referenced by name,
+  so a plan someone else created under that name meanwhile was deleted
+  unchecked. The delete is now bound to the UID in the Subscription's
+  `installPlanRef`, recorded before the first change; a replacement is left
+  in place and the log says so. Deleting the old plan only tidies up, so
+  Update goes on.
 - A project S3 storage whose network policy cannot be read now shows it under
   "Network policy cannot be checked" on the Environment page, not "Network
   policy changed": the status says the policy was not verified
