@@ -730,6 +730,13 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The test sign-in is not offered while MaaS has no access policy.** Right
+  after MaaS Set up, with no model published, the MaaS tab offered Set up
+  the test sign-in, which then refused ("publish a model through MaaS
+  first"). The test sign-in's status now counts MaaS's access policies, as
+  Set up does, with the signed-in admin's own token, and Set up is disabled
+  with the same reason. A count that cannot be read gives no reason; Set up
+  checks again.
 - **Delete model is not offered for a model published on the MaaS tab.**
   The Models tab offered Delete model for a model published to Models as a
   Service from the MaaS tab, and the delete then refused ("Unpublish it on

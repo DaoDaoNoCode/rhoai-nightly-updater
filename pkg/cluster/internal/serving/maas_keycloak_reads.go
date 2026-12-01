@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -427,6 +428,19 @@ func readKeycloakAccessPolicies(c *kube.Client) (int, error) {
 	return len(items), nil
 }
 
+// keycloakNoAccessPolicyNow: MaaS has no access policy, which Set up
+// refuses on (keycloakNoAccessPolicy). Counted as Set up counts them
+// (everyone's); a read that fails is not a reason here: Set up reads them
+// again and says what it could not read.
+func keycloakNoAccessPolicyNow(c *kube.Client) bool {
+	n, err := readKeycloakAccessPolicies(c)
+	if err != nil {
+		slog.Debug("cannot count MaaS's access policies for the test sign-in", "error", err)
+		return false
+	}
+	return n == 0
+}
+
 // keycloakGatewayHost is the MaaS gateway's host name (its listener's), the
 // client's redirect host and where the models call goes.
 func keycloakGatewayHost(c *kube.Client) (string, error) {
@@ -640,6 +654,8 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 		st.SetupBlockedReason = st.ForeignOIDC
 	case st.Drifted != "":
 		st.SetupBlockedReason = st.Drifted
+	case keycloakNoAccessPolicyNow(c):
+		st.SetupBlockedReason = keycloakNoAccessPolicy
 	case st.GatewayHost == "":
 		st.SetupBlockedReason = "The MaaS gateway has no host name yet, which the client's redirect needs"
 	}
