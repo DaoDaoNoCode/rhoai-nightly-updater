@@ -191,8 +191,10 @@ describe("leaving the Environment page while its run goes on", () => {
 
     // S3 becomes ready before the user returns to Environment.
     status = { ...status, minio: readyMinio };
-    await act(() => vi.advanceTimersByTimeAsync(READY_CHECK_MS));
-    await waitFor(() => expect(api.calls).toContain("POST /api/resources/pipeline-server/setup"));
+    // The run reads at the page's pace (backing off): wind the clock to its next read, never wait for real time to do it.
+    const posted = () => api.calls.includes("POST /api/resources/pipeline-server/setup");
+    for (let t = 0; t < 60_000 && !posted(); t += READY_CHECK_MS) await act(() => vi.advanceTimersByTimeAsync(READY_CHECK_MS));
+    expect(posted()).toBe(true);
     expect(screen.getByText(/^Set up Pipelines in dev is running: step 3 of 3/)).toBeInTheDocument();
     viewProgress(/Set up Pipelines in dev is running/);
     const away = await screen.findByRole("dialog", { name: "Set up Pipelines in dev" });
@@ -201,8 +203,9 @@ describe("leaving the Environment page while its run goes on", () => {
 
     // Pipeline server ready on the next status poll should close out the multi-step flow.
     status = { ...status, pipelineServers: [{ ...starting("dev"), ready: true, message: "Running" }] };
-    await act(() => vi.advanceTimersByTimeAsync(READY_CHECK_MS));
-    expect(await within(away).findByText("Pipelines are ready in dev.")).toBeInTheDocument();
+    const done = () => within(away).queryByText("Pipelines are ready in dev.") !== null;
+    for (let t = 0; t < 60_000 && !done(); t += READY_CHECK_MS) await act(() => vi.advanceTimersByTimeAsync(READY_CHECK_MS));
+    expect(within(away).getByText("Pipelines are ready in dev.")).toBeInTheDocument();
     expect(within(away).getByText("The pipeline server in dev is ready.", { exact: false })).toBeInTheDocument();
     expect(api.calls.filter((c) => c.startsWith("POST /api/resources")).map((c) => c.split(" ")[1])).toEqual(["/api/resources/s3/setup", "/api/resources/pipeline-server/setup"]);
     await settleApps();

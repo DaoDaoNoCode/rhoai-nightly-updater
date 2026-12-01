@@ -749,6 +749,21 @@ install shows "deployment is out of date" until it is redeployed.
   database), S3 storage (Set up, Secure, pipeline servers on it or on a
   project's own storage, a project's S3 storage) and usage logs. An object
   moved by an earlier run still gets "Nothing was changed".
+- **A hard reset whose new DataScienceCluster was deleted offers only
+  Dismiss.** When a hard reset had created its DataScienceCluster and that
+  one was deleted later, the Components page said the reset never created
+  a replacement and offered **Finish the hard reset**, which the server then
+  refused. The page now offers what the server does: it says the reset's
+  DataScienceCluster is gone, that **Create DataScienceCluster** creates the
+  release default again without the old name and namespaces, and offers
+  **Dismiss this hard reset**.
+- **View progress lands on the part the action works on.** A user's View
+  progress on a project action's banner opened their Environment page at the
+  top. It now scrolls to the card the action acts on (Models for a model's
+  deploy, Workbench for a workbench action, the recipe card for a project
+  recipe, and so on) and moves the focus to its heading. For this,
+  `GET /api/operation` now gives each project action's operation type
+  (`type`) in a user's answer too; it says nothing the label does not.
 - **Deploy a model and the recipe's Model step give the real reason they are
   off.** When the whole action was refused (a prerequisite missing, a cluster
   operation running, the project being deleted), they said that what you may

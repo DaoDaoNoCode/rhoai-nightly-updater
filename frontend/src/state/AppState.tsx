@@ -121,6 +121,8 @@ export interface ServerOperationState {
 export interface ProjectActionNotice {
   id?: string;
   label: string;
+  /** Its operation type ("workbench", "project-model", ...): the part of the project it acts on. */
+  type?: string;
   project: string;
   startedAt: string;
   user?: string;
@@ -137,14 +139,14 @@ export interface ProjectActionNotice {
 export function adminProjectActions(res: OperationStatusResponse): ProjectActionNotice[] {
   return (res.operations ?? [])
     .filter((op) => op.scope === "project" && !op.interrupted)
-    .map((op) => ({ id: op.id, label: op.label || op.type, project: op.project ?? "", startedAt: op.startedAt, user: op.user, own: false, cancellable: !!op.cancellable, cancelNote: op.cancelNote, cancelling: !!op.cancelling, operation: op }));
+    .map((op) => ({ id: op.id, label: op.label || op.type, type: op.type, project: op.project ?? "", startedAt: op.startedAt, user: op.user, own: false, cancellable: !!op.cancellable, cancelNote: op.cancelNote, cancelling: !!op.cancelling, operation: op }));
 }
 
 /** The running project actions of a user's answer: in their own projects. */
 export function userProjectActions(res: UserOperationStatus): ProjectActionNotice[] {
   return (res.operations ?? [])
     .filter((e) => e.scope === "project")
-    .map((e) => ({ id: e.own ? e.id : undefined, label: e.label, project: e.project ?? "", startedAt: e.startedAt, own: !!e.own, cancellable: !!e.own && !!e.cancellable, cancelNote: e.own ? e.cancelNote : undefined, cancelling: !!e.own && !!e.cancelling }));
+    .map((e) => ({ id: e.own ? e.id : undefined, label: e.label, type: e.type, project: e.project ?? "", startedAt: e.startedAt, own: !!e.own, cancellable: !!e.own && !!e.cancellable, cancelNote: e.own ? e.cancelNote : undefined, cancelling: !!e.own && !!e.cancelling }));
 }
 
 export interface OperationContextValue {

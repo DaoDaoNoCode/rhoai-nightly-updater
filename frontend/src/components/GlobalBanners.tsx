@@ -38,6 +38,7 @@ import { sentence, shortTarget } from "../build";
 import { BackgroundRunAlert, ViewProgressLink, useBackgroundRun, useViewServerOperation } from "./ProgressViews";
 import { dashboardOperatorLabel } from "./dashboardOperator";
 import { DocLink } from "./DocLink";
+import { partHeadingForOperation } from "./environment/partHeadings";
 
 const INTERRUPTED_DISMISS_KEY = "rhoai-interrupted-dismissed";
 const TEMPLATE_DISMISS_KEY = "rhoai-template-hint-dismissed";
@@ -290,7 +291,9 @@ function useProjectActions(): { notices: Notice[]; own: OwnProjectAction | null;
     // The Environment page is off in the gitops profile.
     if (role !== "user" || !a.project || gitOpsProfile) return null;
     if (pathname === "/test-resources" && new URLSearchParams(search).get("project") === a.project) return null;
-    return <AlertActionLink onClick={() => navigate({ pathname: "/test-resources", search: `?project=${encodeURIComponent(a.project)}` })}>View progress</AlertActionLink>;
+    // It lands on the part the action acts on, when its type names one.
+    const heading = partHeadingForOperation(a.type);
+    return <AlertActionLink onClick={() => navigate({ pathname: "/test-resources", search: `?project=${encodeURIComponent(a.project)}`, hash: heading ? `#${heading}` : "" })}>View progress</AlertActionLink>;
   };
   const note = (a: ProjectActionNotice) => {
     const error = a.id ? state[a.id]?.error : undefined;

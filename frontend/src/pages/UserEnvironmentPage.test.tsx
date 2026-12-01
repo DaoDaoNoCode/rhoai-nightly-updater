@@ -8,6 +8,7 @@ import { jsonResponse } from "../test/apiStub";
 import { ADMIN_ONLY_GETS, projectStatus, stubUserApi } from "../test/userFixtures";
 import { contract } from "../test/contract";
 import type { UserOperationStatus } from "../types";
+import { PART_HEADING } from "../components/environment/partHeadings";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -69,6 +70,28 @@ describe("Environment for a user who is not a cluster-admin", () => {
     ]));
     expect(api.calls.map((c) => c.replace(/^GET /, "")).filter((c) => ADMIN_ONLY_GETS.some((re) => re.test(c)))).toEqual([]);
     await settleApps();
+  });
+
+  it.each([[PART_HEADING.models, "Models"], [PART_HEADING.recipe, "Run a recipe in this project"]])("lands on the heading the address names (#%s): scrolled to the top and focused, once", async (id, title) => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+    try {
+      stubUserApi();
+      render(`/test-resources?project=dev-project#${id}`);
+      await settleApps();
+      const heading = await screen.findByRole("heading", { name: title, level: 2 });
+      await waitFor(() => expect(heading).toHaveFocus());
+      expect(heading).toHaveAttribute("id", id);
+      // Its card scrolls to the top.
+      expect(scrolled).toEqual([heading.closest("section")]);
+      // The page's later reads leave the reader where they are.
+      act(() => heading.blur());
+      await settleApps();
+      expect(scrolled).toHaveLength(1);
+      expect(heading).not.toHaveFocus();
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
   });
 
   it("switches to another project and reads it", async () => {

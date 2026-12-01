@@ -40,9 +40,10 @@ import { ConfirmActionModal } from "../ConfirmActionModal";
 import { RelativeTime } from "../RelativeTime";
 import { RunStatusLabel, runStateStatus, runStatusText, runStepStatus, type RunStatus } from "./resourceStatus";
 import { formatDuration, usuallySentence } from "../recipes/recipeForm";
+import { HEADING_FOCUS_STYLE, PART_HEADING } from "./partHeadings";
 
-/** The card's heading ID: the page's "View progress" link scrolls to it. */
-export const RECIPE_CARD_ID = "user-env-recipe";
+/** The card's heading ID: a project recipe's View progress (GlobalBanners) lands on it. */
+const RECIPE_CARD_ID = PART_HEADING.recipe;
 
 /** The model step is offered while any model may be deployed; the chosen one is checked again at Run. */
 
@@ -342,7 +343,7 @@ export const ProjectRecipeCard: React.FC<{
     }
   };
 
-  const heading = <CardTitle><Title headingLevel="h2" size="lg" id={RECIPE_CARD_ID}>Run a recipe in this project</Title></CardTitle>;
+  const heading = <CardTitle><Title headingLevel="h2" size="lg" id={RECIPE_CARD_ID} tabIndex={-1} style={HEADING_FOCUS_STYLE}>Run a recipe in this project</Title></CardTitle>;
   if (!status) {
     return (
       <Card component="section" aria-labelledby={RECIPE_CARD_ID}>

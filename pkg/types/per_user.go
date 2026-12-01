@@ -99,10 +99,13 @@ type OperationSummary struct {
 // only then is ID (what POST /api/operation/cancel names) set, and
 // Cancellable and Cancelling may be.
 type OperationSummaryEntry struct {
-	Scope       string `json:"scope"`
-	Label       string `json:"label"`
-	StartedAt   string `json:"startedAt"`
-	Project     string `json:"project,omitempty"`
+	Scope     string `json:"scope"`
+	Label     string `json:"label"`
+	StartedAt string `json:"startedAt"`
+	Project   string `json:"project,omitempty"`
+	// Type is a project action's operation type ("workbench",
+	// "project-model", ...): which part of the project it acts on.
+	Type        string `json:"type,omitempty"`
 	Own         bool   `json:"own,omitempty"`
 	ID          string `json:"id,omitempty"`
 	Cancellable bool   `json:"cancellable,omitempty"`

@@ -732,8 +732,9 @@ type DSCPendingHardReset struct {
 	// stored, and the API server may still store it (up to 90 seconds after
 	// it started). Finish creates nothing until then.
 	EarlierCreatePending bool `json:"earlierCreatePending,omitempty"`
-	// Blocked says why Finish does nothing on the DataScienceCluster that
-	// exists (not the one the reset created, or being deleted): the record
+	// Blocked says why Finish does nothing: on the DataScienceCluster that
+	// exists (not the one the reset created, or being deleted), or, while
+	// none exists, because the one the reset created is gone. The record
 	// can only be dismissed then, and Token is "".
 	Blocked string `json:"blocked,omitempty"`
 	// DismissToken binds "Dismiss this hard reset" to this record exactly

@@ -527,6 +527,8 @@ export interface UserOperationEntry {
   startedAt: string;
   /** A project action's project. */
   project?: string;
+  /** A project action's operation type ("workbench", "project-model", ...): the part of the project it acts on. */
+  type?: string;
   /** The user's own action: only then is id set, and the cancel fields may be. */
   own?: boolean;
   id?: string;
@@ -1026,7 +1028,7 @@ export interface DSCPendingHardReset {
    * (up to 90 seconds after it started): Finish creates nothing until then.
    */
   earlierCreatePending?: boolean;
-  /** Why Finish cannot act on the DataScienceCluster that exists: only Dismiss is offered, and token is "". */
+  /** Why Finish cannot act: on the DataScienceCluster that exists, or, while none exists, because the one the reset created is gone. Only Dismiss is offered, and token is "". */
   blocked?: string;
   /** Binds "Dismiss this hard reset" to this record; never the Finish token. */
   dismissToken: string;

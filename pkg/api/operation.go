@@ -792,7 +792,7 @@ func operationSummary(status OperationStatus, user string, projects func() ([]cl
 		if theirs[op.Project] != op.ProjectUID {
 			continue
 		}
-		entry := types.OperationSummaryEntry{Scope: scopeProject, Label: op.Label, Project: op.Project, StartedAt: started}
+		entry := types.OperationSummaryEntry{Scope: scopeProject, Label: op.Label, Project: op.Project, Type: op.Type, StartedAt: started}
 		if op.User == user {
 			entry.Own, entry.ID = true, op.ID
 			entry.Cancellable, entry.CancelNote, entry.Cancelling = op.Cancellable, op.CancelNote, op.Cancelling
