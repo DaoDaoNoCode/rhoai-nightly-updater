@@ -703,7 +703,7 @@ mkdir "$WORK/bigjq"
 } >"$WORK/bigjq/jq"
 chmod +x "$WORK/bigjq/jq"
 BIGJQ="$WORK/bigjq:$PATH"
-if printf '{"a": 1}\n' | "$WORK/bigjq/jq" -r . | awk '{exit}'; then
+if printf '{"a": 1}\n' | "$WORK/bigjq/jq" -r . | awk '{exit}'; then # safe-early-reader: it must kill the writer
 	fail "the large-output jq survives a reader that stops early (the tests below prove nothing)"
 else
 	pass
@@ -719,11 +719,17 @@ grep -qxF "$OK_LINE" <<<"$out" && pass || fail "large jq output, label from oc: 
 grep -q "^oc image info quay.io/example/app@$DIGEST" "$LOG" && pass || fail "large jq output, label from oc: oc not asked"
 expect_eq "large jq output, digest and label from oc" "quay.io/example/app@sha256:$(printf 'b%.0s' $(seq 64))" \
 	"$(PATH=$BIGJQ FAKE_REGISTRY_DOWN=1 run bash "$ASSET" resolve-image 2>/dev/null)"
-# The same class in the source: no pipe into head or grep -q/-m, and no awk
-# exit outside END (crude, by line, but it names each new one).
-for f in scripts/install.sh scripts/smoke-test.sh; do
-	early=$(grep -nE '[|][[:space:]]*(head|grep[[:space:]]+-[a-zA-Z]*[qm])([[:space:]]|$)|awk .*[{;[:space:]]exit[[:space:]]*[};]' "$SRC/$f" | grep -v END || true)
-	expect_eq "$f: every pipeline reader reads its input to the end" "" "$early"
+# The same class in the source of every script under scripts/ and
+# docs/tools/ that sets pipefail: no pipe into head, grep -q/-m/--quiet/
+# --max-count or sed q, and no awk exit. Crude, by line (an awk program over
+# several lines is not seen), but it names each new one. A line known to be
+# safe ends with "# safe-early-reader: <why>".
+EARLY_RE="[|][[:space:]]*(head([[:space:]]|\$)|grep([[:space:]]+-[a-zA-Z0-9]+)*[[:space:]]+(-[a-zA-Z]*[qm]|--quiet|--silent|--max-count)|sed[[:space:]][^|]*[';{[:space:]]q([;}'[:space:]]|\$))|awk .*[{;[:space:]]exit[[:space:]]*[0-9]*[[:space:]]*[};]"
+pipefail_scripts=$(cd "$SRC" && grep -lE '^set -[a-zA-Z]*o pipefail' scripts/*.sh docs/tools/*.sh)
+grep -qx scripts/install.sh <<<"$pipefail_scripts" && pass || fail "the source check finds no pipefail in scripts/install.sh: $pipefail_scripts"
+for f in $pipefail_scripts; do
+	expect_eq "$f: every pipeline reader reads its input to the end" "" \
+		"$(grep -nE "$EARLY_RE" "$SRC/$f" | grep -vE '# safe-early-reader: [^ ]' || true)"
 done
 
 # --- An unexpected stop says where it happened ----------------------------------
