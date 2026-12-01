@@ -2196,6 +2196,14 @@ const USER_ACTIONS = {
   "models.teardown": "Delete a model",
 };
 
+// The actions with choices and their targets (pkg/cluster ProjectActionTargets).
+const USER_ACTION_TARGETS = {
+  "mlflow-samples.add": () => SAMPLE_IDS,
+  "workbench.teardown": () => ["keep-storage", "delete-storage"],
+  "models.setup": () => MODEL_CATALOG.map((m) => m.name),
+  "models.teardown": () => MODEL_CATALOG.map((m) => m.name),
+};
+
 /** GET /api/resources/project-s3 (pkg/types ProjectStorageStatus): ready in dev-project, used by its pipeline server; none elsewhere. */
 export function projectStorage(project) {
   const deployed = project === "dev-project";
@@ -2233,6 +2241,11 @@ export function userCapabilities(project) {
       : id.startsWith("project-s3.")
         ? { label, allowed: false, code: "missing_permissions", reason: `Only an admin of project ${project} can ${lower}; ask one of them.`, missing: [adminOnly], blockedBy: [] }
         : { label, allowed: true, missing: [], blockedBy: [] };
+    // pkg/api HandleProjectCapabilities: an action the user's access reviews answered also answers per target
+    // (pkg/cluster ProjectActionTargets), from the same reviews: every catalog model, retired ones included (a setup
+    // takes a retired model in place), each MLflow sample, each workbench storage choice. The edit role allows them all.
+    const targets = USER_ACTION_TARGETS[id]?.();
+    if (targets) actions[id].targets = Object.fromEntries(targets.map((t) => [t, { allowed: true, missing: [] }]));
   }
   return { project, role: "user", actions };
 }

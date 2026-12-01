@@ -728,6 +728,18 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Deploy a model and the recipe's Model step give the real reason they are
+  off.** When the whole action was refused (a prerequisite missing, a cluster
+  operation running, the project being deleted), they said that what you may
+  do in the project could not be checked and to refresh the page. They now
+  give the refusal's own reason. An allowed action without an answer for the
+  offered models still stays off.
+- **Model registry: the sample step names the sample it registered.** In a
+  registry set up before 5.0.0, Set up completes that registry's earlier
+  sample (Qwen2.5 0.5B Instruct) but said the current sample was registered.
+- **Test sign-in Clean up says what was already gone.** An object that Set up
+  recorded and that was gone before Clean up ran was listed as deleted. Clean
+  up now lists it under "Already gone".
 - **A running project action's banner offers View progress.** A banner for
   an action this tab did not start (another tab, the API, another person)
   had only Cancel. A cluster-admin's View progress opens the read-only view

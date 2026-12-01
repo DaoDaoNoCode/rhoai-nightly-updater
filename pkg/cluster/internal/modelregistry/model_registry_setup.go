@@ -164,7 +164,8 @@ func setup(m *serving.Run, samples bool, annotations map[string]string) (*types.
 			m.Step("samples", "success", "Skipped: the registry has no address through the cluster's gateway, which sample data is added through.")
 		default:
 			m.Step("samples", "running", fmt.Sprintf("Registering sample model %s", SampleName()))
-			if err := registerSample(c, address, func(s string) { m.Logs = append(m.Logs, s) }); err != nil {
+			registered, err := registerSample(c, address, func(s string) { m.Logs = append(m.Logs, s) })
+			if err != nil {
 				code := mlflow.SampleErrorCode(err)
 				hint := ""
 				if mlflow.IsDenied(err) {
@@ -172,7 +173,7 @@ func setup(m *serving.Run, samples bool, annotations map[string]string) (*types.
 				}
 				return m.Fail("samples", fmt.Sprintf("The registry is ready, but the sample model could not be registered: %v.%s Set up again to retry.", err, hint), code, "samples failed")
 			}
-			m.Step("samples", "success", fmt.Sprintf("Sample model %s (version %s) is registered.", SampleName(), sampleVersion))
+			m.Step("samples", "success", fmt.Sprintf("Sample model %s (version %s) is registered.", registered, sampleVersion))
 		}
 	}
 	return m.Done(fmt.Sprintf("Model registry %s is ready in %s.", Name, ns))

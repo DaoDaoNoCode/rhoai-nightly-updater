@@ -831,6 +831,32 @@ func TestModelRegistrySample_CompletesTheSampleFromBefore500(t *testing.T) {
 	}
 }
 
+// The samples step names the sample it registered: in a registry whose
+// sample is the one of before 5.0.0, that one, not the current default.
+func TestModelRegistrySample_StepNamesTheSampleItHandled(t *testing.T) {
+	e := newMREnv(t)
+	if res, _ := runMR(t, e.u, types.ModelRegistryRequest{Action: "setup"}); !res.Success {
+		t.Fatal(res.Message)
+	}
+	e.reg.mu.Lock()
+	e.reg.models["qwen25-05b-instruct"] = map[string]any{"id": "7", "name": "qwen25-05b-instruct", "state": "LIVE"}
+	e.reg.next = 7
+	e.reg.mu.Unlock()
+	res, steps := runMR(t, e.u, types.ModelRegistryRequest{Action: "setup", Samples: true})
+	if !res.Success {
+		t.Fatal(res.Message)
+	}
+	var done string
+	for _, s := range steps {
+		if s.Step == "samples" && s.Status == "success" {
+			done = s.Message
+		}
+	}
+	if done != "Sample model qwen25-05b-instruct (version v1) is registered." {
+		t.Fatalf("samples step %q", done)
+	}
+}
+
 // C4: a registry someone else made keeps its own lifecycle state.
 func TestModelRegistryStatus_ForeignKeepsItsLifecycle(t *testing.T) {
 	e := newMREnv(t)

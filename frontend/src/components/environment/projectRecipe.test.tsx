@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { UserProjectView } from "./UserProjectView";
+import { CAPABILITY_UNKNOWN } from "./projectActions";
 import { projectRecipe, stubUserApi } from "../../test/userFixtures";
 import { jsonResponse } from "../../test/apiStub";
 import { contract } from "../../test/contract";
@@ -280,6 +281,23 @@ describe("a project recipe", () => {
       expect(model).toBeDisabled();
       unmount();
     }
+  });
+
+  it("gives the backend's reason on the Model step when model setup is refused without per-model answers", async () => {
+    const reason = "Model serving (KServe) is not turned on in this cluster; a cluster-admin turns it on.";
+    stubUserApi({
+      "/api/resources/projects/capabilities": (url: string) => {
+        const caps: ProjectCapabilities = contract.capabilitiesUser(new URL(url, "http://x").searchParams.get("project") ?? "team-a");
+        caps.actions["models.setup"] = { ...caps.actions["models.setup"], allowed: false, reason, code: "prerequisites", targets: undefined };
+        return jsonResponse(caps);
+      },
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    const model = await within(region).findByRole("checkbox", { name: "Model" });
+    expect(await within(region).findByText(reason)).toBeInTheDocument();
+    expect(model).toBeDisabled();
+    expect(within(region).queryByText(CAPABILITY_UNKNOWN)).toBeNull();
   });
 
   it("warns, and does not offer a run, while another member's run is not finished", async () => {
