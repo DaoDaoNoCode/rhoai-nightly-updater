@@ -19,7 +19,7 @@ var getPlaygroundStatus = cluster.GetPlaygroundStatus
 // needs on the cluster, the playgrounds in the user's data science
 // projects, and the models the given project's playground can use, read
 // with the user's own token (tier user-token; cached briefly per user).
-var HandlePlaygroundStatus = withUserRead(func(sa, u *cluster.Client, w http.ResponseWriter, r *http.Request) {
+var HandlePlaygroundStatus = withUserRead(func(sa, u *cluster.Client, admin bool, w http.ResponseWriter, r *http.Request) {
 	project := r.URL.Query().Get("project")
 	if project != "" && !namespaceRegex.MatchString(project) {
 		writeError(w, "invalid project name", http.StatusBadRequest, "validation")
@@ -36,10 +36,6 @@ var HandlePlaygroundStatus = withUserRead(func(sa, u *cluster.Client, w http.Res
 	}
 	// What the ServiceAccount read is shown in full to cluster-admins
 	// only; anyone else gets fixed values (cluster.PlaygroundStatusForUser).
-	admin, ok := requestRole(w, r)
-	if !ok {
-		return
-	}
 	if !admin {
 		st = cluster.PlaygroundStatusForUser(st)
 	}

@@ -57,7 +57,7 @@ func newMaaSCluster(t *testing.T) *modelsCluster {
 	// runs by its controller here, without the models fixture's CSV: the
 	// MaaS tests put the CSV of the version they test.
 	f.deleteObject(testRHCLCSV)
-	f.putJSON("/apis/apps/v1/namespaces/openshift-operators/deployments/kuadrant-operator-controller-manager", `{}`)
+	f.putJSON("/apis/apps/v1/namespaces/openshift-operators/deployments/kuadrant-operator-controller-manager", `{"status":{"availableReplicas":1}}`)
 	f.putJSON("/apis/apps/v1/namespaces/cnpg-system/deployments/cnpg-controller-manager", `{}`)
 	f.putJSON("/api/v1/namespaces/kuadrant-system/services/authorino-authorino-authorization", `{"metadata":{"annotations":{"service.beta.openshift.io/serving-cert-secret-name":"authorino-server-cert"}}}`)
 	f.putJSON("/apis/operator.authorino.kuadrant.io/v1beta1/namespaces/kuadrant-system/authorinos/authorino", `{"spec":{"listener":{"tls":{"enabled":true}}}}`)

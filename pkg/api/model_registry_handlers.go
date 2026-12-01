@@ -17,7 +17,7 @@ var runModelRegistry = cluster.RunModelRegistry
 // HandleModelRegistryStatus reports this tool's model registry, read with
 // the user's own token (tier user-token): the registry, its Service and its
 // sample model; the ServiceAccount only finds where registries live.
-var HandleModelRegistryStatus = withUserRead(func(sa, u *cluster.Client, w http.ResponseWriter, r *http.Request) {
+var HandleModelRegistryStatus = withUserRead(func(sa, u *cluster.Client, _ bool, w http.ResponseWriter, r *http.Request) {
 	st, err := getModelRegistryStatus(sa, u)
 	if err != nil {
 		writeUserReadError(w, "Cannot read the model registry", err)

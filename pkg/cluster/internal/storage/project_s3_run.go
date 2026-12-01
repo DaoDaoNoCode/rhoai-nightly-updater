@@ -725,15 +725,19 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 }
 
 // projectStorageFenceProblem says how NetworkPolicy nightly-s3-ingress in
-// project differs from what setup applies, "" when it does not or when
-// it cannot be read (a part the user may not read says so elsewhere).
+// project differs from what setup applies, "" when it does not. A policy
+// that cannot be read is not a checked fence: it says so (fail closed), so
+// the storage does not read as Ready.
 func projectStorageFenceProblem(c *kube.Client, project string) string {
 	if !c.ActsAsUser() {
 		return ""
 	}
 	body, found, err := c.GetOptional(projectS3Path(kindNetworkPolicy, project))
 	if err != nil {
-		return ""
+		if _, code := kube.HTTPStatusForError(err); code == kube.ErrorCodeForbiddenForUser {
+			return fmt.Sprintf("NetworkPolicy %s cannot be checked: your OpenShift account may not read it, so whether it limits who reaches the storage's pod is not verified.", ProjectS3NetworkPolicy)
+		}
+		return fmt.Sprintf("NetworkPolicy %s cannot be checked (%s), so whether it limits who reaches the storage's pod is not verified. Check again later.", ProjectS3NetworkPolicy, kube.FactReadProblem(err))
 	}
 	if !found {
 		return fmt.Sprintf("NetworkPolicy %s is missing, so every port of the storage's pod is reachable from the pod network. Repair applies it again.", ProjectS3NetworkPolicy)

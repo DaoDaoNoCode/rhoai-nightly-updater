@@ -1452,6 +1452,10 @@ func (p *playgroundRun) checkPlayground(wanted []types.PlaygroundModelRef) ([]ty
 	// read with the facts client: a project user's own token may read
 	// neither.
 	playgroundClusterParts(p.c.Facts(), &st)
+	if p.c.ProjectUser() {
+		// The block names the DataScienceCluster (an SA read).
+		st.Blocked = envkit.UserComponentBlock(st.Blocked, playgroundComponent.Feature)
+	}
 	if st.Blocked != nil {
 		return stop(st.Blocked.Reason, "component_off", "component off")
 	}
@@ -1481,7 +1485,7 @@ func (p *playgroundRun) checkPlayground(wanted []types.PlaygroundModelRef) ([]ty
 	if srv != nil {
 		owned, err := p.owned(srv)
 		if err != nil {
-			return stop(fmt.Sprintf("Cannot tell whether the playground in %s is this tool's: %v.", p.project, err), kube.ErrorCodeFromK8sErr(err), "ownership")
+			return stop(fmt.Sprintf("Cannot tell whether the playground in %s is this tool's: %s.", p.project, p.ownershipText(err)), kube.ErrorCodeFromK8sErr(err), "ownership")
 		}
 		if !owned {
 			return stop(fmt.Sprintf("Project %s already has a playground (%s), which this tool did not set up. Use it from the dashboard's Gen AI studio; this tool does not change it.", p.project, kube.FirstNonEmpty(srv.Name, "unnamed")), "not_managed", "exists")
@@ -1637,6 +1641,27 @@ func (p *playgroundRun) owned(srv *GenAIServer) (bool, error) {
 	return owned, nil
 }
 
+// ownershipText is an error of owned in the run's words: the user's own
+// read of the OGXServer as it is; for a project user, a read of this
+// tool's records (the ServiceAccount's) by its status only, since its text
+// may name the ServiceAccount, its namespace and the ConfigMap.
+func (p *playgroundRun) ownershipText(err error) string {
+	if ke, ok := errors.AsType[*kube.K8sError](err); ok && ke.User || !p.c.ProjectUser() {
+		return err.Error()
+	}
+	kube.LogFactReadFailure("cannot read this tool's playground records for a project user's action", "snapshot", err)
+	return "this tool's records cannot be read (" + kube.FactReadProblem(err) + ")"
+}
+
+// templateHint is kube.TemplateHint for a cluster-admin only: re-applying
+// the updater's template is theirs to do.
+func (p *playgroundRun) templateHint(err error) string {
+	if p.c.ProjectUser() {
+		return ""
+	}
+	return kube.TemplateHint(err)
+}
+
 // alreadyExists finds `"<name>" already exists` in a dashboard message.
 var alreadyExistsName = regexp.MustCompile(`"([a-z0-9][-a-z0-9.]*)" already exists`)
 
@@ -1675,7 +1700,7 @@ func (p *playgroundRun) setup(wanted []types.PlaygroundModelRef) (*types.Operati
 			rec.Models = append(rec.Models, types.PlaygroundModelRef{Name: m.Name, Source: m.Source})
 		}
 		if err := setPlaygroundRecord(p.c, p.project, rec); err != nil {
-			return p.fail("install", fmt.Sprintf("Cannot record the request in this tool's namespace; nothing was set up: %s.%s", record.ErrorText(p.c, err), kube.TemplateHint(err)), record.ErrorCode(err), "record")
+			return p.fail("install", fmt.Sprintf("Cannot record the request in this tool's namespace; nothing was set up: %s.%s", record.ErrorText(p.c, err), p.templateHint(err)), record.ErrorCode(err), "record")
 		}
 		body := map[string]any{"enable_guardrails": false, "enable_tracing": false, "vector_stores": []any{}}
 		// model_type and embedding_dimension per model: odh-dashboard
@@ -1740,7 +1765,7 @@ func (p *playgroundRun) setup(wanted []types.PlaygroundModelRef) (*types.Operati
 		if srv != nil {
 			owned, err := p.owned(srv)
 			if err != nil {
-				return p.fail("install", fmt.Sprintf("The dashboard set up a playground in %s, but this tool cannot tell whether it is the one it requested: %v.", p.project, err), kube.ErrorCodeFromK8sErr(err), "ownership")
+				return p.fail("install", fmt.Sprintf("The dashboard set up a playground in %s, but this tool cannot tell whether it is the one it requested: %s.", p.project, p.ownershipText(err)), kube.ErrorCodeFromK8sErr(err), "ownership")
 			}
 			if !owned {
 				return p.fail("install", fmt.Sprintf("Someone else set up a playground in %s at the same time (%s), and the dashboard kept theirs. It is not this tool's, so this tool does not change it; use it from the dashboard's Gen AI studio.", p.project, kube.FirstNonEmpty(srv.Name, "unnamed")), "not_managed", "exists")
@@ -1859,7 +1884,7 @@ func (p *playgroundRun) teardown() (*types.OperationResponse, error) {
 	}
 	ours, err := p.owned(srv)
 	if err != nil {
-		return p.fail("delete", fmt.Sprintf("Cannot tell whether the playground in %s is this tool's, so nothing was deleted: %s.", p.project, record.ErrorText(p.c, err)), kube.ErrorCodeFromK8sErr(err), "ownership")
+		return p.fail("delete", fmt.Sprintf("Cannot tell whether the playground in %s is this tool's, so nothing was deleted: %s.", p.project, p.ownershipText(err)), kube.ErrorCodeFromK8sErr(err), "ownership")
 	}
 	if !ours {
 		return p.fail("delete", fmt.Sprintf("The playground in %s was not set up by this tool, so it was not deleted. Delete it in the dashboard's Gen AI studio if you no longer need it.", p.project), "not_managed", "not managed")
@@ -1886,7 +1911,7 @@ func (p *playgroundRun) teardown() (*types.OperationResponse, error) {
 		return p.fail("gone", fmt.Sprintf("The playground in %s is still being deleted after %s. Delete again to check.", p.project, serving.ClockText(playgroundDeleteTimeout)), "in_progress", "still deleting")
 	}
 	if err := setPlaygroundRecord(p.c, p.project, nil); err != nil {
-		return p.fail("gone", fmt.Sprintf("The playground in %s is deleted, but this tool's record of it cannot be cleared: %s.%s", p.project, record.ErrorText(p.c, err), kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err), "record")
+		return p.fail("gone", fmt.Sprintf("The playground in %s is deleted, but this tool's record of it cannot be cleared: %s.%s", p.project, record.ErrorText(p.c, err), p.templateHint(err)), kube.ErrorCodeFromK8sErr(err), "record")
 	}
 	p.step("gone", "success", fmt.Sprintf("The playground in %s is gone.", p.project))
 	p.record("project="+p.project, true)

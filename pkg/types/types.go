@@ -2789,8 +2789,9 @@ type ModelExposures struct {
 	// KServeDefaultGateway is the gateway KServe routes a model through by
 	// default ("namespace/name", from inferenceservice-config), or "".
 	KServeDefaultGateway string `json:"kserveDefaultGateway,omitempty"`
-	// AuthReady: Red Hat Connectivity Link's AuthPolicy API is served and
-	// its Kuadrant CR exists, so calls through a gateway are authenticated.
+	// AuthReady: Red Hat Connectivity Link's AuthPolicy API is served, its
+	// operator runs and its Kuadrant CR is Ready, so calls through a
+	// gateway are authenticated.
 	AuthReady bool `json:"authReady"`
 	// RecommendGateway: setting up this tool's inference gateway (the
 	// Models tab's own part) is the way to reach the model from outside

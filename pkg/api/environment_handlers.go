@@ -39,7 +39,7 @@ var HandleResourcesStatus = withAuth(func(c *cluster.Client, w http.ResponseWrit
 			writeError(w, "invalid project name", http.StatusBadRequest, "validation")
 			return
 		}
-		u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r))
+		u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), false)
 		st, err := getProjectStatus(c, u, project)
 		if errors.Is(err, cluster.ErrNotDSProject) {
 			writeError(w, "Cannot read the project: "+err.Error()+".", http.StatusForbidden, cluster.ErrorCodeForbiddenForUser)
@@ -61,7 +61,7 @@ var HandleResourcesStatus = withAuth(func(c *cluster.Client, w http.ResponseWrit
 	// Notebooks).
 	var u *cluster.Client
 	if project != "" {
-		u = userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r))
+		u = userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), true)
 	}
 	status, err := cluster.GetResourcesStatusFor(c, u, project)
 	if err != nil {
@@ -76,7 +76,7 @@ var HandleResourcesStatus = withAuth(func(c *cluster.Client, w http.ResponseWrit
 // fetched with the user's token through OpenShift's projects API (tier
 // user-token; cluster.ListUserDSProjects). Admins see all projects; other
 // users see only what they are allowed to access.
-var HandleDSProjects = withUserRead(func(_, u *cluster.Client, w http.ResponseWriter, r *http.Request) {
+var HandleDSProjects = withUserRead(func(_, u *cluster.Client, _ bool, w http.ResponseWriter, r *http.Request) {
 	projects, err := listUserDSProjects(u)
 	if err != nil {
 		slog.Warn("ds-projects error", "error", err)

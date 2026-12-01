@@ -212,7 +212,9 @@ type Client struct {
 	// then skips what only a cluster-admin does (the internal registry's
 	// copy of the pull secret, an old MLflow CR's memory limit) and its
 	// records are counted in the caps of users' records
-	// (record.UserRecordCapRefusal).
+	// (record.UserRecordCapRefusal). A read for such a user (pkg/api
+	// userReadClient) is marked too, so its parts read with the
+	// ServiceAccount are reduced as in their actions.
 	projectUser bool
 	// projectScoped: the action writes nothing outside its project
 	// (SetProjectScope), whoever runs it.
@@ -236,7 +238,7 @@ func (c *Client) ActsAsUser() bool { return c.asUser }
 
 // SetProjectUser marks the client of a project action run by a signed-in
 // user who is not a cluster-admin (see projectUser), in the project whose
-// namespace has projectUID.
+// namespace has projectUID ("" for a read's client, which writes nothing).
 func (c *Client) SetProjectUser(projectUID string) { c.projectUser, c.projectUID = true, projectUID }
 
 // ProjectUID is the namespace UID SetProjectUser was given ("" for a

@@ -751,7 +751,7 @@ var HandleOperation = withAuth(func(c *cluster.Client, w http.ResponseWriter, r 
 	status := operationStatus(c, admin)
 	if !admin {
 		projects := func() ([]cluster.UserProject, error) {
-			return listUserDSProjects(userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r)))
+			return listUserDSProjects(userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), false))
 		}
 		writeJSON(w, operationSummary(status, verifiedUser(r), projects), "operation")
 		return

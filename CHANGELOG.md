@@ -730,6 +730,12 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- A feature whose component is turned off no longer names the
+  DataScienceCluster to a user who is not a cluster-admin. This covers the
+  project actions' refusals and capabilities, the workbench and model
+  registry status, and the workbench and playground checks. The playground
+  status already worked this way.
+
 - **Deploy a model and the recipe's Model step are off while a model's setup
   would refuse.** A project's capabilities checked only that KServe is
   turned on, so both looked allowed while KServe had not run its dependency
@@ -2283,6 +2289,26 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Security
 
+- **A user's reads no longer show what the ServiceAccount read.** Every
+  read client of a user who is not a cluster-admin is now marked as theirs,
+  as their project actions are. So the Environment status of their project
+  no longer names the cluster's image mirror (its name and registries) or a
+  new node while a model's pull waits for a mirror. The model registry
+  status reports a failed read of this tool's record by its HTTP status
+  only.
+- **The playground's Set up shows a project user no ServiceAccount error
+  text.** When this tool's records cannot be read, the ownership check
+  gives only the HTTP status. The hint to re-apply the template
+  (`make upgrade`) is shown to cluster-admins only.
+- **Gateway authentication counts as ready only while it runs.**
+  Connectivity Link's CSV must have Succeeded (or Kuadrant's controller
+  must have an available replica), and its Kuadrant CR must be Ready, as
+  the MaaS status reads them. Until then, a model set up through a gateway
+  is refused with the reason to wait. A model reached inside the cluster
+  keeps its token authentication.
+- **The project S3 storage's fence check fails closed.** A NetworkPolicy
+  `nightly-s3-ingress` that cannot be read now says that the fence is not
+  verified. The storage then needs attention instead of reading as Ready.
 - **This tool's MaaS subscription no longer outranks other
   subscriptions.** maas-api binds a key minted without naming a
   subscription to the caller's subscription with the highest priority, and

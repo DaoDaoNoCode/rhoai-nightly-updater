@@ -26,7 +26,7 @@ var (
 // HandleKeycloakStatus reports the test sign-in part by part (tier admin),
 // read with the admin's own token.
 var HandleKeycloakStatus = withAuth(func(c *cluster.Client, w http.ResponseWriter, r *http.Request) {
-	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r))
+	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), adminVerified(r))
 	st, err := getKeycloakStatus(u)
 	if err != nil {
 		writeUserReadError(w, "Cannot read the test sign-in", err)
@@ -66,7 +66,7 @@ var HandleKeycloakCheck = withAuth(func(c *cluster.Client, w http.ResponseWriter
 	if !ok {
 		return
 	}
-	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r))
+	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), adminVerified(r))
 	res, err := checkKeycloakUser(u, user)
 	if err != nil {
 		writeKeycloakError(w, "Cannot check the test user", err)
@@ -86,7 +86,7 @@ var HandleKeycloakPassword = withAuth(func(c *cluster.Client, w http.ResponseWri
 	if !ok {
 		return
 	}
-	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r))
+	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), adminVerified(r))
 	pw, err := revealKeycloakPassword(u, user)
 	if err != nil {
 		writeKeycloakError(w, "Cannot read the password", err)

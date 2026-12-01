@@ -186,7 +186,7 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 		kube.LogFactReadFailure("cannot read the DataScienceCluster for a workbench setup", "DataScienceCluster", err, "project", project)
 		return r.fail("check", fmt.Sprintf("Cannot read the DataScienceCluster (%s). Nothing was changed.", kube.FactReadProblem(err)), kube.ErrorCodeFromK8sErr(err), "dsc read failed")
 	}
-	if b := envkit.ComponentBlock(dsc, Component); b != nil {
+	if b := envkit.ComponentBlockFor(c, dsc, Component); b != nil {
 		return r.fail("check", b.Reason+" Nothing was changed.", "prerequisites", "component off")
 	}
 	if why := Unsupported(dsc); why != "" {
@@ -591,7 +591,7 @@ func (r *run) teardown(project string, deleteStorage bool) (*types.OperationResp
 		// Notebook finalizers are cleared solely by odh-notebook-controller;
 		// deleting while that component is off would hang indefinitely.
 		if dsc, err := rhoai.ReadFirstDSC(c.Facts()); err == nil {
-			if b := envkit.ComponentBlock(dsc, Component); b != nil {
+			if b := envkit.ComponentBlockFor(c, dsc, Component); b != nil {
 				return r.fail("workbench", b.Reason+" The workbench's controller removes its finalizers, so it cannot be deleted now. Nothing was deleted.", "prerequisites", "component off")
 			}
 		}

@@ -236,7 +236,7 @@ func getStatus(sa, u *kube.Client, project string, onlyProject bool) (*types.Wor
 	st.Pending = record.PendingNote(u, PendingPart, func(p string) bool { return project == "" || p == project })
 	dsc, dscErr := rhoai.ReadFirstDSC(sa)
 	if dscErr == nil {
-		st.Blocked = envkit.ComponentBlock(dsc, Component)
+		st.Blocked = envkit.ComponentBlockFor(u, dsc, Component)
 		st.Unsupported = Unsupported(dsc)
 	}
 	dashURL := dashdev.DashboardURL(sa)

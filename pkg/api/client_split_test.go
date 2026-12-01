@@ -52,12 +52,19 @@ func TestMutationKeepsItsLeaseAndMarkerOnTheBookkeepingClient(t *testing.T) {
 }
 
 // A user read's client acts with the user's token and reads the cluster
-// facts with the ServiceAccount's, read-only.
+// facts with the ServiceAccount's, read-only. Anyone's but a
+// cluster-admin's is a project user's (what the ServiceAccount read is
+// reduced for them).
 func TestUserReadClientReadsFactsWithTheServiceAccount(t *testing.T) {
 	sa := cluster.NewClientWithContext(t.Context(), "sa-token")
-	u := userReadClient(t.Context(), sa, "user-token", "alice")
-	fc := u.Facts()
-	if !u.ActsAsUser() || fc.ActsAsUser() || !fc.ReadOnly() || fc.TestOptions().Token != "sa-token" || u.Bookkeeping().TestOptions().Token != "sa-token" {
-		t.Fatalf("user %v; facts as user %v, read-only %v, token %q", u.ActsAsUser(), fc.ActsAsUser(), fc.ReadOnly(), fc.TestOptions().Token)
+	for _, admin := range []bool{false, true} {
+		u := userReadClient(t.Context(), sa, "user-token", "alice", admin)
+		fc := u.Facts()
+		if !u.ActsAsUser() || fc.ActsAsUser() || !fc.ReadOnly() || fc.TestOptions().Token != "sa-token" || u.Bookkeeping().TestOptions().Token != "sa-token" {
+			t.Fatalf("user %v; facts as user %v, read-only %v, token %q", u.ActsAsUser(), fc.ActsAsUser(), fc.ReadOnly(), fc.TestOptions().Token)
+		}
+		if u.ProjectUser() == admin {
+			t.Errorf("admin %v: a project user's client %v", admin, u.ProjectUser())
+		}
 	}
 }
