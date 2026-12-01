@@ -745,9 +745,9 @@ install shows "deployment is out of date" until it is redeployed.
 - **Delete on the Models tab says when it unpublished the model first.**
   Deleting a model reached through MaaS only unpublishes it first, in the
   same operation, but the final message spoke only of the delete. It now
-  first says that the model was unpublished from MaaS, also when the delete
-  fails after the unpublish. A Delete that unpublished nothing says nothing
-  of MaaS.
+  starts with "Unpublished from MaaS first.", also when a later step fails.
+  A Delete whose unpublish changed nothing (the model was no longer
+  published) says nothing of MaaS.
 - **A hard reset keeps its record when its delete gets no answer.** The
   delete of the DataScienceCluster cleared the record behind Finish the hard
   reset on any error, so a delete the API server applied but whose answer

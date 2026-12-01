@@ -76,6 +76,8 @@ func rowOf(st *types.MaaSStatus, name string) (types.MaaSModel, bool) {
 // MaaSModelRef (a setup through MaaS only whose reference went away) is a
 // routing-pending row, never "not ready yet": that reason is only for a
 // model with no MaaS gateway ref, which becomes Ready without MaaS.
+// TestMaaS_ARefDeletedOutsideWhileTheModelRoutesThroughMaaS covers the same
+// row for a Ready model; this one pins the not-Ready case.
 func TestMaaSStatus_NotReadyModelOnTheMaaSGatewayIsRoutingPending(t *testing.T) {
 	mc := maasOnlyModel(t)
 	deleteFakeObject(mc, tMaaSRef)

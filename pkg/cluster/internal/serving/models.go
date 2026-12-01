@@ -1380,7 +1380,7 @@ func (m *modelsRun) teardown(req types.ModelsRequest) (*types.OperationResponse,
 		if unpublished {
 			// The final message says what the operation changed: the
 			// unpublish too, also when the delete fails after it.
-			done = append(done, fmt.Sprintf("%s in %s was unpublished from MaaS first.", entry.Name, req.Project))
+			done = append(done, "Unpublished from MaaS first.")
 		}
 		m.step("model", "running", fmt.Sprintf("Deleting %s in %s", entry.Name, req.Project))
 		res, _ := TeardownModels(m.c, req.Project, entry.Name)
@@ -1389,7 +1389,11 @@ func (m *modelsRun) teardown(req types.ModelsRequest) (*types.OperationResponse,
 			if m.emit != nil {
 				m.emit(types.UpdateStepEvent{Step: "model", Status: "failed", Message: res.Message, ErrorCode: res.ErrorCode})
 			}
-			return &types.OperationResponse{Success: false, Message: strings.Join(append(done, res.Message), " "), Logs: m.logs, ErrorCode: res.ErrorCode}, nil
+			msg := res.Message
+			if len(done) > 0 {
+				msg = strings.Join(done, " ") + " " + msg
+			}
+			return &types.OperationResponse{Success: false, Message: msg, Logs: m.logs, ErrorCode: res.ErrorCode}, nil
 		}
 		m.step("model", "success", res.Message)
 		done = append(done, res.Message)
@@ -1420,7 +1424,8 @@ func (m *modelsRun) teardown(req types.ModelsRequest) (*types.OperationResponse,
 // own unpublish, in the same operation. Any other published model is left
 // to TeardownModels, which refuses it. Fail closed: a check or an
 // unpublish that does not succeed stops the teardown before the model is
-// deleted. unpublished: the unpublish ran and succeeded.
+// deleted. unpublished: the unpublish succeeded and changed something
+// (not when it found the model no longer published).
 func (m *modelsRun) unpublishMaaSOnly(project, name string) (bool, *types.OperationResponse, error) {
 	only, err := maasOnlySetup(m.c, project, name)
 	if err != nil {
@@ -1443,7 +1448,7 @@ func (m *modelsRun) unpublishMaaSOnly(project, name string) (bool, *types.Operat
 		return false, r, err
 	}
 	m.step("unpublish", "success", res.Message)
-	return true, nil, nil
+	return !pub.nothingToUndo, nil, nil
 }
 
 // modelPlan is what a model setup will write, decided before any write.

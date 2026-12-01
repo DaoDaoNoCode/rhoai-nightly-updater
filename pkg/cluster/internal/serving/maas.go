@@ -2162,8 +2162,9 @@ func (r *maasStatusRun) modelRow(m LLMISvcObject, entry CatalogModel, v maasMode
 		} else if why := r.rhclPublishBlocked(); why != "" {
 			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, why)
 		} else if !item.ModelReady {
-			// This row's model has no MaaS gateway ref, so it becomes Ready
-			// without MaaS: Publish waits for that. Setup publishes a model
+			// A model of this tool with no MaaS gateway ref (a foreign
+			// MaaSModelRef is refused above) becomes Ready without MaaS:
+			// Publish waits for that. Setup publishes a model
 			// whose server is still starting only when it is reached through
 			// MaaS only (it could not become Ready otherwise); such a model
 			// with no MaaSModelRef is the RoutingPending row above.

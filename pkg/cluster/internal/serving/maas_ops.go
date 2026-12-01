@@ -36,6 +36,9 @@ type Run struct {
 	// the route on the MaaS gateway alone is enough.
 	newModel bool
 	starting bool
+	// nothingToUndo: an unpublish found the model not published and
+	// changed nothing (unpublishCheck).
+	nothingToUndo bool
 	// Annotations go on the database connection Secret maas-db-config
 	// when this run creates it (never on one that exists): an environment
 	// recipe marks the platform its run created (RunMaaSAnnotated).
@@ -1188,7 +1191,8 @@ func (m *Run) publishCheckModel(pl *maasPublish) (*types.OperationResponse, erro
 	// it must be Ready first (the MaaS tab's row says so too). newModel is
 	// the setup of a model reached through MaaS only, which needs the
 	// publication to become Ready: it is published while its server is
-	// still starting; on the MaaS tab such a model shows as RoutingPending.
+	// still starting. Before its MaaSModelRef exists (a publish that
+	// stopped), the MaaS tab shows such a model as RoutingPending.
 	if cond, ok := kube.FindCondition(model.Status.Conditions, "Ready"); (!ok || cond.Status != "True") && !m.newModel {
 		return m.Fail("check", fmt.Sprintf("%s in %s is not ready yet. Publish it once it is. Nothing was changed.", name, project), "prerequisites", "model not ready")
 	}
@@ -1569,6 +1573,7 @@ func (m *Run) unpublishCheck(u *maasUnpublish) (*types.OperationResponse, error)
 	genAILeft := modelOwned && rec.genAIPending(MaaSPub{project, name}, model.Metadata)
 	if !refFound && !rec.IsPublished(project, name) && !routed && !genAILeft {
 		say("check", "success", "Not published.")
+		m.nothingToUndo = true
 		return m.Done(fmt.Sprintf("%s in %s is not published; nothing to undo.", name, project))
 	}
 	// The refs to write back, captured before the record forgets them; a
