@@ -90,3 +90,41 @@ func TestMaaSStatus_CleanUpBlockedWhileTheDSCValueIsSomeoneElses(t *testing.T) {
 		t.Fatalf("teardown = %s, want the same refusal", raw)
 	}
 }
+
+// rc.2 P1: a chat model without --enable-force-include-usage (set up by an
+// earlier version) is refused by Publish's spec check; its row says so
+// before Publish is offered.
+func TestMaaSStatus_PublishBlockedWithoutTheUsageFlag(t *testing.T) {
+	mc := modelReadyForMaaS(t)
+	editModel(mc, func(spec, _ map[string]any) {
+		for _, e := range templateContainer(spec, "containers", "main")["env"].([]any) {
+			if ev := e.(map[string]any); ev["name"] == "VLLM_ADDITIONAL_ARGS" {
+				ev["value"] = "--max-model-len 4096"
+			}
+		}
+	})
+	mc.f.mu.Lock()
+	k, _ := parseFakePath(testModelPath)
+	mc.f.objects[k]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+	mc.f.mu.Unlock()
+	st, err := GetMaaSStatus(mc.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Its vLLM runs without --enable-force-include-usage (set up by an earlier version), so Publish refuses it: set it up again on the Models tab first (the model restarts)."
+	found := false
+	for _, i := range st.Items {
+		if i.Name == "qwen35-0-8b" {
+			found = true
+			if i.Published || i.SetupBlockedReason != want {
+				t.Fatalf("row = %+v", i)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no row: %+v", st.Items)
+	}
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "spec.template.containers[main].env") {
+		t.Fatalf("publish = %+v, want the spec refusal", res)
+	}
+}

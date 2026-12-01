@@ -730,6 +730,12 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Publish is not offered for a model without the usage flag.** A chat
+  model set up by an earlier version (its vLLM runs without
+  `--enable-force-include-usage`) had a MaaS row that warned "Publish
+  refuses it until then" next to an enabled Publish, which then refused.
+  Publish is now disabled with that reason: set the model up again on the
+  Models tab first.
 - **Clean up MaaS is not offered while it would refuse.** The MaaS tab
   offered Clean up MaaS while others used the platform (their model
   references, subscriptions or access policies), while someone else had

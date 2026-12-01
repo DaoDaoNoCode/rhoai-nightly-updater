@@ -1935,6 +1935,10 @@ func (r *maasStatusRun) teardownBlocked(dsc maasDSC) string {
 	return ""
 }
 
+// maasUsageFlagReason is why Publish refuses a chat model without
+// usageFlag: its spec differs from the catalog's (specChangedRefusal).
+const maasUsageFlagReason = "Its vLLM runs without " + usageFlag + " (set up by an earlier version), so Publish refuses it: set it up again on the Models tab first (the model restarts)."
+
 // statusModels lists this tool's models with their publication, and the
 // recorded publications whose model is gone.
 func (r *maasStatusRun) statusModels() {
@@ -2088,6 +2092,11 @@ func (r *maasStatusRun) modelRow(m LLMISvcObject, entry CatalogModel, v maasMode
 			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, maasNotReadyRowReason(st))
 		} else if !item.ModelReady {
 			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, "The model is not ready yet.")
+		}
+		// Every chat model of the catalog runs with usageFlag, so Publish's
+		// spec check (publishCheckModel) refuses a model without it.
+		if m.lacksUsageFlag() {
+			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, maasUsageFlagReason)
 		}
 	}
 	if recorded, ok := rec.RouteBefore(m.Metadata.Namespace, m.Metadata.Name, m.Metadata.UID, modelGatewayRefsOf(m)); (item.Published || item.RoutingPending) && recErr == nil && ok {
