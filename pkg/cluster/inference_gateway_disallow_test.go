@@ -31,7 +31,7 @@ func listedGateway(t *testing.T) *modelsCluster {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := envkit.UpgradeToolFieldOwnership(mc.c, testGatewayPath, meta); err != nil {
+	if _, _, err := envkit.UpgradeToolFieldOwnership(mc.c, testGatewayPath, meta); err != nil {
 		t.Fatal(err)
 	}
 	return mc

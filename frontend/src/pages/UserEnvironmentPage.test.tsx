@@ -1,20 +1,24 @@
 import React from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router-dom";
 import { UserEnvironmentPage } from "./UserEnvironmentPage";
 import { USER_PERMISSIONS, renderPage, settleApps } from "../test/providers";
 import { jsonResponse } from "../test/apiStub";
-import { ADMIN_ONLY_GETS, projectStatus, stubUserApi } from "../test/userFixtures";
+import { ADMIN_ONLY_GETS, mlflowSamples, projectStatus, stubUserApi } from "../test/userFixtures";
 import { contract } from "../test/contract";
 import type { UserOperationStatus } from "../types";
+import { PART_HEADING } from "../components/environment/partHeadings";
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-const Where: React.FC = () => <span data-testid="where">{useLocation().search}</span>;
+const Where: React.FC = () => {
+  const { search, hash } = useLocation();
+  return <><span data-testid="where">{search}</span><span data-testid="hash">{hash}</span></>;
+};
 
 const render = (route = "/test-resources") => renderPage(<><UserEnvironmentPage /><Where /></>, route, { permissions: async () => USER_PERMISSIONS });
 const part = (title: string) => screen.getByRole("region", { name: title });
@@ -69,6 +73,104 @@ describe("Environment for a user who is not a cluster-admin", () => {
     ]));
     expect(api.calls.map((c) => c.replace(/^GET /, "")).filter((c) => ADMIN_ONLY_GETS.some((re) => re.test(c)))).toEqual([]);
     await settleApps();
+  });
+
+  describe("landing on the heading the address names", () => {
+    // Each scroll: the element and how (smooth for the landing, at once while the card is kept at the top).
+    let scrolled: [Element, ScrollBehavior | undefined][] = [];
+    beforeEach(() => {
+      scrolled = [];
+      Element.prototype.scrollIntoView = function (this: Element, arg?: boolean | ScrollIntoViewOptions) { scrolled.push([this, typeof arg === "object" ? arg.behavior : undefined]); };
+    });
+    afterEach(() => {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    });
+    // A change to the page outside React, as a late answer makes one.
+    const changePage = () => act(async () => {
+      const node = document.createElement("div");
+      document.body.append(node);
+      node.remove();
+    });
+
+    it.each([[PART_HEADING.models, "Models"], [PART_HEADING.recipe, "Run a recipe in this project"]])("lands on #%s: its card scrolled to the top and the heading focused, once", async (id, title) => {
+      stubUserApi();
+      render(`/test-resources?project=dev-project#${id}`);
+      await settleApps();
+      const heading = await screen.findByRole("heading", { name: title, level: 2 });
+      await waitFor(() => expect(heading).toHaveFocus());
+      expect(heading).toHaveAttribute("id", id);
+      expect(scrolled[0]).toEqual([heading.closest("section"), "smooth"]);
+      // Once the focus leaves the heading, the page's later changes leave the reader where they are.
+      act(() => heading.blur());
+      const kept = scrolled.length;
+      await changePage();
+      await settleApps();
+      expect(scrolled).toHaveLength(kept);
+      expect(scrolled.filter(([, how]) => how === "smooth")).toHaveLength(1);
+      expect(heading).not.toHaveFocus();
+    });
+
+    it("lands as soon as the heading shows, while another part's read is still pending", async () => {
+      const answers: (() => void)[] = [];
+      stubUserApi({
+        "/api/resources/samples/mlflow": () => new Promise<Response>((resolve) => { answers.push(() => resolve(jsonResponse(mlflowSamples()))); }),
+      });
+      render(`/test-resources?project=dev-project#${PART_HEADING.models}`);
+      await settleApps();
+      const heading = await screen.findByRole("heading", { name: "Models", level: 2 });
+      await waitFor(() => expect(heading).toHaveFocus());
+      const card = heading.closest("section");
+      expect(scrolled[0]).toEqual([card, "smooth"]);
+      // The MLflow sample data is still being read.
+      expect(within(part("MLflow sample data")).getByText("Loading the MLflow sample data")).toBeInTheDocument();
+      expect(answers.length).toBeGreaterThan(0);
+
+      // Its answer changes the page: the card stays at the top, at once.
+      const before = scrolled.length;
+      await act(async () => { answers.forEach((answer) => answer()); });
+      expect(await within(part("MLflow sample data")).findByRole("grid", { name: "MLflow sample data in dev-project" })).toBeInTheDocument();
+      await settleApps();
+      expect(scrolled.length).toBeGreaterThan(before);
+      expect(scrolled.slice(1)).toEqual(scrolled.slice(1).map(() => [card, "auto"]));
+      expect(heading).toHaveFocus();
+
+      // Once the reader scrolls, later changes leave them where they are.
+      fireEvent.wheel(document.body);
+      const kept = scrolled.length;
+      await changePage();
+      expect(scrolled).toHaveLength(kept);
+      expect(heading).toHaveFocus();
+    });
+
+    it("does not move the focus once the reader has taken over before the heading showed", async () => {
+      let answerProjects: (() => void) | undefined;
+      stubUserApi({
+        "/api/resources/projects": () => new Promise<Response>((resolve) => { answerProjects = () => resolve(jsonResponse({ projects: ["dev-project", "llm-eval"] })); }),
+      });
+      render(`/test-resources?project=dev-project#${PART_HEADING.models}`);
+      await settleApps();
+      expect(screen.queryByRole("heading", { name: "Models", level: 2 })).not.toBeInTheDocument();
+      // The reader tabs on while their projects load.
+      fireEvent.keyDown(document.body, { key: "Tab" });
+      await act(async () => { answerProjects?.(); });
+      const heading = await screen.findByRole("heading", { name: "Models", level: 2 });
+      await settleApps();
+      expect(heading).not.toHaveFocus();
+      expect(scrolled).toEqual([]);
+    });
+
+    it("keeps the #heading of an address that names no project, and lands once", async () => {
+      stubUserApi();
+      render(`/test-resources#${PART_HEADING.models}`);
+      await settleApps();
+      await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent(/^\?project=dev-project$/));
+      expect(screen.getByTestId("hash")).toHaveTextContent(`#${PART_HEADING.models}`);
+      const heading = await screen.findByRole("heading", { name: "Models", level: 2 });
+      await waitFor(() => expect(heading).toHaveFocus());
+      await settleApps();
+      // The project written into the address continues the same navigation: one landing.
+      expect(scrolled.filter(([, how]) => how === "smooth")).toEqual([[heading.closest("section"), "smooth"]]);
+    });
   });
 
   it("switches to another project and reads it", async () => {

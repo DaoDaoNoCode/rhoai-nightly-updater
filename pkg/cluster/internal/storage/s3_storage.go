@@ -1333,6 +1333,9 @@ func setupS3Storage(c *kube.Client, keys S3Keys, log *opLog, retry s3Retry, secu
 	// Step 3: Create or update the server objects. The Service and the
 	// Route follow once the server is ready (step 5).
 	var applied []string
+	// moved: the objects whose field ownership the dry runs moved to
+	// server-side apply (envkit.MovedRecords).
+	var moved envkit.MovedRecords
 	write := func(r s3Resource, dryRun bool) *types.OperationResponse {
 		if !dryRun {
 			log.add(fmt.Sprintf("Applying %s", r.name))
@@ -1347,7 +1350,7 @@ func setupS3Storage(c *kube.Client, keys S3Keys, log *opLog, retry s3Retry, secu
 		cur := existing[key]
 		kind := r.Kind
 		read := func() (kube.ObjectMeta, bool, error) { return readS3Object(c, kind, name) }
-		action, meta, found, err := envkit.EnsureToolObject(c, fmt.Sprintf("%s %s/%s", r.Kind, S3Namespace, name), path, createPath, r.Obj, cur.meta, cur.found, read, storageObjectOwned, dryRun)
+		action, meta, found, err := envkit.EnsureToolObject(c, fmt.Sprintf("%s %s/%s", r.Kind, S3Namespace, name), path, createPath, r.Obj, cur.meta, cur.found, read, storageObjectOwned, dryRun, &moved)
 		existing[key] = current{meta, found}
 		if err != nil {
 			done := "nothing"
@@ -1362,7 +1365,7 @@ func setupS3Storage(c *kube.Client, keys S3Keys, log *opLog, retry s3Retry, secu
 				code = "conflict"
 			}
 			if dryRun {
-				return fail(fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.%s", r.name, err, kube.TemplateHint(err)), code, "dry run "+r.name+" failed")
+				return fail(fmt.Sprintf("The API server rejects %s: %v. %s%s", r.name, err, moved.Text(), kube.TemplateHint(err)), code, "dry run "+r.name+" failed")
 			}
 			return fail(fmt.Sprintf("Failed to apply %s: %v. Already applied: %s. %s to retry, or delete the storage to remove it.%s", r.name, err, done, retry.Again, kube.TemplateHint(err)), code, "apply "+r.name+" failed")
 		}

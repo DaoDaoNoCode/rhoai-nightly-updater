@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
@@ -343,23 +344,48 @@ func foreignGatewayAdmitReason(g GatewayObject, project string) string {
 }
 
 // authReadiness reads whether calls through a gateway can be authenticated:
-// Connectivity Link's AuthPolicy API is served (KServe's precondition) and
-// its Kuadrant CR exists (which enforces the policies). It returns a
-// reason when not, in words.
+// Connectivity Link's AuthPolicy API is served (KServe's precondition), its
+// operator is installed (a CSV, as the Models prerequisites read it:
+// envkit.ReadOperator), or Kuadrant's controller runs without one, and its
+// Kuadrant CR exists (which enforces the policies). A served API alone is
+// not an installed operator: OLM leaves the kuadrant.io CRDs after an
+// uninstall (seen live). It returns a reason when not, in words.
 func authReadiness(c *kube.Client) (bool, string, error) {
 	served, err := GroupServed(c, KuadrantGroup)
 	if err != nil {
 		return false, "", err
 	}
-	if !served {
+	rhcl, err := envkit.ReadOperator(c, RHCLOperator)
+	if err != nil {
+		return false, "", err
+	}
+	runs := rhcl.Installed()
+	if !runs && served {
+		if runs, err = envkit.ControllerDeployed(c, KuadrantController); err != nil {
+			return false, "", err
+		}
+	}
+	switch {
+	case !runs && rhcl.Pending() != nil:
+		sub := rhcl.Pending()
+		return false, fmt.Sprintf("Red Hat Connectivity Link is not installed yet: OLM is installing it from Subscription %s/%s. It authenticates the calls on a gateway, and KServe does not start a model with token authentication until its AuthPolicy API exists.", sub.Metadata.Namespace, sub.Metadata.Name), nil
+	case !runs && served:
+		return false, "Red Hat Connectivity Link is not installed (its APIs remain from an earlier install). It authenticates the calls on a gateway; without it nothing enforces the gateway's AuthPolicy.", nil
+	case !runs:
 		return false, "Red Hat Connectivity Link (Kuadrant) is not installed. It authenticates the calls on a gateway, and KServe does not start a model with token authentication until its AuthPolicy API exists.", nil
+	case !served:
+		return false, "Red Hat Connectivity Link is installed, but its AuthPolicy API (kuadrant.io) is not served yet, and KServe does not start a model with token authentication until it is.", nil
 	}
 	k, err := ReadKuadrant(c)
 	if err != nil {
 		return false, "", err
 	}
 	if !k.Found {
-		return false, "Red Hat Connectivity Link is installed, but it has no Kuadrant CR, so the gateway's AuthPolicy is not enforced.", nil
+		who := "Red Hat Connectivity Link is installed"
+		if !rhcl.Installed() {
+			who = "Kuadrant's operator runs (not installed from OperatorHub)"
+		}
+		return false, who + ", but it has no Kuadrant CR, so the gateway's AuthPolicy is not enforced.", nil
 	}
 	return true, "", nil
 }

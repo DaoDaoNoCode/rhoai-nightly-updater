@@ -963,7 +963,7 @@ function userRead(res, key, u) {
     const operations = op ? [{ scope: "cluster", label: op.label, startedAt: op.startedAt }] : [];
     for (const a of world.projectActions ?? []) {
       if (!(world.userProjects ?? []).includes(a.project)) continue;
-      const entry = { scope: "project", label: a.label, startedAt: a.startedAt, project: a.project };
+      const entry = { scope: "project", label: a.label, startedAt: a.startedAt, project: a.project, type: a.type };
       if (a.user !== F.USER) { operations.push(entry); continue; }
       operations.push({ ...entry, own: true, id: a.id, ...(a.cancelNote ? { cancelNote: a.cancelNote, ...(a.cancelling ? { cancelling: true } : { cancellable: true }) } : {}) });
     }

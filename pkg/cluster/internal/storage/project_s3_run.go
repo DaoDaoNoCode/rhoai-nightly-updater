@@ -287,11 +287,15 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 	owned := func(kind string) func(kube.ObjectMeta) bool {
 		return func(m kube.ObjectMeta) bool { return rec.Owns(kind, m) }
 	}
+	// moved: the objects whose field ownership the dry runs moved
+	// (envkit.MovedRecords).
+	var moved envkit.MovedRecords
 	writeObj := func(kind string, obj map[string]any, dryRun bool) (string, error) {
 		o := live[kind]
 		reader := func() (kube.ObjectMeta, bool, error) { return readProjectS3Object(c, kind, project) }
-		action, meta, found, err := envkit.EnsureToolObject(c, fmt.Sprintf("%s %s/%s", kind, project, ProjectS3ObjectName(kind)), projectS3Path(kind, project),
-			projectS3CreatePath(kind, project), obj, o.meta, o.found, reader, owned(kind), dryRun)
+		desc := fmt.Sprintf("%s %s/%s", kind, project, ProjectS3ObjectName(kind))
+		action, meta, found, err := envkit.EnsureToolObject(c, desc, projectS3Path(kind, project),
+			projectS3CreatePath(kind, project), obj, o.meta, o.found, reader, owned(kind), dryRun, &moved)
 		o.meta, o.found = meta, found
 		return action, err
 	}
@@ -299,7 +303,7 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 	for _, kind := range ProjectS3Kinds {
 		if _, err := write(kind, true); err != nil {
 			msg, code := pipelineWriteFailure(fmt.Sprintf("%s %s", plainKind(kind), ProjectS3ObjectName(kind)), project, err)
-			return r.fail(ProjectS3StepCheck, "The API server refuses the storage: "+msg+" Nothing was changed.", code, kind+" dry run failed")
+			return r.fail(ProjectS3StepCheck, "The API server refuses the storage: "+msg+" "+moved.Text(), code, kind+" dry run failed")
 		}
 	}
 	r.step(ProjectS3StepCheck, "success", fmt.Sprintf("OK: The API server accepts the storage (RHOAI's applications namespace: %s)", apps))

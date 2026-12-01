@@ -74,8 +74,9 @@ const modelsSetUp = "What Models needs on the cluster is set up."
 
 // KServe's dependency check reports that it has not run yet (reason
 // AwaitingReadiness) for two reads after KServe is ready, then names
-// Connectivity Link: Set up waits for the check, installs what it names,
-// and only then says it is set up.
+// Connectivity Link until it is installed: Set up (which plans it up front
+// for MaaS) installs it, waits for the check, and only then says it is set
+// up.
 func TestPrerequisites_WaitsForKServesDependencyCheck(t *testing.T) {
 	for _, tc := range prereqRunners {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,27 +161,6 @@ func TestPrerequisites_KServeThatNeverChecksIsNotReady(t *testing.T) {
 			})
 			res, events := tc.run(t, pc)
 			if res.Success || res.ErrorCode != "not_ready" || !strings.Contains(res.Message, "(KServe has not finished checking what it needs yet)") || strings.Contains(res.Message, "still reports missing") {
-				t.Fatalf("setup: %+v (%s)", res, finalSteps(events))
-			}
-		})
-	}
-}
-
-// KServe's check names what this tool does not install on the wait's last
-// read, then turns True before the read that plans what it names: the
-// result follows the newer read (no note).
-func TestPrerequisites_ResultFollowsTheLatestDependencyRead(t *testing.T) {
-	for _, tc := range prereqRunners {
-		t.Run(tc.name, func(t *testing.T) {
-			pc := newPrereqCluster(t)
-			pc.depMissing = "Some Operator not installed"
-			onDependencyRead(pc, func(n int, cond map[string]any) {
-				if n >= 2 {
-					pc.depMissing = ""
-					cond["status"], cond["message"] = "True", ""
-				}
-			})
-			if res, events := tc.run(t, pc); !res.Success || res.Message != modelsSetUp {
 				t.Fatalf("setup: %+v (%s)", res, finalSteps(events))
 			}
 		})

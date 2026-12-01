@@ -1169,7 +1169,7 @@ func (m *migrateRun) repoint(legacy *Legacy, dspas []DSPA, sw *seaweedClient, ow
 	// message and code for the one that failed.
 	writeSecrets := func(p *plan, dryRun bool) (string, string, error) {
 		for _, s := range p.secrets {
-			if _, err := writeProjectSecret(s, projectSecretPath(p.d.Meta.Namespace, s.name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", p.d.Meta.Namespace, "")), dryRun); err != nil {
+			if _, err := writeProjectSecret(s, projectSecretPath(p.d.Meta.Namespace, s.name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", p.d.Meta.Namespace, "")), dryRun, nil); err != nil {
 				msg, code := pipelineWriteFailure(fmt.Sprintf("secret %s", s.name), p.d.Meta.Namespace, err)
 				return msg, code, err
 			}

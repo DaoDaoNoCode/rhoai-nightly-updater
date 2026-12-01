@@ -119,11 +119,11 @@ func TestUpgradeToolFieldOwnership(t *testing.T) {
 		}}
 		raw, _ := json.Marshal(map[string]any{"metadata": cur})
 		f.putJSON(path, string(raw))
-		got, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
+		got, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.ResourceVersion != "8" || len(got.ManagedFields) != 3 {
+		if !wrote || got.ResourceVersion != "8" || len(got.ManagedFields) != 3 {
 			t.Fatalf("after = %+v", got)
 		}
 		apply := got.ManagedFields[0]
@@ -142,8 +142,8 @@ func TestUpgradeToolFieldOwnership(t *testing.T) {
 		}}
 		raw, _ := json.Marshal(map[string]any{"metadata": cur})
 		f.putJSON(path, string(raw))
-		got, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
-		if err != nil || len(got.ManagedFields) != 1 || got.ManagedFields[0].Operation != "Apply" || !got.OwnsFieldPath([]string{envkit.ToolFieldManager}, "f:spec", "f:ports") {
+		got, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
+		if err != nil || !wrote || len(got.ManagedFields) != 1 || got.ManagedFields[0].Operation != "Apply" || !got.OwnsFieldPath([]string{envkit.ToolFieldManager}, "f:spec", "f:ports") {
 			t.Fatalf("after = %+v, %v", got, err)
 		}
 	})
@@ -154,8 +154,8 @@ func TestUpgradeToolFieldOwnership(t *testing.T) {
 			{Manager: envkit.ToolFieldManager, Operation: "Apply", APIVersion: "v1", FieldsV1: fields("f:ports")},
 			{Manager: envkit.LegacyPostManager, Operation: "Update", APIVersion: "v1", FieldsV1: fields("f:selector")},
 		}}
-		got, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
-		if err != nil || got.ResourceVersion != "3" || len(f.requests) != 0 {
+		got, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
+		if err != nil || wrote || got.ResourceVersion != "3" || len(f.requests) != 0 {
 			t.Fatalf("after = %+v, %v, requests %v", got, err, f.requests)
 		}
 	})
@@ -169,7 +169,7 @@ func TestUpgradeToolFieldOwnership(t *testing.T) {
 		stored.ResourceVersion = "4"
 		raw, _ := json.Marshal(map[string]any{"metadata": stored})
 		f.putJSON(path, string(raw))
-		if _, err := envkit.UpgradeToolFieldOwnership(c, path, cur); !kube.IsK8sError(err, 409) {
+		if _, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, cur); wrote || !kube.IsK8sError(err, 409) {
 			t.Fatalf("err = %v, want 409", err)
 		}
 		if ensureMap(f.get(path), "metadata")["resourceVersion"] != "4" {
@@ -194,7 +194,8 @@ func specsOf(f *resourceFake, paths ...string) string {
 }
 
 // Every write of a setup is sent as a server-side dry run first, so an
-// object the API server rejects changes nothing (seen live: before, the
+// object the API server rejects changes nothing but the field-ownership
+// records the dry runs moved, which the message names (seen live: before, the
 // PVC, Secret and NetworkPolicy were applied before the Deployment apply
 // failed, and the NetworkPolicy then blocked the admin UI SeaweedFS still
 // served).
@@ -215,9 +216,12 @@ func TestSetupS3Storage_DryRunFailureChangesNothing(t *testing.T) {
 	f.mu.Unlock()
 
 	resp, _ := SetupS3Storage(c)
-	if resp.Success || !strings.Contains(resp.Message, "The API server rejects Deployment") || !strings.Contains(resp.Message, "Nothing was changed") {
+	if resp.Success || !strings.Contains(resp.Message, "The API server rejects Deployment") {
 		t.Fatalf("setup = %s (%s)", resp.Message, resp.ErrorCode)
 	}
+	// The dry runs moved the field ownership of the objects they reached,
+	// which the message names instead of "Nothing was changed".
+	discloses(t, resp.Message, "records of PersistentVolumeClaim seaweedfs/seaweedfs-data, Secret seaweedfs/seaweedfs-s3-credentials, NetworkPolicy seaweedfs/seaweedfs-ingress and Deployment seaweedfs/seaweedfs to server-side apply.")
 	if after := specsOf(f, paths...); after != before {
 		t.Errorf("objects changed:\nbefore %s\nafter  %s", before, after)
 	}

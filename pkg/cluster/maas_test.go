@@ -53,7 +53,10 @@ func newMaaSCluster(t *testing.T) *modelsCluster {
 		// CloudNativePG is installed: its API group is served.
 		"/apis/postgresql.cnpg.io": `{"kind":"APIGroup","name":"postgresql.cnpg.io","versions":[{"groupVersion":"postgresql.cnpg.io/v1","version":"v1"}],"preferredVersion":{"groupVersion":"postgresql.cnpg.io/v1","version":"v1"}}`}
 	// The operators' controllers run (a served API alone is not an
-	// installed operator: CRDs stay after an uninstall).
+	// installed operator: CRDs stay after an uninstall). Connectivity Link
+	// runs by its controller here, without the models fixture's CSV: the
+	// MaaS tests put the CSV of the version they test.
+	f.deleteObject(testRHCLCSV)
 	f.putJSON("/apis/apps/v1/namespaces/openshift-operators/deployments/kuadrant-operator-controller-manager", `{}`)
 	f.putJSON("/apis/apps/v1/namespaces/cnpg-system/deployments/cnpg-controller-manager", `{}`)
 	f.putJSON("/api/v1/namespaces/kuadrant-system/services/authorino-authorino-authorization", `{"metadata":{"annotations":{"service.beta.openshift.io/serving-cert-secret-name":"authorino-server-cert"}}}`)

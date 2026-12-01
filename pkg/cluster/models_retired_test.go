@@ -330,7 +330,9 @@ func TestUserProjectModel_RetiredSetUpAgainNeverCreates(t *testing.T) {
 // A model changed by someone else while it is set up again (here a
 // cluster-admin turns token authentication on, same UID) is not written
 // over with the stale plan: its token authentication stays on, nothing is
-// retried, and the run says to review it and try again.
+// retried, and the run says to review it and try again. The model was
+// created by POST, so the preflight moved the tool's field ownership,
+// which the run names.
 func TestUserProjectModel_RetiredSetUpAgainStopsWhenTheModelChanged(t *testing.T) {
 	mc := newModelsCluster(t)
 	refuseFactsToTheUser(mc)
@@ -343,7 +345,7 @@ func TestUserProjectModel_RetiredSetUpAgainStopsWhenTheModelChanged(t *testing.T
 		mc.f.bumpRV(meta)
 	})
 	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name})
-	if res.Success || !strings.Contains(res.Message, "changed while it was being set up again, so it was not written over. Review it and try again. Nothing was changed.") {
+	if res.Success || !strings.Contains(res.Message, "changed while it was being set up again, so it was not written over. Review it and try again. This tool changed nothing in the configuration of LLMInferenceService proj/qwen3-1-7b"+ownershipMovedWords) {
 		t.Fatalf("%+v", res)
 	}
 	ann := mc.f.get(path)["metadata"].(map[string]any)["annotations"].(map[string]any)
@@ -402,7 +404,7 @@ func TestRetiredSetUpAgain_RefusesAReplacedModel(t *testing.T) {
 			"spec": map[string]any{"model": map[string]any{"name": "theirs"}}}
 	})
 	res, _ := runModels(t, mc.c, req)
-	if res.Success || !strings.Contains(res.Message, "changed while it was being set up again, so it was not written over. Review it and try again. Nothing was changed.") {
+	if res.Success || !strings.Contains(res.Message, "changed while it was being set up again, so it was not written over. Review it and try again. This tool changed nothing in the configuration of LLMInferenceService proj/qwen3-1-7b"+ownershipMovedWords) {
 		t.Fatalf("%+v", res)
 	}
 	got := mc.f.get(path)

@@ -968,8 +968,9 @@ func (p *MaaSDBPlan) connURL(c *kube.Client) (string, error) {
 
 // dryRun checks every write of the database with the API server, where its
 // namespace (and CloudNativePG's API) exist already.
-// Its error may quote what was sent: callers redact it (p.redact).
-func (p *MaaSDBPlan) dryRun(c *kube.Client) (string, error) {
+// Its error may quote what was sent: callers redact it (p.redact). A
+// field-ownership move it makes is noted in moved.
+func (p *MaaSDBPlan) dryRun(c *kube.Client, moved *envkit.MovedRecords) (string, error) {
 	ns := p.state.ns
 	if p.cnpgPlan != nil {
 		if _, err := envkit.CreateOperatorObjects(c, p.cnpgPlan, true); err != nil {
@@ -992,7 +993,7 @@ func (p *MaaSDBPlan) dryRun(c *kube.Client) (string, error) {
 		}
 		for _, k := range []string{"PostgresDeployment", "PostgresService"} {
 			meta, found := p.state.poc[k]
-			if _, err := ensureMaaSDBObject(c, k, ns, maasPOCObject(k, ns, p.image, p.state.credsUID), meta, found, true); err != nil {
+			if _, err := ensureMaaSDBObject(c, k, ns, maasPOCObject(k, ns, p.image, p.state.credsUID), meta, found, true, moved); err != nil {
 				return maasDesc(k, ns), err
 			}
 		}
@@ -1001,7 +1002,7 @@ func (p *MaaSDBPlan) dryRun(c *kube.Client) (string, error) {
 		if !p.cnpgServed {
 			return "", nil
 		}
-		if _, err := ensureMaaSDBObject(c, "Cluster", ns, maasDBClusterObject(ns), p.state.cluster, p.state.clusterFound, true); err != nil {
+		if _, err := ensureMaaSDBObject(c, "Cluster", ns, maasDBClusterObject(ns), p.state.cluster, p.state.clusterFound, true, moved); err != nil {
 			return maasDesc("Cluster", ns), err
 		}
 		secretURL = "postgresql://dry-run@localhost/maas?sslmode=require"
@@ -1010,17 +1011,18 @@ func (p *MaaSDBPlan) dryRun(c *kube.Client) (string, error) {
 	default:
 		return "", nil
 	}
-	if _, err := ensureMaaSDBObject(c, "Secret", ns, maasDBConfigObject(ns, secretURL), p.state.secret, p.state.secretFound, true); err != nil {
+	if _, err := ensureMaaSDBObject(c, "Secret", ns, maasDBConfigObject(ns, secretURL), p.state.secret, p.state.secretFound, true, moved); err != nil {
 		return maasDesc("Secret", ns), err
 	}
 	return "", nil
 }
 
 // ensureMaaSDBObject creates or updates one of the database's objects
-// (only this tool's).
-func ensureMaaSDBObject(c *kube.Client, kind, ns string, obj map[string]any, cur kube.ObjectMeta, found, dryRun bool) (kube.ObjectMeta, error) {
+// (only this tool's); a field-ownership move it makes is noted in moved
+// (nil: not noted).
+func ensureMaaSDBObject(c *kube.Client, kind, ns string, obj map[string]any, cur kube.ObjectMeta, found, dryRun bool, moved *envkit.MovedRecords) (kube.ObjectMeta, error) {
 	read := func() (kube.ObjectMeta, bool, error) { return kube.ReadObjectMeta(c, maasObjectPath(kind, ns)) }
-	_, written, _, err := envkit.EnsureToolObject(c, maasDesc(kind, ns), maasObjectPath(kind, ns), maasCreatePath(kind, ns), obj, cur, found, read, ToolOwned, dryRun)
+	_, written, _, err := envkit.EnsureToolObject(c, maasDesc(kind, ns), maasObjectPath(kind, ns), maasCreatePath(kind, ns), obj, cur, found, read, ToolOwned, dryRun, moved)
 	return written, err
 }
 
@@ -1138,7 +1140,7 @@ func (m *Run) makeDatabase(rec *MaaSRecord, p *MaaSDBPlan, maasOn, switching boo
 		}
 		for _, k := range []string{"PostgresDeployment", "PostgresService"} {
 			meta, found := st.poc[k]
-			if _, err := ensureMaaSDBObject(c, k, ns, maasPOCObject(k, ns, p.image, credsUID), meta, found, false); err != nil {
+			if _, err := ensureMaaSDBObject(c, k, ns, maasPOCObject(k, ns, p.image, credsUID), meta, found, false, nil); err != nil {
 				return m.Fail("database", p.Redact(fmt.Sprintf("Failed to apply %s: %v. Run it again to continue.", maasDesc(k, ns), err)), MaaSWriteCode(err), "db apply failed")
 			}
 			m.Logs = append(m.Logs, "OK: "+maasDesc(k, ns))
@@ -1158,7 +1160,7 @@ func (m *Run) makeDatabase(rec *MaaSRecord, p *MaaSDBPlan, maasOn, switching boo
 			return m.Fail("database", fmt.Sprintf("%s exists and was not created by this tool, so it is left alone. Create Secret %s/%s for it yourself, or remove it.", maasDesc("Cluster", ns), ns, maasDBConfigSecret), "not_managed", "db foreign")
 		}
 		m.Step("database", "running", fmt.Sprintf("Creating a one-instance CloudNativePG database %s/%s (for development and test)", ns, maasDBCluster))
-		if _, err := ensureMaaSDBObject(c, "Cluster", ns, maasDBClusterObject(ns), st.cluster, st.clusterFound, false); err != nil {
+		if _, err := ensureMaaSDBObject(c, "Cluster", ns, maasDBClusterObject(ns), st.cluster, st.clusterFound, false, nil); err != nil {
 			return m.Fail("database", fmt.Sprintf("Failed to apply %s: %v.", maasDesc("Cluster", ns), err), MaaSWriteCode(err), "db apply failed")
 		}
 		m.Step("database", "running", "Waiting for the database to start (usually 1 to 2 minutes)")
@@ -1196,7 +1198,7 @@ func (m *Run) writeDBConfig(rec *MaaSRecord, p *MaaSDBPlan, st maasDBState, maas
 		}
 		meta["annotations"] = ann
 	}
-	written, err := ensureMaaSDBObject(c, "Secret", ns, obj, st.secret, st.secretFound, false)
+	written, err := ensureMaaSDBObject(c, "Secret", ns, obj, st.secret, st.secretFound, false, nil)
 	if err != nil {
 		return m.Fail("database", p.Redact(fmt.Sprintf("Failed to write Secret %s/%s: %v.", ns, maasDBConfigSecret, err), connURL), MaaSWriteCode(err), "secret apply failed")
 	}
@@ -1359,8 +1361,8 @@ func (m *Run) changeDatabase(req *types.MaaSDatabaseRequest) (*types.OperationRe
 	if why := maasDBNotReady(c, p.state); why != "" {
 		return m.Fail("check", why+" Set up finishes it; Change database runs only from a database that runs. Nothing was changed.", "not_ready", "database not ready")
 	}
-	if what, err := p.dryRun(c); err != nil {
-		return m.Fail("check", p.Redact(fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.%s", what, err, kube.TemplateHint(err))), MaaSWriteCode(err), "dry run failed")
+	if what, err := p.dryRun(c, &m.moved); err != nil {
+		return m.Fail("check", p.Redact(fmt.Sprintf("The API server rejects %s: %v. %s%s", what, err, m.NothingChanged(), kube.TemplateHint(err))), MaaSWriteCode(err), "dry run failed")
 	}
 	m.Step("check", "success", fmt.Sprintf("MaaS can switch from %s to %s.", maasDBKindText(old), maasDBKindText(p.target)))
 	if r, err := m.ensureCNPG(&rec, p); r != nil || err != nil {

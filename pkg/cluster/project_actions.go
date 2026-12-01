@@ -143,7 +143,24 @@ type ProjectAction struct {
 	// requests carry: a choice may need no request of its own (the
 	// teardown that keeps the storage, the sample without a rollback).
 	Targets []string
+	// Prerequisites names the cluster check its gate runs
+	// (ProjectFeatureBlock) when it is not its Feature's: a model's deploy
+	// checks KServe's dependency check as the deploy itself does.
+	Prerequisites string
 }
+
+// PrerequisitesKey names the cluster check of a's gate
+// (ProjectFeatureBlock): its Prerequisites, else its Feature.
+func (a ProjectAction) PrerequisitesKey() string {
+	if a.Prerequisites != "" {
+		return a.Prerequisites
+	}
+	return a.Feature
+}
+
+// modelSetupPrerequisites is the cluster check of a model's deploy:
+// serving.ProjectModelsBlock.
+const modelSetupPrerequisites = "models.setup"
 
 func scanned(verb, group, resource, name, scope string) ProjectRequest {
 	return ProjectRequest{Verb: verb, Group: group, Resource: resource, Name: name, Scope: scope}
@@ -344,7 +361,7 @@ var projectActions = []ProjectAction{
 	// the gateway or with token authentication a cluster-admin's (the
 	// Models tab). The delete leaves token objects a cluster-admin's setup
 	// made to garbage collection, so it needs no rights on them.
-	{ID: "models.setup", Feature: "models", Action: serving.ProjectModelSetup, Label: "Deploy a model", ForUsers: true, Requests: modelSetupScanned},
+	{ID: "models.setup", Feature: "models", Action: serving.ProjectModelSetup, Label: "Deploy a model", ForUsers: true, Requests: modelSetupScanned, Prerequisites: modelSetupPrerequisites},
 	{ID: "models.teardown", Feature: "models", Action: serving.ProjectModelTeardown, Label: "Delete a model", ForUsers: true, Requests: joinRequests(
 		perModel("delete"),
 		perModel("get"),
@@ -838,7 +855,14 @@ func projectFeatureComponents(feature string) []envkit.FeatureComponent {
 // envkit.ErrorCodePrerequisitesUnknown when the DataScienceCluster cannot
 // be read: fail closed), "" when they may. It reads the
 // DataScienceCluster with the facts client (envkit.SetupComponentBlock).
+// feature is an action's PrerequisitesKey: a model's deploy is refused as
+// its own check refuses it (serving.ProjectModelsBlock: KServe off, its
+// dependency check not run yet, or naming what Set up what Models needs
+// installs), in the words a project user may read.
 func ProjectFeatureBlock(c *Client, feature string) (string, string) {
+	if feature == modelSetupPrerequisites {
+		return serving.ProjectModelsBlock(c)
+	}
 	for _, fc := range projectFeatureComponents(feature) {
 		if reason, code := envkit.SetupComponentBlock(c, fc); reason != "" {
 			return reason, code

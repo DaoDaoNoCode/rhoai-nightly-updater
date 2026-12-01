@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
@@ -14,18 +13,30 @@ import (
 // Connectivity Link that KServe's dependency check names is installed for
 // a model reached through a gateway or MaaS; for one reached inside the
 // cluster it is a note (the part is ready). cert-manager is installed
-// whatever the exposure.
+// whatever the exposure. Every operator Set up waits for KServe to see is
+// one it plans up front, for every exposure a request may name: nothing
+// is left to install once KServe names it.
 func TestDependencyInstalls_ByExposure(t *testing.T) {
-	msg := "Red Hat Connectivity Link not installed; cert-manager operator not installed"
-	named := components.ParseMissingDependencies(msg)
 	has := func(ops []envkit.OperatorSpec, id string) bool {
 		return slices.ContainsFunc(ops, func(o envkit.OperatorSpec) bool { return o.ID == id })
 	}
 	for exposure, rhcl := range map[string]bool{"": false, serving.ExposureInternal: false, serving.ExposureDefault: true, serving.ExposureGateway: true, serving.ExposureMaaS: true} {
+		if !serving.ValidExposure(exposure) {
+			t.Fatalf("%q is not a valid exposure", exposure)
+		}
 		fs := featureSetupFor("models", exposure)
-		ops := withNamedDependencies(fs.operators, named, fs.dependencyInstalls)
-		if has(ops, serving.RHCLOperator.ID) != rhcl || !has(ops, serving.CertManagerOperator.ID) {
-			t.Errorf("%q: operators %v", exposure, ops)
+		if has(fs.operators, serving.RHCLOperator.ID) != rhcl || !has(fs.operators, serving.CertManagerOperator.ID) {
+			t.Errorf("%q: operators %v", exposure, fs.operators)
+		}
+		for _, dep := range fs.dependencyInstalls {
+			if !has(fs.operators, dep.ID) {
+				t.Errorf("%q: Set up waits for %s but does not plan it", exposure, dep.ID)
+			}
+		}
+	}
+	for _, fs := range featureSetups {
+		if fs.dependency != "" && fs.id != "models" {
+			t.Errorf("%s has a dependency condition: its installs need the same check", fs.id)
 		}
 	}
 	fs := featureSetupFor("models", serving.ExposureInternal)

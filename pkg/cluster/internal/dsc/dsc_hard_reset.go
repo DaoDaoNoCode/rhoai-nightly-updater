@@ -770,7 +770,7 @@ func PendingHardResetToken(rec *types.DSCHardResetRecord, action, uid string) st
 func finishAction(rec *types.DSCHardResetRecord, live *kube.ObjectMeta) (action, refusal, code string) {
 	if live == nil {
 		if rec.Phase != "" {
-			return "", "The recorded hard reset already created its DataScienceCluster, which is gone now. Create the DataScienceCluster again with Create DataScienceCluster. Nothing was changed.", "conflict"
+			return "", "The recorded hard reset already created its DataScienceCluster, which is gone now, so Finish creates nothing. Create DataScienceCluster creates the release default again, without the old name and namespaces. Nothing was changed.", "conflict"
 		}
 		return FinishCreate, "", ""
 	}
@@ -826,7 +826,8 @@ func earlierCreateMayBeStored(rec *types.DSCHardResetRecord) bool {
 }
 
 // PendingHardReset is the recorded hard reset the Components page offers to
-// finish: while no DataScienceCluster exists, or while the one it created
+// finish, as finishAction decides: while no DataScienceCluster exists and
+// the reset never created one (once it did, only Dismiss), or while the one it created
 // (live) exists and only its marks are left to put back: the record says so
 // (Phase DSCHardResetRestoring, its UID), or the run stopped before it
 // recorded that and the DSC carries the reset's create id (Adopt). live is
@@ -847,13 +848,18 @@ func PendingHardReset(c *kube.Client, live *kube.ObjectMeta) (*types.DSCPendingH
 		p.DismissBlocked = "An operation is running on this cluster. Dismiss the hard reset after it finishes."
 	}
 	p.CanDismiss = p.DismissBlocked == ""
+	action, refusal, _ := finishAction(rec, live)
 	if live == nil {
-		// Offered while no DSC exists, also when Finish then says why not.
-		p.Token = PendingHardResetToken(rec, FinishCreate, "")
+		// While no DSC exists, Finish is offered only when it would create
+		// one; otherwise the record can only be dismissed.
 		p.EarlierCreatePending = earlierCreateMayBeStored(rec)
+		if refusal != "" {
+			p.Blocked = strings.TrimSuffix(refusal, " Nothing was changed.")
+			return p, nil
+		}
+		p.Token = PendingHardResetToken(rec, action, "")
 		return p, nil
 	}
-	action, refusal, _ := finishAction(rec, live)
 	switch {
 	case refusal != "" && live.UID == rec.OldUID && (live.DeletionTimestamp != "" || st.Locked):
 		// The DSC the reset deletes is going, or the reset still runs:

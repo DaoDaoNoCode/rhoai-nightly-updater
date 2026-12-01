@@ -187,7 +187,7 @@ func (m *Run) setupDryRuns(k maasSetupChecks) (*types.OperationResponse, error) 
 	rhclPlan, kq, kVersion, kuadrantNS, infra, infraFound := k.rhclPlan, k.kq, k.kVersion, k.kuadrantNS, k.infra, k.infraFound
 	dbPlan, gwPlan, foreignGW, needDSC := k.dbPlan, k.gwPlan, k.foreignGW, k.needDSC
 	dry := func(what string, err error) (*types.OperationResponse, error) {
-		return m.Fail("check", fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.%s", what, err, kube.TemplateHint(err)), MaaSWriteCode(err), "dry run failed")
+		return m.Fail("check", fmt.Sprintf("The API server rejects %s: %v. %s%s", what, err, m.NothingChanged(), kube.TemplateHint(err)), MaaSWriteCode(err), "dry run failed")
 	}
 	if rhclPlan != nil {
 		if _, err := envkit.CreateOperatorObjects(c, rhclPlan, true); err != nil {
@@ -213,8 +213,8 @@ func (m *Run) setupDryRuns(k maasSetupChecks) (*types.OperationResponse, error) 
 			return dry("namespace "+infra, err)
 		}
 	}
-	if what, err := dbPlan.dryRun(c); err != nil {
-		return m.Fail("check", dbPlan.Redact(fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.%s", what, err, kube.TemplateHint(err))), MaaSWriteCode(err), "dry run failed")
+	if what, err := dbPlan.dryRun(c, &m.moved); err != nil {
+		return m.Fail("check", dbPlan.Redact(fmt.Sprintf("The API server rejects %s: %v. %s%s", what, err, m.NothingChanged(), kube.TemplateHint(err))), MaaSWriteCode(err), "dry run failed")
 	}
 	if !foreignGW {
 		if msg, code := m.applyGateway(gwPlan, true); msg != "" {
@@ -243,7 +243,7 @@ func (m *Run) setupRHCL(rec *MaaSRecord, rhcl envkit.OperatorState, rhclPlan *en
 		m.Step("rhcl", "running", fmt.Sprintf("Installing Red Hat Connectivity Link %s (channel %s) from redhat-operators", rhclPlan.Head, rhclPlan.Channel))
 		rec.setShared("rhcl", fmt.Sprintf("Subscription %s/%s, channel %s", RHCLOperator.Namespace, RHCLOperator.SubName, rhclPlan.Channel))
 		if err := WriteMaaSRecord(c, *rec); err != nil {
-			return m.Fail("rhcl", err.Error()+" Nothing was changed.", kube.ErrorCodeFromK8sErr(err), "record write failed")
+			return m.Fail("rhcl", err.Error()+" "+m.NothingChanged(), kube.ErrorCodeFromK8sErr(err), "record write failed")
 		}
 		made, err := envkit.CreateOperatorObjects(c, rhclPlan, false)
 		for _, d := range made {

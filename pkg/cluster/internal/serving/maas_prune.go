@@ -412,7 +412,7 @@ func updateToolObject(c *kube.Client, desc, path string, obj map[string]any, cur
 		if current.Terminating() {
 			return fmt.Errorf("%s is being deleted", desc)
 		}
-		upgraded, err := envkit.UpgradeToolFieldOwnership(c, path, current)
+		upgraded, _, err := envkit.UpgradeToolFieldOwnership(c, path, current)
 		if err == nil {
 			current = upgraded
 			guarded := make(map[string]any, len(obj))

@@ -5,7 +5,8 @@
       "label": "Set up the workbench",
       "project": "team-a",
       "scope": "project",
-      "startedAt": "2026-11-20T14:05:00Z"
+      "startedAt": "2026-11-20T14:05:00Z",
+      "type": "workbench"
     },
     {
       "id": "op-own",
@@ -13,7 +14,8 @@
       "own": true,
       "project": "team-b",
       "scope": "project",
-      "startedAt": "2026-11-20T14:05:00Z"
+      "startedAt": "2026-11-20T14:05:00Z",
+      "type": "workbench"
     }
   ],
   "running": false,

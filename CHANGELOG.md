@@ -730,6 +730,40 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Deploy a model and the recipe's Model step are off while a model's setup
+  would refuse.** A project's capabilities checked only that KServe is
+  turned on, so both looked allowed while KServe had not run its dependency
+  check yet, or named cert-manager, and the setup then refused. They now use
+  the setup's own check and give its reason, in the same words; a model
+  reached inside the cluster still deploys when KServe names only
+  Connectivity Link or an operator this tool does not install.
+- **A run that stops before its writes no longer says "Nothing was changed"
+  when it moved field-ownership records.** Before checking an object this
+  tool created, a run moves the tool's own field-ownership record of it to
+  server-side apply, for real, so the API server's dry run tests the write
+  that follows. When a dry run is refused, the project user cancels before
+  the write, or a later check stops the run, the message now says that this
+  tool changed no configuration and only moved those records, naming the
+  objects. This covers models, the inference gateway (with a model, both are
+  named), MaaS (Set up, publish, Change who can use them, the limit, Change
+  database), S3 storage (Set up, Secure, pipeline servers on it or on a
+  project's own storage, a project's S3 storage) and usage logs. An object
+  moved by an earlier run still gets "Nothing was changed".
+- **A hard reset whose new DataScienceCluster was deleted offers only
+  Dismiss.** When a hard reset had created its DataScienceCluster and that
+  one was deleted later, the Components page said the reset never created
+  a replacement and offered **Finish the hard reset**, which the server then
+  refused. The page now offers what the server does: it says the reset's
+  DataScienceCluster is gone, that **Create DataScienceCluster** creates the
+  release default again without the old name and namespaces, and offers
+  **Dismiss this hard reset**.
+- **View progress lands on the part the action works on.** A user's View
+  progress on a project action's banner opened their Environment page at the
+  top. It now scrolls to the card the action acts on (Models for a model's
+  deploy, Workbench for a workbench action, the recipe card for a project
+  recipe, and so on) and moves the focus to its heading. For this,
+  `GET /api/operation` now gives each project action's operation type
+  (`type`) in a user's answer too; it says nothing the label does not.
 - **Deploy a model and the recipe's Model step give the real reason they are
   off.** When the whole action was refused (a prerequisite missing, a cluster
   operation running, the project being deleted), they said that what you may
@@ -755,14 +789,14 @@ install shows "deployment is out of date" until it is redeployed.
 - **Models prerequisites follow KServe's dependency check.** On RHOAI 3.7
   KServe's dependency check names Red Hat Connectivity Link for every
   LLMInferenceService, inside the cluster too, and **Set up what Models
-  needs** then said it was set up without a word about it. Set up now reads
-  the check again once KServe runs and installs what it names that the
-  chosen way of reaching a model uses: cert-manager always, Connectivity
-  Link for a gateway or MaaS. A model reached inside the cluster does not
-  use Connectivity Link (live on 3.7: it is Ready and answers without it),
-  so Set up and the tab say KServe reports it not installed, as a note.
-  What the check names that this tool does not install is a note for a
-  cluster-admin too. Set up waits until KServe has run the check (and
+  needs** then said it was set up without a word about it. Set up now
+  installs up front what the check can name that the chosen way of reaching
+  a model uses, and waits until KServe sees it: cert-manager always,
+  Connectivity Link for a gateway or MaaS. A model reached inside the
+  cluster does not use Connectivity Link (live on 3.7: it is Ready and
+  answers without it), so Set up and the tab say KServe reports it not
+  installed, as a note. What the check names that this tool does not
+  install is a note for a cluster-admin too. Set up waits until KServe has run the check (and
   fails, without naming anything to install, when it does not run in
   time). A model setup while KServe is still starting says so ("try again
   in a few minutes") instead of naming missing dependencies.

@@ -68,6 +68,9 @@ func SecureS3(c *kube.Client, removeLeftover []string, onStep func(types.UpdateS
 		return &types.OperationResponse{Success: false, Message: msg, Logs: logs, ErrorCode: code}
 	}
 	unchanged := " Nothing was changed."
+	// moved: the Secrets whose field ownership the dry runs moved
+	// (envkit.MovedRecords); after them a stop says so instead.
+	var moved envkit.MovedRecords
 	fail := func(msg, code, activity string) *types.OperationResponse {
 		return stop(SecureStepCheck, msg, code, activity)
 	}
@@ -108,12 +111,12 @@ func SecureS3(c *kube.Client, removeLeftover []string, onStep func(types.UpdateS
 		project := d.Meta.Namespace
 		name := project + "/" + d.Meta.Name
 		for _, secretName := range []string{DSPASecretName, ConnectionSecretName} {
-			msg, code, activity := checkProjectSecret(c, d, secretName)
+			msg, code, activity := checkProjectSecret(c, d, secretName, &moved)
 			if msg == "" {
 				continue
 			}
 			if !ep.Secured {
-				return fail(msg+unchanged, code, activity), nil
+				return fail(msg+" "+moved.Text(), code, activity), nil
 			}
 			blocked[name] = msg
 			break
@@ -174,7 +177,7 @@ func SecureS3(c *kube.Client, removeLeftover []string, onStep func(types.UpdateS
 		step(SecureStepRollout, "running", "Rolling out a new admin key and turning on per-server keys")
 		keys, err := newAdminKeys(c)
 		if err != nil {
-			return stop(SecureStepRollout, fmt.Sprintf("Cannot make the new admin key: %v.%s", err, unchanged), "internal", "keys"), nil
+			return stop(SecureStepRollout, fmt.Sprintf("Cannot make the new admin key: %v. %s", err, moved.Text()), "internal", "keys"), nil
 		}
 		res := setupS3Storage(c, keys, &opLog{observe: func(line string) { step(SecureStepRollout, "running", line) }}, s3RetrySecure, true)
 		if !res.Success {
@@ -373,7 +376,7 @@ var secureServerBudget = 5 * time.Minute
 // checkProjectSecret checks one of a recorded pipeline server's Secrets
 // for Secure S3 storage: readable, this tool's, and its write accepted (a
 // dry run). It returns why not, or "".
-func checkProjectSecret(c *kube.Client, d DSPA, name string) (msg, code, activity string) {
+func checkProjectSecret(c *kube.Client, d DSPA, name string, moved *envkit.MovedRecords) (msg, code, activity string) {
 	project := d.Meta.Namespace
 	cur, err := readProjectS3Secret(c, project, name)
 	if err != nil {
@@ -388,7 +391,7 @@ func checkProjectSecret(c *kube.Client, d DSPA, name string) (msg, code, activit
 	}
 	setDSPAOwner(obj, d.Meta.Name, d.Meta.UID)
 	s := &projectSecret{c: c, project: project, name: name, obj: obj, meta: cur.meta, found: cur.found}
-	if _, err := writeProjectSecret(s, projectSecretPath(project, name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", project, "")), true); err != nil {
+	if _, err := writeProjectSecret(s, projectSecretPath(project, name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", project, "")), true, moved); err != nil {
 		msg, code := pipelineWriteFailure(fmt.Sprintf("secret %s", name), project, err)
 		return msg, code, "secret dry run failed"
 	}

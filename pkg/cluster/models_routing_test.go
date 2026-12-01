@@ -42,12 +42,18 @@ const testModelToken = "model-own-token"
 
 const kuadrantGroupDoc = `{"kind":"APIGroup","name":"kuadrant.io","versions":[{"groupVersion":"kuadrant.io/v1","version":"v1"},{"groupVersion":"kuadrant.io/v1beta1","version":"v1beta1"}],"preferredVersion":{"groupVersion":"kuadrant.io/v1","version":"v1"}}`
 
+// testRHCLCSV is Connectivity Link's CSV: the operator installed from
+// OperatorHub (envkit.ReadOperator).
+const testRHCLCSV = "/apis/operators.coreos.com/v1alpha1/namespaces/kuadrant-system/clusterserviceversions/rhcl-operator.v1.5.0"
+
 // simulateRouting gives a models cluster what routing needs: Connectivity
-// Link's API and its Kuadrant CR, gateways whose status shows in lists,
-// token Secrets the token controller has filled, and a model that answers.
+// Link installed (its CSV), its API and its Kuadrant CR, gateways whose
+// status shows in lists, token Secrets the token controller has filled,
+// and a model that answers.
 func simulateRouting(t *testing.T, mc *modelsCluster) {
 	t.Helper()
 	f := mc.f
+	f.putJSON(testRHCLCSV, `{"status":{"phase":"Succeeded"}}`)
 	f.putJSON("/apis/kuadrant.io/v1beta1/namespaces/kuadrant-system/kuadrants/kuadrant", `{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
 	f.fail["GET /apis/kuadrant.io/v1/kuadrants"] = 404
 	if f.groups == nil {
@@ -95,6 +101,7 @@ func simulateRouting(t *testing.T, mc *modelsCluster) {
 func withoutKuadrant(mc *modelsCluster) {
 	delete(mc.f.groups, "/apis/kuadrant.io")
 	delete(mc.f.objects, fakeKey{gv: "kuadrant.io/v1beta1", ns: "kuadrant-system", plural: "kuadrants", name: "kuadrant"})
+	mc.f.deleteObject(testRHCLCSV)
 }
 
 func (s *modelCallSim) sent() []string {

@@ -210,6 +210,15 @@ func projectModelsBlock(c *kube.Client) (msg, code, note string) {
 	return ProjectDependencyWords, "prerequisites", ""
 }
 
+// ProjectModelsBlock is projectModelsBlock without its note: why no model
+// can be deployed in a project, with its errorCode, or "". The gate and the
+// capabilities of a model's deploy (models.setup) refuse with it, so they
+// decide as the setup's check does, in the same words.
+func ProjectModelsBlock(c *kube.Client) (msg, code string) {
+	msg, code, _ = projectModelsBlock(c)
+	return msg, code
+}
+
 // check plans the model (no write): the project, model serving, the API,
 // the CPU preset, the model of that name and how it is reached, the image,
 // the hardware profile, room and quota, the records' caps.
@@ -337,10 +346,11 @@ func (r *projectModelRun) dryRunModel(p *modelPlan) (*types.OperationResponse, e
 }
 
 // beforeWrite is the safe point before the first write: a cancel there
-// leaves nothing.
-func (r *projectModelRun) beforeWrite() (*types.OperationResponse, error) {
+// leaves nothing but the field-ownership upgrade of p's model, when the
+// dry run made it (modelPlan.nothingChanged says which).
+func (r *projectModelRun) beforeWrite(p *modelPlan) (*types.OperationResponse, error) {
 	if cancel := record.CancelRequested(r.c); cancel != nil {
-		return r.cancelled("model", cancel, "Nothing was changed.")
+		return r.cancelled("model", cancel, p.nothingChanged())
 	}
 	return nil, nil
 }
@@ -369,7 +379,7 @@ func (r *projectModelRun) setup() (*types.OperationResponse, error) {
 		return res, err
 	}
 	r.step("check", "success", strings.TrimSpace("Everything the model needs is there. "+strings.Join(notes, " ")))
-	if res, err := r.beforeWrite(); res != nil || err != nil {
+	if res, err := r.beforeWrite(p); res != nil || err != nil {
 		return res, err
 	}
 	if res, err := r.applyModel(p); res != nil || err != nil {

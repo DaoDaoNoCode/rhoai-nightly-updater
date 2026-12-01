@@ -12,13 +12,14 @@ import {
   StackItem,
 } from "@patternfly/react-core";
 import CubesIcon from "@patternfly/react-icons/dist/esm/icons/cubes-icon";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { getDSProjects, toApiError, type ApiError } from "../services/api";
 import { PageHeader } from "../components/PageHeader";
 import { LoadErrorAlert } from "../components/LoadErrorAlert";
 import { PageErrorState, PageLoading } from "../components/PageStates";
 import { ProjectSelect } from "../components/environment/ProjectSelect";
 import { UserProjectView } from "../components/environment/UserProjectView";
+import { landingTarget, useLandOnHeading } from "../components/environment/partHeadings";
 import { useOperation } from "../state/AppState";
 
 /**
@@ -32,6 +33,12 @@ import { useOperation } from "../state/AppState";
  */
 export const UserEnvironmentPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { hash, key: locationKey, state } = useLocation();
+  const navigate = useNavigate();
+  // The address the page completes with its project (below) continues the navigation it came by: one landing.
+  const navigationKey = (state as { landingKey?: string } | null)?.landingKey ?? locationKey;
+  // View progress of a project action names the part it acts on (#heading): land there as soon as its card shows.
+  useLandOnHeading(landingTarget(hash, navigationKey));
   const [projects, setProjects] = useState<string[] | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
@@ -63,16 +70,14 @@ export const UserEnvironmentPage: React.FC = () => {
   const missing = !!projects && !!urlProject && !projects.includes(urlProject) ? urlProject : null;
   const project = projects?.length ? (urlProject && projects.includes(urlProject) ? urlProject : projects[0]) : null;
   // The project shown when the address names none is written into it (replacing the entry, so Back
-  // is unchanged): the address always says which project shows, as the banners' View progress reads it.
+  // is unchanged), keeping its #heading: the address always says which project shows, as the banners' View progress reads it.
   // A project that is not theirs stays in the address: its notice names it.
   useEffect(() => {
     if (!project || urlProject) return;
-    setSearchParams((params) => {
-      const next = new URLSearchParams(params);
-      next.set("project", project);
-      return next;
-    }, { replace: true });
-  }, [project, urlProject, setSearchParams]);
+    const next = new URLSearchParams(searchParams);
+    next.set("project", project);
+    navigate({ search: `?${next}`, hash }, { replace: true, state: { landingKey: navigationKey } });
+  }, [project, urlProject, searchParams, hash, navigationKey, navigate]);
   // A project action runs there that this page did not start (the banners' View progress opens it).
   const actionRunning = !!project && (server.projectActions ?? []).some((a) => a.project === project);
   const choose = (p: string) => setSearchParams((params) => {

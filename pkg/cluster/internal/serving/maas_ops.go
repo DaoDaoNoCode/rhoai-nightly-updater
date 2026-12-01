@@ -40,7 +40,18 @@ type Run struct {
 	// when this run creates it (never on one that exists): an environment
 	// recipe marks the platform its run created (RunMaaSAnnotated).
 	Annotations map[string]string
+	// moved names the objects whose field ownership this run's dry runs
+	// moved to server-side apply (envkit.MovedRecords).
+	moved envkit.MovedRecords
 }
+
+// Moved is where this run's writes note the field ownership they move
+// (envkit.EnsureToolObject).
+func (m *Run) Moved() *envkit.MovedRecords { return &m.moved }
+
+// NothingChanged ends the message of a run that stopped before its real
+// writes: "Nothing was changed.", or the field ownership its dry runs moved.
+func (m *Run) NothingChanged() string { return m.moved.Text() }
 
 func (m *Run) Step(id, status, msg string) {
 	m.Logs = append(m.Logs, msg)
@@ -334,6 +345,11 @@ func (m *Run) applyGateway(plan *maasGatewayPlan, dryRun bool) (string, string) 
 			query = url.Values{"dryRun": {"All"}}
 		}
 		if _, _, err := m.Client.Do(http.MethodPost, envkit.WithToolFieldManager(rhoai.ClusterPath("gateway.networking.k8s.io/v1", "gatewayclasses", "")), "application/json", data, query); err != nil && !kube.IsK8sConflict(err) {
+			if dryRun {
+				// The dry runs before this one may have moved field
+				// ownership (m.moved): the message says so.
+				return fmt.Sprintf("The API server rejects GatewayClass %s: %v. %s%s", maasGatewayClass, err, m.NothingChanged(), kube.TemplateHint(err)), MaaSWriteCode(err)
+			}
 			return fmt.Sprintf("Failed to create GatewayClass %s: %v.%s", maasGatewayClass, err, kube.TemplateHint(err)), MaaSWriteCode(err)
 		}
 		if !dryRun {
@@ -348,11 +364,11 @@ func (m *Run) applyGateway(plan *maasGatewayPlan, dryRun bool) (string, string) 
 		if kind == "ConfigMap" {
 			owned = ToolOwned
 		}
-		action, meta, found, err := envkit.EnsureToolObject(m.Client, maasDesc(kind, ""), maasObjectPath(kind, ""), maasCreatePath(kind, ""), plan.objects[kind], plan.current[kind], plan.found[kind], read, owned, dryRun)
+		action, meta, found, err := envkit.EnsureToolObject(m.Client, maasDesc(kind, ""), maasObjectPath(kind, ""), maasCreatePath(kind, ""), plan.objects[kind], plan.current[kind], plan.found[kind], read, owned, dryRun, &m.moved)
 		plan.current[kind], plan.found[kind] = meta, found
 		if err != nil {
 			if dryRun {
-				return fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.%s", maasDesc(kind, ""), err, kube.TemplateHint(err)), MaaSWriteCode(err)
+				return fmt.Sprintf("The API server rejects %s: %v. %s%s", maasDesc(kind, ""), err, m.NothingChanged(), kube.TemplateHint(err)), MaaSWriteCode(err)
 			}
 			return fmt.Sprintf("Failed to apply %s: %v.%s", maasDesc(kind, ""), err, kube.TemplateHint(err)), MaaSWriteCode(err)
 		}
@@ -835,14 +851,15 @@ func maasAccessCreatePath(c *kube.Client, kind string) string {
 	return envkit.WithToolFieldManager(rhoai.NamespacedPath(MaaSAPI(c), "maasauthpolicies", "models-as-a-service", ""))
 }
 
-// applyMaaSObject creates or updates one of the tool's MaaS objects.
-func applyMaaSObject(c *kube.Client, desc, path, createPath string, obj map[string]any, dryRun bool) error {
+// applyMaaSObject creates or updates one of the tool's MaaS objects; a
+// field-ownership move it makes is noted in moved (nil: not noted).
+func applyMaaSObject(c *kube.Client, desc, path, createPath string, obj map[string]any, dryRun bool, moved *envkit.MovedRecords) error {
 	cur, found, err := kube.ReadObjectMeta(c, path)
 	if err != nil {
 		return err
 	}
 	read := func() (kube.ObjectMeta, bool, error) { return kube.ReadObjectMeta(c, path) }
-	_, _, _, err = envkit.EnsureToolObject(c, desc, path, createPath, obj, cur, found, read, ToolOwned, dryRun)
+	_, _, _, err = envkit.EnsureToolObject(c, desc, path, createPath, obj, cur, found, read, ToolOwned, dryRun, moved)
 	return err
 }
 
@@ -1223,11 +1240,11 @@ func (m *Run) publishDryRuns(pl *maasPublish) (*types.OperationResponse, error) 
 		{"MaaSSubscription " + MaaSSubscriptionName, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub},
 		{"MaaSAuthPolicy " + MaaSAuthPolicyName, maasAccessPath(c, "MaaSAuthPolicy"), maasAccessCreatePath(c, "MaaSAuthPolicy"), auth},
 	} {
-		if err := applyMaaSObject(c, w.desc, w.path, w.create, w.obj, true); err != nil {
+		if err := applyMaaSObject(c, w.desc, w.path, w.create, w.obj, true, &m.moved); err != nil {
 			if why := UnlimitedRefusal(err, limit); why != "" && strings.HasPrefix(w.desc, "MaaSSubscription") {
-				return m.Fail("check", why+" Nothing was changed.", "prerequisites", "unlimited not served")
+				return m.Fail("check", why+" "+m.NothingChanged(), "prerequisites", "unlimited not served")
 			}
-			return m.Fail("check", fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.", w.desc, err), MaaSWriteCode(err), "dry run failed")
+			return m.Fail("check", fmt.Sprintf("The API server rejects %s: %v. %s", w.desc, err, m.NothingChanged()), MaaSWriteCode(err), "dry run failed")
 		}
 	}
 	m.Step("check", "success", fmt.Sprintf("The platform is ready and the model can be published: %s, for %s.", limit.Text(), aud.Text()))
@@ -1240,7 +1257,7 @@ func (m *Run) publishDryRuns(pl *maasPublish) (*types.OperationResponse, error) 
 func (m *Run) publishGateway(pl *maasPublish) (*types.OperationResponse, error) {
 	c, project, rec, gwPlan := m.Client, pl.project, pl.rec, pl.gwPlan
 	if err := WriteMaaSRecord(c, rec); err != nil {
-		return m.Fail("gateway", err.Error()+" Nothing was changed.", kube.ErrorCodeFromK8sErr(err), "record write failed")
+		return m.Fail("gateway", err.Error()+" "+m.NothingChanged(), kube.ErrorCodeFromK8sErr(err), "record write failed")
 	}
 	if gwPlan != nil {
 		m.Step("gateway", "running", fmt.Sprintf("Letting the MaaS gateway admit routes from %s", project))
@@ -1281,7 +1298,7 @@ func (m *Run) publishMaaSObjects(pl *maasPublish) (*types.OperationResponse, err
 		{"MaaSSubscription " + MaaSSubscriptionName, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub},
 		{"MaaSAuthPolicy " + MaaSAuthPolicyName, maasAccessPath(c, "MaaSAuthPolicy"), maasAccessCreatePath(c, "MaaSAuthPolicy"), auth},
 	} {
-		if err := applyMaaSObject(c, w.desc, w.path, w.create, w.obj, false); err != nil {
+		if err := applyMaaSObject(c, w.desc, w.path, w.create, w.obj, false, nil); err != nil {
 			return m.Fail("maas", fmt.Sprintf("Failed to apply %s: %v. Unpublish to undo.", w.desc, err), MaaSWriteCode(err), "apply failed")
 		}
 		m.Logs = append(m.Logs, "OK: "+w.desc)
@@ -1581,7 +1598,7 @@ func (m *Run) unpublishAccess(u *maasUnpublish) (*types.OperationResponse, error
 			m.Logs = append(m.Logs, "OK: "+w.desc+" deleted")
 			continue
 		}
-		if err := applyMaaSObject(c, w.desc, path, maasAccessCreatePath(c, w.kind), w.obj, false); err != nil {
+		if err := applyMaaSObject(c, w.desc, path, maasAccessCreatePath(c, w.kind), w.obj, false, nil); err != nil {
 			return m.Fail("maas", fmt.Sprintf("Failed to update %s: %v.", w.desc, err), MaaSWriteCode(err), "apply failed")
 		}
 	}

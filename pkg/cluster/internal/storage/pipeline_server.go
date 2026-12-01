@@ -573,24 +573,27 @@ func setupPipelineServer(c *kube.Client, project string, recreate bool, confirme
 	// POST when absent, resourceVersion-guarded apply when owned, so an
 	// object someone creates after the checks above is never overwritten.
 	// Every write is sent as a server-side dry run first, so a pipeline
-	// server the API server rejects leaves no secret behind.
+	// server the API server rejects leaves no secret behind. moved: the
+	// objects whose field ownership the dry runs moved (envkit.MovedRecords).
+	var moved envkit.MovedRecords
 	writeDSPA := func(dryRun bool) (string, error) {
-		action, meta, found, err := envkit.EnsureToolObject(c, fmt.Sprintf("DataSciencePipelinesApplication %s/%s", project, DSPAName), dspaPath,
+		desc := fmt.Sprintf("DataSciencePipelinesApplication %s/%s", project, DSPAName)
+		action, meta, found, err := envkit.EnsureToolObject(c, desc, dspaPath,
 			envkit.WithToolFieldManager(rhoai.NamespacedPath(DSPAAPIGroup, "datasciencepipelinesapplications", project, ""))+"&fieldValidation=Strict",
-			dspa, dspaMeta, dspaFound, readDSPA, kube.ObjectMeta.HasToolLabel, dryRun)
+			dspa, dspaMeta, dspaFound, readDSPA, kube.ObjectMeta.HasToolLabel, dryRun, &moved)
 		dspaMeta, dspaFound = meta, found
 		return action, err
 	}
 	logs = append(logs, "Checking the secrets and the pipeline server with the API server (dry run)")
 	for _, s := range secrets {
-		if _, err := writeProjectSecret(s, projectSecretPath(project, s.name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", project, "")), true); err != nil {
+		if _, err := writeProjectSecret(s, projectSecretPath(project, s.name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", project, "")), true, &moved); err != nil {
 			msg, code := pipelineWriteFailure(fmt.Sprintf("secret %s", s.name), project, err)
-			return fail(msg+" Nothing was changed.", code, s.what+" dry run failed")
+			return fail(msg+" "+moved.Text(), code, s.what+" dry run failed")
 		}
 	}
 	if _, err := writeDSPA(true); err != nil {
 		msg, code := pipelineWriteFailure(fmt.Sprintf("pipeline server %s", DSPAName), project, err)
-		return fail(msg+" Nothing was changed.", code, "DSPA dry run failed")
+		return fail(msg+" "+moved.Text(), code, "DSPA dry run failed")
 	}
 	if old != nil {
 		return replacePipelineServer(c, project, old, logs, confirmedUID, confirmedWorkbenches)
@@ -614,7 +617,11 @@ func setupPipelineServer(c *kube.Client, project string, recreate bool, confirme
 		err = probeScopedKey(c.Context(), keys, ScopedUserName(project))
 	}
 	if err != nil {
-		return fail(fmt.Sprintf("Cannot make the project's S3 key: %v. Nothing in %s was changed; re-run setup.", err, project), "s3_keys", "scoped key failed")
+		unchanged := fmt.Sprintf("Nothing in %s was changed; re-run setup.", project)
+		if len(moved) > 0 {
+			unchanged = moved.Text() + " Re-run setup."
+		}
+		return fail(fmt.Sprintf("Cannot make the project's S3 key: %v. %s", err, unchanged), "s3_keys", "scoped key failed")
 	}
 	logs = append(logs, "OK: The project's S3 key works")
 	secrets[0].obj = dspaS3Secret(project, keys)
@@ -627,7 +634,7 @@ func setupPipelineServer(c *kube.Client, project string, recreate bool, confirme
 	dspa["metadata"].(map[string]any)["annotations"].(map[string]any)[DSPAS3KeyAnnotation] = keys.AccessKey
 
 	for _, s := range secrets {
-		action, err := writeProjectSecret(s, projectSecretPath(project, s.name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", project, "")), false)
+		action, err := writeProjectSecret(s, projectSecretPath(project, s.name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", project, "")), false, nil)
 		if err != nil {
 			msg, code := pipelineWriteFailure(fmt.Sprintf("secret %s", s.name), project, err)
 			return fail(msg, code, s.what+" write failed")
@@ -659,7 +666,7 @@ func setupPipelineServer(c *kube.Client, project string, recreate bool, confirme
 		for _, s := range secrets {
 			logs = append(logs, fmt.Sprintf("Making pipeline server %s the owner of secret %s", DSPAName, s.name))
 			setDSPAOwner(s.obj, DSPAName, dspaMeta.UID)
-			if _, err := writeProjectSecret(s, projectSecretPath(project, s.name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", project, "")), false); err != nil {
+			if _, err := writeProjectSecret(s, projectSecretPath(project, s.name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", project, "")), false, nil); err != nil {
 				record.Action(c, "setup-pipeline-server", fmt.Sprintf("project=%s (%s owner not set: %v)", project, s.what, err), false)
 				return &types.OperationResponse{
 					Success: false, ErrorCode: "partial_failure", Logs: logs,
@@ -1076,10 +1083,13 @@ func readProjectSecret(s *projectSecret, path string) error {
 	return err
 }
 
-func writeProjectSecret(s *projectSecret, path, createPath string, dryRun bool) (string, error) {
+// writeProjectSecret writes s; a field-ownership move it makes is noted in
+// moved (nil: not noted).
+func writeProjectSecret(s *projectSecret, path, createPath string, dryRun bool, moved *envkit.MovedRecords) (string, error) {
 	reader := func() (kube.ObjectMeta, bool, error) { return kube.ReadObjectMeta(s.c, path) }
-	action, meta, found, err := envkit.EnsureToolObject(s.c, fmt.Sprintf("Secret %s/%s", s.project, s.name), path,
-		createPath, s.obj, s.meta, s.found, reader, kube.ObjectMeta.HasToolLabel, dryRun)
+	desc := fmt.Sprintf("Secret %s/%s", s.project, s.name)
+	action, meta, found, err := envkit.EnsureToolObject(s.c, desc, path,
+		createPath, s.obj, s.meta, s.found, reader, kube.ObjectMeta.HasToolLabel, dryRun, moved)
 	s.meta, s.found = meta, found
 	return action, err
 }
