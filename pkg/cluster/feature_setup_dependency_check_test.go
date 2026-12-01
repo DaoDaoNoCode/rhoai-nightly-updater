@@ -142,10 +142,8 @@ func TestPrerequisites_InternalModelsDoNotInstallConnectivityLink(t *testing.T) 
 		if !st.Ready {
 			t.Fatalf("%v: not ready: %+v", items, st)
 		}
-		for _, p := range st.Parts {
-			if p.ID == "dependencies" && (p.State != "ready" || p.Message != note) {
-				t.Errorf("%v: part %+v", items, p)
-			}
+		if p := dependenciesPart(st); p == nil || p.State != "ready" || p.Message != note {
+			t.Errorf("%v: part %+v", items, p)
 		}
 	}
 }
@@ -225,5 +223,43 @@ func TestParseMissingDependencies_KServeSourceFormats(t *testing.T) {
 		if got := strings.Join(components.ParseMissingDependencies(msg), "|"); got != want {
 			t.Errorf("ParseMissingDependencies(%q) = %q, want %q", msg, got, want)
 		}
+	}
+}
+
+// dependenciesPart is the part for KServe's dependency check, nil when
+// there is none.
+func dependenciesPart(st types.FeaturePrerequisites) *types.MaaSPart {
+	for i := range st.Parts {
+		if st.Parts[i].ID == "dependencies" {
+			return &st.Parts[i]
+		}
+	}
+	return nil
+}
+
+// A plan that refuses once KServe names Connectivity Link (here: it runs
+// outside OperatorHub), after Set up turned KServe on and installed
+// cert-manager, says that what KServe names was not installed and that
+// what was set up before stays, not that nothing was changed.
+func TestPrerequisites_ALatePlanRefusalKeepsWhatWasSetUp(t *testing.T) {
+	for _, tc := range prereqRunners {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := newPrereqCluster(t)
+			pc.sim.packages["rhcl-operator"] = rhclFakePackage()
+			pc.putPackage("rhcl-operator")
+			pc.depMissing = "Red Hat Connectivity Link not installed"
+			pc.f.mu.Lock()
+			pc.f.groups = map[string]string{"/apis/kuadrant.io": kuadrantGroupDoc}
+			pc.f.mu.Unlock()
+			pc.f.putJSON("/apis/apps/v1/namespaces/kuadrant-system/deployments/"+serving.KuadrantController, `{}`)
+			res, events := tc.run(t, pc)
+			if res.Success || !strings.Contains(res.Message, "without being installed from OperatorHub") ||
+				!strings.HasSuffix(res.Message, "What KServe names was not installed; what was set up before stays.") || strings.Contains(res.Message, "Nothing was changed") {
+				t.Fatalf("setup: %+v (%s)", res, finalSteps(events))
+			}
+			if componentState(pc.f, "kserve") != "Managed" || !pc.certIn {
+				t.Errorf("what was set up before: kserve %s, cert-manager installed %v", componentState(pc.f, "kserve"), pc.certIn)
+			}
+		})
 	}
 }

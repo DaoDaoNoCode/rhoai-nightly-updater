@@ -1229,7 +1229,10 @@ func installNamedDependencies(m *serving.Run, plans []*featurePlan) (*types.Oper
 		}
 		fresh := planFeature(c, p.fs, r)
 		if fresh.refusal != "" {
-			return m.Fail("ready", fresh.refusal, kube.FirstNonEmpty(fresh.code, "prerequisites"), "check failed")
+			// Set up changed the cluster before this plan (components,
+			// operators): what it planned now is not made, the rest stays.
+			refusal := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(fresh.refusal), "Nothing was changed."))
+			return m.Fail("ready", refusal+" What KServe names was not installed; what was set up before stays.", kube.FirstNonEmpty(fresh.code, "prerequisites"), "check failed")
 		}
 		for _, o := range fresh.operators {
 			if slices.ContainsFunc(p.operators, func(x operatorPlan) bool { return x.op.ID == o.op.ID }) {

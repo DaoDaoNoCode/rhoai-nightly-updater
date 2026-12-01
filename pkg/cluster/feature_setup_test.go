@@ -658,6 +658,9 @@ func TestPrerequisites_ModelsWaitsForKServe(t *testing.T) {
 		if !st.Ready {
 			t.Fatalf("not ready: %+v", st)
 		}
+		if dependenciesPart(st) == nil {
+			t.Fatalf("no dependency part: %+v", st)
+		}
 		for _, p := range st.Parts {
 			if p.ID == "dependencies" && (p.State != "manual" || !strings.Contains(p.Message, "which this tool does not install")) {
 				t.Fatalf("part = %+v", p)

@@ -2259,6 +2259,11 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Known issues
 
+- **Connectivity Link named at the last moment.** For a model reached
+  through MaaS, when KServe first names Red Hat Connectivity Link on the
+  ready wait's last read, after Set up planned what it names, Set up ends
+  set up with a note that it is missing instead of installing it; Set up
+  again installs it.
 - **Qwen3.5 on an older CPU preset image.** Qwen3.5 needs a vLLM CPU image of
   Red Hat AI Inference 3.5.0 or later. Choosing an older CPU preset image (or
   a `VLLM_CPU_IMAGE` that old) makes the model restart over and over; use the
