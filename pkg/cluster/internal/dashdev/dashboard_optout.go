@@ -234,8 +234,11 @@ func annotateOperatorRetrying(c *kube.Client, operator *Deployment, annotations 
 			}
 		}
 		err := annotateOperator(c, current, annotations)
-		if err == nil || !kube.IsK8sConflict(err) || attempt >= 4 {
-			return err
+		if err == nil {
+			return nil
+		}
+		if !kube.IsK8sConflict(err) || attempt >= 4 {
+			return &operatorPatchError{err}
 		}
 		next, rerr := readDashboardOperatorAt(c, operator.Metadata.Namespace, operator.Metadata.Name)
 		if rerr != nil {
@@ -246,6 +249,46 @@ func annotateOperatorRetrying(c *kube.Client, operator *Deployment, annotations 
 		}
 		current = next
 	}
+}
+
+// operatorPatchError is an error of annotateOperatorRetrying's patch itself;
+// its other errors (check, read, a replaced operator) come before a write.
+type operatorPatchError struct{ err error }
+
+func (e *operatorPatchError) Error() string { return e.err.Error() }
+func (e *operatorPatchError) Unwrap() error { return e.err }
+
+// mayHaveApplied reports whether annotateOperatorRetrying's err may come
+// with its patch applied: a patch that failed without a refusal before
+// storage (kube.WriteRefused). Its checks, reads and refused patches
+// applied nothing.
+func mayHaveApplied(err error) bool {
+	pe, ok := errors.AsType[*operatorPatchError](err)
+	return ok && !kube.WriteRefused(pe.err)
+}
+
+// changedBefore names what a Dashboard Dev run changed before the step that
+// failed: the workloads whose opendatahub.io/managed annotation of this
+// tool's legacy PR flow it restored (restored: restoreWorkloadManagedAnnotations'
+// done, "<name>: <what>") and, when scaledUp, the operator it scaled back
+// up. "" when it changed neither.
+func changedBefore(operator string, restored []string, scaledUp bool) string {
+	var parts []string
+	if scaledUp {
+		parts = append(parts, "scaled "+operator+" back up")
+	}
+	if len(restored) > 0 {
+		names := make([]string, 0, len(restored))
+		for _, r := range restored {
+			name, _, _ := strings.Cut(r, ": ")
+			names = append(names, name)
+		}
+		parts = append(parts, ManagedAnnotation+" on "+strings.Join(names, ", ")+" restored as this tool's PR flow had found it")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Changed before that: " + strings.Join(parts, "; ") + "."
 }
 
 // operatorChange is what Deploy sets on the operator: env values by name
@@ -820,7 +863,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	// restores it too.
 	restored, _, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, operator, false)
 	if len(failures) > 0 {
-		return fail("Cannot restore the opendatahub.io/managed value that this tool's PR flow set on "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+".", "prerequisites")
+		return fail(strings.TrimSuffix("Cannot restore the opendatahub.io/managed value that this tool's PR flow set on "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+". "+changedBefore(opName, restored, false), " "), "prerequisites")
 	}
 	logs = append(logs, restored...)
 	for _, name := range optedOutNote {
@@ -836,7 +879,20 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 		return nil
 	}
 	if err := annotateOperatorRetrying(c, operator, map[string]any{ManagedAnnotation: "false", SessionAnnotation: string(raw), dashboardDevLastActionAnnotation: string(action)}, unchanged); err != nil {
-		return fail("Could not opt "+opName+" out of Platform management: "+err.Error()+". No changes were made.", kube.ErrorCodeFromK8sErr(err))
+		message := "Could not opt " + opName + " out of Platform management: " + err.Error() + "."
+		before := changedBefore(opName, restored, false)
+		switch {
+		case mayHaveApplied(err):
+			message += " Whether " + opName + " was opted out is not known: the page shows its state. Deploy again to finish, or Revert to default."
+			if before != "" {
+				message += " " + before
+			}
+		case before != "":
+			message += " " + before + " " + opName + " is unchanged."
+		default:
+			message += " No changes were made."
+		}
+		return fail(message, kube.ErrorCodeFromK8sErr(err))
 	}
 	if newSession {
 		logs = append(logs, fmt.Sprintf("%s: set %s: \"false\" and saved the session (owner %s, uid %s).", opName, ManagedAnnotation, owner, owner.UID))

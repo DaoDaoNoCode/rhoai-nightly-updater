@@ -730,6 +730,14 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Dashboard Dev Revert to default and Deploy no longer say nothing changed
+  after they changed something.** Revert restores the workload opt-outs of
+  this tool's old PR flow and scales a paused operator back up before it
+  returns the operator to the Platform; Deploy restores those opt-outs
+  before it opts the operator out. When the next step failed, both still
+  said "Nothing was changed" (or "No changes were made."). They now name
+  what they changed before the failure, and when the operator patch got no
+  answer they say its outcome is not known instead.
 - **Remove leftover keys no longer says "Nothing was changed." after it
   removed access keys.** It removes a user's access keys before the user;
   when deleting the user then failed, the message still said nothing was

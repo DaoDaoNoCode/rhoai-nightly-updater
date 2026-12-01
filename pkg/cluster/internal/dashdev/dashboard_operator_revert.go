@@ -153,12 +153,14 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 	// session says Dashboard Dev changed it.
 	note := ""
 	if optedOut(operator) || controllerOwner(operator) == nil || session != nil {
+		// What steps 0 and 1 changed, for a stop below.
+		before := kube.NonEmpty(changedBefore(name, restored, scaledUp), "Nothing was changed.")
 		owner, why, err := revertOwner(c, operator, session)
 		if err != nil {
-			return fail("Cannot read the Platforms: "+err.Error()+". Nothing was changed; retry Revert to default.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
+			return fail("Cannot read the Platforms: "+err.Error()+". "+before+" Retry Revert to default.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
 		}
 		if owner == nil {
-			return fail(why+", so the tool cannot ask a Platform to restore "+name+". Nothing was changed. By hand: "+optOutCommand(operator)+", then annotate the Platform that owns it as RUNBOOK.md (Dashboard Dev) shows.", "prerequisites")
+			return fail(why+", so the tool cannot ask a Platform to restore "+name+". "+before+" By hand: "+optOutCommand(operator)+", then annotate the Platform that owns it as RUNBOOK.md (Dashboard Dev) shows.", "prerequisites")
 		}
 		if done, _, err := restoredCheck(c, ns, name, owner.UID, session, needReady, &seen); err == nil && done {
 			logs = append(logs, owner.String()+" already owns "+name+" with the release images.")
@@ -166,7 +168,10 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 		} else {
 			if optedOut(operator) {
 				if err := annotateOperatorRetrying(c, operator, map[string]any{ManagedAnnotation: nil, dashboardDevLastActionAnnotation: action("Returning " + name + " to " + owner.String())}, nil); err != nil {
-					return fail("Failed to remove the opt-out from "+name+": "+err.Error()+". Nothing was changed; retry Revert to default.", kube.ErrorCodeFromK8sErr(err))
+					if mayHaveApplied(err) {
+						before = strings.TrimSuffix("The opt-out may or may not be removed. "+changedBefore(name, restored, scaledUp), " ")
+					}
+					return fail("Failed to remove the opt-out from "+name+": "+err.Error()+". "+before+" Retry Revert to default: it checks again and continues.", kube.ErrorCodeFromK8sErr(err))
 				}
 				logs = append(logs, name+": removed "+ManagedAnnotation+".")
 			}
