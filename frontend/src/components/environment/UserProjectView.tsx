@@ -22,7 +22,7 @@ import type { MLflowSampleId, MLflowSamplesStatus, ModelState, PlaygroundStatus,
 import { getMLflowSamples, getPlayground, getProjectStatus, getProjectStorage, getWorkbench, toApiError, type ApiError } from "../../services/api";
 import { Checkbox, TextInput } from "@patternfly/react-core";
 import { ConfirmActionModal } from "../ConfirmActionModal";
-import { keptStorage, workbenchSettling, workbenchStatusOf } from "./workbenchState";
+import { keptStorage, storageInUseText, workbenchIn, workbenchSettling, workbenchSetUpReason, workbenchStatusOf, workbenchUnreadable } from "./workbenchState";
 import { CapabilityReasons, ProjectActionButton, ProjectCapabilitiesProvider, ProjectRunPanel, useProjectCapability, useProjectRun, WORKBENCH_DELETE_STORAGE, WORKBENCH_KEEP_STORAGE, type ProjectRunRequest } from "./projectActions";
 import { FORBIDDEN_FOR_USER_BODY, FORBIDDEN_FOR_USER_TITLE, describeError, isNotForUser } from "../../errors";
 import { EnvStatusLabel, envStatus } from "./resourceStatus";
@@ -525,6 +525,39 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
   return <Part title="Models" id={PART_HEADING.models} recipe={recipe}>{body}</Part>;
 };
 
+/** text as a sentence: with its final full stop. */
+const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+/**
+ * A recipe step's block while the read that decides it has no answer: still
+ * reading (the step waits, claiming nothing), or the read failed (its
+ * error, with Try again, as the part below says it; still no claim).
+ */
+function unreadBlock<T>(read: ProjectRead<T>, checking: Omit<StepBlock, "checking">, what: string): StepBlock {
+  if (read.error) return { short: `Cannot check ${what}: ${sentence(read.error.message)}`, checking: true, ...(isNotForUser(read.error) ? {} : { retry: read.reload }) };
+  return { ...checking, checking: true };
+}
+
+/**
+ * Why a recipe's workbench step cannot succeed now, from the workbench read:
+ * its check stops at a workbench this tool did not create or one being
+ * deleted (pkg/cluster/internal/recipe checkProjectWorkbench), and its
+ * setup refuses what the Workbench part's Set up does (workbenchSetUpReason:
+ * the component off, no plan, storage it cannot use); null when it can.
+ */
+function recipeWorkbenchBlocked(read: ProjectRead<WorkbenchStatus>, project: string): StepBlock | null {
+  const wb = read.data;
+  if (!wb || wb.project !== project) return unreadBlock(read, { short: "Checking the workbench." }, "the workbench");
+  const item = workbenchIn(wb, project);
+  if (item?.terminating) return { short: `Workbench ${item.name || "nightly-workbench"} in ${project} is being deleted. The recipe can set it up once it is gone.` };
+  if (item?.deployed && !item.managedByTool) return { short: `Project ${project} has a workbench ${item.name || "nightly-workbench"} that this tool did not create; the recipe does not change it.` };
+  if (item?.deployed) return null;
+  // Not read: unknown, never a refusal.
+  if (workbenchUnreadable(wb, project)) return { short: "The workbench in this project cannot be read now.", checking: true, retry: read.reload };
+  const reason = workbenchSetUpReason(wb, project);
+  return reason ? { short: reason } : null;
+}
+
 /**
  * Why a recipe's playground step cannot succeed now: none of the project's
  * chat models can be used by the playground (a model the recipe sets up is
@@ -702,15 +735,21 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
   const deleteStorage = useProjectCapability(project, "workbench.teardown", WORKBENCH_DELETE_STORAGE);
   const wbRun = (action: "setup" | "start" | "stop" | "teardown" | "delete-storage", deleteStorage = false): ProjectRunRequest => ({ kind: "workbench", req: { action, project, ...(deleteStorage ? { deleteStorage } : {}) } });
   const storageName = item?.storage?.name ?? "nightly-workbench-storage";
+  // Delete's choice to delete the storage too: only this tool's storage, and not while another workbench or pod mounts it (the teardown refuses both).
+  const ownStorage = !!item?.storage?.managedByTool;
+  const storageInUse = storageInUseText(item?.storage?.usedBy);
   let body: React.ReactNode;
   if (read.error && !data) body = <ReadProblem what="the workbench" error={read.error} onRetry={read.reload} />;
   else if (!data) body = <LinesSkeleton what="the workbench" lines={1} />;
   else if (data.blocked) body = <Note>{data.blocked.reason}</Note>;
   else if (data.unsupported) body = <Note>{data.unsupported}</Note>;
   else if (!item || !exists) {
-    const setupText = data.plan
+    // What Set up refuses now (the storage it would use, the workbench not read), as the admin's tab decides it; the plan's own problem is the text below.
+    const setUpBlocked = data.plan ? workbenchSetUpReason(data, project) : null;
+    const keptInUse = kept ? storageInUseText(kept.usedBy) : null;
+    const setupText = data.plan && !setUpBlocked
       ? `No workbench of this tool in ${project}. Set up creates nightly-workbench with ${data.plan.image} on hardware profile ${data.plan.hardwareProfile} and ${kept ? `the kept storage ${kept.name} with its files` : `${data.plan.storageSize} of storage`}.`
-      : `No workbench of this tool in ${project}. ${data.planProblem ?? ""}`;
+      : `No workbench of this tool in ${project}.${data.plan ? "" : ` ${data.planProblem ?? ""}`}`;
     body = (
       <Stack hasGutter>
         <StackItem><Note>{setupText}</Note></StackItem>
@@ -719,14 +758,15 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
             <Flex gap={{ default: "gapSm" }}>
               {data.plan && (
                 <FlexItem>
-                  <ProjectActionButton project={project} action="workbench.setup" busy={busy} variant="primary" onClick={() => start(`Set up the workbench in ${project}`, wbRun("setup"))}>
+                  <ProjectActionButton project={project} action="workbench.setup" busy={busy} variant="primary" blockedReason={setUpBlocked}
+                    onClick={() => start(`Set up the workbench in ${project}`, wbRun("setup"))}>
                     Set up workbench
                   </ProjectActionButton>
                 </FlexItem>
               )}
               {kept && (
                 <FlexItem>
-                  <ProjectActionButton project={project} action="workbench.delete-storage" busy={busy} variant="secondary" isDanger
+                  <ProjectActionButton project={project} action="workbench.delete-storage" busy={busy} variant="secondary" isDanger blockedReason={keptInUse}
                     onClick={() => start(`Delete the kept storage in ${project}`, wbRun("delete-storage"),
                       { changes: [`Storage ${kept.name} in ${project} and the files on it`], label: "Delete storage" })}>
                     Delete storage
@@ -736,7 +776,8 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
             </Flex>
           </StackItem>
         )}
-        <CapabilityReasons project={project} actions={[...(data.plan ? [{ action: "workbench.setup" }] : []), ...(kept ? [{ action: "workbench.delete-storage" }] : [])]} />
+        <CapabilityReasons project={project} actions={[...(data.plan ? [{ action: "workbench.setup" }] : []), ...(kept ? [{ action: "workbench.delete-storage" }] : [])]}
+          notes={[setUpBlocked, keptInUse && setUpBlocked !== kept?.setupBlockedReason && keptInUse]} />
       </Stack>
     );
   } else {
@@ -767,11 +808,15 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
               <FlexItem>
                 <ProjectActionButton project={project} action="workbench.teardown" target={WORKBENCH_KEEP_STORAGE} busy={busy} variant="secondary" isDanger
                   onClick={() => start(`Delete the workbench in ${project}`, wbRun("teardown"), {
-                    changes: [`Workbench ${item.name} in ${project}; its storage ${storageName} is kept for the next Set up`], label: "Delete",
-                    choice: {
-                      label: `Also delete its storage ${storageName} and the files on it`, run: (checked) => wbRun("teardown", checked), changes: [`Storage ${storageName} and the files on it`],
-                      disabledReason: deleteStorage.allowed ? null : deleteStorage.reason,
-                    },
+                    changes: [ownStorage || !item.storage
+                      ? `Workbench ${item.name} in ${project}; its storage ${storageName} is kept for the next Set up`
+                      : `Workbench ${item.name} in ${project}; its storage ${storageName}, which this tool did not create, stays`], label: "Delete",
+                    ...(ownStorage ? {
+                      choice: {
+                        label: `Also delete its storage ${storageName} and the files on it`, run: (checked: boolean) => wbRun("teardown", checked), changes: [`Storage ${storageName} and the files on it`],
+                        disabledReason: storageInUse ?? (deleteStorage.allowed ? null : deleteStorage.reason),
+                      },
+                    } : {}),
                   })}>
                   Delete
                 </ProjectActionButton>
@@ -869,7 +914,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
     // Ready and this tool's, as the pipeline server's Set up needs it; storage that is not (yet) is left to the recipe's own check.
     "project-s3": !!storage.data?.readyForPipelineServer,
     "project-pipeline-server": !!server?.deployed,
-    workbench: !!workbenchItem?.deployed,
+    workbench: !!workbenchItem?.deployed && !!workbenchItem.managedByTool && !workbenchItem.terminating,
     playground: !!playgroundItem?.deployed,
     "mlflow-samples": !!samples.data?.available && samples.data.samples.length > 0 && samples.data.samples.every((s) => !s.actions.includes("add")),
   };
@@ -898,7 +943,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
       {run && <StackItem><Card><CardBody><ProjectRunPanel run={run} idPrefix="user-env-run" /></CardBody></Card></StackItem>}
       <StackItem>
         <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
-          blocked={{ playground: recipePlaygroundBlocked(playground.data, project), "mlflow-samples": recipeSamplesBlocked(samples.data, project) }} present={present}
+          blocked={{ workbench: recipeWorkbenchBlocked(workbench, project), playground: recipePlaygroundBlocked(playground.data, project), "mlflow-samples": recipeSamplesBlocked(samples.data, project) }} present={present}
           deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} details={details}
           connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}
           onActivity={setActivity} onRunEnd={onRunEnd} />

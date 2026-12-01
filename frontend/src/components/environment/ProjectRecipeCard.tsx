@@ -57,8 +57,10 @@ export interface RecipeActivity {
 export interface StepBlock {
   short: string;
   why?: { heading: string; body: string };
-  /** The page is still reading what decides it: the step waits, and nothing is claimed about why it would fail. */
+  /** The page has no answer yet for what decides it (still reading, or its read failed): the step waits, and nothing is claimed about why it would fail. */
   checking?: boolean;
+  /** Reads it again, for a read that failed (Try again, as the part below offers). */
+  retry?: () => void;
 }
 
 /** What the last run is now, for its label and its outcome. */
@@ -216,6 +218,12 @@ const StepChoice: React.FC<{
               <Popover headerContent={blocked.why.heading} bodyContent={blocked.why.body}>
                 <Button variant="link" isInline>Why?</Button>
               </Popover>
+            </>
+          )}
+          {blocked.retry && (
+            <>
+              {" "}
+              <Button variant="link" isInline onClick={blocked.retry}>Try again</Button>
             </>
           )}
         </HelperTextItem>

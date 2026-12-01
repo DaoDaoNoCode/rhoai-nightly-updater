@@ -730,6 +730,20 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A project's workbench is offered only as its setup and delete accept it
+  (rc.2).** On the Environment page of a user who is not a cluster-admin,
+  Set up workbench was offered while Set up would refuse the project's
+  storage (not this tool's, being deleted, or mounted by another workbench or
+  pod), Delete storage while another workbench or pod mounted the kept
+  storage, and the workbench Delete let its "Also delete its storage" box be
+  ticked for storage in use or not this tool's, which refused the whole
+  Delete. Each is now disabled with the check's own reason, said once under
+  the part, and the box is offered only for this tool's storage. The
+  project recipe's Workbench step is disabled with the same reason (or the
+  plan's problem), says a workbench this tool did not create or one being
+  deleted is not changed rather than "Already set up", waits without a claim
+  while the workbench is read, and shows the read's error with Try again
+  when it fails.
 - **A project recipe no longer offers MLflow sample data while MLflow is not
   available.** On the Environment page, Run a recipe in this project offered
   the MLflow sample data step while MLflow was not deployed (or not ready),
