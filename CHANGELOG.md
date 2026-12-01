@@ -684,6 +684,12 @@ install shows "deployment is out of date" until it is redeployed.
   SHA-256, instead of `go install` from a Go cache that a branch pipeline
   could write, right before `crane auth login`. GitHub checkouts no longer
   keep the token in `.git/config` (`persist-credentials: false`).
+- Internal, CI only: GitLab pulls Docker Hub images (the job images and the
+  Containerfile's golang and node bases) through the group's Dependency Proxy
+  instead of `mirror.gcr.io`, whose shared quota failed job image pulls on
+  2026-11-24 and 2026-12-01 ("toomanyrequests: Quota exceeded"), the
+  v5.0.0-rc.2 tag pipeline among them. The images stay pinned by digest; a
+  project variable `DOCKER_HUB` still points a fork elsewhere.
 - Internal, CI only: faster pipelines with every check kept. The image
   jobs (`build-main`, `release-build`) start with the test jobs and only
   build a tarball; the publish jobs wait for every test job (on a tag also
