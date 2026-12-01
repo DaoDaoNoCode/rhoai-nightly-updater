@@ -437,7 +437,7 @@ func CleanUp(c *Client, req types.CleanupRequest, onStep func(UpdateStepEvent)) 
 	}
 	// Orphaned MaaS publication projects trigger gateway cleanup first
 	// (maas_prune.go), regardless of selection.
-	logs, _ := serving.ReleaseGoneMaaSProjects(c)
+	logs := serving.ReleaseGoneMaaSProjects(c)
 	for i, p := range parts {
 		if err := c.Context().Err(); err != nil {
 			return cleanupStopped(c, parts[i:], done, said, logs, fmt.Sprintf("The clean-up was stopped before %s: %v.", p.title, err), "cancelled"), nil

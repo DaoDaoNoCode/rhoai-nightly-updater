@@ -736,9 +736,11 @@ install shows "deployment is out of date" until it is redeployed.
   "Nothing was changed". Observability Clean up reports the usage-logs
   Secret, SeaweedFS user and bucket as it found each (kept, deleted, gone
   with the storage, or not checkable) and keeps its record when the S3
-  storage cannot be read, so Clean up again checks them. A Models or MaaS
-  refusal that follows the start's drop of gone MaaS publications names
-  what that drop changed. A refused recipe Resume says this resume started
+  storage cannot be read, so Clean up again checks them. Models and MaaS
+  actions drop MaaS publications that are gone only after the requested
+  action succeeded, so a refusal comes before any write; Models teardown,
+  whose checks need the drop first, names what it changed. A refused
+  recipe Resume says this resume started
   no steps, not that nothing has run. A playground that failed and that
   this tool did not set up points to the dashboard's Gen AI studio.
 - **A retired model is never advised to be deleted.** The MaaS spec-change

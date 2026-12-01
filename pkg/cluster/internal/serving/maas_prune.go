@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -474,47 +473,31 @@ func lastPruneFailure() string {
 
 // ReleaseGoneMaaSProjects runs PruneGoneMaaSPublications for an operation
 // and returns its log lines; a failure is a warning in them (the operation
-// itself goes on, and the next run tries again). changes are the writes it
-// made on the cluster (its "OK:" lines), which a later refusal of the
-// operation names (afterPrune).
-func ReleaseGoneMaaSProjects(c *kube.Client) (logs, changes []string) {
-	changed, logs, err := PruneGoneMaaSPublications(c)
-	if changed {
-		for _, l := range logs {
-			if done, ok := strings.CutPrefix(l, "OK: "); ok {
-				changes = append(changes, done)
-			}
-		}
-	}
+// itself goes on, and the next run tries again).
+func ReleaseGoneMaaSProjects(c *kube.Client) []string {
+	_, logs, err := PruneGoneMaaSPublications(c)
 	if err != nil {
 		logs = append(logs, fmt.Sprintf("Warning: the publications that are gone could not all be dropped from MaaS (%v). The MaaS tab names them; the next MaaS, Models or Clean up operation, or the background check, tries again.", err))
 	}
-	return logs, changes
+	return logs
 }
 
-// nothingChangedRe finds a message's claims that the operation changed
-// nothing (envkit.NothingChangedText's among them).
-var nothingChangedRe = regexp.MustCompile(`(?i)\b(?:nothing was changed|this tool changed nothing|this tool changed no configuration)`)
-
-// afterPrune is msg, the refusal or failure of an operation whose start
-// dropped publications that are gone from MaaS (changes, what that wrote;
-// none leaves msg as it is): its claims that nothing changed hold for the
-// requested action only, and the changes are named.
-func afterPrune(msg string, changes []string) string {
-	if len(changes) == 0 {
-		return msg
+// dropGoneFirst is ReleaseGoneMaaSProjects for an action whose checks need
+// the publications that are gone dropped first, and note names the
+// changes that made on the cluster (its "OK:" lines; "" for none), for
+// the action's refusal to say.
+func dropGoneFirst(c *kube.Client) (logs []string, note string) {
+	logs = ReleaseGoneMaaSProjects(c)
+	var changes []string
+	for _, l := range logs {
+		if done, ok := strings.CutPrefix(l, "OK: "); ok {
+			changes = append(changes, done)
+		}
 	}
-	msg = nothingChangedRe.ReplaceAllStringFunc(msg, func(s string) string {
-		out := "the requested action changed nothing"
-		if strings.HasSuffix(strings.ToLower(s), "configuration") {
-			out = "the requested action changed no configuration"
-		}
-		if s[0] >= 'A' && s[0] <= 'Z' {
-			out = strings.ToUpper(out[:1]) + out[1:]
-		}
-		return out
-	})
-	return strings.TrimSpace(msg) + " Before it, this operation dropped publications that are gone from MaaS: " + strings.Join(changes, "; ") + "."
+	if len(changes) > 0 {
+		note = "Before its checks, this operation dropped publications that are gone from MaaS: " + strings.Join(changes, "; ") + "."
+	}
+	return logs, note
 }
 
 // recordPruneActivity records the background run's entry; tests replace it.

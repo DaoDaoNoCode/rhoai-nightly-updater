@@ -132,8 +132,8 @@ func TestObservability_CleanUpWithoutTheS3StorageSaysWhatItSaw(t *testing.T) {
 	}
 }
 
-// goneThenRefused: a publication that is gone (its model made again) whose
-// MaaSModelRef the start of an operation deletes, and then a refusal.
+// goneThenRefused: a publication that is gone (its model made again),
+// whose MaaSModelRef the drop of gone publications deletes.
 func goneThenRefused(t *testing.T) *modelsCluster {
 	t.Helper()
 	mc := publishedCluster(t)
@@ -144,28 +144,48 @@ func goneThenRefused(t *testing.T) *modelsCluster {
 	return mc
 }
 
-func assertPrunedRefusal(t *testing.T, mc *modelsCluster, res *types.OperationResponse) {
+// assertRefusalWroteNothing: a refusal saying nothing was changed comes
+// before any write, the drop of gone publications included; a later
+// operation that succeeds drops them.
+func assertRefusalWroteNothing(t *testing.T, mc *modelsCluster, before int, res *types.OperationResponse) {
 	t.Helper()
-	if mc.f.has(tMaaSRef) {
-		t.Fatal("the gone publication's MaaSModelRef was not deleted")
-	}
-	if res.Success || strings.Contains(strings.ToLower(res.Message), "nothing was changed") || !strings.Contains(res.Message, "MaaSModelRef proj/qwen35-0-8b deleted") {
+	if res.Success || !strings.Contains(res.Message, "Nothing was changed.") {
 		t.Fatalf("result = %+v", res)
 	}
+	if muts := mc.f.mutations(); len(muts) != before || !mc.f.has(tMaaSRef) {
+		t.Fatalf("the refusal wrote %v", muts[before:])
+	}
+	ok, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "authorino-tls"})
+	if !ok.Success || mc.f.has(tMaaSRef) || !strings.Contains(strings.Join(ok.Logs, "\n"), "OK: MaaSModelRef proj/qwen35-0-8b deleted") {
+		t.Fatalf("the next operation that succeeded: %+v (ref left %v)", ok, mc.f.has(tMaaSRef))
+	}
 }
 
-// Models: pruning deleted a MaaSModelRef before Allow refused.
-func TestModels_RefusalAfterPruningSaysWhatPruningChanged(t *testing.T) {
+// Models: Allow refuses before the drop of gone publications writes.
+func TestModels_RefusalComesBeforeTheDropOfGonePublications(t *testing.T) {
 	mc := goneThenRefused(t)
+	before := len(mc.f.mutations())
 	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "allow", Project: "nope"})
-	assertPrunedRefusal(t, mc, res)
+	assertRefusalWroteNothing(t, mc, before, res)
 }
 
-// MaaS: pruning deleted a MaaSModelRef before publish refused.
-func TestMaaS_RefusalAfterPruningSaysWhatPruningChanged(t *testing.T) {
+// MaaS: publish refuses before the drop of gone publications writes.
+func TestMaaS_RefusalComesBeforeTheDropOfGonePublications(t *testing.T) {
 	mc := goneThenRefused(t)
+	before := len(mc.f.mutations())
 	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "nope", Model: "qwen35-0-8b"})
-	assertPrunedRefusal(t, mc, res)
+	assertRefusalWroteNothing(t, mc, before, res)
+}
+
+// Models teardown drops gone publications before its checks (they read
+// the MaaS record the drop corrects); its refusal names what that changed.
+func TestModelsTeardown_RefusalNamesTheDropBeforeItsChecks(t *testing.T) {
+	mc := goneThenRefused(t)
+	mc.f.fail["GET /apis/serving.kserve.io/v1alpha2/namespaces/nope/llminferenceservices/qwen35-0-8b"] = http.StatusInternalServerError
+	res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "nope", Model: "qwen35-0-8b"})
+	if res.Success || mc.f.has(tMaaSRef) || !strings.Contains(res.Message, "Before its checks, this operation dropped publications that are gone from MaaS: MaaSModelRef proj/qwen35-0-8b deleted") {
+		t.Fatalf("result = %+v (ref left %v)", res, mc.f.has(tMaaSRef))
+	}
 }
 
 // someoneSetsAt changes key to state in the stored DataScienceCluster (a
