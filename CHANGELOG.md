@@ -730,6 +730,11 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **MaaS Set up no longer offers recording user IDs while their setting is
+  unknown.** When the MaasTenantConfig could not be read, the status row
+  said "User IDs: unknown", but the Set up dialog still offered (and could
+  send) Record user IDs. The checkbox is now disabled while the setting
+  cannot be read, with the read error as the reason.
 - **A project's pipeline server is offered and set up only behind its
   storage's network policy as set up.** The check that a project's S3
   storage can serve a pipeline server looked at who owns NetworkPolicy
