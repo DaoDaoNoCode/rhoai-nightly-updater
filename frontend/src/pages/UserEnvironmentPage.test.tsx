@@ -205,7 +205,10 @@ describe("Environment for a user who is not a cluster-admin", () => {
     renderPage(<UserEnvironmentPage />, "/test-resources?project=dev-project", { permissions: async () => USER_PERMISSIONS, operation: async () => answer });
     await settleApps();
     await within(part("MLflow sample data")).findByRole("grid", { name: "MLflow sample data in dev-project" });
-    const reads = () => api.calls.filter((c) => c === "GET /api/resources/samples/mlflow?project=dev-project").length;
+    const readsOf = (path: string) => api.calls.filter((c) => c === `GET ${path}?project=dev-project`).length;
+    const reads = () => readsOf("/api/resources/samples/mlflow");
+    // Everything the page reads for the project: the parts, the recipe card and the capabilities.
+    const everything = ["/api/resources/status", "/api/resources/playground", "/api/resources/workbench", "/api/resources/project-s3", "/api/recipes/project/run", "/api/resources/projects/capabilities"];
     const first = reads();
     expect(first).toBeGreaterThan(0);
     await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
@@ -213,11 +216,31 @@ describe("Environment for a user who is not a cluster-admin", () => {
     expect(running).toBeGreaterThan(first);
     // It ends: the next operation poll no longer lists it, and everything is read again once.
     answer = { running: false, operations: [] };
+    const before = everything.map(readsOf);
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
     expect(reads()).toBe(running + 1);
+    everything.forEach((path, i) => expect([path, readsOf(path)]).toEqual([path, before[i] + 1]));
     // Then the idle pace (45 s).
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     expect(reads()).toBe(running + 1);
+    await settleApps();
+  });
+
+  // The page's header shows the banners. Without a project in the address, the page shows the first one and writes it there (replacing the
+  // entry), so the banner of an action in that project offers no link to the page already showing it.
+  it("writes the project it shows into the address, so the banner of an action there has no View progress", async () => {
+    stubUserApi();
+    const answer: UserOperationStatus = { running: false, operations: [
+      { scope: "project", label: "Deploy a model", startedAt: "2026-11-20T14:05:00Z", project: "dev-project", own: true, id: "op-own" },
+      { scope: "project", label: "Set up the playground", startedAt: "2026-11-20T14:05:00Z", project: "llm-eval" },
+    ] };
+    renderPage(<><UserEnvironmentPage /><Where /></>, "/test-resources", { permissions: async () => USER_PERMISSIONS, operation: async () => answer });
+    await settleApps();
+    expect(await screen.findByRole("combobox", { name: "Project" })).toHaveValue("dev-project");
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("?project=dev-project"));
+    const alertOf = (text: RegExp) => screen.getByText(text).closest(".pf-v6-c-alert") as HTMLElement;
+    expect(within(alertOf(/^Your action \(Deploy a model\) in project dev-project/)).queryByRole("button", { name: "View progress" })).not.toBeInTheDocument();
+    expect(within(alertOf(/^An action \(Set up the playground\)/)).getByRole("button", { name: "View progress" })).toBeInTheDocument();
     await settleApps();
   });
 });

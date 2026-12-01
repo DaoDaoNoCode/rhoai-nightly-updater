@@ -62,6 +62,17 @@ export const UserEnvironmentPage: React.FC = () => {
   const urlProject = searchParams.get("project");
   const missing = !!projects && !!urlProject && !projects.includes(urlProject) ? urlProject : null;
   const project = projects?.length ? (urlProject && projects.includes(urlProject) ? urlProject : projects[0]) : null;
+  // The project shown when the address names none is written into it (replacing the entry, so Back
+  // is unchanged): the address always says which project shows, as the banners' View progress reads it.
+  // A project that is not theirs stays in the address: its notice names it.
+  useEffect(() => {
+    if (!project || urlProject) return;
+    setSearchParams((params) => {
+      const next = new URLSearchParams(params);
+      next.set("project", project);
+      return next;
+    }, { replace: true });
+  }, [project, urlProject, setSearchParams]);
   // A project action runs there that this page did not start (the banners' View progress opens it).
   const actionRunning = !!project && (server.projectActions ?? []).some((a) => a.project === project);
   const choose = (p: string) => setSearchParams((params) => {
