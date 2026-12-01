@@ -415,6 +415,15 @@ func authReadiness(c *kube.Client) (gatewayAuth, error) {
 	case !k.Ready:
 		return gatewayAuth{installed: true, why: fmt.Sprintf("Red Hat Connectivity Link runs, but its Kuadrant CR is not Ready yet (%s), so the gateway's AuthPolicy may not be enforced. Wait until Kuadrant is Ready.", kube.FirstNonEmpty(k.readyText(), "it reports no Ready condition"))}, nil
 	}
+	// Ready says Connectivity Link can enforce the gateway's AuthPolicy, not
+	// that it does: odh-model-controller creates that policy
+	// (<gateway>-authn) only once a model uses the gateway, so before the
+	// first model there is nothing to check. What proves enforcement is the
+	// call without a token once the model answers (probeWithoutToken), which
+	// fails the setup when the gateway does not check who calls, whatever
+	// the cause (policy missing, rejected or not enforced). An existing
+	// policy's Enforced=False is not a refusal here: Kuadrant also reports it
+	// for a policy another one overrides, and while it reconciles.
 	return gatewayAuth{installed: true, ready: true}, nil
 }
 
