@@ -738,6 +738,13 @@ install shows "deployment is out of date" until it is redeployed.
   DataScienceCluster is gone, that **Create DataScienceCluster** creates the
   release default again without the old name and namespaces, and offers
   **Dismiss this hard reset**.
+- **View progress lands on the part the action works on.** A user's View
+  progress on a project action's banner opened their Environment page at the
+  top. It now scrolls to the card the action acts on (Models for a model's
+  deploy, Workbench for a workbench action, the recipe card for a project
+  recipe, and so on) and moves the focus to its heading. For this,
+  `GET /api/operation` now gives each project action's operation type
+  (`type`) in a user's answer too; it says nothing the label does not.
 - **Deploy a model and the recipe's Model step give the real reason they are
   off.** When the whole action was refused (a prerequisite missing, a cluster
   operation running, the project being deleted), they said that what you may

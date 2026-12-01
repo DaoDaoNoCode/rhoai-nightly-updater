@@ -106,6 +106,13 @@ func TestBannerNamesNobodyForUsers(t *testing.T) {
 	if e := byProject["team-a"]; e.Own || e.ID != "" || e.Label != "Workbench" || e.StartedAt != now.Add(-2*time.Minute).UTC().Format(time.RFC3339) {
 		t.Errorf("alice's action in carol's project: %+v", e)
 	}
+	// Each project action names its kind (the operation type), so View
+	// progress can open the part it acts on.
+	for _, project := range []string{"team-a", "team-b", "team-c"} {
+		if e := byProject[project]; e.Type != "workbench" {
+			t.Errorf("%s: type %q, want workbench", project, e.Type)
+		}
+	}
 	for _, hidden := range []string{"alice", "dave", "team-x", "remote-a", "remote-x", "updater-old-pod", "rhoai-3.6", "Waiting for OLM"} {
 		if strings.Contains(body, hidden) {
 			t.Errorf("carol's answer names %q: %s", hidden, body)

@@ -527,6 +527,8 @@ export interface UserOperationEntry {
   startedAt: string;
   /** A project action's project. */
   project?: string;
+  /** A project action's operation type ("workbench", "project-model", ...): the part of the project it acts on. */
+  type?: string;
   /** The user's own action: only then is id set, and the cancel fields may be. */
   own?: boolean;
   id?: string;

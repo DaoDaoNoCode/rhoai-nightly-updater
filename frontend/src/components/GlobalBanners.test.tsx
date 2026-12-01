@@ -286,8 +286,8 @@ describe("the banners of running project actions", () => {
 
   // The address, to see where a link went.
   const Where: React.FC = () => {
-    const { pathname, search } = useLocation();
-    return <span data-testid="where">{pathname + search}</span>;
+    const { pathname, search, hash } = useLocation();
+    return <span data-testid="where">{pathname + search + hash}</span>;
   };
   const actionsOf = (alert: HTMLElement) => within(alert).queryAllByRole("button").map((b) => b.textContent);
 
@@ -302,13 +302,14 @@ describe("the banners of running project actions", () => {
 
     fireEvent.click(within(own).getByRole("button", { name: "View progress" }));
     await settleApps();
-    expect(screen.getByTestId("where")).toHaveTextContent("/test-resources?project=team-b");
+    // On the part the action acts on (the workbench's, by its type).
+    expect(screen.getByTestId("where")).toHaveTextContent(/^\/test-resources\?project=team-b#user-env-workbench$/);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     // That page shows team-b: its banner has no link there; team-a's keeps one.
     expect(actionsOf(alertOf(screen.getByText(/^Your action \(Set up the workbench\) in project team-b/)))).toEqual(["Cancel"]);
     fireEvent.click(within(alertOf(screen.getByText(/^An action \(Set up the workbench\) has been running in project team-a/))).getByRole("button", { name: "View progress" }));
     await settleApps();
-    expect(screen.getByTestId("where")).toHaveTextContent("/test-resources?project=team-a");
+    expect(screen.getByTestId("where")).toHaveTextContent(/^\/test-resources\?project=team-a#user-env-workbench$/);
     expect(actionsOf(alertOf(screen.getByText(/^An action \(Set up the workbench\)/)))).toEqual([]);
     await settleApps();
   });

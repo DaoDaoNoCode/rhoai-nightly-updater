@@ -36,6 +36,7 @@ import { SAMPLE_INFO, sampleLabel, sampleNote } from "./samples";
 import { LinesSkeleton } from "./Loading";
 import { DeployProjectModel } from "./DeployProjectModel";
 import { ProjectRecipeCard, type PlaygroundBlock, type RecipeActivity } from "./ProjectRecipeCard";
+import { HEADING_FOCUS_STYLE, PART_HEADING, useLandOnHeading, type LandingTarget } from "./partHeadings";
 
 /** What a user does when the project's only chat models cannot be used by the playground. */
 const ASK_FOR_GATEWAY_MODEL = "Ask a cluster-admin to expose a model through the inference gateway.";
@@ -173,7 +174,7 @@ const RecipeLabel: React.FC<{ recipe: PartRecipe }> = ({ recipe }) => recipe.sta
 const Part: React.FC<{ title: string; id: string; recipe?: PartRecipe | null; children: React.ReactNode }> = ({ title, id, recipe, children }) => (
   <Card component="section" aria-labelledby={id}>
     <CardHeader actions={recipe ? { actions: <RecipeLabel recipe={recipe} />, hasNoOffset: true } : undefined}>
-      <CardTitle><Title headingLevel="h2" size="lg" id={id}>{title}</Title></CardTitle>
+      <CardTitle><Title headingLevel="h2" size="lg" id={id} tabIndex={-1} style={HEADING_FOCUS_STYLE}>{title}</Title></CardTitle>
     </CardHeader>
     <CardBody>{children}</CardBody>
   </Card>
@@ -273,7 +274,7 @@ const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus
       </Stack>
     );
   }
-  return <Part title="Pipelines" id="user-env-pipelines" recipe={recipe}>{body}</Part>;
+  return <Part title="Pipelines" id={PART_HEADING.pipelines} recipe={recipe}>{body}</Part>;
 };
 
 /** The ready state of the project's S3 storage, for its label. */
@@ -387,7 +388,7 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
       </Stack>
     );
   }
-  return <Part title="S3 storage" id="user-env-s3" recipe={recipe}>{body}</Part>;
+  return <Part title="S3 storage" id={PART_HEADING.s3} recipe={recipe}>{body}</Part>;
 };
 
 /** A model's address: copyable, shortened in the middle, with where it can be reached. */
@@ -517,7 +518,7 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
       </Stack>
     );
   }
-  return <Part title="Models" id="user-env-models" recipe={recipe}>{body}</Part>;
+  return <Part title="Models" id={PART_HEADING.models} recipe={recipe}>{body}</Part>;
 };
 
 /**
@@ -602,7 +603,7 @@ const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundSt
       </Stack>
     );
   }
-  return <Part title="Playground" id="user-env-playground" recipe={recipe}>{body}</Part>;
+  return <Part title="Playground" id={PART_HEADING.playground} recipe={recipe}>{body}</Part>;
 };
 
 const SamplesPart: React.FC<{ project: string; read: ProjectRead<MLflowSamplesStatus>; busy: boolean; start: StartAction; recipe?: PartRecipe | null }> = ({ project, read, busy, start, recipe }) => {
@@ -671,7 +672,7 @@ const SamplesPart: React.FC<{ project: string; read: ProjectRead<MLflowSamplesSt
       </Stack>
     );
   }
-  return <Part title="MLflow sample data" id="user-env-mlflow" recipe={recipe}>{body}</Part>;
+  return <Part title="MLflow sample data" id={PART_HEADING.mlflow} recipe={recipe}>{body}</Part>;
 };
 
 const loadWorkbench = (project: string, signal?: AbortSignal) => getWorkbench(project, signal);
@@ -781,7 +782,7 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
       </Stack>
     );
   }
-  return <Part title="Workbench" id="user-env-workbench" recipe={recipe}>{body}</Part>;
+  return <Part title="Workbench" id={PART_HEADING.workbench} recipe={recipe}>{body}</Part>;
 };
 
 /**
@@ -800,7 +801,7 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
  * member): the parts are read as often as during the view's own, so they
  * show what it changes.
  */
-export const UserProjectView: React.FC<{ project: string; refreshKey: number; actionRunning?: boolean }> = ({ project, refreshKey, actionRunning = false }) => {
+export const UserProjectView: React.FC<{ project: string; refreshKey: number; actionRunning?: boolean; landOn?: LandingTarget }> = ({ project, refreshKey, actionRunning = false, landOn }) => {
   const [ran, setRan] = useState(0);
   // Such an action ended: everything is read again, as after the view's own.
   const [wasRunning, setWasRunning] = useState(actionRunning);
@@ -811,12 +812,12 @@ export const UserProjectView: React.FC<{ project: string; refreshKey: number; ac
   const key = refreshKey + ran;
   return (
     <ProjectCapabilitiesProvider project={project} refreshKey={key}>
-      <UserProjectParts project={project} refreshKey={key} actionRunning={actionRunning} onRunEnd={() => setRan((n) => n + 1)} />
+      <UserProjectParts project={project} refreshKey={key} actionRunning={actionRunning} landOn={landOn} onRunEnd={() => setRan((n) => n + 1)} />
     </ProjectCapabilitiesProvider>
   );
 };
 
-const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRunning: boolean; onRunEnd: () => void }> = ({ project, refreshKey, actionRunning, onRunEnd }) => {
+const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRunning: boolean; landOn?: LandingTarget; onRunEnd: () => void }> = ({ project, refreshKey, actionRunning, landOn, onRunEnd }) => {
   const { run, start: startRun, running } = useProjectRun(onRunEnd);
   // A project recipe holds the project's lock: the parts' own actions wait,
   // and the parts it sets up say so.
@@ -831,6 +832,8 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
   const workbench = useProjectRead(loadWorkbench, project, refreshKey, workbenchSettling, reading);
   const storage = useProjectRead(loadStorage, project, refreshKey, storageSettling, reading);
   const reads = [status, playground, samples, workbench, storage];
+  // View progress of a project action names the part it acts on (#heading): land there once the parts have answered.
+  useLandOnHeading(landOn, reads.every((r) => !r.loading));
   const server = projectServer(status.data, project);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [choiceChecked, setChoiceChecked] = useState(false);

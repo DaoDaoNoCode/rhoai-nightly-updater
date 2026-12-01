@@ -12,13 +12,14 @@ import {
   StackItem,
 } from "@patternfly/react-core";
 import CubesIcon from "@patternfly/react-icons/dist/esm/icons/cubes-icon";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { getDSProjects, toApiError, type ApiError } from "../services/api";
 import { PageHeader } from "../components/PageHeader";
 import { LoadErrorAlert } from "../components/LoadErrorAlert";
 import { PageErrorState, PageLoading } from "../components/PageStates";
 import { ProjectSelect } from "../components/environment/ProjectSelect";
 import { UserProjectView } from "../components/environment/UserProjectView";
+import { landingTarget } from "../components/environment/partHeadings";
 import { useOperation } from "../state/AppState";
 
 /**
@@ -32,6 +33,7 @@ import { useOperation } from "../state/AppState";
  */
 export const UserEnvironmentPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { hash, key: locationKey } = useLocation();
   const [projects, setProjects] = useState<string[] | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
@@ -123,7 +125,7 @@ export const UserEnvironmentPage: React.FC = () => {
             </Alert>
           </StackItem>
           <StackItem>
-            <UserProjectView project={project} refreshKey={refreshKey} actionRunning={actionRunning} />
+            <UserProjectView project={project} refreshKey={refreshKey} actionRunning={actionRunning} landOn={landingTarget(hash, locationKey)} />
           </StackItem>
         </Stack>
       </PageSection>
