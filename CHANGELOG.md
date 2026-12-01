@@ -730,6 +730,19 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A project's models are offered only as their project actions accept them
+  (rc.2).** For a user who is not a cluster-admin, Delete was offered for a
+  model published to Models as a Service (the delete refuses it); it is now
+  disabled with "A cluster-admin unpublishes it first." The Deploy a model
+  dialog, and a project recipe's Model choice, offered a model already in
+  the project in a shape their setup refuses (not this tool's, being
+  deleted, published to Models as a Service, reached through a gateway, or
+  with token authentication on): Deploy is now disabled with the setup's
+  reason, and the recipe's choice is disabled with it. The delete's
+  confirmation names the token Secret and ServiceAccount when this tool made
+  them, instead of "its token objects if it has them", and "Deploy a small
+  CPU model of this tool's catalog here" is said only while Deploy a model is
+  offered to the user.
 - **A project's workbench is offered only as its setup and delete accept it
   (rc.2).** On the Environment page of a user who is not a cluster-admin,
   Set up workbench was offered while Set up would refuse the project's

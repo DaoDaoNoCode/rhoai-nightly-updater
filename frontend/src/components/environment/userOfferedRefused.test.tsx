@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { UserProjectView } from "./UserProjectView";
-import { stubUserApi } from "../../test/userFixtures";
+import { projectStatus, stubUserApi } from "../../test/userFixtures";
 import { jsonResponse } from "../../test/apiStub";
 import { contract } from "../../test/contract";
-import type { WorkbenchState, WorkbenchStatus } from "../../types";
+import type { CatalogModel, ModelExposures, ModelState, WorkbenchState, WorkbenchStatus } from "../../types";
 
 // The rc.2 sweep of a user's project view: a control is offered only when
 // its action would not be refused by state the page already read, and a
@@ -140,5 +140,103 @@ describe("the recipe's workbench step", () => {
     fireEvent.click(within(region).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(within(region).queryByText(/Cannot check the workbench/)).toBeNull());
     expect(calls).toBeGreaterThan(1);
+  });
+});
+
+const CATALOG: CatalogModel[] = [
+  { name: "smollm2-135m-instruct", displayName: "SmolLM2 135M Instruct (CPU)", uri: "hf://x", cpu: "2", memoryRequest: "4Gi", memory: "5Gi", type: "chat", useCase: "Chat (smoke test)", description: "", args: "", downloadSize: "270 MB" },
+  { name: "qwen35-0-8b", displayName: "Qwen3.5 0.8B (CPU)", uri: "hf://y", cpu: "4", memoryRequest: "6Gi", memory: "8Gi", type: "chat", useCase: "Chat", description: "", args: "", downloadSize: "1.0 GB", default: true },
+];
+
+const INTERNAL: ModelExposures = {
+  project: "team-a", model: "qwen35-0-8b", default: "internal", authReady: false, capacity: "fits",
+  options: [{ key: "internal", exposure: "internal", title: "Only inside the cluster", description: "No outside address.", available: true }],
+};
+
+/** team-a with one model of the catalog, qwen35-0-8b, in the shape given. */
+function withQwen(qwen: Partial<ModelState>) {
+  const st = projectStatus("team-a");
+  const base = st.models!.find((m) => m.name === "qwen35-0-8b")!;
+  return { ...st, modelCatalog: CATALOG, models: [{ ...base, ...qwen }] };
+}
+
+const qwenRow = async () => {
+  const models = await screen.findByRole("region", { name: "Models" });
+  return { models, row: (await within(models).findByText("Qwen3.5 0.8B (CPU)")).closest("tr") as HTMLElement };
+};
+
+describe("a user's models", () => {
+  it("disables Delete of a model published to Models as a Service, saying who unpublishes it", async () => {
+    stubUserApi({ "/api/resources/status": () => jsonResponse(withQwen({ maasPublished: true, exposure: "maas" })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const { models, row } = await qwenRow();
+    const del = within(row).getByRole("button", { name: "Delete" });
+    await waitFor(() => expect(del).toHaveAttribute("aria-disabled", "true"));
+    expect(within(models).getByText("qwen35-0-8b in team-a is published to Models as a Service. A cluster-admin unpublishes it first.")).toBeInTheDocument();
+  });
+
+  it("names the token objects a delete removes only when this tool made them", async () => {
+    for (const [qwen, change] of [
+      [{ exposure: "internal", tokenAuthOff: true }, "Model qwen35-0-8b in team-a"],
+      [{ tokenSecret: "qwen35-0-8b-sa-token", tokenServiceAccount: "qwen35-0-8b-sa" }, "Model qwen35-0-8b in team-a, with its token Secret qwen35-0-8b-sa-token and ServiceAccount qwen35-0-8b-sa"],
+      [{}, "Model qwen35-0-8b in team-a, with any token objects it owns"],
+    ] as [Partial<ModelState>, string][]) {
+      stubUserApi({ "/api/resources/status": () => jsonResponse(withQwen(qwen)) });
+      const { unmount } = render(<UserProjectView project="team-a" refreshKey={0} />);
+      const { row } = await qwenRow();
+      const del = within(row).getByRole("button", { name: "Delete" });
+      await waitFor(() => expect(del).not.toHaveAttribute("aria-disabled", "true"));
+      fireEvent.click(del);
+      const dialog = await screen.findByRole("dialog", { name: /Delete Qwen3.5 0.8B \(CPU\) in team-a/ });
+      expect(within(dialog).getByText(change)).toBeInTheDocument();
+      expect(within(dialog).queryByText(/if it has them/)).toBeNull();
+      unmount();
+    }
+  });
+
+  it("does not offer to deploy here, in the empty text, while Deploy a model is not offered", async () => {
+    stubUserApi({ "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), models: [], inferenceServices: [], modelCatalog: [] }) });
+    const { unmount } = render(<UserProjectView project="team-a" refreshKey={0} />);
+    let models = await screen.findByRole("region", { name: "Models" });
+    expect(await within(models).findByText("No models in team-a. Add one in the RHOAI dashboard, or ask a cluster-admin to set one up here.")).toBeInTheDocument();
+    unmount();
+
+    stubUserApi({ "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), models: [], inferenceServices: [], modelCatalog: CATALOG }) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    models = await screen.findByRole("region", { name: "Models" });
+    expect(await within(models).findByText("No models in team-a. Deploy a small CPU model of this tool's catalog here, or add one in the RHOAI dashboard.")).toBeInTheDocument();
+  });
+
+  it("disables Deploy for a model in the project that the setup here refuses, with why", async () => {
+    stubUserApi({
+      "/api/resources/status": () => jsonResponse(withQwen({ exposure: "default-gateway" })),
+      "/api/resources/models/exposures": () => jsonResponse(INTERNAL),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const models = await screen.findByRole("region", { name: "Models" });
+    const deploy = await within(models).findByRole("button", { name: "Deploy a model" });
+    await waitFor(() => expect(deploy).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(deploy);
+    const dialog = await screen.findByRole("dialog", { name: "Deploy a model in team-a" });
+    expect(await within(dialog).findByText("qwen35-0-8b in team-a is reached through a gateway, which a cluster-admin manages.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled();
+    // Another model of the catalog is not in the project: offered.
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "smollm2-135m-instruct" } });
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled());
+  });
+
+  it("does not offer the recipe's model step a model in the project that the step would refuse", async () => {
+    stubUserApi({ "/api/resources/status": () => jsonResponse(withQwen({ managedByTool: false })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    const step = await within(region).findByRole("checkbox", { name: "Model" });
+    await waitFor(() => expect(step).not.toBeDisabled());
+    fireEvent.click(step);
+    const select = await within(region).findByRole("combobox");
+    const qwen = within(select).getByRole("option", { name: /Qwen3.5 0.8B \(CPU\)/ }) as HTMLOptionElement;
+    expect(qwen.disabled).toBe(true);
+    expect(qwen.textContent).toBe("Qwen3.5 0.8B (CPU) (Project team-a already has a model named qwen35-0-8b that this tool did not create; it is left unchanged.)");
+    // It does not default to it.
+    expect(select).toHaveValue("smollm2-135m-instruct");
   });
 });

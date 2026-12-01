@@ -264,6 +264,8 @@ export const ProjectRecipeCard: React.FC<{
   present: Record<string, boolean>;
   /** The catalog models deployed in the project already. */
   deployedModels: string[];
+  /** The catalog models in the project that the model step would refuse to set up again (another shape, not this tool's, being deleted), with why. */
+  modelBlocked: Record<string, string>;
   /** What a step sets up, in the project's own words, for the confirmation (by step ID); the step's description otherwise. */
   details: Record<string, string>;
   /** The workbenches that use the project pipeline server's dashboard connection (its Delete confirms taking it off them). */
@@ -273,7 +275,7 @@ export const ProjectRecipeCard: React.FC<{
   /** What a running run does to the parts; null while none runs. */
   onActivity: (activity: RecipeActivity | null) => void;
   onRunEnd: () => void;
-}> = ({ project, refreshKey, catalog, busy, blocked, present, deployedModels, details, connectionWorkbenches, cleanupNotes, onActivity, onRunEnd }) => {
+}> = ({ project, refreshKey, catalog, busy, blocked, present, deployedModels, modelBlocked, details, connectionWorkbenches, cleanupNotes, onActivity, onRunEnd }) => {
   const [state, setState] = useState<{ project: string; status: ProjectRecipeStatus | null; error: string | null }>({ project: "", status: null, error: null });
   const [chosen, setChosen] = useState<string[]>([]);
   const [model, setModel] = useState("");
@@ -326,12 +328,14 @@ export const ProjectRecipeCard: React.FC<{
   // target defaults to a permitted one, the catalog's default first.
   const targets = useCapabilityTargets(project, "models.setup");
   const permitted = (name: string) => !targets || !!targets[name]?.allowed;
+  // A model the user may deploy and the model step would not refuse.
+  const deployable = (name: string) => permitted(name) && !modelBlocked[name];
   // New runs take the models offered; a recorded run may name a retired one.
   const offered = catalog.filter((m) => !m.retired);
   // The Model step is enabled by the models a new run may take, never a retired one.
   const offeredTarget = useMemo(() => ({ any: true as const, among: catalog.filter((m) => !m.retired).map((m) => m.name) }), [catalog]);
   const orderedCatalog = [...offered.filter((m) => m.default), ...offered.filter((m) => !m.default)];
-  const defaultModel = orderedCatalog.find((m) => permitted(m.name) && !deployedModels.includes(m.name))?.name ?? orderedCatalog.find((m) => permitted(m.name))?.name ?? orderedCatalog[0]?.name ?? "";
+  const defaultModel = orderedCatalog.find((m) => deployable(m.name) && !deployedModels.includes(m.name))?.name ?? orderedCatalog.find((m) => deployable(m.name))?.name ?? orderedCatalog[0]?.name ?? "";
   const chosenModel = model || defaultModel;
   const modelName = (name: string) => catalog.find((m) => m.name === name)?.displayName ?? name;
   const toggle = useCallback((id: string, on: boolean) => {
@@ -386,7 +390,7 @@ export const ProjectRecipeCard: React.FC<{
   const unmet = ordered.map((id) => [id, missingNeed(id)] as const).find(([, need]) => !!need);
   const problem = ordered.length === 0 ? "Choose at least one part to set up."
     : unmet ? `${titleOf(unmet[0])} needs ${titleOf(unmet[1] ?? "")} first: choose it too.`
-      : ordered.includes("model") && !permitted(chosenModel) ? "Choose a model you may deploy."
+      : ordered.includes("model") && !deployable(chosenModel) ? "Choose a model you may deploy."
         : null;
   const typical = ordered.reduce((n, id) => n + (stepOf(id)?.typicalSeconds ?? 0), 0);
   const most = ordered.reduce((n, id) => n + (stepOf(id)?.maxSeconds ?? 0), 0);
@@ -407,7 +411,9 @@ export const ProjectRecipeCard: React.FC<{
   // A step Resume runs again (not done before) that cannot succeed now is said next to Resume; one still being checked is not.
   const resumeBlocked = canResume ? run.steps.filter((s) => s.status !== "success" && s.status !== "skipped").flatMap((s) => {
     const b = blocked[s.id];
-    return b && !b.checking ? [`Resume cannot set up ${s.title} now. ${b.short}`] : [];
+    if (b && !b.checking) return [`Resume cannot set up ${s.title} now. ${b.short}`];
+    const model = s.id === "model" ? run.projectRecipe?.model : undefined;
+    return model && modelBlocked[model] ? [`Resume cannot set up ${s.title} now. ${modelBlocked[model]}`] : [];
   }) : [];
   const phase = run ? phaseOf(status, run) : null;
   const told = run && phase ? outcomeOf(phase, run, status.canControl) : null;
@@ -554,10 +560,11 @@ export const ProjectRecipeCard: React.FC<{
                       {step.id === "model" && catalog.length > 0 && (
                         <FormGroup label="Model" fieldId="project-recipe-model">
                           <FormSelect id="project-recipe-model" value={chosenModel} onChange={(_e, v) => { setTriedRun(false); setModel(v); }}
-                            validated={triedRun && !permitted(chosenModel) ? "error" : "default"}>
+                            validated={triedRun && !deployable(chosenModel) ? "error" : "default"}>
                             {orderedCatalog.map((m) => (
-                              <FormSelectOption key={m.name} value={m.name} isDisabled={!permitted(m.name)}
-                                label={!permitted(m.name) ? `${m.displayName} (${targets?.[m.name]?.reason ?? "not allowed"})` : deployedModels.includes(m.name) ? `${m.displayName} (already in ${project})` : m.displayName} />
+                              <FormSelectOption key={m.name} value={m.name} isDisabled={!deployable(m.name)}
+                                label={!permitted(m.name) ? `${m.displayName} (${targets?.[m.name]?.reason ?? "not allowed"})` : modelBlocked[m.name] ? `${m.displayName} (${modelBlocked[m.name]})`
+                                  : deployedModels.includes(m.name) ? `${m.displayName} (already in ${project})` : m.displayName} />
                             ))}
                           </FormSelect>
                         </FormGroup>

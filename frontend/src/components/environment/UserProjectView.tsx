@@ -34,7 +34,7 @@ import { useLatestRequest } from "../../hooks/useLatestRequest";
 import { PipelineSample } from "./PipelineSample";
 import { SAMPLE_INFO, sampleLabel, sampleNote } from "./samples";
 import { LinesSkeleton } from "./Loading";
-import { DeployProjectModel } from "./DeployProjectModel";
+import { DeployProjectModel, projectModelRefusal } from "./DeployProjectModel";
 import { ProjectRecipeCard, type RecipeActivity, type StepBlock } from "./ProjectRecipeCard";
 import { HEADING_FOCUS_STYLE, PART_HEADING } from "./partHeadings";
 
@@ -412,6 +412,15 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
   const retired = (m: ModelState) => (data?.modelCatalog ?? []).some((c) => c.name === m.name && c.retired);
   // A retired model is set up again here only in place, in the shape this page sets up (inside the cluster, token authentication off, not published); otherwise a cluster-admin's (Models tab).
   const retiredHere = (m: ModelState) => retired(m) && m.exposure === "internal" && !!m.tokenAuthOff && !m.maasPublished;
+  // Deploy a model offers the catalog's models, not the retired ones (each row's Set up again answers for its own model).
+  const offeredTarget = { any: true as const, among: offeredModels(data?.modelCatalog ?? []).map((c) => c.name) };
+  const deployCap = useProjectCapability(project, "models.setup", offeredTarget);
+  // A published model's Delete is refused (serving's project teardown): a cluster-admin unpublishes it first.
+  const published = (m: ModelState) => (m.maasPublished ? `${m.name} in ${project} is published to Models as a Service. A cluster-admin unpublishes it first.` : null);
+  // What the delete removes besides the model: the token objects this tool made (they are owned by it), named when it recorded them.
+  const deleted = (m: ModelState) => (m.tokenSecret
+    ? `Model ${m.name} in ${project}, with its token Secret ${m.tokenSecret} and ServiceAccount ${m.tokenServiceAccount ?? m.tokenSecret}`
+    : m.tokenAuthOff ? `Model ${m.name} in ${project}` : `Model ${m.name} in ${project}, with any token objects it owns`);
   let body: React.ReactNode;
   if (read.error && !data) body = <ReadProblem what="the models" error={read.error} onRetry={read.reload} />;
   else if (!data) body = <LinesSkeleton what="the models" lines={2} />;
@@ -451,9 +460,9 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
                       <FlexItem><Content component="small">A cluster-admin sets it up again on the Models tab.</Content></FlexItem>
                     )}
                     {m.managedByTool && !m.terminating && m.name && (
-                      <ProjectActionButton project={project} action="models.teardown" target={m.name} busy={busy} variant="link" isDanger
+                      <ProjectActionButton project={project} action="models.teardown" target={m.name} busy={busy} variant="link" isDanger blockedReason={published(m)}
                         onClick={() => start(`Delete ${m.displayName || m.name} in ${project}`, { kind: "models", req: { action: "teardown", project, model: m.name } },
-                          { changes: [`Model ${m.name} in ${project}, with its token objects if it has them`], label: "Delete" })}>
+                          { changes: [deleted(m)], label: "Delete" })}>
                         Delete
                       </ProjectActionButton>
                     )}
@@ -489,8 +498,6 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
           </Tbody>
         </Table>
       ) : null;
-    // Deploy a model offers the catalog's models, not the retired ones (each row's Set up again answers for its own model).
-    const offeredTarget = { any: true as const, among: offeredModels(data.modelCatalog ?? []).map((c) => c.name) };
     const deploy = (data.modelCatalog ?? []).length > 0 && !data.modelsProblem && (
       <ProjectActionButton project={project} action="models.setup" target={offeredTarget} busy={busy} variant="secondary" onClick={onDeploy}>
         Deploy a model
@@ -498,12 +505,15 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
     );
     body = (
       <Stack hasGutter>
-        {!llm && !isvc && <StackItem><Note>No models in {project}. Deploy a small CPU model of this tool&apos;s catalog here, or add one in the RHOAI dashboard.</Note></StackItem>}
+        {!llm && !isvc && <StackItem><Note>{deploy && deployCap.allowed
+          ? `No models in ${project}. Deploy a small CPU model of this tool's catalog here, or add one in the RHOAI dashboard.`
+          : `No models in ${project}. ${IN_PROJECT_HINT}`}</Note></StackItem>}
         {llm && <StackItem>{llm}</StackItem>}
         {isvc && <StackItem>{isvc}</StackItem>}
         {deploy && <StackItem>{deploy}</StackItem>}
         <CapabilityReasons project={project} actions={[...(deploy ? [{ action: "models.setup", target: offeredTarget }] : []),
-          ...models.filter((m) => m.managedByTool && !m.terminating && m.name).map((m) => ({ action: "models.teardown", target: m.name }))]} />
+          ...models.filter((m) => m.managedByTool && !m.terminating && m.name).map((m) => ({ action: "models.teardown", target: m.name }))]}
+          notes={models.filter((m) => m.managedByTool && !m.terminating && m.name).map(published)} />
       </Stack>
     );
   }
@@ -918,6 +928,11 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
     playground: !!playgroundItem?.deployed,
     "mlflow-samples": !!samples.data?.available && samples.data.samples.length > 0 && samples.data.samples.every((s) => !s.actions.includes("add")),
   };
+  // The catalog models the recipe's model step would refuse to set up (in the project in another shape), with why.
+  const modelBlocked = Object.fromEntries((status.data?.models ?? []).flatMap((m) => {
+    const why = m.name ? projectModelRefusal(m, project) : null;
+    return why ? [[m.name as string, why]] : [];
+  }));
   const plan = workbench.data?.plan;
   const details: Record<string, string> = {
     "project-s3": `S3 storage (SeaweedFS) in ${project}, reachable only inside the cluster`,
@@ -944,7 +959,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
       <StackItem>
         <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
           blocked={{ workbench: recipeWorkbenchBlocked(workbench, project), playground: recipePlaygroundBlocked(playground.data, project), "mlflow-samples": recipeSamplesBlocked(samples.data, project) }} present={present}
-          deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} details={details}
+          deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} modelBlocked={modelBlocked} details={details}
           connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}
           onActivity={setActivity} onRunEnd={onRunEnd} />
       </StackItem>
@@ -961,7 +976,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
       <StackItem><PlaygroundPart project={project} read={playground} busy={busy} start={start} recipe={recipeOn("playground")} /></StackItem>
       <StackItem><SamplesPart project={project} read={samples} busy={busy} start={start} recipe={recipeOn("mlflow-samples")} /></StackItem>
       {deploying && (
-        <DeployProjectModel project={project} catalog={offeredModels(status.data?.modelCatalog ?? [])} deployed={(status.data?.models ?? []).map((m) => m.name ?? "")} onClose={() => setDeploying(false)}
+        <DeployProjectModel project={project} catalog={offeredModels(status.data?.modelCatalog ?? [])} models={status.data?.models ?? []} onClose={() => setDeploying(false)}
           onDeploy={(choice) => { setDeploying(false); startRun(choice.title, { kind: "models", req: choice.req }); }} />
       )}
       {pending && (
