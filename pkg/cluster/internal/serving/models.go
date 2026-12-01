@@ -868,32 +868,6 @@ func llmDependencies(dsc map[string]any) (string, string) {
 	return "", ""
 }
 
-// ModelsBlock says why no model can be set up from the DataScienceCluster:
-// KServe is not turned on, or its LLMInferenceService dependencies are
-// reported missing. Not reported is not a block.
-func ModelsBlock(dsc rhoai.DSCRead) (*types.ComponentBlock, string) {
-	if block := envkit.ComponentBlock(dsc, KServeComponent); block != nil {
-		return block, ""
-	}
-	deps, msg := llmDependencies(dsc.Object)
-	// Connectivity Link alone is not a block: whether a model needs it
-	// depends on how it is reached (models_exposure.go), and the setup of
-	// a model that needs it says so.
-	if deps == "False" && onlyConnectivityLinkMissing(msg) {
-		return nil, deps
-	}
-	if deps == "False" && DependencyCheckStarting(dsc.Object, LLMDependenciesCondition) {
-		return &types.ComponentBlock{Component: "kserve", Reason: KServeStartingWords}, deps
-	}
-	if deps == "False" {
-		meta, _ := dsc.Object["metadata"].(map[string]any)
-		name, _ := meta["name"].(string)
-		return &types.ComponentBlock{Component: "kserve",
-			Reason: fmt.Sprintf("KServe cannot serve LLMInferenceServices yet: DataScienceCluster %s reports %s=False (%s). A cluster-admin installs what it names; the Components page shows the details.", name, LLMDependenciesCondition, kube.FirstNonEmpty(msg, "no message"))}, deps
-	}
-	return nil, deps
-}
-
 // cpuPreset is the CPU preset as found at run time. err is the read
 // error behind a problem, when a read failed (its text may be the API
 // server's; a project user's setup says only its status).
@@ -1465,6 +1439,9 @@ type modelPlan struct {
 	exp       ExposurePlan
 	published bool
 	publish   bool
+	// depNote is what KServe's dependency check names that does not stop
+	// this model (Dependencies.Note), "" for nothing.
+	depNote string
 }
 
 // modelsSetup is what Set up's check step planned, and the summary the
@@ -1552,6 +1529,9 @@ func (m *modelsRun) setupCheck(req types.ModelsRequest, s *modelsSetup) (*types.
 		}
 		if warning := quotaWarning(c, mp.project, mp.entry, mp.ephemeral); warning != "" {
 			notes = append(notes, warning)
+		}
+		if mp.depNote != "" {
+			notes = append(notes, mp.depNote)
 		}
 	}
 
@@ -1746,8 +1726,10 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 	if msg != "" {
 		return nil, msg + " Nothing was changed.", code
 	}
-	if dsc, err := rhoai.ReadFirstDSC(c); err == nil {
-		block, deps := ModelsBlock(dsc)
+	// What stops every exposure first; the rest once the exposure is known.
+	dsc, dscErr := rhoai.ReadFirstDSC(c)
+	if dscErr == nil {
+		block, deps := ModelsBlock(dsc, "")
 		if block != nil {
 			return nil, block.Reason + " Nothing was changed.", "prerequisites"
 		}
@@ -1785,6 +1767,13 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 	exp, msg, code := m.planModelExposure(req, labels, entry, gw, existing, found)
 	if msg != "" {
 		return nil, msg, code
+	}
+	depNote := ""
+	if dscErr == nil {
+		if block, _ := ModelsBlock(dsc, exp.Exposure); block != nil {
+			return nil, block.Reason + " Nothing was changed.", "prerequisites"
+		}
+		depNote, _ = ReadDependencies(dsc.Object, DependencyInstalls(exp.Exposure)).Note()
 	}
 	var prev *LLMISvcObject
 	if found {
@@ -1833,7 +1822,7 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 	}
 	return &modelPlan{entry: entry, project: req.Project, preset: preset.name, image: img, hardware: hw,
 		obj: ModelManifest(req.Project, entry, preset.name, img, hw, published, ephemeral, exp), current: existing.Metadata, found: found, rec: rec, token: tok, ephemeral: ephemeral,
-		exp: exp, published: published, publish: publish}, "", ""
+		exp: exp, published: published, publish: publish, depNote: depNote}, "", ""
 }
 
 // applyModel writes the model (a server-side dry run when dryRun).

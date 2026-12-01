@@ -618,7 +618,7 @@ func TestPrerequisites_ModelsWaitsForKServe(t *testing.T) {
 	})
 	// RHOAI 3.7 names Connectivity Link for any LLMInferenceService (live,
 	// recipe-e2e5): for a model reached through MaaS or a gateway, Set up
-	// installs it once KServe names it, then waits until KServe sees it.
+	// installs it, then waits until KServe sees it.
 	t.Run("connectivity link named by KServe is installed", func(t *testing.T) {
 		pc := newPrereqCluster(t)
 		pc.sim.packages["rhcl-operator"] = rhclFakePackage()
@@ -651,7 +651,7 @@ func TestPrerequisites_ModelsWaitsForKServe(t *testing.T) {
 		pc := newPrereqCluster(t)
 		pc.depMissing = "Some Operator not installed"
 		res, _ := runPrereqs(t, pc.c, "models")
-		if !res.Success || res.Message != "What Models needs on the cluster is set up. KServe also reports missing: Some Operator, which this tool does not install; a cluster-admin installs it if a model needs it (the Components page shows the details)." {
+		if !res.Success || res.Message != `What Models needs on the cluster is set up. KServe reports "Some Operator not installed". This tool does not install Some Operator and does not block on it; the Components page shows the details.` {
 			t.Fatalf("setup: %+v", res)
 		}
 		st := prereqStatus(t, pc.c, "models")
@@ -662,7 +662,7 @@ func TestPrerequisites_ModelsWaitsForKServe(t *testing.T) {
 			t.Fatalf("no dependency part: %+v", st)
 		}
 		for _, p := range st.Parts {
-			if p.ID == "dependencies" && (p.State != "manual" || !strings.Contains(p.Message, "which this tool does not install")) {
+			if p.ID == "dependencies" && (p.State != "manual" || !strings.Contains(p.Message, "This tool does not install Some Operator and does not block on it")) {
 				t.Fatalf("part = %+v", p)
 			}
 		}
