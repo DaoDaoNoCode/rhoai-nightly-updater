@@ -210,6 +210,15 @@ func projectModelsBlock(c *kube.Client) (msg, code, note string) {
 	return ProjectDependencyWords, "prerequisites", ""
 }
 
+// ProjectModelsBlock is projectModelsBlock without its note: why no model
+// can be deployed in a project, with its errorCode, or "". The gate and the
+// capabilities of a model's deploy (models.setup) refuse with it, so they
+// decide as the setup's check does, in the same words.
+func ProjectModelsBlock(c *kube.Client) (msg, code string) {
+	msg, code, _ = projectModelsBlock(c)
+	return msg, code
+}
+
 // check plans the model (no write): the project, model serving, the API,
 // the CPU preset, the model of that name and how it is reached, the image,
 // the hardware profile, room and quota, the records' caps.

@@ -39,7 +39,8 @@ import (
 //     with their token (cluster.ReviewProjectActions); a review that fails
 //     refuses, and a missing permission refuses with the full list;
 //  8. the cluster's prerequisites, read with the ServiceAccount's facts
-//     client (cluster.ProjectFeatureBlock);
+//     client (cluster.ProjectFeatureBlock; a model's deploy checks KServe's
+//     dependency check as the deploy does);
 //  9. the rate limit, the shutdown gate, and the project's lock (by its
 //     namespace UID, read with the user's token).
 //
@@ -262,10 +263,11 @@ func projectActionVerdicts(u *cluster.Client, admin bool, ids []string, project 
 			out[id] = actionVerdict{status: http.StatusForbidden, code: notForClusterAdminsCode, reason: a.AdminRefusal}
 			continue
 		}
-		b, seen := blocks[a.Feature]
+		key := a.PrerequisitesKey()
+		b, seen := blocks[key]
 		if !seen {
-			b[0], b[1] = projectFeatureBlock(u, a.Feature)
-			blocks[a.Feature] = b
+			b[0], b[1] = projectFeatureBlock(u, key)
+			blocks[key] = b
 		}
 		if b[0] != "" {
 			out[id] = actionVerdict{status: http.StatusConflict, code: b[1], reason: b[0]}
