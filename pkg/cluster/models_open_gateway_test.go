@@ -82,6 +82,42 @@ func TestModelsSetup_TakesAnOpenModelOffTheGateway(t *testing.T) {
 			t.Fatalf("setup: %+v router %v", res, routerOf(mc))
 		}
 	})
+	// Live on recipe-e2e5 (rc.1): the message named the gateway's internal
+	// address, which no longer reaches a model taken off the gateway. Only
+	// the model's own Service is its in-cluster address; until KServe
+	// reports it, none is printed.
+	t.Run("the in-cluster address is the model's own", func(t *testing.T) {
+		const gwInternal = "https://openshift-ai-inference-openshift-ai-inference.openshift-ingress.svc.cluster.local/proj/qwen35-0-8b"
+		const own = "https://qwen35-0-8b-kserve-workload-svc.proj.svc.cluster.local"
+		for name, addresses := range map[string][]any{
+			"KServe still lists the gateway's": {map[string]any{"url": gwInternal}},
+			"KServe lists the model's Service": {map[string]any{"url": gwInternal}, map[string]any{"url": own}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				mc := newModelsCluster(t)
+				mc.calls.open = true
+				mc.f.putJSON("/api/v1/namespaces/proj/services/qwen35-0-8b-kserve-workload-svc", `{"spec":{"ports":[{"name":"https","port":8000}]}}`)
+				prev := mc.f.onGet
+				mc.f.onGet = func(k fakeKey, obj map[string]any) {
+					prev(k, obj)
+					if st, _ := obj["status"].(map[string]any); k.plural == "llminferenceservices" && st != nil {
+						st["addresses"] = addresses
+					}
+				}
+				res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
+				if res.Success || !strings.Contains(res.Message, "Setup took it off the gateway") || strings.Contains(res.Message, "openshift-ingress.svc") {
+					t.Fatalf("setup: %+v", res)
+				}
+				want := "its address appears on the Models tab once KServe updates the model"
+				if len(addresses) == 2 {
+					want = "reached only inside the cluster at " + own + ":8000"
+				}
+				if !strings.Contains(res.Message, want) {
+					t.Fatalf("want %q in %s", want, res.Message)
+				}
+			})
+		}
+	})
 	t.Run("refused after it was taken off", func(t *testing.T) {
 		mc := newModelsCluster(t)
 		mc.calls.open = true
