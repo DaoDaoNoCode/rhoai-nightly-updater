@@ -730,6 +730,15 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Observability Clean up keeps its record while the usage-logs user and
+  bucket can come back.** With namespace `seaweedfs` there but no SeaweedFS
+  Deployment, Clean up said it could not check the SeaweedFS user and
+  bucket, finished, and removed the record that names them; SeaweedFS keeps
+  them on its data PVC `seaweedfs-data`, so a Repair brought them back with
+  nothing left to clean them up. Clean up now stops while that PVC is there
+  (or cannot be read) and keeps the record: Repair the S3 storage so Clean
+  up can delete them, or remove the S3 storage, then Clean up again.
+  Without the PVC they are gone with it, and Clean up finishes.
 - **Set up of a feature's prerequisites no longer changes a
   DataScienceCluster replaced since its check.** Set up checks the
   DataScienceCluster (Argo CD ownership, the components' states), then reads
