@@ -756,6 +756,13 @@ install shows "deployment is out of date" until it is redeployed.
   delete is now bound to the CSV's UID recorded before the first change; a
   replacement is left in place, by the operation and by its restore, and the
   operation stops and says so.
+- **Update deletes only the Subscription and nightly catalog it checked.**
+  Before replacing the catalog, Update deleted the Subscription and the
+  CatalogSource `rhoai-catalog-dev` by name, so one someone else (an
+  administrator or an Argo CD sync) put in place meanwhile was deleted
+  unchecked. Both deletes are now bound to the UIDs recorded before the first
+  change; a replacement is left in place, and Update stops with a conflict
+  that says so.
 - **Manual InstallPlan approval is bound to the plan that was checked.** The
   approval now carries the plan's resourceVersion, so a plan OLM recreated
   under the same name (for another CSV) between the check and the approval is

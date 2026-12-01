@@ -520,7 +520,16 @@ func updateApplyCatalog(c *kube.Client, image string, recovery *Recovery, logs *
 	emit(types.UpdateStepEvent{Step: "apply_catalog_source", Status: "running", Message: "Applying CatalogSource"})
 	if recovery.Subscription != nil {
 		recovery.SubscriptionChanged = true
-		if _, err := c.DeleteIfExists(rhoai.SubscriptionPath()); err != nil {
+		// Delete exactly the Subscription recorded before the first change:
+		// a replacement with another UID is left alone.
+		uid := objectUID(recovery.Subscription)
+		if uid == "" {
+			return fail("Cannot remove the current Subscription: it has no UID to guard its deletion", "conflict")
+		}
+		if _, err := kube.DeleteWithUID(c, rhoai.SubscriptionPath(), uid); kube.IsK8sConflict(err) {
+			recovery.subscriptionReplaced = true
+			return fail("The Subscription was replaced by someone else while Update ran, so it was left unchanged. Check it before running Update again.", "conflict")
+		} else if err != nil && !kube.IsK8sNotFound(err) {
 			return fail("Cannot remove the current Subscription: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
 		}
 		*logs = append(*logs, "OK: Subscription removed while the catalog is replaced (the operator keeps running)")
@@ -528,10 +537,23 @@ func updateApplyCatalog(c *kube.Client, image string, recovery *Recovery, logs *
 
 	*logs = append(*logs, fmt.Sprintf("Applying CatalogSource %s", rhoai.CatalogName))
 	csPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName)
-	recovery.NoteCatalogChanged()
 	// Recreate this source so READY and PackageManifest cannot describe its
-	// previous image. The verified temporary catalog remains separate.
-	if _, deleteErr := c.DeleteIfExists(csPath); deleteErr != nil {
+	// previous image. The verified temporary catalog remains separate. The
+	// delete is bound to the UID recorded before the first change: a
+	// catalog someone else put in its place meanwhile is a conflict (409),
+	// left as it is and not noted as changed, so the restore leaves it too.
+	var deleteErr error
+	if recovery.catalog != nil {
+		uid := objectUID(recovery.catalog)
+		if uid == "" {
+			return fail("Cannot replace nightly catalog: the CatalogSource has no UID to guard its deletion", "conflict")
+		}
+		if _, deleteErr = kube.DeleteWithUID(c, csPath, uid); kube.IsK8sConflict(deleteErr) {
+			return fail(fmt.Sprintf("CatalogSource %s/%s was replaced by someone else after Update checked it, so it was left unchanged. Check it (oc get catalogsource %s -n %s -o yaml) before running Update again.", rhoai.CatalogNS, rhoai.CatalogName, rhoai.CatalogName, rhoai.CatalogNS), "conflict")
+		}
+	}
+	recovery.NoteCatalogChanged()
+	if deleteErr != nil && !kube.IsK8sNotFound(deleteErr) {
 		return fail("Cannot replace nightly catalog: "+deleteErr.Error(), kube.ErrorCodeFromK8sErr(deleteErr))
 	}
 	body, _, err := c.Apply(csPath, catalog.SourceSpec(image))

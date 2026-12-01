@@ -104,7 +104,8 @@ func (f *fakeOLM) installed(csv string, spec map[string]any) *fakeOLM {
 		"status": map[string]any{"state": "AtLatestKnown", "currentCSV": csv, "installedCSV": csv, "installPlanRef": map[string]any{"name": "install-old"}}}
 	f.addCSV(csv, "Succeeded")
 	f.installPlans["install-old"] = map[string]any{"spec": map[string]any{"clusterServiceVersionNames": []string{csv}}, "status": map[string]any{"phase": "Complete"}}
-	f.catalog = map[string]any{"spec": map[string]any{"image": "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6@sha256:old"}}
+	f.catalog = map[string]any{"metadata": map[string]any{"name": rhoai.CatalogName, "uid": "uid-catalog-installed"},
+		"spec": map[string]any{"image": "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6@sha256:old"}}
 	return f
 }
 
@@ -395,6 +396,10 @@ func (f *fakeOLM) serveCatalog(w http.ResponseWriter, r *http.Request, name stri
 		if !verify {
 			if f.catalog == nil {
 				notFound(w)
+				return
+			}
+			if !uidPreconditionMet(body, f.catalog) {
+				uidConflict(w)
 				return
 			}
 			f.catalog = nil

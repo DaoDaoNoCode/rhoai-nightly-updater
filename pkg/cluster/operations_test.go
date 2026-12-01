@@ -771,7 +771,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	// Build CatalogSource response (already exists with old image)
 	csResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "CatalogSource",
-		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS},
+		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS, "uid": "uid-catalog"},
 		"spec":     map[string]any{"image": "quay.io/rhoai/rhoai-fbc-fragment:old"},
 		"status": map[string]any{
 			"connectionState": map[string]any{"lastObservedState": "READY"},
@@ -1556,7 +1556,7 @@ func buildUpdateStreamMocks(testImage string) (map[string]mockResponse, map[stri
 	// CatalogSource (READY)
 	csResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "CatalogSource",
-		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS},
+		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS, "uid": "uid-catalog"},
 		"spec":     map[string]any{"image": testImage},
 		"status": map[string]any{
 			"connectionState": map[string]any{"lastObservedState": "READY"},
@@ -1798,7 +1798,7 @@ func TestUpdateStream_CatalogSourceTimeout(t *testing.T) {
 	// CatalogSource that always returns TRANSIENT_FAILURE
 	csResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "CatalogSource",
-		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS},
+		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS, "uid": "uid-catalog"},
 		"spec":     map[string]any{"image": testImage},
 		"status": map[string]any{
 			"connectionState": map[string]any{"lastObservedState": "TRANSIENT_FAILURE"},

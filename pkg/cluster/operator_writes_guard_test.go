@@ -259,3 +259,65 @@ func TestRestore_AppliesToTheSubscriptionItCouldNotDelete(t *testing.T) {
 		t.Fatalf("the failed delete is not reported: %q", result.Message)
 	}
 }
+
+// Update deletes the Subscription and the nightly catalog only while they
+// are the objects it recorded before its first change (UID preconditions,
+// as the CSV deletes). A Subscription or catalog someone else put in place
+// meanwhile is not deleted: the API server answers 409, and Update stops
+// with a conflict that says so.
+func TestUpdateDeletesOnlyTheSubscriptionAndCatalogItChecked(t *testing.T) {
+	catalogPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName)
+	adminCatalog := map[string]any{"metadata": map[string]any{"name": rhoai.CatalogName, "uid": "admin-catalog"}, "spec": map[string]any{"image": "quay.io/example/admin-catalog:1"}}
+	for _, tc := range []struct {
+		name    string
+		replace func(f *fakeOLM, r *http.Request) bool
+		check   func(t *testing.T, f *fakeOLM)
+		want    string
+	}{
+		{"the Subscription", func(f *fakeOLM, r *http.Request) bool {
+			if r.Method != http.MethodDelete || r.URL.Path != rhoai.SubscriptionPath() {
+				return false
+			}
+			f.sub = adminSubscription()
+			return true
+		}, func(t *testing.T, f *fakeOLM) {
+			if f.sub == nil || f.sub["metadata"].(map[string]any)["uid"] != "admin-sub" || f.sub["spec"].(map[string]any)["source"] != "redhat-operators" {
+				t.Fatalf("the replacement Subscription was deleted or overwritten: %v", f.sub)
+			}
+		}, "The Subscription was replaced by someone else while Update ran"},
+		{"the catalog", func(f *fakeOLM, r *http.Request) bool {
+			if r.Method != http.MethodDelete || r.URL.Path != catalogPath {
+				return false
+			}
+			f.catalog = adminCatalog
+			return true
+		}, func(t *testing.T, f *fakeOLM) {
+			if f.catalog == nil || f.catalog["metadata"].(map[string]any)["uid"] != "admin-catalog" || f.catalog["spec"].(map[string]any)["image"] != "quay.io/example/admin-catalog:1" {
+				t.Fatalf("the replacement catalog was deleted or overwritten: %v", f.catalog)
+			}
+		}, "was replaced by someone else after Update checked it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+			replaced := false
+			f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+				if !replaced {
+					// Put in place just before the delete, which the fake
+					// then serves as the API server does.
+					replaced = tc.replace(f, r)
+				}
+				return false
+			}
+			r := runOperatorOp(t, "update", f.client(context.Background()))
+			if !replaced {
+				t.Fatal("the operation never deleted it")
+			}
+			if r.Success || r.ErrorCode != "conflict" || !strings.Contains(r.Message, tc.want) {
+				t.Fatalf("result = %+v", r)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			tc.check(t, f)
+		})
+	}
+}
