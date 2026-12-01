@@ -340,3 +340,56 @@ describe("final round: words", () => {
     expect(screen.getByText("Queues for project dev (the ClusterQueue and ResourceFlavor are cluster-wide objects; only this project uses them)")).toBeInTheDocument();
   });
 });
+
+describe("rc.2 F11: ray off leaves the samples out of Set up", () => {
+  const prereq = { features: { kueue: { ready: true, parts: [] } } };
+  const rayBlocked = {
+    component: "ray", dsc: "default-dsc", state: "Removed",
+    reason: "Ray (distributed workloads) is turned off on this cluster: component ray is Removed in DataScienceCluster default-dsc, so nothing would run it. A cluster-admin turns it on by setting it to Managed.",
+  };
+  const p = { kind: "setup-kueue" as const, project: "dev", rayCluster: true, rayJob: true, rayImage: KUEUE_DEFAULT_IMAGE };
+
+  it("Set up starts with no sample while ray is off, and with the RayCluster sample while it is on or unknown", () => {
+    expect(kueueState(notSetUp({ rayBlocked }), "dev", IDLE).next).toMatchObject({ kind: "set-up", setup: [{ kind: "setup-kueue", rayCluster: false, rayJob: false }] });
+    expect(kueueState(notSetUp(), "dev", IDLE).next).toMatchObject({ kind: "set-up", setup: [{ kind: "setup-kueue", rayCluster: true, rayJob: false }] });
+  });
+
+  it("the dialog's sample checkboxes are off and unticked with the reason; nothing about the samples is planned", () => {
+    const spec = kueueConfirm(p, notSetUp({ rayBlocked }), () => {})!;
+    render(<>{spec.summary}{spec.choice}<ul>{spec.changes.map((c, i) => <li key={i}>{c}</li>)}</ul></>);
+    expect(screen.getByText(/as the RHOAI docs set them up\.$/)).toBeInTheDocument();
+    for (const name of ["RayCluster sample", "RayJob sample"]) {
+      const box = screen.getByRole("checkbox", { name });
+      expect(box).toBeDisabled();
+      expect(box).not.toBeChecked();
+      expect(box).toHaveAccessibleDescription(/^The samples need ray \(KubeRay runs them\)\. Ray \(distributed workloads\) is turned off on this cluster/);
+    }
+    expect(screen.getByText(`The samples need ray (KubeRay runs them). ${rayBlocked.reason}`)).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Ray image" })).toBeNull();
+    expect(screen.queryByText(/nightly-raycluster|nightly-rayjob/)).toBeNull();
+    expect(spec.confirmDisabled).toBe(false);
+    expect(kueueSteps(p).map((s) => s.id)).toContain("samples");
+  });
+
+  it("ray on or unknown: the checkboxes stay as they are, with no reason", () => {
+    render(<>{kueueConfirm(p, notSetUp(), () => {})!.choice}</>);
+    expect(screen.getByRole("checkbox", { name: "RayCluster sample" })).toBeEnabled();
+    expect(screen.getByRole("checkbox", { name: "RayJob sample" })).toBeChecked();
+    expect(screen.queryByText(/The samples need ray/)).toBeNull();
+  });
+
+  it("the tab's Set up sends no sample while ray is off", async () => {
+    const api = stubApi({
+      "/api/resources/status": status, "/api/resources/projects": { projects: ["dev"] },
+      "/api/resources/kueue": notSetUp({ rayBlocked }), "/api/resources/prerequisites": prereq,
+      "POST /api/resources/kueue/stream": () => new Response([{ step: "operation_complete", status: "success", message: "Set up." }]
+        .map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    });
+    renderAt("/test-resources?tab=kueue&project=dev");
+    fireEvent.click(await screen.findByRole("button", { name: "Set up distributed workloads" }));
+    const dialog = await screen.findByRole("dialog", { name: "Set up distributed workloads?" });
+    expect(within(dialog).getByRole("checkbox", { name: "RayCluster sample" })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set up" }));
+    await waitFor(() => expect(api.bodies["POST /api/resources/kueue/stream"]).toEqual([{ action: "setup", project: "dev" }]));
+  });
+});

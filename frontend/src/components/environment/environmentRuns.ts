@@ -24,7 +24,7 @@ import { playgroundConfirm, playgroundSteps } from "./PlaygroundTab";
 import { maasConfirm, maasRequestOf, maasSteps } from "./MaaSTab";
 import { modelRegistryConfirm, modelRegistrySteps } from "./ModelRegistryTab";
 import { kueueConfirm, kueueSteps } from "./KueueTab";
-import type { KueueOp } from "./kueueState";
+import { type KueueOp, kueueSamplesChosen } from "./kueueState";
 import { observabilityConfirm, observabilitySteps } from "./ObservabilityTab";
 import { keycloakConfirm, keycloakSteps } from "./KeycloakSection";
 import { type SampleOp, mlflowSampleSteps, samplesConfirm } from "./samples";
@@ -281,8 +281,10 @@ export function environmentActions(ctx: EnvironmentActionsContext) {
   };
 
   /** A confirmed Distributed workloads change: one streamed request whose steps the run dialog shows. */
-  const startKueue = (p: KueuePending) => {
+  const startKueue = (chosen: KueuePending) => {
     if (run.run?.running) return;
+    // The samples as the dialog showed them: none while ray is known to be off.
+    const p: KueuePending = chosen.kind === "setup-kueue" ? { ...chosen, ...kueueSamplesChosen(chosen, kueue) } : chosen;
     const spec = kueueConfirm(p, kueue, () => {}, p.kind === "setup-kueue" ? othersIn(p.project) : []);
     const action: KueueOp["action"] = p.kind === "setup-kueue" ? "setup" : p.kind === "teardown-kueue" ? "teardown" : p.kind === "delete-kueue-sample" ? "delete-sample" : p.kind === "kueue-optin" ? "optin" : "optout";
     const op: KueueOp = { action, project: p.kind === "setup-kueue" ? p.project : kueue?.project ?? null };
