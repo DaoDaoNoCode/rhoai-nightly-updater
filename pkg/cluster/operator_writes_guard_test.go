@@ -384,3 +384,56 @@ func TestUpdateDeletesTheInstallPlanItChecked(t *testing.T) {
 		t.Fatal("the old InstallPlan was not deleted")
 	}
 }
+
+// With no nightly catalog recorded before the first change, Update creates
+// it with a create-only POST, as the restore does: a catalog someone else
+// created under that name meanwhile is not taken over by a forced apply.
+// The API server answers 409, Update stops with a conflict that says so,
+// and the restore leaves that catalog as it is.
+func TestUpdateCreatesTheCatalogOnlyWhenNoneAppeared(t *testing.T) {
+	catalogPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName)
+	adminCatalog := map[string]any{"metadata": map[string]any{"name": rhoai.CatalogName, "uid": "admin-catalog"}, "spec": map[string]any{"image": "quay.io/example/admin-catalog:1"}}
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+	f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+	f.catalog = nil
+	replaced := false
+	f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+		write := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/catalogsources") ||
+			r.Method == http.MethodPatch && r.URL.Path == catalogPath && r.URL.Query().Get("dryRun") == ""
+		if !replaced && write {
+			// Created just before Update's write, which the fake then
+			// serves as the API server does.
+			f.catalog = adminCatalog
+			replaced = true
+		}
+		return false
+	}
+	r := runOperatorOp(t, "update", f.client(context.Background()))
+	if !replaced {
+		t.Fatal("Update never wrote the catalog")
+	}
+	if r.Success || r.ErrorCode != "conflict" || !strings.Contains(r.Message, "was created by someone else while Update ran") {
+		t.Fatalf("result = %+v", r)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.catalog == nil || f.catalog["metadata"].(map[string]any)["uid"] != "admin-catalog" || f.catalog["spec"].(map[string]any)["image"] != "quay.io/example/admin-catalog:1" {
+		t.Fatalf("the catalog created meanwhile was taken over or deleted: %v", f.catalog)
+	}
+}
+
+// With no catalog in the way, Update creates the nightly catalog.
+func TestUpdateCreatesTheCatalogWhenNoneWasRecorded(t *testing.T) {
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+	f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+	f.catalog = nil
+	r := runOperatorOp(t, "update", f.client(context.Background()))
+	if !r.Success {
+		t.Fatalf("result = %+v", r)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.catalog == nil || f.catalog["spec"].(map[string]any)["image"] != testNightlyImage {
+		t.Fatalf("catalog = %v", f.catalog)
+	}
+}

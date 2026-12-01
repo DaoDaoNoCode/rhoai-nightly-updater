@@ -768,6 +768,12 @@ install shows "deployment is out of date" until it is redeployed.
   `installPlanRef`, recorded before the first change; a replacement is left
   in place and the log says so. Deleting the old plan only tidies up, so
   Update goes on.
+- **Update no longer takes over a nightly catalog created while it ran.**
+  When no CatalogSource `rhoai-catalog-dev` existed before Update's first
+  change, Update force-applied one, which took over a catalog someone else
+  created under that name meanwhile. Update now creates it with a
+  create-only request, as the restore does: one that appeared meanwhile is
+  left as it is, and Update stops with a conflict that says so.
 - A project S3 storage whose network policy cannot be read now shows it under
   "Network policy cannot be checked" on the Environment page, not "Network
   policy changed": the status says the policy was not verified

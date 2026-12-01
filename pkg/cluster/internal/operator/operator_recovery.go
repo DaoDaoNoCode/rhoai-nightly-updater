@@ -180,17 +180,26 @@ func objectUID(obj map[string]any) string {
 // tool's later writes of the Subscription and the nightly catalog delete
 // the object first and create it anew.
 func createRestored(c *kube.Client, collection string, obj map[string]any) error {
+	_, err := createOnly(c, collection, obj)
+	return err
+}
+
+// createOnly creates obj with a POST to collection and returns the API
+// server's answer; an object of that name existing already is
+// errReplacedMeanwhile (409), and nothing is written.
+func createOnly(c *kube.Client, collection string, obj map[string]any) ([]byte, error) {
 	data, err := json.Marshal(obj)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if _, _, err := c.Do(http.MethodPost, collection, "application/json", data, url.Values{"fieldManager": {envkit.ToolFieldManager}}); err != nil {
+	body, _, err := c.Do(http.MethodPost, collection, "application/json", data, url.Values{"fieldManager": {envkit.ToolFieldManager}})
+	if err != nil {
 		if kube.IsK8sConflict(err) {
-			return errReplacedMeanwhile
+			return nil, errReplacedMeanwhile
 		}
-		return err
+		return nil, err
 	}
-	return nil
+	return body, nil
 }
 
 // installPlanRef is the InstallPlan the Subscription recorded before the

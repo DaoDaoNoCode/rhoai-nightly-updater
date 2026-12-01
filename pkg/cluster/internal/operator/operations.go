@@ -542,15 +542,31 @@ func updateApplyCatalog(c *kube.Client, image string, recovery *Recovery, logs *
 	// delete is bound to the UID recorded before the first change: a
 	// catalog someone else put in its place meanwhile is a conflict (409),
 	// left as it is and not noted as changed, so the restore leaves it too.
-	var deleteErr error
-	if recovery.catalog != nil {
-		uid := objectUID(recovery.catalog)
-		if uid == "" {
-			return fail("Cannot replace nightly catalog: the CatalogSource has no UID to guard its deletion", "conflict")
+	// With none recorded there is nothing to delete, and the catalog is
+	// created with a create-only POST, as the restore does (createOnly): one
+	// someone else created meanwhile fails it with 409 instead of being
+	// taken over by an apply.
+	if recovery.catalog == nil {
+		body, err := createOnly(c, rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, ""), catalog.SourceSpec(image))
+		switch {
+		case errors.Is(err, errReplacedMeanwhile):
+			return fail(fmt.Sprintf("CatalogSource %s/%s was created by someone else while Update ran, so it was left unchanged. Check it (oc get catalogsource %s -n %s -o yaml) before running Update again.", rhoai.CatalogNS, rhoai.CatalogName, rhoai.CatalogName, rhoai.CatalogNS), "conflict")
+		case err != nil:
+			return fail(fmt.Sprintf("Failed to create CatalogSource: %v", err), kube.ErrorCodeFromK8sErr(err))
 		}
-		if _, deleteErr = kube.DeleteWithUID(c, csPath, uid); kube.IsK8sConflict(deleteErr) {
-			return fail(fmt.Sprintf("CatalogSource %s/%s was replaced by someone else after Update checked it, so it was left unchanged. Check it (oc get catalogsource %s -n %s -o yaml) before running Update again.", rhoai.CatalogNS, rhoai.CatalogName, rhoai.CatalogName, rhoai.CatalogNS), "conflict")
-		}
+		recovery.NoteCatalogChanged()
+		recovery.NoteCatalogWritten(body)
+		*logs = append(*logs, "OK: CatalogSource created")
+		emit(types.UpdateStepEvent{Step: "apply_catalog_source", Status: "success", Message: "CatalogSource created", Detail: image})
+		return nil, nil
+	}
+	uid := objectUID(recovery.catalog)
+	if uid == "" {
+		return fail("Cannot replace nightly catalog: the CatalogSource has no UID to guard its deletion", "conflict")
+	}
+	_, deleteErr := kube.DeleteWithUID(c, csPath, uid)
+	if kube.IsK8sConflict(deleteErr) {
+		return fail(fmt.Sprintf("CatalogSource %s/%s was replaced by someone else after Update checked it, so it was left unchanged. Check it (oc get catalogsource %s -n %s -o yaml) before running Update again.", rhoai.CatalogNS, rhoai.CatalogName, rhoai.CatalogName, rhoai.CatalogNS), "conflict")
 	}
 	recovery.NoteCatalogChanged()
 	if deleteErr != nil && !kube.IsK8sNotFound(deleteErr) {
