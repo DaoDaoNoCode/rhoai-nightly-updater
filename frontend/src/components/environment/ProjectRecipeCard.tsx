@@ -142,7 +142,7 @@ function outcomeOf(phase: Phase, run: RecipeRun, canControl: boolean): { variant
   const cleanup = !!run.projectRecipe?.cleanup;
   switch (phase) {
     case "succeeded":
-      return { variant: "success", title: run.stopReason || (cleanup ? "Removed what the recipe set up." : "Every part you chose is set up.") };
+      return { variant: "success", title: run.stopReason || (cleanup ? "Removed what the recipe set up." : "Every part you chose was set up.") };
     case "failed":
       return { variant: "danger", title: cleanup ? "The clean-up failed" : "The run failed", body: run.stopReason };
     case "stopped":

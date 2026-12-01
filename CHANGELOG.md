@@ -943,6 +943,12 @@ install shows "deployment is out of date" until it is redeployed.
   each part below is gone or cannot be reached. Clean up checks them again,
   skips them and finishes, so it is no longer offered for this run." and its
   Clean up runs.
+- **A project recipe's finished run tells what the run did (rc.2).** A run
+  that succeeded said "Every part you chose is set up in <project>.", which
+  read as the project's state now and stayed so after a part was removed
+  (MLflow sample data once MLflow was removed). New runs now say "Every
+  part you chose was set up in <project>."; runs recorded before keep their
+  words.
 - **A project recipe's S3 storage and pipeline server steps say why they
   cannot run (rc.2).** The Project S3 storage step was offered while the
   project's storage was being deleted, not this tool's, still starting or in

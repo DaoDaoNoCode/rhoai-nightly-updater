@@ -386,6 +386,10 @@ func TestProjectRecipeStopResumeByStarterAdminOther(t *testing.T) {
 	if run.State != types.RecipeRunSucceeded || run.ResumedAt == "" {
 		t.Fatalf("resumed run: %s %s", run.State, run.StopReason)
 	}
+	// The run's outcome is what it did, not a claim about the project now.
+	if want := "Every part you chose was set up in team-a."; run.StopReason != want {
+		t.Errorf("stop reason %q, want %q", run.StopReason, want)
+	}
 	// The starter keeps the run; the admin's Resume is recorded apart,
 	// and never shown to another member.
 	if run.User != "alice" || run.RunBy != "admin" {

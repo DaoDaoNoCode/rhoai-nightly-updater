@@ -137,6 +137,15 @@ describe("a project recipe", () => {
     expect(within(other).queryByText(/started by/)).toBeNull();
   });
 
+  it("tells a run that succeeded as what the run did, not as what the project has now", async () => {
+    const done = recordedRun("succeeded", { stopReason: "", steps: [{ id: "workbench", title: "Workbench", status: "success", typicalSeconds: 30, maxSeconds: 900 }] });
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: done })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText("Every part you chose was set up.")).toBeInTheDocument();
+    expect(within(region).queryByText(/is set up/)).toBeNull();
+  });
+
   it("resumes a stopped run and cleans up what it created, after a confirmation", async () => {
     const api = stubUserApi({
       "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: recordedRun("stopped", { stopReason: "Stopped after Project S3 storage, as asked. Resume continues with Workbench." }), cleanup: ["project-s3"] })),
