@@ -730,6 +730,10 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The MaaS tab shows user IDs as unknown when the tenant cannot be
+  read.** The User IDs line and its Turn off disappeared on a failed
+  MaasTenantConfig read; it now says the setting is unknown, with the
+  reason, and keeps Stop recording user IDs.
 - **Deploy a model and the recipe's Model step are off while a model's setup
   would refuse.** A project's capabilities checked only that KServe is
   turned on, so both looked allowed while KServe had not run its dependency
@@ -2283,6 +2287,33 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Security
 
+- **The shared S3 storage's fence is never hidden by another repair
+  reason.** NetworkPolicy `seaweedfs-ingress` is the only control in front
+  of SeaweedFS's unauthenticated IAM gRPC port, but its check ran only when
+  no other repair reason was set, so a different image or the old
+  admin-password layout hid a missing or widened fence. It now comes first
+  (the others become warnings), and a policy that cannot be read says the
+  fence is not verified instead of nothing.
+- **"Secured" S3 storage is this tool's record, not the IAM flags.** Flags
+  added by hand left the old admin key working while the S3 tab said it no
+  longer works, and Secure S3 storage skipped the key rotation. Secured now
+  needs the pod template's `rhoai-nightly-updater/secured-admin-key` that
+  only the rotating flows write; Repair keeps it only where it was. Storage
+  a 5.0.0 pre-release secured shows Not secured until Secure S3 storage
+  runs once more.
+- **Observability Clean up puts MaaS's user IDs setting back.** It removed
+  the usage logs but left `captureUser: true` that this tool set, so a
+  later usage-logs Set up recorded user names without a new opt-in. Clean
+  up now restores the recorded value (only while it is this tool's) and
+  stops before its record goes when the tenant cannot be read.
+- **MaaS readiness claims only what is observed.** Authorino TLS is ready
+  only once its Deployment mounts the certificate and has rolled out, and
+  an unreadable Authorino now blocks Publish (fail closed); the gateway's
+  authentication counts as enforced only when every managed AuthPolicy is
+  Enforced at its current generation; the Kuadrant CR read is the oldest not
+  being deleted, as Kuadrant chooses; Kuadrant without a Connectivity Link
+  CSV needs an available controller replica; Keycloak Set up and status say
+  the gateway takes the realm only once Kuadrant enforces it.
 - **This tool's MaaS subscription no longer outranks other
   subscriptions.** maas-api binds a key minted without naming a
   subscription to the caller's subscription with the highest priority, and

@@ -524,6 +524,16 @@ const UsageLogsRow: React.FC<{ u: MaaSUsageLogs; reason: string | null; readOnly
         )}
       </Flex>
     )}
+    {u.captureUserError && (
+      <Flex gap={{ default: "gapMd" }} alignItems={{ default: "alignItemsCenter" }}>
+        <FlexItem>
+          <Content component="p">User IDs: unknown. {u.captureUserError}. They may be recorded. Stop recording user IDs reads the setting again and puts it back if this tool turned it on.</Content>
+        </FlexItem>
+        {!readOnly && (
+          <FlexItem><Button variant="secondary" size="sm" isAriaDisabled={!!reason} onClick={() => setPending({ kind: "maas-capture-user", on: false })}>Stop recording user IDs</Button></FlexItem>
+        )}
+      </Flex>
+    )}
   </PartItem>
 );
 

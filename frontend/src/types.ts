@@ -2067,6 +2067,7 @@ export interface MaaSUsageLogs {
   captureUserByTool?: boolean;
   captureUserPrevious?: string;
   tenantFound?: boolean;
+  captureUserError?: string;
 }
 
 /** The MaaS portal (pkg/types MaaSPortal): DataScienceCluster dashboard.maasPortal. */

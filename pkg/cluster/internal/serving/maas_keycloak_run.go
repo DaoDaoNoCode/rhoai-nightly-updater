@@ -600,18 +600,29 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	if res := keycloakConnectTenant(m, &rec, issuer, next); res != nil {
 		return res, nil
 	}
+	// The AuthPolicy naming the realm is configuration; Kuadrant reporting
+	// it Enforced for its current generation is what this tool can observe
+	// of the gateway taking it. Whether a token gets through is what Check
+	// on a user tries (keycloakModelsCall).
+	var last keycloakGatewayAuth
 	ok, err = keycloakWait(c, keycloakAuthTimeout, func(cc *kube.Client) (bool, error) {
-		has, err := keycloakGatewayNames(cc, issuer)
-		return has, err
+		ga, err := readKeycloakGatewayAuth(cc, []string{issuer})
+		if err == nil {
+			last = ga
+		}
+		return ga.names && ga.enforced, err
 	})
 	if err != nil || !ok {
 		why := "Check the tenant's conditions."
 		if n, rerr := readKeycloakAccessPolicies(c); rerr == nil && n == 0 {
 			why = keycloakNoAccessPolicy
 		}
+		if last.names {
+			return m.Fail("keycloak-tenant", fmt.Sprintf("spec.oidc is set and the MaaS gateway's AuthPolicy names the realm, but Kuadrant did not report it enforced within %s%s. %s", keycloakAuthTimeout, errSuffixText(err), next), "timeout", "authpolicy enforcement wait")
+		}
 		return m.Fail("keycloak-tenant", fmt.Sprintf("spec.oidc is set, but the MaaS gateway's AuthPolicy did not take the realm within %s%s. %s %s", keycloakAuthTimeout, errSuffixText(err), why, next), "timeout", "authpolicy wait")
 	}
-	m.Step("keycloak-tenant", "success", "The MaaS gateway accepts the realm's tokens next to OpenShift sign-in and API keys")
+	m.Step("keycloak-tenant", "success", "The MaaS gateway's AuthPolicy takes the realm's tokens next to OpenShift sign-in and API keys, and Kuadrant enforces it. Check on a user makes a real call.")
 	done := "The test sign-in is set up: realm " + keycloakRealm + " (issuer " + issuer + ") with users " + strings.Join(keycloakUserNames(), ", ") +
 		". Check each user on the MaaS tab; Show password reveals one. It is a test identity provider, not a supported production setup. MaaS API keys a test user makes bind to the catch-all subscription with organization null."
 	if rec.TrustWarning != "" {

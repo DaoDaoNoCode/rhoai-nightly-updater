@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -76,10 +77,14 @@ func putS3Deployment(f *resourceFake, ready int) {
 	putS3DeploymentArgs(f, ready, securedArgsJSON)
 }
 
-// putS3DeploymentArgs puts the tool's SeaweedFS Deployment with args.
+// putS3DeploymentArgs puts the tool's SeaweedFS Deployment with args. Its
+// pod template carries this tool's record that it secured the storage
+// (storage.S3SecuredAnnotation, for the admin key it runs with): with the
+// secured args it is storage this tool secured.
 func putS3DeploymentArgs(f *resourceFake, ready int, args string) {
 	f.putJSON(s3DeployPath, `{"metadata":{"labels":`+toolLabelJSON+`,"generation":1},
-		"spec":{"template":{"spec":{"containers":[{"name":"seaweedfs","image":"`+storage.SeaweedFSDefaultImage+`","args":`+args+`}]}}},
+		"spec":{"template":{"metadata":{"annotations":{"`+storage.S3KeyChecksumAnnotation+`":"`+fixtureKeyChecksum()+`","`+storage.S3SecuredAnnotation+`":"`+fixtureKeyChecksum()+`"}},
+			"spec":{"containers":[{"name":"seaweedfs","image":"`+storage.SeaweedFSDefaultImage+`","args":`+args+`}]}}},
 		"status":{"observedGeneration":1,"replicas":1,"readyReplicas":`+itoa(ready)+`,"updatedReplicas":1}}`)
 }
 
@@ -106,7 +111,13 @@ func putReadyManagedS3(f *resourceFake) {
 	putS3Deployment(f, 1)
 	putS3Serving(f)
 	putS3NetworkPolicy(f)
-	f.putJSON(s3SecretPath, `{"metadata":{"labels":`+toolLabelJSON+`},"data":{"AWS_ACCESS_KEY_ID":"`+exampleAuth("seaweedfs-key")+`","AWS_SECRET_ACCESS_KEY":"`+exampleAuth("pass")+`","WEED_ADMIN_PASSWORD":"`+exampleAuth("admin-pass")+`"}}`)
+	f.putJSON(s3SecretPath, `{"metadata":{"labels":`+toolLabelJSON+`},"data":{"AWS_ACCESS_KEY_ID":"`+exampleAuth("seaweedfs-key")+`","AWS_SECRET_ACCESS_KEY":"`+exampleAuth("pass")+`","WEED_ADMIN_PASSWORD":"`+exampleAuth("admin-pass")+`","RNU_CHECKSUM_KEY":"`+exampleAuth("checksum-key")+`"}}`)
+}
+
+// fixtureKeyChecksum is the pod template's checksum of putReadyManagedS3's
+// keys, as setup computes it (a keyed SHA-256, its first 16 bytes in hex).
+func fixtureKeyChecksum() string {
+	return hex.EncodeToString(storage.HMACSHA256([]byte("checksum-key"), []byte("seaweedfs-key\npass\nadmin-pass"))[:16])
 }
 
 // readyAfterApply makes the SeaweedFS deployment report a ready rollout of

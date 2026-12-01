@@ -711,22 +711,40 @@ func ControllerDeployed(c *kube.Client, name string) (bool, error) {
 	return found, err
 }
 
+// ControllerAvailable is ControllerDeployed, and whether that Deployment
+// has an available replica (status.availableReplicas): a Deployment scaled
+// to zero, or whose pods are not available, runs nothing.
+func ControllerAvailable(c *kube.Client, name string) (deployed, available bool, err error) {
+	_, deployed, available, err = controllerState(c, name)
+	return deployed, available, err
+}
+
 // ControllerNamespace is the namespace of the Deployment of that name, the
 // first one listed when there are several, and whether there is one.
 func ControllerNamespace(c *kube.Client, name string) (string, bool, error) {
+	ns, found, _, err := controllerState(c, name)
+	return ns, found, err
+}
+
+// controllerState is ControllerNamespace, and whether that Deployment has
+// an available replica.
+func controllerState(c *kube.Client, name string) (ns string, found, available bool, err error) {
 	var items []struct {
 		Metadata struct {
 			Name      string `json:"name"`
 			Namespace string `json:"namespace"`
 		} `json:"metadata"`
+		Status struct {
+			AvailableReplicas int `json:"availableReplicas"`
+		} `json:"status"`
 	}
 	if err := c.ListInto("/apis/apps/v1/deployments?fieldSelector="+url.QueryEscape("metadata.name="+name), &items); err != nil {
-		return "", false, fmt.Errorf("list Deployments named %s: %w", name, err)
+		return "", false, false, fmt.Errorf("list Deployments named %s: %w", name, err)
 	}
 	for _, d := range items {
 		if d.Metadata.Name == name {
-			return d.Metadata.Namespace, true, nil
+			return d.Metadata.Namespace, true, d.Status.AvailableReplicas > 0, nil
 		}
 	}
-	return "", false, nil
+	return "", false, false, nil
 }

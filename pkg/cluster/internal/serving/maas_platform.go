@@ -459,6 +459,11 @@ type gatewayPolicy struct {
 	Kind, Name, UID, Version string
 	Managed                  bool // maas-controller's
 	Enforced                 string
+	// EnforcedCurrent: Enforced is True for the policy's current
+	// generation (status.observedGeneration equal to metadata.generation):
+	// Kuadrant writes the conditions it computed for the generation it
+	// records next to them.
+	EnforcedCurrent bool
 }
 
 // legacyTierPolicyPath is the path of a gateway policy the tier-based MaaS
@@ -512,7 +517,8 @@ func maasGatewayPolicies(c *kube.Client) ([]gatewayPolicy, error) {
 					} `json:"targetRef"`
 				} `json:"spec"`
 				Status struct {
-					Conditions []kube.Condition `json:"conditions"`
+					ObservedGeneration int64            `json:"observedGeneration"`
+					Conditions         []kube.Condition `json:"conditions"`
 				} `json:"status"`
 			} `json:"items"`
 		}
@@ -526,6 +532,7 @@ func maasGatewayPolicies(c *kube.Client) ([]gatewayPolicy, error) {
 			p := gatewayPolicy{Kind: l.kind, Name: it.Metadata.Name, UID: it.Metadata.UID, Version: read.Version, Managed: it.Metadata.Labels[kube.ManagedByLabelKey] == maasControllerLabel}
 			if cond, ok := kube.FindCondition(it.Status.Conditions, "Enforced"); ok {
 				p.Enforced = cond.Status
+				p.EnforcedCurrent = cond.Status == "True" && it.Status.ObservedGeneration == it.Metadata.Generation
 			}
 			out = append(out, p)
 		}

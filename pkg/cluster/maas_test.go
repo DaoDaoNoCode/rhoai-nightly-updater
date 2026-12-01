@@ -57,11 +57,11 @@ func newMaaSCluster(t *testing.T) *modelsCluster {
 	// runs by its controller here, without the models fixture's CSV: the
 	// MaaS tests put the CSV of the version they test.
 	f.deleteObject(testRHCLCSV)
-	f.putJSON("/apis/apps/v1/namespaces/openshift-operators/deployments/kuadrant-operator-controller-manager", `{}`)
+	f.putJSON("/apis/apps/v1/namespaces/openshift-operators/deployments/kuadrant-operator-controller-manager", `{"status":{"availableReplicas":1}}`)
 	f.putJSON("/apis/apps/v1/namespaces/cnpg-system/deployments/cnpg-controller-manager", `{}`)
 	f.putJSON("/api/v1/namespaces/kuadrant-system/services/authorino-authorino-authorization", `{"metadata":{"annotations":{"service.beta.openshift.io/serving-cert-secret-name":"authorino-server-cert"}}}`)
 	f.putJSON("/apis/operator.authorino.kuadrant.io/v1beta1/namespaces/kuadrant-system/authorinos/authorino", `{"spec":{"listener":{"tls":{"enabled":true}}}}`)
-	f.putJSON("/apis/apps/v1/namespaces/kuadrant-system/deployments/authorino", `{"spec":{"template":{"spec":{"containers":[{"name":"authorino","env":[{"name":"SSL_CERT_FILE","value":"/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"}]}]}}}}`)
+	f.putJSON("/apis/apps/v1/namespaces/kuadrant-system/deployments/authorino", authorinoServingDeployment)
 	f.putJSON("/api/v1/namespaces/redhat-ai-gateway-infra", `{}`)
 	f.putJSON("/apis/ingress.operator.openshift.io/v1/namespaces/openshift-ingress/dnsrecords/maas", `{"spec":{"dnsName":"maas.apps.example.com."},"status":{"zones":[{"conditions":[{"type":"Published","status":"True"}]}]}}`)
 	prev := f.onGet
@@ -566,3 +566,11 @@ func TestMaaSUnpublish_FinishesAHalfUndonePublication(t *testing.T) {
 		t.Fatalf("status after unpublish = %+v", st.Items)
 	}
 }
+
+// authorinoServingDeployment is Kuadrant's Authorino Deployment once TLS is
+// live: the Authorino operator mounted the listener's certificate Secret,
+// the pod template trusts the service CA, and it has rolled out.
+const authorinoServingDeployment = `{"metadata":{"generation":1},"spec":{"replicas":1,"template":{"spec":{
+	"volumes":[{"name":"tls-cert","secret":{"secretName":"authorino-server-cert"}}],
+	"containers":[{"name":"authorino","env":[{"name":"SSL_CERT_FILE","value":"/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"}]}]}}},
+	"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}`

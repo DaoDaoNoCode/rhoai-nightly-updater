@@ -1856,6 +1856,9 @@ type MaaSUsageLogs struct {
 	CaptureUserByTool   bool   `json:"captureUserByTool,omitempty"`
 	CaptureUserPrevious string `json:"captureUserPrevious,omitempty"`
 	TenantFound         bool   `json:"tenantFound,omitempty"`
+	// CaptureUserError says why the tenant could not be read: whether MaaS
+	// records user IDs is then unknown ("" when it was read).
+	CaptureUserError string `json:"captureUserError,omitempty"`
 }
 
 // MaaSPortal is the MaaS tab's portal row: the DataScienceCluster's
