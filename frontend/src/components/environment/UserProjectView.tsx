@@ -779,19 +779,28 @@ const WorkbenchPart: React.FC<{ project: string; read: ProjectRead<WorkbenchStat
  * storage (its admins: B5) and a pipeline server on it (the non-admin
  * design, B3: GET /api/resources/projects/capabilities); a control they may
  * not use is disabled with the reason. A pipeline server on the cluster's
- * shared storage stays a cluster-admin's.
+ * shared storage stays a cluster-admin's. actionRunning: a project action
+ * this view did not start runs in the project (another tab, another
+ * member): the parts are read as often as during the view's own, so they
+ * show what it changes.
  */
-export const UserProjectView: React.FC<{ project: string; refreshKey: number }> = ({ project, refreshKey }) => {
+export const UserProjectView: React.FC<{ project: string; refreshKey: number; actionRunning?: boolean }> = ({ project, refreshKey, actionRunning = false }) => {
   const [ran, setRan] = useState(0);
+  // Such an action ended: everything is read again, as after the view's own.
+  const [wasRunning, setWasRunning] = useState(actionRunning);
+  if (wasRunning !== actionRunning) {
+    setWasRunning(actionRunning);
+    if (!actionRunning) setRan((n) => n + 1);
+  }
   const key = refreshKey + ran;
   return (
     <ProjectCapabilitiesProvider project={project} refreshKey={key}>
-      <UserProjectParts project={project} refreshKey={key} onRunEnd={() => setRan((n) => n + 1)} />
+      <UserProjectParts project={project} refreshKey={key} actionRunning={actionRunning} onRunEnd={() => setRan((n) => n + 1)} />
     </ProjectCapabilitiesProvider>
   );
 };
 
-const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd: () => void }> = ({ project, refreshKey, onRunEnd }) => {
+const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRunning: boolean; onRunEnd: () => void }> = ({ project, refreshKey, actionRunning, onRunEnd }) => {
   const { run, start: startRun, running } = useProjectRun(onRunEnd);
   // A project recipe holds the project's lock: the parts' own actions wait,
   // and the parts it sets up say so.
@@ -799,11 +808,12 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; onRunEnd
   const recipeRunning = !!activity;
   const busy = running || recipeRunning;
   const recipeOn = (id: string): PartRecipe | null => (activity?.steps[id] ? { state: activity.steps[id], cleanup: activity.cleanup } : null);
-  const status = useProjectRead(loadStatus, project, refreshKey, statusSettling, running);
-  const playground = useProjectRead(loadPlayground, project, refreshKey, playgroundSettling, running);
-  const samples = useProjectRead(loadSamples, project, refreshKey, neverSettling, running);
-  const workbench = useProjectRead(loadWorkbench, project, refreshKey, workbenchSettling, running);
-  const storage = useProjectRead(loadStorage, project, refreshKey, storageSettling, running);
+  const reading = running || actionRunning;
+  const status = useProjectRead(loadStatus, project, refreshKey, statusSettling, reading);
+  const playground = useProjectRead(loadPlayground, project, refreshKey, playgroundSettling, reading);
+  const samples = useProjectRead(loadSamples, project, refreshKey, neverSettling, reading);
+  const workbench = useProjectRead(loadWorkbench, project, refreshKey, workbenchSettling, reading);
+  const storage = useProjectRead(loadStorage, project, refreshKey, storageSettling, reading);
   const reads = [status, playground, samples, workbench, storage];
   const server = projectServer(status.data, project);
   const [pending, setPending] = useState<PendingAction | null>(null);

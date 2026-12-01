@@ -23,6 +23,7 @@ import {
   describeServerOperation,
   serverOperationStep,
   useDashboardOverride,
+  useGitOpsProfile,
   usePermissions,
   useRole,
   useSessionExpired,
@@ -230,12 +231,24 @@ type CancelState = Record<string, { pending?: boolean; error?: string }>;
  * Cancel asks after a confirmation that says what the action leaves; it is
  * a request the action takes before its next step. The tab's own action
  * (it runs the background run) shows in the run's banner instead (own).
+ *
+ * View progress follows an action this tab does not run, where the reader
+ * can open it. A cluster-admin's answer holds the server's record of it
+ * (who, its latest progress): the read-only view (viewServerOperation). A
+ * user's answer holds no progress (the backend never sends it), so theirs
+ * opens their Environment page on the action's project, whose parts show
+ * what the action changes; not on that very page (as followLink).
  */
 function useProjectActions(): { notices: Notice[]; own: OwnProjectAction | null; modal: React.ReactElement | null } {
   const { server, refreshServerOperation } = useOperation();
-  const admin = useRole() === "admin";
+  const role = useRole();
+  const admin = role === "admin";
   const me = useSignedInUser();
   const background = useBackgroundRun();
+  const viewServerOperation = useViewServerOperation();
+  const gitOpsProfile = useGitOpsProfile();
+  const { pathname, search } = useLocation();
+  const navigate = useNavigate();
   const [asking, setAsking] = useState<ProjectActionNotice | null>(null);
   // The asked-about action ended before the cancel: the dialog says so.
   const [finished, setFinished] = useState(false);
@@ -271,6 +284,14 @@ function useProjectActions(): { notices: Notice[]; own: OwnProjectAction | null;
     if (!a.id || !a.cancellable || a.cancelling) return undefined;
     return <AlertActionLink onClick={() => ask(a)} isDisabled={!!state[a.id]?.pending}>Cancel</AlertActionLink>;
   };
+  const progressLink = (a: ProjectActionNotice) => {
+    const op = a.operation;
+    if (admin) return op?.id && viewServerOperation ? <ViewProgressLink onOpen={() => viewServerOperation(op)} /> : null;
+    // The Environment page is off in the gitops profile.
+    if (role !== "user" || !a.project || gitOpsProfile) return null;
+    if (pathname === "/test-resources" && new URLSearchParams(search).get("project") === a.project) return null;
+    return <AlertActionLink onClick={() => navigate({ pathname: "/test-resources", search: `?project=${encodeURIComponent(a.project)}` })}>View progress</AlertActionLink>;
+  };
   const note = (a: ProjectActionNotice) => {
     const error = a.id ? state[a.id]?.error : undefined;
     return <>
@@ -288,12 +309,14 @@ function useProjectActions(): { notices: Notice[]; own: OwnProjectAction | null;
       own = { action: a, cancel: cancelLink(a), note: note(a) };
       continue;
     }
+    const view = progressLink(a);
+    const cancel = cancelLink(a);
     notices.push({
       key: `project-action-${a.id ?? `${a.project}-${a.startedAt}`}`,
       // Other people's actions rank below the permission and interrupted notices.
       priority: mine ? 1 : 8.5,
       element: (
-        <Alert variant="info" isInline component="p" customIcon={<InProgressIcon />} title={projectActionTitle(a, admin, mine)} actionLinks={cancelLink(a)}>
+        <Alert variant="info" isInline component="p" customIcon={<InProgressIcon />} title={projectActionTitle(a, admin, mine)} actionLinks={view || cancel ? <>{view}{cancel}</> : undefined}>
           {note(a)}
         </Alert>
       ),

@@ -724,6 +724,16 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A running project action's banner offers View progress.** A banner for
+  an action this tab did not start (another tab, the API, another person)
+  had only Cancel. A cluster-admin's View progress opens the read-only view
+  of what the server records (project, who started it, its latest
+  progress), which follows the action until it ends. A user's opens their
+  Environment page on the action's project, which now reads the project's
+  parts as often as during its own actions while one runs there, and reads
+  everything again once it ends; there is no link on that page itself, or
+  where the Environment page is off (gitops profile).
+
 - **A model's failing container is named by its role in plain words.** The
   setup, a project's model action and the Models tab said "container main
   (the model's runtime)" and "container storage-initializer (KServe's

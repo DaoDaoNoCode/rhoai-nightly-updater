@@ -1,14 +1,16 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router-dom";
 import { UserEnvironmentPage } from "./UserEnvironmentPage";
 import { USER_PERMISSIONS, renderPage, settleApps } from "../test/providers";
 import { jsonResponse } from "../test/apiStub";
 import { ADMIN_ONLY_GETS, projectStatus, stubUserApi } from "../test/userFixtures";
 import { contract } from "../test/contract";
+import type { UserOperationStatus } from "../types";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -188,6 +190,34 @@ describe("Environment for a user who is not a cluster-admin", () => {
     await settleApps();
     expect(await screen.findByRole("heading", { name: "You cannot see this" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open Diagnostics" })).not.toBeInTheDocument();
+    await settleApps();
+  });
+
+  // The banners' View progress opens this page on the action's project: it
+  // reads the parts at the pace of its own runs while the action runs, and
+  // everything again once it ends. The MLflow sample data never settles on
+  // its own, so its reads show the pace.
+  it("reads the project's parts quickly while an action it did not start runs there, and everything again once it ends", async () => {
+    // A fake clock from the start, so the app's operation poll and the parts' reads run when the test says.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const api = stubUserApi();
+    let answer: UserOperationStatus = { running: false, operations: [{ scope: "project", label: "Deploy a model", startedAt: "2026-11-20T14:05:00Z", project: "dev-project" }] };
+    renderPage(<UserEnvironmentPage />, "/test-resources?project=dev-project", { permissions: async () => USER_PERMISSIONS, operation: async () => answer });
+    await settleApps();
+    await within(part("MLflow sample data")).findByRole("grid", { name: "MLflow sample data in dev-project" });
+    const reads = () => api.calls.filter((c) => c === "GET /api/resources/samples/mlflow?project=dev-project").length;
+    const first = reads();
+    expect(first).toBeGreaterThan(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+    const running = reads();
+    expect(running).toBeGreaterThan(first);
+    // It ends: the next operation poll no longer lists it, and everything is read again once.
+    answer = { running: false, operations: [] };
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(reads()).toBe(running + 1);
+    // Then the idle pace (45 s).
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(reads()).toBe(running + 1);
     await settleApps();
   });
 });
