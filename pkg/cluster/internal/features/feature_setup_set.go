@@ -223,7 +223,7 @@ func RunPrerequisitesSet(c *kube.Client, items []SetItem, onStep func(types.Upda
 		if !cp.turnOn {
 			continue
 		}
-		if err := patchDSCComponent(c, cp.key, cp.fc.OnState(), "", true); err != nil {
+		if _, err := patchDSCComponentAt(c, plans[0].reviewed(), cp.key, cp.fc.OnState(), "", true); err != nil {
 			return m.Fail("prerequisites", fmt.Sprintf("The API server rejects setting %s to %s in the DataScienceCluster: %v. Nothing was changed.%s", cp.key, cp.fc.OnState(), err, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dry run failed")
 		}
 	}
@@ -261,7 +261,34 @@ func RunPrerequisitesSet(c *kube.Client, items []SetItem, onStep func(types.Upda
 	m.Step("prerequisites", "success", "Everything Set up changes is checked.")
 
 	if len(u.components) > 0 {
-		if r, err := turnOnComponents(m, u.componentPlans(), plans[0].dscName, func() (*types.OperationResponse, error) { return nil, nil }); r != nil || err != nil {
+		// The record written above has each value as planned; a read right
+		// before the patches that differs corrects it.
+		correct := func(prev map[string]string, drop []string) error {
+			next := rec
+			next.Components = maps.Clone(rec.Components)
+			changed := false
+			for key, was := range prev {
+				if e := next.Components[key]; e.Previous != was {
+					e.Previous = was
+					next.Components[key], changed = e, true
+				}
+			}
+			for _, key := range drop {
+				if _, ok := next.Components[key]; ok {
+					delete(next.Components, key)
+					changed = true
+				}
+			}
+			if !changed {
+				return nil
+			}
+			if err := writePrereqRecord(c, next); err != nil {
+				return err
+			}
+			rec = next
+			return nil
+		}
+		if r, err := turnOnComponents(m, u.componentPlans(), plans[0].reviewed(), correct); r != nil || err != nil {
 			return r, err
 		}
 	}

@@ -427,7 +427,8 @@ func (v *view) cleanupPlan(volumes []volume) (plan, kept []string, blocked strin
 	}
 	if _, ok := v.rec.Added[fieldUsageLogs]; ok || v.rec.Storage {
 		if nm := v.rec.names(); nm.Complete() {
-			plan = append(plan, fmt.Sprintf("Delete Secret %s/%s, SeaweedFS user %s with its key, and bucket %s with the usage logs in it", v.ns, storage.UsageLogsSecret, nm.User, nm.Bucket))
+			plan = append(plan, fmt.Sprintf("Delete Secret %s/%s, SeaweedFS user %s with its key, and bucket %s with the usage logs in it", v.ns, storage.UsageLogsSecret, nm.User, nm.Bucket),
+				"Put MaaS's user IDs setting (MaasTenantConfig default-tenant, captureUser) back to its value before, when this tool turned it on")
 		} else {
 			blocked = missingNamesText(v.rec, v.ns)
 		}

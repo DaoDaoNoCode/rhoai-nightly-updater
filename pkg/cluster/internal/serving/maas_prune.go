@@ -482,6 +482,24 @@ func ReleaseGoneMaaSProjects(c *kube.Client) []string {
 	return logs
 }
 
+// dropGoneFirst is ReleaseGoneMaaSProjects for an action whose checks need
+// the publications that are gone dropped first, and note names the
+// changes that made on the cluster (its "OK:" lines; "" for none), for
+// the action's refusal to say.
+func dropGoneFirst(c *kube.Client) (logs []string, note string) {
+	logs = ReleaseGoneMaaSProjects(c)
+	var changes []string
+	for _, l := range logs {
+		if done, ok := strings.CutPrefix(l, "OK: "); ok {
+			changes = append(changes, done)
+		}
+	}
+	if len(changes) > 0 {
+		note = "Before its checks, this operation dropped publications that are gone from MaaS: " + strings.Join(changes, "; ") + "."
+	}
+	return logs, note
+}
+
 // recordPruneActivity records the background run's entry; tests replace it.
 var recordPruneActivity = record.Activity
 

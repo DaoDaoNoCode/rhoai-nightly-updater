@@ -190,9 +190,21 @@ func RunMaaSAnnotated(c *kube.Client, req types.MaaSRequest, annotations map[str
 		m.Target = "the priority of this tool's MaaS subscription"
 		return m.setSubscriptionPriority()
 	}
-	// Projects of publications that are gone leave the MaaS gateway first
-	// (maas_prune.go).
-	m.Logs = append(m.Logs, ReleaseGoneMaaSProjects(c)...)
+	res, err := m.dispatch(req, entry.Name)
+	if err != nil || res == nil || !res.Success {
+		return res, err
+	}
+	// After the requested action succeeded, never before or after a
+	// refusal, which says nothing was changed: publications that are gone
+	// are dropped (maas_prune.go). After, not before: the action read the
+	// MaaS record in its checks and wrote it back whole, so the drop reads
+	// it fresh.
+	res.Logs = append(res.Logs, ReleaseGoneMaaSProjects(c)...)
+	return res, nil
+}
+
+// dispatch runs the requested MaaS action (RunMaaSAnnotated).
+func (m *Run) dispatch(req types.MaaSRequest, name string) (*types.OperationResponse, error) {
 	switch req.Action {
 	case "setup":
 		return m.setup(req.Database)
@@ -214,11 +226,11 @@ func RunMaaSAnnotated(c *kube.Client, req types.MaaSRequest, annotations map[str
 		m.Target = "the old tier policies"
 		return m.removeTierPolicies()
 	case "publish":
-		return m.publish(req.Project, entry.Name, req.Access, req.Limit)
+		return m.publish(req.Project, name, req.Access, req.Limit)
 	case "change-limit":
-		return m.changeLimit(req.Project, entry.Name, req.Limit)
+		return m.changeLimit(req.Project, name, req.Limit)
 	case "restore-routing":
-		return m.restoreRouting(req.Project, entry.Name, true)
+		return m.restoreRouting(req.Project, name, true)
 	case "change-access":
 		m.Target = "who can use the published MaaS models"
 		return m.changeAccess(req.Access)
@@ -226,7 +238,7 @@ func RunMaaSAnnotated(c *kube.Client, req types.MaaSRequest, annotations map[str
 		m.Target = "the MaaS database"
 		return m.changeDatabase(req.Database)
 	}
-	return m.unpublish(req.Project, entry.Name, true)
+	return m.unpublish(req.Project, name, true)
 }
 
 // TeardownMaaSPlatform removes the MaaS platform this tool set up (Clean up
@@ -279,6 +291,80 @@ type maasGatewayPlan struct {
 	host         string
 }
 
+// readMaaSGatewayOptions reads the MaaS gateway's options ConfigMap.
+func readMaaSGatewayOptions(c *kube.Client) (kube.ObjectMeta, bool, error) {
+	return kube.ReadObjectMeta(c, maasObjectPath("ConfigMap", ""))
+}
+
+// readMaaSGatewayClass reads GatewayClass openshift-default's controller.
+func readMaaSGatewayClass(c *kube.Client) (string, bool, error) {
+	body, present, err := c.GetOptional(maasGatewayClassPath())
+	if err != nil || !present {
+		return "", present, err
+	}
+	var gc struct {
+		Spec struct {
+			ControllerName string `json:"controllerName"`
+		} `json:"spec"`
+	}
+	_ = json.Unmarshal(body, &gc)
+	return gc.Spec.ControllerName, true, nil
+}
+
+// maasGatewayRefusal is why setup or a publication does not write the MaaS
+// gateway's objects as read (the gateway, found or not, its options
+// ConfigMap and GatewayClass openshift-default): the gateway still being
+// deleted, an options ConfigMap this tool did not create, or a class of
+// another controller than OpenShift's (setup-gateway.sh uses an existing
+// openshift-default as it is; only OpenShift's own controller's). A
+// gateway someone else made is used as it is, with whatever options and
+// class it names, so the code is "foreign" and neither is checked. Status
+// (statusGateway) and planMaaSGateway decide by it, so Set up is offered
+// only when this check lets it run.
+func maasGatewayRefusal(gw kube.ObjectMeta, gwFound bool, cm kube.ObjectMeta, cmFound bool, classController string, classFound bool) (string, string) {
+	switch {
+	case gwFound && gw.Terminating():
+		return fmt.Sprintf("%s is still being deleted. Wait until it is gone, then try again.", maasDesc("Gateway", "")), "terminating"
+	case gwFound && !gatewayOwned(gw):
+		return "", "foreign"
+	case cmFound && !ToolOwned(cm):
+		return fmt.Sprintf("%s exists and was not created by this tool, so it is left alone. Remove it, or ask its owner, then try again.", maasDesc("ConfigMap", "")), "not_managed"
+	case classFound && classController != gatewayControllerName:
+		return fmt.Sprintf("GatewayClass %s exists and belongs to controller %q instead of OpenShift's (%s).", maasGatewayClass, classController, gatewayControllerName), "not_managed"
+	}
+	return "", ""
+}
+
+// readMaaSGatewayChecked reads, for the gateway as read, what else
+// maasGatewayRefusal decides by: unless the gateway is someone else's, its
+// options ConfigMap and the class. A read error is a message and a code.
+func readMaaSGatewayChecked(c *kube.Client, gw kube.ObjectMeta, gwFound bool) (maasGatewayChecked, string, string) {
+	r := maasGatewayChecked{gw: gw, gwFound: gwFound}
+	var err error
+	if r.gwFound && !gatewayOwned(r.gw) {
+		return r, "", ""
+	}
+	if r.cm, r.cmFound, err = readMaaSGatewayOptions(c); err != nil {
+		return r, fmt.Sprintf("Cannot read %s: %v.%s", maasDesc("ConfigMap", ""), err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
+	}
+	if r.classController, r.classFound, err = readMaaSGatewayClass(c); err != nil {
+		return r, fmt.Sprintf("Cannot read GatewayClass %s: %v.", maasGatewayClass, err), kube.ErrorCodeFromK8sErr(err)
+	}
+	return r, "", ""
+}
+
+// maasGatewayChecked is what readMaaSGatewayChecked read.
+type maasGatewayChecked struct {
+	gw, cm                       kube.ObjectMeta
+	gwFound, cmFound, classFound bool
+	classController              string
+}
+
+// refusal is maasGatewayRefusal of what was read.
+func (r maasGatewayChecked) refusal() (string, string) {
+	return maasGatewayRefusal(r.gw, r.gwFound, r.cm, r.cmFound, r.classController, r.classFound)
+}
+
 // planMaaSGateway reads the class and the gateway this tool writes, for the
 // namespaces the gateway admits. A refusal is a message and a code.
 func planMaaSGateway(c *kube.Client, infraNS string, published []string) (*maasGatewayPlan, string, string) {
@@ -287,42 +373,19 @@ func planMaaSGateway(c *kube.Client, infraNS string, published []string) (*maasG
 	if err != nil {
 		return nil, fmt.Sprintf("Cannot read %s; nothing was changed: %v.%s", maasDesc("Gateway", ""), err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
 	}
-	plan.current["Gateway"], plan.found["Gateway"] = meta, ok
-	cm, cmOK, err := kube.ReadObjectMeta(c, maasObjectPath("ConfigMap", ""))
-	if err != nil {
-		return nil, fmt.Sprintf("Cannot read %s; nothing was changed: %v.%s", maasDesc("ConfigMap", ""), err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
+	read, why, code := readMaaSGatewayChecked(c, meta, ok)
+	if why != "" {
+		return nil, why + " Nothing was changed.", code
 	}
-	plan.current["ConfigMap"], plan.found["ConfigMap"] = cm, cmOK
-	if ok && meta.Terminating() {
-		return nil, fmt.Sprintf("%s is still being deleted. Wait until it is gone, then try again.", maasDesc("Gateway", "")), "terminating"
+	plan.current["Gateway"], plan.found["Gateway"] = read.gw, read.gwFound
+	plan.current["ConfigMap"], plan.found["ConfigMap"] = read.cm, read.cmFound
+	switch why, code := read.refusal(); {
+	case code == "foreign":
+		return nil, "", code
+	case why != "":
+		return nil, why + " Nothing was changed.", code
 	}
-	// A gateway someone else made is used as it is, with whatever options
-	// it names: the options ConfigMap matters only to the tool's own.
-	if ok && !gatewayOwned(meta) {
-		return nil, "", "foreign"
-	}
-	if cmOK && !ToolOwned(cm) {
-		return nil, fmt.Sprintf("%s exists and was not created by this tool. Nothing was changed.", maasDesc("ConfigMap", "")), "not_managed"
-	}
-	// setup-gateway.sh uses an existing openshift-default as it is; only
-	// OpenShift's own controller's.
-	body, present, err := c.GetOptional(maasGatewayClassPath())
-	switch {
-	case err != nil:
-		return nil, fmt.Sprintf("Cannot read GatewayClass %s; nothing was changed: %v.", maasGatewayClass, err), kube.ErrorCodeFromK8sErr(err)
-	case !present:
-		plan.classMissing = true
-	default:
-		var gc struct {
-			Spec struct {
-				ControllerName string `json:"controllerName"`
-			} `json:"spec"`
-		}
-		_ = json.Unmarshal(body, &gc)
-		if gc.Spec.ControllerName != gatewayControllerName {
-			return nil, fmt.Sprintf("GatewayClass %s exists and belongs to controller %q instead of OpenShift's (%s). Nothing was changed.", maasGatewayClass, gc.Spec.ControllerName, gatewayControllerName), "not_managed"
-		}
-	}
+	plan.classMissing = !read.classFound
 	domain, err := clusterAppsDomain(c)
 	if err != nil {
 		return nil, fmt.Sprintf("Cannot find the cluster's apps domain for maas.<domain>; nothing was changed: %v.", err), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites")

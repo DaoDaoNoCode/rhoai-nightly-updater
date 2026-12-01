@@ -274,7 +274,7 @@ func TestMaaS_UsesTheServedAPIVersions(t *testing.T) {
 	}
 	deleteFakeObject(mc, "/apis/operator.authorino.kuadrant.io/v1beta1/namespaces/kuadrant-system/authorinos/authorino")
 	mc.f.putJSON("/apis/operator.authorino.kuadrant.io/v1/namespaces/kuadrant-system/authorinos/authorino", `{"spec":{"listener":{"tls":{"enabled":true,"certSecretRef":{"name":"authorino-server-cert"}}}}}`)
-	if missing, known, _ := serving.AuthorinoTLS(mc.c, "kuadrant-system"); missing != "" || !known {
+	if missing, known, _, _ := serving.AuthorinoTLS(mc.c, "kuadrant-system"); missing != "" || !known {
 		t.Fatalf("authorinoTLS = %q, %v", missing, known)
 	}
 }
@@ -366,8 +366,9 @@ func TestGatewayAdmits_EvaluatesMatchExpressions(t *testing.T) {
 	}
 }
 
-// Finding 4: Authorino's TLS Secret is the one its CR names, and a check
-// that cannot read Authorino does not block publishing.
+// Finding 4: Authorino's TLS Secret is the one its CR names. A check that
+// cannot read Authorino blocks publishing (rc.1 audit part 2, A1: not read
+// is not ready, fail closed; this reverses f00e0845's exemption).
 func TestMaaSStatus_AuthorinoTLSFollowsTheCRsSecret(t *testing.T) {
 	mc := newMaaSCluster(t)
 	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG}); !res.Success {
@@ -375,6 +376,7 @@ func TestMaaSStatus_AuthorinoTLSFollowsTheCRsSecret(t *testing.T) {
 	}
 	mc.f.putJSON("/api/v1/namespaces/kuadrant-system/services/authorino-authorino-authorization", `{"metadata":{"annotations":{"service.beta.openshift.io/serving-cert-secret-name":"aigw-authorino-tls"}}}`)
 	mc.f.putJSON("/apis/operator.authorino.kuadrant.io/v1beta1/namespaces/kuadrant-system/authorinos/authorino", `{"spec":{"listener":{"tls":{"enabled":true,"certSecretRef":{"name":"aigw-authorino-tls"}}}}}`)
+	mc.f.putJSON("/apis/apps/v1/namespaces/kuadrant-system/deployments/authorino", strings.ReplaceAll(authorinoServingDeployment, "authorino-server-cert", "aigw-authorino-tls"))
 	st, _ := GetMaaSStatus(mc.c)
 	if !st.Platform.Ready {
 		t.Fatalf("platform = %+v; parts = %+v", st.Platform, st.Parts)
@@ -387,7 +389,8 @@ func TestMaaSStatus_AuthorinoTLSFollowsTheCRsSecret(t *testing.T) {
 		}
 	}
 	mc.f.fail["GET /apis/operator.authorino.kuadrant.io/v1beta1/namespaces/kuadrant-system/authorinos/authorino"] = 500
-	if st, _ = GetMaaSStatus(mc.c); !st.Platform.Ready {
-		t.Fatalf("an unreadable Authorino blocks the platform: %+v", st.Platform)
+	st, _ = GetMaaSStatus(mc.c)
+	if p := maasPart(t, st, "authorino-tls"); st.Platform.Ready || p.State != "unknown" {
+		t.Fatalf("an unreadable Authorino leaves the platform ready: %+v, part %+v", st.Platform, p)
 	}
 }

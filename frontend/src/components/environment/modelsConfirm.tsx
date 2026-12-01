@@ -148,9 +148,13 @@ export function modelsConfirm(pending: Pending, status: ResourcesStatus | null):
     case "teardown-model": {
       const short = shortModelName(status, pending.model);
       const leaves = gatewayListRelease(status, pending.project, [pending.model]);
+      // A retired model is never set up where this tool has no model of it.
+      const retired = !!catalogModel(status, pending.model)?.retired;
       return {
         title: `Delete ${short} in ${pending.project}?`, confirm: "Delete", danger: true, runTitle: `Delete ${short} in ${pending.project}`,
-        summary: <Content component="p">Deletes {short} in {pending.project}{pending.unpublish ? ", which is reached through MaaS only, so it is unpublished first" : ""}. The project, its other models, the inference gateway and everything else in the project stay{leaves ? `; ${pending.project} goes off the gateway's list of projects` : ""}. Set up brings it back (it is downloaded again).</Content>,
+        summary: <Content component="p">Deletes {short} in {pending.project}{pending.unpublish ? ", which is reached through MaaS only, so it is unpublished first" : ""}. The project, its other models, the inference gateway and everything else in the project stay{leaves ? `; ${pending.project} goes off the gateway's list of projects` : ""}. {retired
+          ? `${short} was retired from this tool's catalog, so Set up cannot bring it back once it is deleted; only another catalog model can be set up here.`
+          : "Set up brings it back (it is downloaded again)."}</Content>,
         changes: [
           ...(pending.unpublish ? [<>Unpublishes it from Models as a Service first (its subscription entry and model reference go).</>] : []),
           <>Project <code>{pending.project}</code>: LLMInferenceService <code>{pending.model}</code> is deleted; KServe then removes its Deployment, Service and route.</>,

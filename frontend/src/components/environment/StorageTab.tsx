@@ -35,7 +35,7 @@ import { CopyS3EnvButton, S3SecretField } from "./AdminLogin";
 import { Id, KeptServer, joinAnd, keptEntry } from "./s3KeysText";
 import { notManaged } from "./resourceStatus";
 import { STORAGE_HREF, TAB_TITLES } from "./environmentTabs";
-import { type Busy, type FeatureState, LEFTOVER_KEYS, storageKeyWarning, storageNeedsSecuring, storageStatus, storageStatusText } from "./featureState";
+import { type Busy, type FeatureState, LEFTOVER_KEYS, ROTATION_NOT_RECORDED, rotationNotRecorded, storageKeyWarning, storageNeedsSecuring, storageStatus, storageStatusText } from "./featureState";
 import { S3_ENDPOINT, S3_NAMESPACE } from "./s3Location";
 
 export { S3_ENDPOINT, S3_NAMESPACE };
@@ -147,10 +147,12 @@ const MigrationAlert: React.FC<{ legacy: LegacyStorageState; reason: string | nu
 const NotSecuredAlert: React.FC<{ keys: S3KeysState; readOnly: boolean }> = ({ keys, readOnly }) => {
   const kept = keys.keepOldKey ?? [];
   return (
-    <Alert variant="warning" isInline component="div" title={keys.secured ? "Some pipeline servers still use the old admin key" : "Every pipeline project holds the S3 storage's admin key"}>
+    <Alert variant="warning" isInline component="div" title={keys.secured ? "Some pipeline servers still use the old admin key" : keys.iamOn ? "Some pipeline servers do not use a key of their own" : "Every pipeline project holds the S3 storage's admin key"}>
       <Content component="p">
         {keys.secured
           ? "Secure S3 storage stopped before every pipeline server this tool set up had a key of its own; their old key no longer works. Running it again finishes the rest."
+          : keys.iamOn
+          ? "Per-server keys are on, but this tool has no record that the admin key was rotated (an earlier pre-release, or settings made by hand), so a pipeline server without a key of its own may still hold the admin key, which works. Secure S3 storage gives each pipeline server this tool set up a key of its own, rotates the admin key and records it."
           : "An earlier version gave the storage's admin key to every pipeline project: anyone who can read a Secret in one of them can read, change or delete everything in the storage. Secure S3 storage gives the storage a new admin key and each pipeline server this tool set up a key of its own; new pipeline servers can be set up once it has run."}
       </Content>
       {!keys.secured && kept.length > 0 && (
@@ -162,6 +164,16 @@ const NotSecuredAlert: React.FC<{ keys: S3KeysState; readOnly: boolean }> = ({ k
     </Alert>
   );
 };
+
+/** Per-server keys on, every recorded server on its own key, but no record that the admin key was rotated. */
+const RotationNotRecordedAlert: React.FC<{ readOnly: boolean }> = ({ readOnly }) => (
+  <Alert variant="warning" isInline component="div" title="This tool has no record that the admin key was rotated">
+    <Content component="p">
+      Per-server keys are on: each pipeline server this tool sets up gets a key of its own. This tool has no record that the storage&apos;s admin key was rotated when they were turned on (an earlier pre-release, or settings made by hand), so a project may still hold the admin key, which works. Secure S3 storage rotates the admin key and records it.
+    </Content>
+    {readOnly && <Content component="p">A cluster-admin runs it.</Content>}
+  </Alert>
+);
 
 /** Why Secure S3 storage gave a kept server no key, from its reason. */
 const whyNoKey = (reason: string) =>
@@ -213,9 +225,13 @@ const OldKeyAlert: React.FC<{ keys: S3KeysState }> = ({ keys }) => {
 function keyStateOf(name: string, keys: S3KeysState | null | undefined): React.ReactNode {
   if (!keys) return null;
   if (keys.ownKey?.includes(name)) return "its own key";
-  if (keys.oldKey?.includes(name)) return keys.secured ? "still on the admin key, which no longer works: run Secure S3 storage again" : "the shared admin key";
+  if (keys.oldKey?.includes(name)) {
+    return keys.secured ? "still on the admin key, which no longer works: run Secure S3 storage again"
+      : keys.iamOn ? "not a key of its own (it may be the admin key, which works): Secure S3 storage gives it one" : "the shared admin key";
+  }
   if ((keys.keepOldKey ?? []).some((e) => keptEntry(e).name === name)) {
-    return keys.secured ? "the old admin key, which no longer works" : "the shared admin key; it stops working after Secure S3 storage";
+    return keys.secured ? "the old admin key, which no longer works"
+      : keys.iamOn ? "a key this tool did not give it; if it is the admin key, it stops working after Secure S3 storage" : "the shared admin key; it stops working after Secure S3 storage";
   }
   return null;
 }
@@ -251,7 +267,7 @@ const StoragePart: React.FC<StorageTabProps> = ({ status, busy, baseReason, read
     actions.push(<ActionListItem key="leftover"><TooltipButton variant="primary" onClick={() => setPending({ kind: "remove-leftover-keys", leftovers: leftover })}
       disabledReason={baseReason}>Remove leftover keys</TooltipButton></ActionListItem>);
   }
-  if (needsSecuring && !readOnly) {
+  if ((needsSecuring || (rotationNotRecorded(keys) && !!minio?.ready && !legacy)) && !readOnly) {
     actions.push(<ActionListItem key="secure"><TooltipButton variant="primary" onClick={onSecure} isLoading={busy.resAction === "secure-minio"}
       disabledReason={busy.resAction === "secure-minio" ? null : baseReason ?? keys?.secureBlockedReason ?? null}>Secure S3 storage</TooltipButton></ActionListItem>);
   }
@@ -272,11 +288,19 @@ const StoragePart: React.FC<StorageTabProps> = ({ status, busy, baseReason, read
       {!minio?.deployed && (minio?.leftovers ?? []).length > 0 && (
         <Content component="p">A deletion that did not finish left {joinNodes((minio?.leftovers ?? []).map((l) => <code key={l}>{l}</code>))} in namespace <code>{S3_NAMESPACE}</code>{readOnly ? "." : "; Delete S3 storage removes it."}</Content>
       )}
-      {blocked && (
+      {blocked && isTerminating(minio) && (
+        <Alert variant="info" isInline component="div" title={`Namespace ${S3_NAMESPACE} is being deleted`}>
+          <Content component="p">{minio!.setupBlockedReason} The S3 storage can be set up once it is gone.</Content>
+        </Alert>
+      )}
+      {blocked && !isTerminating(minio) && minio?.managedByTool === false && (
         <Alert variant="warning" isInline component="div" title={`The S3 storage can't be set up: namespace ${S3_NAMESPACE} belongs to someone else`}>
           <Content component="p">{minio!.setupBlockedReason}</Content>
           <Content component="p">If nothing in it is used, a cluster-admin can delete it with <code>oc delete project {S3_NAMESPACE}</code>; otherwise ask its owner.</Content>
         </Alert>
+      )}
+      {blocked && !isTerminating(minio) && minio?.managedByTool !== false && (
+        <Alert variant="warning" isInline component="p" title="The S3 storage can't be set up">{minio!.setupBlockedReason}</Alert>
       )}
       {!deployed && !legacy && !blocked && (minio?.leftovers ?? []).length === 0 && !isTerminating(minio) && (
         <Content component="p">Not set up yet. Set up S3 storage creates it, with a 20 GiB volume.</Content>
@@ -316,10 +340,12 @@ const StoragePart: React.FC<StorageTabProps> = ({ status, busy, baseReason, read
               <DescriptionListDescription><UsedBy usedBy={usedBy} keys={legacy ? null : keys} /></DescriptionListDescription>
             </DescriptionListGroup>
           )}
-          {keys && !legacy && (keys.checkError || (keys.secured && !keys.needsSecuring)) && (
+          {keys && !legacy && (keys.checkError || ((keys.secured || keys.iamOn) && !keys.needsSecuring)) && (
             <DescriptionListGroup>
               <DescriptionListTerm>Keys</DescriptionListTerm>
-              <DescriptionListDescription>{keys.checkError ?? "Each pipeline server this tool set up has its own key; the admin key is not stored in any project."}</DescriptionListDescription>
+              <DescriptionListDescription>{keys.checkError ?? (keys.secured
+                ? "Each pipeline server this tool set up has its own key; the admin key is not stored in any project."
+                : "Each pipeline server this tool set up has its own key; this tool has no record that the admin key was rotated.")}</DescriptionListDescription>
             </DescriptionListGroup>
           )}
           {!unmanaged && !readOnly && (
@@ -391,6 +417,7 @@ export const StorageTab: React.FC<StorageTabProps> = (props) => {
       </StackItem>
       {legacy && <StackItem><MigrationAlert legacy={legacy} readOnly={readOnly} reason={busy.migrating ? "Migrate storage is running." : baseReason} /></StackItem>}
       {storageNeedsSecuring(status) && status.s3Keys && (!status.s3Keys.secured || (status.s3Keys.oldKey ?? []).length > 0) && <StackItem><NotSecuredAlert keys={status.s3Keys} readOnly={readOnly} /></StackItem>}
+      {rotationNotRecorded(status.s3Keys) && !storageNeedsSecuring(status) && !legacy && <StackItem><RotationNotRecordedAlert readOnly={readOnly} /></StackItem>}
       {(status.s3Keys?.leftovers ?? []).length > 0 && !legacy && <StackItem><LeftoverAlert leftovers={status.s3Keys!.leftovers!} readOnly={readOnly} /></StackItem>}
       {status.s3Keys?.secured && (status.s3Keys.keepOldKey ?? []).length > 0 && !legacy && <StackItem><OldKeyAlert keys={status.s3Keys} /></StackItem>}
       <StackItem>
@@ -427,12 +454,13 @@ export const StoragePrerequisitePart: React.FC<{ status: ResourcesStatus; busy: 
   const why = unmanaged ? <>Namespace <code>{S3_NAMESPACE}</code> was not created by this tool, so pipeline servers set up here do not use it.</>
     // Migration needed: the alert at the top of the tab says it, with the way there.
     : legacy?.stage === "migrate" ? null
-    : notSecured ? (status.s3Keys?.secured
+    : notSecured ? (status.s3Keys?.secured || status.s3Keys?.iamOn
       ? ((status.s3Keys.oldKey ?? []).length > 0
         ? "Some pipeline servers still use the old shared key; Secure S3 storage, on the S3 storage tab, finishes giving each its own."
         : (status.s3Keys?.leftovers ?? []).length > 1 ? "Keys of deleted pipeline servers still work; Secure S3 storage, on the S3 storage tab, deletes them." : "The key of a deleted pipeline server still works; Secure S3 storage, on the S3 storage tab, deletes it.")
       : "Every pipeline project still holds the S3 storage's admin key. Secure S3 storage, on the S3 storage tab, gives each pipeline server this tool set up a key of its own; new pipeline servers can be set up after that.")
     : s === "not-set-up" ? (minio?.setupBlockedReason ? "It can't be set up now; the S3 storage tab says why." : "Setting up a pipeline server sets it up first.")
+    : storageKeyWarning(status) === ROTATION_NOT_RECORDED ? "This tool has no record that the S3 storage's admin key was rotated; Secure S3 storage, on the S3 storage tab, rotates it and records it."
     : storageKeyWarning(status) === LEFTOVER_KEYS ? <>{(status.s3Keys?.leftovers ?? []).length > 1 ? "Projects with no pipeline server still have working S3 keys" : "A project with no pipeline server still has a working S3 key"}: {joinAnd((status.s3Keys?.leftovers ?? []).map((l) => <Id key={l.user}>{l.project}</Id>))}. Remove leftover keys, on the S3 storage tab, deletes {(status.s3Keys?.leftovers ?? []).length > 1 ? "them" : "it"}.</>
     : storageKeyWarning(status) ? <>{(status.s3Keys?.keepOldKey ?? []).length > 1 ? "Pipeline servers" : "Pipeline server"} {joinAnd((status.s3Keys?.keepOldKey ?? []).map((e) => <KeptServer key={e} entry={e} />))} lost S3 access. The S3 storage tab says what to do.</>
     : s === "error" || s === "needs-attention" ? "The S3 storage tab says what needs attention."

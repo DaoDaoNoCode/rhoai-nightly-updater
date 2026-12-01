@@ -39,7 +39,7 @@ var HandleWorkbenchStatus = withAuth(func(c *cluster.Client, w http.ResponseWrit
 	if !ok {
 		return
 	}
-	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r))
+	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), admin)
 	if !admin {
 		if project == "" {
 			writeError(w, "a valid project is required", http.StatusBadRequest, "validation")

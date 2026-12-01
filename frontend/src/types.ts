@@ -697,6 +697,8 @@ export interface ComponentBlock {
  */
 export interface S3KeysState {
   secured: boolean;
+  /** Per-server keys are on (the IAM flags), with or without this tool's record that it rotated the admin key (secured). */
+  iamOn?: boolean;
   /** Not secured, or a recorded pipeline server still uses the old key: the storage's one label is "Not secured". */
   needsSecuring: boolean;
   /** Recorded pipeline servers (namespace/name) on a key of their own, read live. */
@@ -1757,6 +1759,8 @@ export interface WorkbenchStorage {
   /** Other workbenches and pods that mount it: deleting it is refused while there are any. */
   usedBy?: string[];
   usedByProblem?: string;
+  /** Why Set up refuses this storage while the project has no workbench, in the refusal's words. */
+  setupBlockedReason?: string;
 }
 
 /** POST /api/resources/workbench/stream. */
@@ -1792,10 +1796,14 @@ export interface ProjectStorageStatus {
   managedByTool: boolean;
   recorded: boolean;
   ready: boolean;
+  /** A pipeline server can be set up on it now, by the pipeline setup's own check (its objects there and this tool's, the Deployment ready). */
+  readyForPipelineServer: boolean;
   terminating: boolean;
   message: string;
   missing?: string[] | null;
   networkPolicyProblem?: string;
+  /** networkPolicyProblem says the network policy could not be read or checked, not that it differs. */
+  networkPolicyUnverified?: boolean;
   objects: ProjectStorageObject[];
   usedBy?: string[] | null;
   usersProblem?: string;
@@ -2067,6 +2075,7 @@ export interface MaaSUsageLogs {
   captureUserByTool?: boolean;
   captureUserPrevious?: string;
   tenantFound?: boolean;
+  captureUserError?: string;
 }
 
 /** The MaaS portal (pkg/types MaaSPortal): DataScienceCluster dashboard.maasPortal. */

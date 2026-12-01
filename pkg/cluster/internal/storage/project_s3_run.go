@@ -655,6 +655,7 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 	st.Recorded = recorded
 	var deploy projectS3Deployment
 	deployFound := false
+	reads := map[string]projectStorageRead{}
 	for _, kind := range ProjectS3Kinds {
 		o := types.ProjectStorageObject{Kind: kind, Name: ProjectS3ObjectName(kind)}
 		if kind == kindDeployment {
@@ -668,6 +669,7 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 				o.UID = d.Metadata.UID
 			}
 			st.Terminating = st.Terminating || d.Metadata.Terminating()
+			reads[kind] = projectStorageRead{o.Present, o.Owned, d.Metadata.Terminating()}
 		} else {
 			meta, found, err := readProjectS3Object(c, kind, project)
 			if err != nil {
@@ -678,6 +680,7 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 				o.UID = meta.UID
 			}
 			st.Terminating = st.Terminating || meta.Terminating()
+			reads[kind] = projectStorageRead{o.Present, o.Owned, meta.Terminating()}
 		}
 		if o.Present {
 			st.Deployed = true
@@ -685,6 +688,12 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 		st.Objects = append(st.Objects, o)
 	}
 	st.ManagedByTool = recorded && st.Deployed
+	// The fence: as setup applies it, or what differs. A pipeline server
+	// is offered only behind it (projectStorageServes, as its setup checks).
+	if st.Deployed && !st.Terminating {
+		st.NetworkPolicyProblem, st.NetworkPolicyUnverified = projectStorageFenceProblem(c, project)
+	}
+	st.ReadyForPipelineServer = recErr == nil && projectStorageServes(recorded, reads, deployFound && deploy.ready(), st.NetworkPolicyProblem)
 	for _, o := range st.Objects {
 		if o.Present && !o.Owned {
 			st.ManagedByTool = false
@@ -712,10 +721,6 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 	if len(missing) > 0 && !st.Terminating {
 		st.Missing = missing
 	}
-	// The fence: as setup applies it, or what differs.
-	if st.Deployed && !st.Terminating {
-		st.NetworkPolicyProblem = projectStorageFenceProblem(c, project)
-	}
 	if users, err := projectStorageUsers(c, project); err != nil {
 		st.UsersProblem = projectReadProblem("DataSciencePipelinesApplication", err)
 	} else {
@@ -725,27 +730,31 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 }
 
 // projectStorageFenceProblem says how NetworkPolicy nightly-s3-ingress in
-// project differs from what setup applies, "" when it does not or when
-// it cannot be read (a part the user may not read says so elsewhere).
-func projectStorageFenceProblem(c *kube.Client, project string) string {
+// project differs from what setup applies, "" when it does not. A policy
+// that cannot be read is not a checked fence: it says so (fail closed), so
+// the storage does not read as Ready, and unverified is true.
+func projectStorageFenceProblem(c *kube.Client, project string) (problem string, unverified bool) {
 	if !c.ActsAsUser() {
-		return ""
+		return "", false
 	}
 	body, found, err := c.GetOptional(projectS3Path(kindNetworkPolicy, project))
 	if err != nil {
-		return ""
+		if _, code := kube.HTTPStatusForError(err); code == kube.ErrorCodeForbiddenForUser {
+			return fmt.Sprintf("NetworkPolicy %s cannot be checked: your OpenShift account may not read it, so whether it limits who reaches the storage's pod is not verified.", ProjectS3NetworkPolicy), true
+		}
+		return fmt.Sprintf("NetworkPolicy %s cannot be checked (%s), so whether it limits who reaches the storage's pod is not verified. Check again later.", ProjectS3NetworkPolicy, kube.FactReadProblem(err)), true
 	}
 	if !found {
-		return fmt.Sprintf("NetworkPolicy %s is missing, so every port of the storage's pod is reachable from the pod network. Repair applies it again.", ProjectS3NetworkPolicy)
+		return fmt.Sprintf("NetworkPolicy %s is missing, so every port of the storage's pod is reachable from the pod network. Repair applies it again.", ProjectS3NetworkPolicy), false
 	}
 	apps, err := projectAppsNamespace(c)
 	if err != nil {
-		return fmt.Sprintf("Whether NetworkPolicy %s is as set up cannot be checked: %v.", ProjectS3NetworkPolicy, err)
+		return fmt.Sprintf("Whether NetworkPolicy %s is as set up cannot be checked: %v.", ProjectS3NetworkPolicy, err), true
 	}
 	if p := projectS3PolicyProblem(body, apps); p != "" {
-		return p + " Repair applies it again."
+		return p + " Repair applies it again.", false
 	}
-	return ""
+	return "", false
 }
 
 // projectReadProblem explains a read of the user's that failed.

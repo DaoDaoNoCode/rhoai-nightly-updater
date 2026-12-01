@@ -149,18 +149,23 @@ func itemState(c *kube.Client, project, dashboardURL string, rec Record) (types.
 	if err != nil {
 		return st, false, err
 	}
+	var usersErr error
 	if pvcFound {
 		st.Storage = &types.WorkbenchStorage{Name: StorageName, Size: pvc.Spec.Resources.Requests["storage"], StorageClass: pvc.Spec.StorageClassName, ManagedByTool: rec.OwnsStorage(pvc.Metadata)}
 		// What else uses it, so the page warns before a delete refuses.
 		e, _ := rec.Get(project)
-		if users, err := storageUsers(c, project, e.UID); err == nil {
-			st.Storage.UsedBy = users
-		} else {
-			st.Storage.UsedByProblem = err.Error()
+		st.Storage.UsedBy, usersErr = storageUsers(c, project, e.UID)
+		if usersErr != nil {
+			st.Storage.UsedByProblem = usersErr.Error()
 		}
 	}
 	if !found {
 		st.ManagedByTool = true
+		if pvcFound {
+			// Set up's own check of the storage, so the page offers Set up
+			// only when it accepts it.
+			st.Storage.SetupBlockedReason, _, _ = storageSetupRefusal(project, pvc.Metadata, rec, st.Storage.UsedBy, usersErr)
+		}
 		return st, pvcFound, nil
 	}
 	st.Deployed = true
@@ -236,7 +241,7 @@ func getStatus(sa, u *kube.Client, project string, onlyProject bool) (*types.Wor
 	st.Pending = record.PendingNote(u, PendingPart, func(p string) bool { return project == "" || p == project })
 	dsc, dscErr := rhoai.ReadFirstDSC(sa)
 	if dscErr == nil {
-		st.Blocked = envkit.ComponentBlock(dsc, Component)
+		st.Blocked = envkit.ComponentBlockFor(u, dsc, Component)
 		st.Unsupported = Unsupported(dsc)
 	}
 	dashURL := dashdev.DashboardURL(sa)

@@ -238,6 +238,25 @@ describe("S3 storage that is not secured", () => {
     expect(within(await part("S3 storage")).getByText(NOT_SECURED)).toBeInTheDocument();
   });
 
+  it("per-server keys on without the rotation record (an earlier pre-release): a warning, not Not secured; Set up works, Secure offered", async () => {
+    const iamOnly: S3KeysState = { secured: false, iamOn: true, needsSecuring: false, ownKey: ["dev/dspa"] };
+    stubApi({ "/api/resources/status": statusOf({ minio: readyMinio, pipelineServers: [dspa], s3Keys: iamOnly }), "/api/resources/projects": { projects: ["dev", "new"] } });
+    const { unmount } = renderAt("/test-resources?tab=storage");
+    await waitFor(() => expect(headerLabel("S3 storage")).toHaveTextContent(/^Admin key rotation not recorded$/));
+    expect(screen.queryByText("Every pipeline project holds the S3 storage's admin key")).not.toBeInTheDocument();
+    expect(screen.queryByText(NOT_SECURED)).not.toBeInTheDocument();
+    expect(screen.getByText("This tool has no record that the admin key was rotated")).toBeInTheDocument();
+    const storage = await part("SeaweedFS");
+    expect(storage).toHaveTextContent("dev/dspa: its own key");
+    expect(storage).toHaveTextContent("this tool has no record that the admin key was rotated");
+    expect(screen.getByRole("button", { name: "Secure S3 storage" })).toBeInTheDocument();
+    unmount();
+    expect(storageNotReadyReason(readyMinio, null, false, iamOnly)).toBeNull();
+    renderAt("/test-resources?tab=pipelines&project=new");
+    const setUp = await screen.findByRole("button", { name: "Set up the pipeline server in new" });
+    expect(setUp).not.toHaveAttribute("aria-disabled", "true");
+  });
+
   it("secured storage with one server left on the old key: still Not secured, and Set up works", async () => {
     stubApi({ "/api/resources/status": statusOf({ minio: readyMinio, pipelineServers: [dspa], s3Keys: { secured: true, needsSecuring: true, ownKey: ["dev/dspa"], oldKey: ["team-b/dspa"] } }), "/api/resources/projects": { projects: ["dev", "new"] } });
     renderAt("/test-resources?tab=storage");

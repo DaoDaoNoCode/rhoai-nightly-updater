@@ -545,7 +545,13 @@ func (m *Run) applyAuthorinoTLS(rec *MaaSRecord, ns, step, again string) (*types
 	if ns == "" {
 		return m.Fail(step, "There is no Kuadrant CR, so there is no Authorino to configure. Set up creates it.", "prerequisites", "no kuadrant")
 	}
-	if missing, known, _ := AuthorinoTLS(c, ns); missing == "" && known {
+	if missing, known, _, live := AuthorinoTLS(c, ns); missing == "" && known {
+		// Configuration only says what was asked for: the step says
+		// "serves TLS" only once the Deployment has rolled it out.
+		if live != "" {
+			m.Step(step, "success", "Authorino TLS in "+ns+" is configured"+ByWhom(rec.Shared["authorino-tls"] != "")+"; it is not serving yet: "+live+". The MaaS tab shows when it is.")
+			return nil, nil
+		}
 		m.Step(step, "success", "Authorino in "+ns+" serves TLS and trusts the service CA"+ByWhom(rec.Shared["authorino-tls"] != "")+".")
 		return nil, nil
 	}
@@ -586,7 +592,7 @@ func (m *Run) applyAuthorinoTLS(rec *MaaSRecord, ns, step, again string) (*types
 		return m.Fail(step, m.authorinoMissing(fmt.Sprintf("Authorino in %s is not there after %s", ns, ClockText(maasKuadrantTimeout)), lastErr, again), "not_ready", "authorino missing")
 	}
 	if len(changes) == 0 {
-		m.Step(step, "success", "Authorino in "+ns+" already serves TLS and trusts the service CA.")
+		m.Step(step, "success", "Authorino TLS in "+ns+" is configured already.")
 	} else {
 		m.Step(step, "success", "Authorino TLS is configured: "+strings.Join(changes, "; ")+".")
 	}

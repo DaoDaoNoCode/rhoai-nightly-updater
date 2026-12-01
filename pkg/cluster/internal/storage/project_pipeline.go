@@ -108,9 +108,34 @@ func projectS3Connection(project string, keys S3Keys) map[string]any {
 	}
 }
 
+// projectStorageRead is one object of a project storage as read: there,
+// recorded as this tool's, being deleted.
+type projectStorageRead struct{ found, owned, terminating bool }
+
+// projectStorageServes reports whether a project storage, as read, can
+// serve a pipeline server: recorded as this tool's; its Secret,
+// NetworkPolicy, Service and Deployment there, this tool's and not being
+// deleted; the Deployment ready; and the NetworkPolicy's rules as setup
+// applies them (fence: projectStorageFenceProblem, "" when they are; a
+// policy widened in place keeps its UID, and one whose rules cannot be
+// checked is not a verified fence). The pipeline server's setup
+// (projectStorageReady) and the storage's status (ReadyForPipelineServer)
+// both decide by it, so the page offers the setup only when it runs.
+func projectStorageServes(recorded bool, objs map[string]projectStorageRead, deployReady bool, fence string) bool {
+	if !recorded || !deployReady || fence != "" {
+		return false
+	}
+	for _, kind := range []string{kindSecret, kindNetworkPolicy, kindService, kindDeployment} {
+		if o := objs[kind]; !o.found || !o.owned || o.terminating {
+			return false
+		}
+	}
+	return true
+}
+
 // projectStorageReady says why project's storage cannot serve a pipeline
-// server yet, "" when it can: recorded as the tool's, every object present
-// and the Deployment ready. Read with c (the user's token).
+// server yet, "" when it can (projectStorageServes). Read with c (the
+// user's token).
 func projectStorageReady(c *kube.Client, project string) (string, string) {
 	rec, err := ReadProjectStorageRecord(c)
 	if err != nil {
@@ -120,20 +145,25 @@ func projectStorageReady(c *kube.Client, project string) (string, string) {
 	if _, ok := rec.Get(project); !ok {
 		return notReady, "prerequisites"
 	}
+	objs := map[string]projectStorageRead{}
 	for _, kind := range []string{kindSecret, kindNetworkPolicy, kindService} {
 		meta, found, err := readProjectS3Object(c, kind, project)
 		if err != nil {
 			return fmt.Sprintf("Cannot read %s %s in %s: %v.", kind, ProjectS3ObjectName(kind), project, err), kube.ErrorCodeFromK8sErr(err)
 		}
-		if !found || !rec.Owns(kind, meta) || meta.Terminating() {
-			return notReady, "prerequisites"
-		}
+		objs[kind] = projectStorageRead{found, found && rec.Owns(kind, meta), meta.Terminating()}
 	}
 	d, found, err := readProjectS3Deployment(c, project)
 	if err != nil {
 		return fmt.Sprintf("Cannot read Deployment %s in %s: %v.", ProjectS3Deployment, project, err), kube.ErrorCodeFromK8sErr(err)
 	}
-	if !found || !rec.Owns(kindDeployment, d.Metadata) || d.Metadata.Terminating() || !d.ready() {
+	objs[kindDeployment] = projectStorageRead{found, found && rec.Owns(kindDeployment, d.Metadata), d.Metadata.Terminating()}
+	fence, _ := projectStorageFenceProblem(c, project)
+	if ready := found && d.ready(); !projectStorageServes(true, objs, ready, fence) {
+		// Only the fence's rules stand in the way: say which.
+		if projectStorageServes(true, objs, ready, "") {
+			return fmt.Sprintf("The S3 storage of %s is not ready for a pipeline server: %s An admin of %s repairs it first (S3 storage, on this page).", project, fence, project), "prerequisites"
+		}
 		return notReady, "prerequisites"
 	}
 	return "", ""

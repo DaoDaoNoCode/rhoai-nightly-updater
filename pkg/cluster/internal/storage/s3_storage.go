@@ -29,13 +29,15 @@ import (
 // filer, S3 gateway and admin UI) in its own namespace. Storage that earlier
 // versions set up in namespace minio is handled in s3_legacy.go.
 const (
-	S3Namespace     = "seaweedfs"
-	s3Bucket        = "pipelines"
-	s3Service       = "seaweedfs-s3"
-	S3Secret        = "seaweedfs-s3-credentials"
-	s3AdminRoute    = "seaweedfs-admin"
-	S3Deployment    = "seaweedfs"
-	s3PVC           = "seaweedfs-data"
+	S3Namespace  = "seaweedfs"
+	s3Bucket     = "pipelines"
+	s3Service    = "seaweedfs-s3"
+	S3Secret     = "seaweedfs-s3-credentials"
+	s3AdminRoute = "seaweedfs-admin"
+	S3Deployment = "seaweedfs"
+	s3PVC        = "seaweedfs-data"
+	// S3DataPVC is the data PVC's name, for messages of other packages.
+	S3DataPVC       = s3PVC
 	s3NetworkPolicy = "seaweedfs-ingress"
 	s3Container     = "seaweedfs"
 	s3AppLabel      = "seaweedfs"
@@ -159,6 +161,12 @@ type S3Keys struct {
 	// ChecksumKey keys the pod template's checksum of these keys
 	// (keyChecksum): a random value of its own, in the storage's Secret.
 	ChecksumKey string
+	// secureRecord: S3Resources records on the pod template that this tool
+	// secured the storage with these keys (S3SecuredAnnotation). Set for
+	// keys made for secured storage (newAdminKeys, a first setup's) and for
+	// the stored keys of storage that carries the record already, never
+	// for storage whose IAM flags were added by someone else.
+	secureRecord bool
 }
 
 // ReadS3Keys reads the keys stored in the storage's Secret. found is false
@@ -429,6 +437,9 @@ type S3DeploymentSpec struct {
 	Spec struct {
 		Replicas *int `json:"replicas"`
 		Template struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
 			Spec struct {
 				Containers []struct {
 					Name  string   `json:"name"`
@@ -473,10 +484,23 @@ func (d S3DeploymentSpec) AdminPasswordIsS3Key() bool {
 	return false
 }
 
-// Secured reports whether the server runs with IAM writes on and
-// self-service off (ArgsSecured): storage a first setup or Secure S3
-// storage made.
+// Secured reports whether this tool secured the storage: the server runs
+// with IAM writes on and self-service off (iamWritesOn), and the pod
+// template carries this tool's record that it did so with the admin key the
+// pod runs with (S3SecuredAnnotation equal to S3KeyChecksumAnnotation). Only
+// a first setup, Secure S3 storage and Migrate storage write the record,
+// each with a new admin key, so the record means that no project holds the
+// admin key. The IAM flags alone do not: added by hand, they leave the old
+// admin key, which pipeline projects hold, working.
 func (d S3DeploymentSpec) Secured() bool {
+	a := d.Spec.Template.Metadata.Annotations
+	return d.iamWritesOn() && a[S3SecuredAnnotation] != "" && a[S3SecuredAnnotation] == a[S3KeyChecksumAnnotation]
+}
+
+// iamWritesOn reports whether the server runs with IAM writes on and
+// self-service off (ArgsSecured), whoever set the flags: SeaweedFS users of
+// pipeline servers may then exist.
+func (d S3DeploymentSpec) iamWritesOn() bool {
 	for _, c := range d.Spec.Template.Spec.Containers {
 		if c.Name == s3Container {
 			return ArgsSecured(c.Args)
@@ -587,8 +611,13 @@ func readService(c *kube.Client, namespace, name string) (serviceSpec, error) {
 // traffic, and the addresses pipeline servers may use to reach it.
 type S3Endpoints struct {
 	Address Address
-	// Secured is set by S3StatusAndEndpoints from the Deployment: the
-	// server runs with the secured args (S3DeploymentSpec.Secured).
+	// IAMOn and Secured are set by S3StatusAndEndpoints from the
+	// Deployment. IAMOn is a capability: the server runs with IAM writes on
+	// and self-service off, so a pipeline server gets a SeaweedFS user and
+	// key of its own (iamWritesOn). Secured is a claim: IAMOn, and this
+	// tool's record that it rotated the admin key with them
+	// (S3DeploymentSpec.Secured), so the old admin key no longer works.
+	IAMOn   bool
 	Secured bool
 	svc     serviceSpec
 	ui      routeSpec
@@ -639,18 +668,60 @@ func S3Status(c *kube.Client) types.ResourceState {
 	return state
 }
 
+// S3Observed is what a read of the S3 storage saw: its status, whether
+// namespace seaweedfs exists, and the error of a read of the namespace, the
+// SeaweedFS Deployment or (without the Deployment) its PVCs that failed
+// (nil when they were read; a 404 is a read). A failed read leaves Deployed
+// false without saying the storage is gone. DataPVC is whether the data PVC
+// seaweedfs-data exists, read only when the namespace exists, is not being
+// deleted, and has no SeaweedFS Deployment: SeaweedFS keeps its filer
+// metadata (IAM identities, buckets) and objects on it, so a Repair finds
+// them again.
+type S3Observed struct {
+	State           types.ResourceState
+	NamespaceExists bool
+	DataPVC         bool
+	ReadErr         error
+}
+
+// ObserveS3 reads the S3 storage as S3Status does, keeping what it saw.
+func ObserveS3(c *kube.Client) S3Observed {
+	var o S3Observed
+	o.State, _, _ = s3StatusAndEndpoints(c, &o)
+	if o.ReadErr == nil && o.NamespaceExists && !o.State.Terminating && !o.State.Deployed {
+		// Whoever owns it: the data on it is SeaweedFS's either way.
+		_, found, err := findPVC(c, S3Namespace, s3PVC)
+		if err != nil {
+			o.ReadErr = fmt.Errorf("list the PVCs in namespace %s: %w", S3Namespace, err)
+		}
+		o.DataPVC = found
+	}
+	return o
+}
+
 // S3StatusAndEndpoints returns the status of the S3 storage and its
 // endpoints (for the teardown dependency check). The error is non-nil when
 // the endpoints could not be read. It does not look at storage an earlier
 // version set up in namespace minio (see readLegacyStorage).
 func S3StatusAndEndpoints(c *kube.Client) (types.ResourceState, S3Endpoints, error) {
+	return s3StatusAndEndpoints(c, nil)
+}
+
+// s3StatusAndEndpoints is S3StatusAndEndpoints, noting in obs (when not
+// nil) what it saw.
+func s3StatusAndEndpoints(c *kube.Client, obs *S3Observed) (types.ResourceState, S3Endpoints, error) {
+	if obs == nil {
+		obs = &S3Observed{}
+	}
 	state := types.ResourceState{Namespace: S3Namespace}
 
 	ns, err := lookupS3Namespace(c)
 	if err != nil {
+		obs.ReadErr = err
 		state.Message = "Cannot read the S3 storage status: " + err.Error()
 		return state, S3Endpoints{}, nil
 	}
+	obs.NamespaceExists = ns.Exists
 	if !ns.Exists {
 		state.Message = "Not deployed"
 		return state, S3Endpoints{}, nil
@@ -723,6 +794,7 @@ func S3StatusAndEndpoints(c *kube.Client) (types.ResourceState, S3Endpoints, err
 				state.Leftovers = s3Leftovers(c)
 			}
 		} else {
+			obs.ReadErr = deployErr
 			state.Message = fmt.Sprintf("Cannot read the SeaweedFS deployment: %v", deployErr)
 		}
 		if !ns.Managed {
@@ -739,39 +811,45 @@ func S3StatusAndEndpoints(c *kube.Client) (types.ResourceState, S3Endpoints, err
 	}
 	state.CurrentImage = deploy.image(s3Container)
 	state.UIUser = S3AdminUser
-	endpoints.Secured = deploy.Secured()
+	endpoints.IAMOn, endpoints.Secured = deploy.iamWritesOn(), deploy.Secured()
 	scaledDown := deploy.Spec.Replicas != nil && *deploy.Spec.Replicas == 0
 	serving := ""
+	scaledDownText := fmt.Sprintf("Deployment %s is scaled to 0 replicas.", S3Deployment)
 	if ns.Managed {
+		// The repair reasons, the most serious first: the first is
+		// RepairNeeded, the others are warnings. The fence comes first,
+		// whatever else is wrong: NetworkPolicy seaweedfs-ingress is the only
+		// control in front of the filer's gRPC port, which serves the IAM
+		// store without authentication (see S3Resources).
+		var reasons []string
+		if fence := networkPolicyProblem(c); fence != "" {
+			reasons = append(reasons, fence)
+		}
 		switch {
 		case scaledDown:
-			state.RepairNeeded = fmt.Sprintf("Deployment %s is scaled to 0 replicas.", S3Deployment)
+			reasons = append(reasons, scaledDownText)
 		case endpointsErr == nil:
-			serving = endpoints.servingProblem()
-			state.RepairNeeded = serving
-		}
-		// Another image, for example after SEAWEEDFS_IMAGE changed: re-running
-		// setup (Repair) updates it in place. A more serious repair reason
-		// wins; the image is then a warning.
-		if state.CurrentImage != "" && state.CurrentImage != s3Image() {
-			drift := fmt.Sprintf("SeaweedFS runs %s, not the image this version deploys (%s). Re-run setup to update it; the data PVC is kept.", state.CurrentImage, s3Image())
-			if state.RepairNeeded == "" {
-				state.RepairNeeded = drift
-			} else {
-				state.Warning = drift
+			if serving = endpoints.servingProblem(); serving != "" {
+				reasons = append(reasons, serving)
 			}
 		}
-		if deploy.AdminPasswordIsS3Key() && state.RepairNeeded == "" {
-			state.RepairNeeded = "The admin UI's password is the S3 secret key, which every pipeline project's copy of the keys holds. Repair gives the admin UI a password of its own; the S3 keys and the data stay."
+		// Another image, for example after SEAWEEDFS_IMAGE changed: re-running
+		// setup (Repair) updates it in place.
+		if state.CurrentImage != "" && state.CurrentImage != s3Image() {
+			reasons = append(reasons, fmt.Sprintf("SeaweedFS runs %s, not the image this version deploys (%s). Re-run setup to update it; the data PVC is kept.", state.CurrentImage, s3Image()))
 		}
-		if state.RepairNeeded == "" {
-			state.RepairNeeded = networkPolicyProblem(c)
+		if deploy.AdminPasswordIsS3Key() {
+			reasons = append(reasons, "The admin UI's password is the S3 secret key, which every pipeline project's copy of the keys holds. Repair gives the admin UI a password of its own; the S3 keys and the data stay.")
+		}
+		if len(reasons) > 0 {
+			state.RepairNeeded = reasons[0]
+			state.Warning = strings.Join(reasons[1:], " ")
 		}
 	}
 	switch {
 	case ns.Managed && scaledDown:
 		// Nothing will start on its own: say so instead of "starting".
-		state.Message = state.RepairNeeded
+		state.Message = scaledDownText
 		state.TerminalError = true
 		return state, endpoints, endpointsErr
 	case deploy.Status.ReadyReplicas < 1:
@@ -917,6 +995,10 @@ func S3Resources(keys S3Keys, secured bool) []s3Resource {
 	if secured {
 		args = append(args, S3IAMWritesArg, S3SelfServiceArg)
 	}
+	templateAnnotations := map[string]any{S3KeyChecksumAnnotation: keyChecksum(keys)}
+	if secured && keys.secureRecord {
+		templateAnnotations[S3SecuredAnnotation] = keyChecksum(keys)
+	}
 	return []s3Resource{
 		{"PVC", "PersistentVolumeClaim", map[string]any{
 			"apiVersion": "v1", "kind": "PersistentVolumeClaim",
@@ -994,7 +1076,7 @@ func S3Resources(keys S3Keys, secured bool) []s3Resource {
 					// The checksum of the admin keys: a new key in the
 					// Secret changes the template, so the pod restarts with
 					// it (env from a Secret is read at start only).
-					"metadata": map[string]any{"labels": podLabels, "annotations": map[string]any{S3KeyChecksumAnnotation: keyChecksum(keys)}},
+					"metadata": map[string]any{"labels": podLabels, "annotations": templateAnnotations},
 					"spec": map[string]any{
 						"volumes": []map[string]any{
 							{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": s3PVC}},
@@ -1088,13 +1170,17 @@ func S3Resources(keys S3Keys, secured bool) []s3Resource {
 }
 
 // networkPolicyProblem explains how NetworkPolicy seaweedfs-ingress differs
-// from what setup applies, or returns "" (also when it cannot be read: the
-// status then says nothing). It is a security control: only the S3 port
-// and the admin UI port may be reachable (see S3Resources).
+// from what setup applies, or returns "". It is a security control: only
+// the S3 port and the admin UI port may be reachable (see S3Resources), so
+// a policy that cannot be read is a problem too (fail closed): the status
+// says the fence is not verified instead of nothing. Only this policy is
+// compared: other NetworkPolicies in the namespace (they add to it) and
+// AdminNetworkPolicies are not read, which would need a list grant the
+// ServiceAccount does not have (SECURITY.md, "Shared S3 storage").
 func networkPolicyProblem(c *kube.Client) string {
 	body, found, err := c.GetOptional(rhoai.NamespacedPath("networking.k8s.io/v1", "networkpolicies", S3Namespace, s3NetworkPolicy))
 	if err != nil {
-		return ""
+		return fmt.Sprintf("NetworkPolicy %s cannot be read (%v), so whether only the S3 port %d and the admin UI port %d of SeaweedFS are reachable is not verified.%s", s3NetworkPolicy, err, s3Port, s3AdminPort, kube.TemplateHint(err))
 	}
 	repair := fmt.Sprintf(" Only the S3 port %d and the admin UI port %d may be reachable; Repair applies it again.", s3Port, s3AdminPort)
 	if !found {
@@ -1120,6 +1206,11 @@ func networkPolicyProblem(c *kube.Client) string {
 // S3KeyChecksumAnnotation on the storage's pod template is keyChecksum of
 // the admin keys it was started with.
 const S3KeyChecksumAnnotation = "rhoai-nightly-updater/admin-key-checksum"
+
+// S3SecuredAnnotation on the storage's pod template is this tool's record
+// that it secured the storage: keyChecksum of the new admin key it rolled
+// out together with the IAM flags (S3DeploymentSpec.Secured).
+const S3SecuredAnnotation = "rhoai-nightly-updater/secured-admin-key"
 
 // keyChecksum is a short SHA-256 of the admin key pair (not reversible).
 func keyChecksum(keys S3Keys) string {

@@ -50,6 +50,7 @@ type fakeOLM struct {
 	// image, as OLM replaces the pod (catalogPods is ignored for it).
 	gitOpsPods bool
 	catalogRV  int // resourceVersion of the nightly catalog
+	subRV      int // resourceVersion of the Subscription's last write
 	// csvAnnotations go on every CSV the fake creates (the bundle's
 	// containerImage and createdAt, which identify a nightly build).
 	csvAnnotations map[string]any
@@ -100,10 +101,12 @@ func (f *fakeOLM) installed(csv string, spec map[string]any) *fakeOLM {
 	full := map[string]any{"channel": "stable-3.x", "installPlanApproval": "Automatic", "name": rhoai.SubName, "source": rhoai.CatalogName, "sourceNamespace": rhoai.CatalogNS}
 	maps.Copy(full, spec)
 	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.SubName, "uid": "uid-sub-installed"}, "spec": full,
-		"status": map[string]any{"state": "AtLatestKnown", "currentCSV": csv, "installedCSV": csv, "installPlanRef": map[string]any{"name": "install-old"}}}
+		"status": map[string]any{"state": "AtLatestKnown", "currentCSV": csv, "installedCSV": csv, "installPlanRef": map[string]any{"name": "install-old", "uid": "uid-install-old"}}}
 	f.addCSV(csv, "Succeeded")
-	f.installPlans["install-old"] = map[string]any{"spec": map[string]any{"clusterServiceVersionNames": []string{csv}}, "status": map[string]any{"phase": "Complete"}}
-	f.catalog = map[string]any{"spec": map[string]any{"image": "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6@sha256:old"}}
+	f.installPlans["install-old"] = map[string]any{"metadata": map[string]any{"name": "install-old", "uid": "uid-install-old"},
+		"spec": map[string]any{"clusterServiceVersionNames": []string{csv}}, "status": map[string]any{"phase": "Complete"}}
+	f.catalog = map[string]any{"metadata": map[string]any{"name": rhoai.CatalogName, "uid": "uid-catalog-installed"},
+		"spec": map[string]any{"image": "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6@sha256:old"}}
 	return f
 }
 
@@ -214,8 +217,21 @@ func (f *fakeOLM) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(p, "/operatorgroups/"):
 		f.operatorGrps = append(f.operatorGrps, body)
 		_, _ = io.WriteString(w, `{}`)
+	case strings.HasSuffix(p, "/catalogsources") && r.Method == http.MethodPost && nameOf(body) == rhoai.CatalogName:
+		// A create of the nightly catalog: 409 when it exists.
+		if f.catalog != nil {
+			alreadyExists(w)
+			return
+		}
+		f.catalogRV++
+		meta, _ := body["metadata"].(map[string]any)
+		meta["uid"], meta["generation"] = fmt.Sprintf("uid-catalog-%d", f.catalogRV), f.catalogRV
+		f.catalog = body
+		writeJSON(w, body)
 	case strings.HasSuffix(p, "/catalogsources"):
 		_, _ = io.WriteString(w, `{"items":[]}`)
+	case strings.HasSuffix(p, "/namespaces/"+rhoai.SubNS+"/subscriptions") && r.Method == http.MethodPost:
+		f.createSubscription(w, body)
 	case strings.Contains(p, "/catalogsources/"):
 		f.serveCatalog(w, r, last, body)
 	case strings.HasSuffix(p, "/packagemanifests"):
@@ -272,16 +288,35 @@ func (f *fakeOLM) serve(w http.ResponseWriter, r *http.Request) {
 		case !ok:
 			notFound(w)
 		case r.Method == http.MethodDelete:
+			if !uidPreconditionMet(body, ip) {
+				uidConflict(w)
+				return
+			}
 			delete(f.installPlans, last)
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodPatch:
+			// A merge patch that carries metadata.resourceVersion fails
+			// with 409 when the plan changed since (optimistic concurrency).
+			if meta, _ := body["metadata"].(map[string]any); meta["resourceVersion"] != nil && meta["resourceVersion"] != installPlanRV(ip) {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"Conflict","message":"the object has been modified","code":409}`)
+				return
+			}
 			ip["spec"].(map[string]any)["approved"] = true
+			setInstallPlanRV(ip, installPlanRV(ip)+"1")
 			if f.onApprove != nil {
 				f.onApprove(f, last)
 			}
 			_, _ = io.WriteString(w, `{}`)
 		default:
-			writeJSON(w, ip)
+			out := maps.Clone(ip)
+			meta := map[string]any{"name": last}
+			if m, _ := ip["metadata"].(map[string]any); m != nil {
+				maps.Copy(meta, m)
+			}
+			meta["resourceVersion"] = installPlanRV(ip)
+			out["metadata"] = meta
+			writeJSON(w, out)
 		}
 	case f.dashboardOp != "" && r.Method == http.MethodGet && dashboardModuleDiscoveryRoutes(fixtureAppsNS)[p] != "":
 		// A dashboard module whose operator is dashboardOp.
@@ -340,6 +375,25 @@ func (f *fakeOLM) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// installPlanRV is an InstallPlan's resourceVersion in the fake: "1" until
+// it is written (setInstallPlanRV).
+func installPlanRV(ip map[string]any) string {
+	meta, _ := ip["metadata"].(map[string]any)
+	if rv, _ := meta["resourceVersion"].(string); rv != "" {
+		return rv
+	}
+	return "1"
+}
+
+func setInstallPlanRV(ip map[string]any, rv string) {
+	meta, _ := ip["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		ip["metadata"] = meta
+	}
+	meta["resourceVersion"] = rv
+}
+
 func (f *fakeOLM) serveCatalog(w http.ResponseWriter, r *http.Request, name string, body map[string]any) {
 	verify := strings.Contains(name, "-verify-")
 	switch r.Method {
@@ -347,6 +401,10 @@ func (f *fakeOLM) serveCatalog(w http.ResponseWriter, r *http.Request, name stri
 		if !verify {
 			if f.catalog == nil {
 				notFound(w)
+				return
+			}
+			if !uidPreconditionMet(body, f.catalog) {
+				uidConflict(w)
 				return
 			}
 			f.catalog = nil
@@ -363,6 +421,16 @@ func (f *fakeOLM) serveCatalog(w http.ResponseWriter, r *http.Request, name stri
 			return
 		}
 		if !verify {
+			var cur map[string]any
+			if f.catalog != nil {
+				cur, _ = f.catalog["metadata"].(map[string]any)
+				if cur == nil {
+					cur = map[string]any{}
+				}
+			}
+			if applyPreconditionFailed(w, body, cur, fmt.Sprint(f.catalogRV)) {
+				return
+			}
 			// An apply keeps annotations another manager set (Argo CD's
 			// tracking annotation).
 			old, _ := f.catalog["metadata"].(map[string]any)
@@ -430,6 +498,13 @@ func (f *fakeOLM) serveSubscription(w http.ResponseWriter, r *http.Request, body
 		f.sub = nil
 		_, _ = io.WriteString(w, `{}`)
 	case http.MethodPatch:
+		var cur map[string]any
+		if f.sub != nil {
+			cur, _ = f.sub["metadata"].(map[string]any)
+		}
+		if applyPreconditionFailed(w, body, cur, subscriptionRV(f.sub)) {
+			return
+		}
 		spec, _ := body["spec"].(map[string]any)
 		// An apply keeps the UID of an existing Subscription; a new one
 		// gets a new UID.
@@ -441,7 +516,8 @@ func (f *fakeOLM) serveSubscription(w http.ResponseWriter, r *http.Request, body
 			f.csvSeq++
 			uid = fmt.Sprintf("uid-sub-%d", f.csvSeq)
 		}
-		meta := map[string]any{"name": rhoai.SubName, "uid": uid}
+		f.subRV++
+		meta := map[string]any{"name": rhoai.SubName, "uid": uid, "resourceVersion": fmt.Sprintf("s%d", f.subRV)}
 		bodyMeta, _ := body["metadata"].(map[string]any)
 		for _, k := range []string{"annotations", "labels"} {
 			if bodyMeta[k] != nil {
@@ -461,8 +537,85 @@ func (f *fakeOLM) serveSubscription(w http.ResponseWriter, r *http.Request, body
 			notFound(w)
 			return
 		}
+		if meta, _ := f.sub["metadata"].(map[string]any); meta != nil && meta["resourceVersion"] == nil {
+			meta["resourceVersion"] = subscriptionRV(f.sub)
+		}
 		writeJSON(w, f.sub)
 	}
+}
+
+// createSubscription is a POST of the operator Subscription: 409 when one
+// exists, else it is created with a new UID (and onSubscribe runs, as for
+// an apply).
+func (f *fakeOLM) createSubscription(w http.ResponseWriter, body map[string]any) {
+	if f.sub != nil {
+		alreadyExists(w)
+		return
+	}
+	spec, _ := body["spec"].(map[string]any)
+	f.csvSeq++
+	f.subRV++
+	meta := map[string]any{"name": rhoai.SubName, "uid": fmt.Sprintf("uid-sub-%d", f.csvSeq), "resourceVersion": fmt.Sprintf("s%d", f.subRV)}
+	bodyMeta, _ := body["metadata"].(map[string]any)
+	for _, k := range []string{"annotations", "labels"} {
+		if bodyMeta[k] != nil {
+			meta[k] = bodyMeta[k]
+		}
+	}
+	f.sub = map[string]any{"metadata": meta, "spec": spec, "status": map[string]any{}}
+	created, _ := json.Marshal(f.sub)
+	if f.onSubscribe != nil {
+		f.onSubscribe(f, spec)
+	}
+	_, _ = w.Write(created)
+}
+
+// subscriptionRV is the Subscription's resourceVersion in the fake ("s0"
+// for one a test set up without it).
+func subscriptionRV(sub map[string]any) string {
+	meta, _ := sub["metadata"].(map[string]any)
+	if rv, _ := meta["resourceVersion"].(string); rv != "" {
+		return rv
+	}
+	return "s0"
+}
+
+// applyPreconditionFailed answers a server-side apply as the API server
+// does when its metadata does not fit the object (cur: its metadata, nil
+// when it does not exist; rv: its resourceVersion): an apply that carries
+// metadata.uid never creates (409 when the object is gone) and is refused
+// with 422 when the uid is another object's (immutable); one that carries
+// metadata.resourceVersion fails with 409 when that is not the current one
+// (an apply with a resourceVersion and no uid still creates a missing
+// object). It reports whether it answered.
+func applyPreconditionFailed(w http.ResponseWriter, body, cur map[string]any, rv string) bool {
+	meta, _ := body["metadata"].(map[string]any)
+	uid, _ := meta["uid"].(string)
+	wantRV, _ := meta["resourceVersion"].(string)
+	switch {
+	case uid != "" && cur == nil:
+		uidConflict(w)
+	case uid != "" && cur["uid"] != uid:
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"Invalid","message":"metadata.uid: Invalid value: field is immutable","code":422}`)
+	case wantRV != "" && cur != nil && wantRV != rv:
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"Conflict","message":"the object has been modified; please apply your changes to the latest version and try again","code":409}`)
+	default:
+		return false
+	}
+	return true
+}
+
+func alreadyExists(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusConflict)
+	_, _ = io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"AlreadyExists","message":"already exists","code":409}`)
+}
+
+func nameOf(obj map[string]any) string {
+	meta, _ := obj["metadata"].(map[string]any)
+	name, _ := meta["name"].(string)
+	return name
 }
 
 // writes returns the mutating requests, "METHOD /path".
@@ -478,13 +631,15 @@ func (f *fakeOLM) writes() []string {
 	return out
 }
 
-// lastSubscriptionApply returns the spec of the last Subscription apply.
+// subscriptionApplies returns the specs of the Subscription applies and
+// creates, in order.
 func (f *fakeOLM) subscriptionApplies() []map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []map[string]any
 	for _, r := range f.requests {
-		if r.Method == http.MethodPatch && strings.HasSuffix(r.Path, "/subscriptions/"+rhoai.SubName) {
+		if r.Method == http.MethodPatch && strings.HasSuffix(r.Path, "/subscriptions/"+rhoai.SubName) ||
+			r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/namespaces/"+rhoai.SubNS+"/subscriptions") {
 			spec, _ := r.Body["spec"].(map[string]any)
 			out = append(out, spec)
 		}

@@ -30,6 +30,14 @@ type modelCallSim struct {
 	// it (no AuthPolicy enforced); otherwise it refuses it with 401.
 	open   bool
 	probes int
+	// openProbes: the first openProbes requests without a token are
+	// answered as open, the later ones refused (an AuthPolicy enforced
+	// a moment later).
+	openProbes int
+	// onProbe runs on each request without a token, with its number.
+	onProbe func(n int)
+	// probeErr, when set, fails the requests without a token (no answer).
+	probeErr error
 }
 
 type simAnswer struct {
@@ -79,8 +87,19 @@ func simulateRouting(t *testing.T, mc *modelsCluster) {
 		// The gateway's AuthPolicy refuses a call without a token; the
 		// in-cluster address (no gateway) does not check.
 		if r.Header.Get("Authorization") == "" && !strings.HasSuffix(r.URL.Hostname(), ".svc.cluster.local") {
+			// As net/http does: a request whose context has ended is not
+			// sent (no answer).
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
 			sim.probes++
-			if !sim.open {
+			if sim.onProbe != nil {
+				sim.onProbe(sim.probes)
+			}
+			if sim.probeErr != nil {
+				return nil, sim.probeErr
+			}
+			if !sim.open && sim.probes > sim.openProbes {
 				return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}, Request: r}, nil
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sim.body)), Header: http.Header{}, Request: r}, nil

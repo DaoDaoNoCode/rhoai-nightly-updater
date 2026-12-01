@@ -402,6 +402,10 @@ func Status(u *kube.Client, dsc rhoai.DSCRead, dashboardURL string) (*types.Mode
 		return nil, authz.ErrNotUserClient
 	}
 	p := placementOf(dsc)
+	if u.ProjectUser() {
+		// The block names the DataScienceCluster (an SA read).
+		p.block = envkit.UserComponentBlock(p.block, envkit.ModelRegistryComponent.Feature)
+	}
 	st := &types.ModelRegistryStatus{Name: Name, Namespace: p.namespace, Component: p.component, Blocked: p.block, DashboardURL: dashboardURL}
 	if p.namespace == "" {
 		st.State = "absent"
@@ -428,6 +432,13 @@ func Status(u *kube.Client, dsc rhoai.DSCRead, dashboardURL string) (*types.Mode
 	rec, err := ReadRecord(u)
 	if err != nil {
 		st.State, st.Message = "unknown", err.Error()
+		if u.ProjectUser() {
+			// The ServiceAccount's read: its text may name what the user
+			// may not see (the ServiceAccount, its namespace, the
+			// ConfigMap).
+			kube.LogFactReadFailure("cannot read this tool's model registry record for a user's status", "snapshot", err)
+			st.Message = "This tool's record of its model registry cannot be read (" + kube.FactReadProblem(err) + ")."
+		}
 		return st, nil
 	}
 	st.ManagedByTool = rec.Owns(o.Metadata)

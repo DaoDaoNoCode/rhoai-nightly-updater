@@ -154,7 +154,11 @@ func usageLogsState(c *kube.Client) *types.MaaSUsageLogs {
 	if v := read(c); v.refusal != "" {
 		out.SetUpBlockedReason = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v.refusal), "Nothing was changed."))
 	}
-	if t, err := readTenant(c); err == nil && t.Found {
+	// A tenant that cannot be read leaves the user IDs setting unknown, and
+	// says so: it may be on.
+	if t, err := readTenant(c); err != nil {
+		out.CaptureUserError = "Cannot read MaasTenantConfig models-as-a-service/default-tenant: " + err.Error()
+	} else if t.Found {
 		out.TenantFound, out.CaptureUser = true, t.CaptureUser
 		if prev, ok := t.Meta.Annotations[captureUserAnnotation]; ok {
 			out.CaptureUserByTool, out.CaptureUserPrevious = true, prev
@@ -457,17 +461,9 @@ func setPortal(m *serving.Run, on bool) (*types.OperationResponse, error) {
 // (a reason, "" when everything is as before).
 func restoreMaaSExtras(c *kube.Client) (logs []string, problem string) {
 	var problems []string
-	if t, err := readTenant(c); err != nil {
-		problems = append(problems, "Cannot read MaasTenantConfig default-tenant to put the user IDs setting back: "+err.Error()+".")
-	} else if t.Found {
-		if _, ok := t.Meta.Annotations[captureUserAnnotation]; ok {
-			q := &serving.Run{Client: c, Activity: "capture-user-off-maas", Target: "MaaS user IDs in the usage logs"}
-			if r, _ := setCaptureUser(q, false); r != nil {
-				problems = append(problems, "The user IDs setting was not put back: "+r.Message)
-			} else {
-				logs = append(logs, "OK: user IDs setting as before")
-			}
-		}
+	logs, problem = restoreCaptureUser(c, "capture-user-off-maas")
+	if problem != "" {
+		problems = append(problems, problem)
 	}
 	if p, err := portalRead(c); err != nil {
 		problems = append(problems, "Cannot read the DataScienceCluster to put the MaaS portal back: "+err.Error()+".")
@@ -480,6 +476,29 @@ func restoreMaaSExtras(c *kube.Client) (logs []string, problem string) {
 		}
 	}
 	return logs, strings.Join(problems, " ")
+}
+
+// restoreCaptureUser puts the default tenant's captureUser back to the value
+// recorded when this tool turned it on (setCaptureUser), only while its
+// record is there; activity names the action in the record of actions. It
+// returns what it did, and what it could not do ("" when the setting is as
+// before or was not this tool's).
+func restoreCaptureUser(c *kube.Client, activity string) (logs []string, problem string) {
+	t, err := readTenant(c)
+	switch {
+	case err != nil:
+		return nil, "Cannot read MaasTenantConfig default-tenant to put the user IDs setting back: " + err.Error() + "."
+	case !t.Found:
+		return nil, ""
+	}
+	if _, ok := t.Meta.Annotations[captureUserAnnotation]; !ok {
+		return nil, ""
+	}
+	q := &serving.Run{Client: c, Activity: activity, Target: "MaaS user IDs in the usage logs"}
+	if r, _ := setCaptureUser(q, false); r != nil {
+		return nil, "The user IDs setting was not put back: " + r.Message
+	}
+	return []string{"OK: user IDs setting as before"}, ""
 }
 
 // afterMaaSTeardown puts the user IDs setting and the portal back once the

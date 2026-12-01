@@ -221,7 +221,7 @@ func TestNetworkPolicyOnlyS3PortFromProjectAndApps(t *testing.T) {
 	}
 	// Drift shows in the status; Repair applies it again.
 	f.put(psPolicies+"/"+storage.ProjectS3NetworkPolicy, mergeMeta(f.get(psPolicies+"/"+storage.ProjectS3NetworkPolicy), map[string]any{"spec": map[string]any{"podSelector": map[string]any{}, "ingress": []any{map[string]any{}}}}))
-	if st := GetProjectStorageStatus(u, "proj"); !strings.Contains(st.NetworkPolicyProblem, "was changed") {
+	if st := GetProjectStorageStatus(u, "proj"); !strings.Contains(st.NetworkPolicyProblem, "was changed") || st.NetworkPolicyUnverified {
 		t.Fatalf("drift not reported: %+v", st)
 	}
 	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "repair"}); !res.Success {
@@ -1121,5 +1121,37 @@ func TestPipelineServerRoutedByItsRecordNotItsHost(t *testing.T) {
 	}
 	if len(f.sw.calls) != 0 {
 		t.Fatalf("the shared storage was called: %v", f.sw.calls)
+	}
+}
+
+// rc.1: the storage status says whether a pipeline server can be set up
+// on it by the pipeline setup's own check: with its Service, Secret or
+// NetworkPolicy gone the Deployment may still be ready, yet the setup
+// refuses, so the status must not offer it.
+func TestProjectStorageReadyForPipelineServerIsSetupsCheck(t *testing.T) {
+	for _, gone := range []string{"", "Service", "Secret", "NetworkPolicy"} {
+		t.Run("gone "+gone, func(t *testing.T) {
+			f, u := newProjectStorageEnv(t)
+			if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "setup"}); !res.Success {
+				t.Fatalf("setup %+v", res)
+			}
+			for _, o := range psObjectPaths {
+				if o.kind == gone {
+					f.deleteObject(o.path)
+				}
+			}
+			st := GetProjectStorageStatus(u, "proj")
+			res := runPP(t, u, types.ProjectPipelineServerRequest{Project: "proj", Action: "setup"})
+			refused := !res.Success && res.ErrorCode == "prerequisites" && strings.Contains(res.Message, "is not set up or not ready")
+			if gone == "" {
+				if !st.Ready || !st.ReadyForPipelineServer || refused {
+					t.Fatalf("complete storage: status %+v; setup %+v", st, res)
+				}
+				return
+			}
+			if !st.Ready || st.ReadyForPipelineServer || !refused {
+				t.Fatalf("without its %s: status ready %v, for pipelines %v; setup %+v", gone, st.Ready, st.ReadyForPipelineServer, res)
+			}
+		})
 	}
 }

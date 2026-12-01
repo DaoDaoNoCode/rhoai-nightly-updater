@@ -35,7 +35,7 @@ import { PipelineSample } from "./PipelineSample";
 import { SAMPLE_INFO, sampleLabel, sampleNote } from "./samples";
 import { LinesSkeleton } from "./Loading";
 import { DeployProjectModel } from "./DeployProjectModel";
-import { ProjectRecipeCard, type PlaygroundBlock, type RecipeActivity } from "./ProjectRecipeCard";
+import { ProjectRecipeCard, type RecipeActivity, type StepBlock } from "./ProjectRecipeCard";
 import { HEADING_FOCUS_STYLE, PART_HEADING } from "./partHeadings";
 
 /** What a user does when the project's only chat models cannot be used by the playground. */
@@ -45,6 +45,8 @@ const ASK_FOR_GATEWAY_MODEL = "Ask a cluster-admin to expose a model through the
 export const ADMIN_SETS_UP = "A cluster-admin sets this up.";
 // What a project's own admin can add themselves (a pipeline server, a model).
 export const IN_PROJECT_HINT = "Add one in the RHOAI dashboard, or ask a cluster-admin to set one up here.";
+// The same for a user who sets the pipeline server up here themselves: no cluster-admin to ask.
+const DASHBOARD_HINT = "You can also add one in the RHOAI dashboard.";
 
 /** A choice a delete's confirmation offers (a checkbox), and the request for each answer. */
 interface ConfirmChoice {
@@ -202,10 +204,12 @@ const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus
   const server = projectServer(read.data, project);
   // Who sets up the project's S3 storage, which the pipeline server needs: the user (an admin of the project), or an admin of the project they ask.
   const storageSetup = useProjectCapability(project, "project-s3.setup");
+  // Whether the user sets the pipeline server up here once the storage is ready (an admin or editor of the project).
+  const pipelineSetup = useProjectCapability(project, "project-pipeline-server.setup");
   const noServer = storage?.deployed
-    ? `No pipeline server in ${project}. Once the project's S3 storage is ready, its pipeline server can be set up here. ${IN_PROJECT_HINT}`
+    ? `No pipeline server in ${project}. Once the project's S3 storage is ready, its pipeline server can be set up here. ${pipelineSetup.allowed ? DASHBOARD_HINT : IN_PROJECT_HINT}`
     : storage && storageSetup.allowed
-      ? `No pipeline server in ${project}. Set up the project's S3 storage first; then its pipeline server can be set up here. ${IN_PROJECT_HINT}`
+      ? `No pipeline server in ${project}. Set up the project's S3 storage first; then its pipeline server can be set up here. ${DASHBOARD_HINT}`
       : storage && storageSetup.code === "missing_permissions"
         ? `No pipeline server in ${project}. It can be set up here once the project's S3 storage is ready, which an admin of project ${project} sets up: ask one of them. ${IN_PROJECT_HINT}`
         : `No pipeline server in ${project}. Once the project's S3 storage is ready, its pipeline server can be set up here. ${IN_PROJECT_HINT}`;
@@ -216,7 +220,7 @@ const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus
   else if (!read.data) body = <LinesSkeleton what="the pipeline server" lines={1} />;
   else if (read.data.pipelineServersProblem) body = <PartProblem what="the pipeline server" code={read.data.pipelineServersProblemCode} message={read.data.pipelineServersProblem} onRetry={read.reload} />;
   else if (!server || (!server.deployed && !server.terminating)) {
-    body = storage?.ready && storage.managedByTool ? (
+    body = storage?.readyForPipelineServer ? (
       <Stack hasGutter>
         <StackItem><Note>No pipeline server in {project}. Set up makes one on the project&apos;s own S3 storage, with the dashboard connection nightly-s3-connection.</Note></StackItem>
         <StackItem>
@@ -333,7 +337,7 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
           </ExpandableSection>
         </StackItem>
         {!st.ready && st.message && <StackItem><Note>{st.message}</Note></StackItem>}
-        {st.networkPolicyProblem && <StackItem><Alert variant="warning" isInline isPlain component="div" title="Network policy changed"><Content component="p">{st.networkPolicyProblem}</Content></Alert></StackItem>}
+        {st.networkPolicyProblem && <StackItem><Alert variant="warning" isInline isPlain component="div" title={st.networkPolicyUnverified ? "Network policy cannot be checked" : "Network policy changed"}><Content component="p">{st.networkPolicyProblem}</Content></Alert></StackItem>}
         {(st.missing?.length ?? 0) > 0 && <StackItem><Alert variant="warning" isInline isPlain component="div" title="Objects missing"><Content component="p">Missing: {st.missing?.join(", ")}. Repair makes them again.</Content></Alert></StackItem>}
         {st.managedByTool && !st.terminating && (
           <StackItem>
@@ -528,13 +532,25 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
  * part's Set up has the same rule (Models as a Service models are not
  * offered to users), and pkg/api playgroundUsable decides the same.
  */
-function recipePlaygroundBlocked(pg: PlaygroundStatus | null, project: string): PlaygroundBlock | null {
-  if (!pg || pg.project !== project) return { short: "Checking which models the playground can use.", why: "The page is still reading the project's models." };
+function recipePlaygroundBlocked(pg: PlaygroundStatus | null, project: string): StepBlock | null {
+  const heading = "Why the playground cannot be set up";
+  if (!pg || pg.project !== project) return { short: "Checking which models the playground can use.", why: { heading, body: "The page is still reading the project's models." }, checking: true };
   const usable = (pg.models ?? []).some((m) => m.source === "namespace" && m.ready && m.chat && !m.unusable);
   return usable ? null : {
     short: "Needs a chat model the playground can reach.",
-    why: `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL} A model this recipe sets up is reached only inside the cluster, so the playground cannot use it.`,
+    why: { heading, body: `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL} A model this recipe sets up is reached only inside the cluster, so the playground cannot use it.` },
   };
+}
+
+/**
+ * Why a recipe's MLflow sample data step cannot succeed now: MLflow is not
+ * available (not deployed, not ready, no address), in the samples read's
+ * own words, as the MLflow sample data part says it; null when it is.
+ * The step's own check (pkg/cluster/internal/mlflow) fails the same way.
+ */
+function recipeSamplesBlocked(samples: MLflowSamplesStatus | null, project: string): StepBlock | null {
+  if (!samples || samples.project !== project) return { short: "Checking whether MLflow is available.", checking: true };
+  return samples.available ? null : { short: `${samples.reason || "MLflow is not available."} ${ADMIN_SETS_UP}` };
 }
 
 const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundStatus>; busy: boolean; start: StartAction; recipe?: PartRecipe | null }> = ({ project, read, busy, start, recipe }) => {
@@ -851,7 +867,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
   // The parts the project has already, from the page's own reads (unknown: not there).
   const present: Record<string, boolean> = {
     // Ready and this tool's, as the pipeline server's Set up needs it; storage that is not (yet) is left to the recipe's own check.
-    "project-s3": !!storage.data?.ready && !!storage.data.managedByTool,
+    "project-s3": !!storage.data?.readyForPipelineServer,
     "project-pipeline-server": !!server?.deployed,
     workbench: !!workbenchItem?.deployed,
     playground: !!playgroundItem?.deployed,
@@ -882,7 +898,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
       {run && <StackItem><Card><CardBody><ProjectRunPanel run={run} idPrefix="user-env-run" /></CardBody></Card></StackItem>}
       <StackItem>
         <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
-          playgroundBlocked={recipePlaygroundBlocked(playground.data, project)} present={present}
+          blocked={{ playground: recipePlaygroundBlocked(playground.data, project), "mlflow-samples": recipeSamplesBlocked(samples.data, project) }} present={present}
           deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} details={details}
           connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}
           onActivity={setActivity} onRunEnd={onRunEnd} />

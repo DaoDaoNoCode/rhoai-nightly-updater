@@ -634,8 +634,33 @@ func ReadKuadrant(c *kube.Client) (kuadrantState, error) {
 	if len(list.Items) == 0 {
 		return kuadrantState{}, nil
 	}
-	k := list.Items[0]
+	// The CR Kuadrant uses: of those not being deleted, the oldest, and by
+	// namespace/name when two are as old (kuadrant-operator v1.5.4
+	// internal/controller/state_of_the_world.go GetKuadrantFromTopology,
+	// policy-machinery v0.8.0 controller.ObjectsByCreationTimestamp). The
+	// list's own order (namespace, then name) is not it.
+	items := list.Items
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i].Metadata, items[j].Metadata
+		if a.Terminating() != b.Terminating() {
+			return !a.Terminating()
+		}
+		ta, errA := time.Parse(time.RFC3339, a.CreationTimestamp)
+		tb, errB := time.Parse(time.RFC3339, b.CreationTimestamp)
+		if errA == nil && errB == nil && !ta.Equal(tb) {
+			return ta.Before(tb)
+		}
+		return a.Namespace+"/"+a.Name < b.Namespace+"/"+b.Name
+	})
+	k := items[0]
 	st := kuadrantState{Found: true, Namespace: k.Metadata.Namespace, Meta: k.Metadata}
+	if k.Metadata.Terminating() {
+		// Every Kuadrant CR is being deleted: Kuadrant uses none of them.
+		// Not "missing" (Set up would make one next to it) and not Ready,
+		// whatever its last condition says.
+		st.Message = "Kuadrant " + k.Metadata.Namespace + "/" + k.Metadata.Name + " is being deleted"
+		return st, nil
+	}
 	if cond, ok := kube.FindCondition(k.Status.Conditions, "Ready"); ok {
 		st.Ready = cond.Status == "True"
 		st.Message = kube.FirstNonEmpty(cond.Message, cond.Reason)
@@ -1022,21 +1047,30 @@ func readyCondition(c *kube.Client, path string) (string, string) {
 // found by its target and maas-controller's label, never by taking the
 // first policy on the gateway: a tier-era gateway-auth-policy may target
 // it too): "enforced", "not-enforced", "missing" or "" (unreadable).
+// "enforced" needs every such policy Enforced for its current generation,
+// as readKeycloakGatewayAuth judges it: an Enforced True kept from an
+// earlier generation says nothing about the policy maas-controller wrote
+// since, nor does it change while Kuadrant's controller does not run.
 func MaaSGatewayAuth(c *kube.Client) string {
 	policies, err := maasGatewayPolicies(c)
 	if err != nil {
 		return ""
 	}
+	found, enforced := false, true
 	for _, p := range policies {
 		if p.Kind != "AuthPolicy" || !p.Managed {
 			continue
 		}
-		if p.Enforced == "True" {
-			return "enforced"
-		}
-		return "not-enforced"
+		found = true
+		enforced = enforced && p.EnforcedCurrent
 	}
-	return "missing"
+	switch {
+	case !found:
+		return "missing"
+	case enforced:
+		return "enforced"
+	}
+	return "not-enforced"
 }
 
 // GroupServed says whether the API server serves group: its discovery
@@ -1060,14 +1094,18 @@ func GroupServed(c *kube.Client, group string) (bool, error) {
 // Kuadrant's Authorino in ns: the Service's serving-cert annotation, the
 // Authorino CR's TLS listener, and the Deployment's trust of the service
 // CA (AuthorinoTrustsServiceCA). It
-// returns "" when all are set (or cannot be read: unknown is not a
-// failure), else what is missing.
+// returns "" when all are set, else what is missing; known is false when
+// something cannot be read (the status then counts it as not ready).
 //
 // The certificate Secret is the one the Authorino CR's listener names
 // (spec.listener.tls.certSecretRef.name; RHOAI's AI gateway may use
 // another than the script's authorino-server-cert), returned for the
 // commands; the Service must ask service-ca for that one.
-func AuthorinoTLS(c *kube.Client, ns string) (string, bool, string) {
+//
+// That is configuration. Whether it is live is the fourth value
+// (AuthorinoTLSLive, from the same Deployment read; "" when it is, or when
+// the Deployment cannot be read: known is false then).
+func AuthorinoTLS(c *kube.Client, ns string) (string, bool, string, string) {
 	var missing []string
 	known := true
 	secret := "authorino-server-cert"
@@ -1109,12 +1147,100 @@ func AuthorinoTLS(c *kube.Client, ns string) (string, bool, string) {
 	if known && !tlsOK {
 		missing = append(missing, "TLS on Authorino's listener")
 	}
+	live := ""
 	if body, _, err := c.Get(fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments/%s", ns, "authorino")); err != nil {
 		known = false
-	} else if !AuthorinoTrustsServiceCA(body) {
-		missing = append(missing, "trust of the service CA (SSL_CERT_FILE)")
+	} else {
+		if !AuthorinoTrustsServiceCA(body) {
+			missing = append(missing, "trust of the service CA (SSL_CERT_FILE)")
+		}
+		live = AuthorinoTLSLive(body, secret)
 	}
-	return strings.Join(missing, ", "), known, secret
+	return strings.Join(missing, ", "), known, secret, live
+}
+
+// AuthorinoTLSLive says what keeps Authorino's TLS configuration from
+// serving, read from its Deployment ("" when nothing does): the Authorino
+// operator mounts the listener's certificate Secret into the pod template
+// (authorino-operator controllers/authorino_controller.go, GetTlsVolume
+// with spec.listener.tls.certSecretRef.name), and the Deployment has rolled
+// that template out (DeploymentRolloutPending). A pod cannot start without
+// the Secret it mounts, so a missing certificate keeps the rollout from
+// finishing; pods that run keep the certificate they mounted.
+func AuthorinoTLSLive(deployment []byte, secret string) string {
+	var d struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Volumes []struct {
+						Secret *struct {
+							SecretName string `json:"secretName"`
+						} `json:"secret"`
+					} `json:"volumes"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if json.Unmarshal(deployment, &d) != nil {
+		return "Deployment authorino cannot be parsed"
+	}
+	mounted := false
+	for _, v := range d.Spec.Template.Spec.Volumes {
+		mounted = mounted || (v.Secret != nil && v.Secret.SecretName == secret)
+	}
+	if !mounted {
+		return "Deployment authorino does not mount the certificate Secret " + secret + " yet (the Authorino operator adds it for the CR's TLS listener)"
+	}
+	if pending := DeploymentRolloutPending(deployment); pending != "" {
+		return "Deployment authorino has not rolled out its TLS settings: " + pending
+	}
+	return ""
+}
+
+// DeploymentRolloutPending says what a Deployment's rollout still waits for
+// ("" when it is done), as kubectl rollout status judges it
+// (kubectl/pkg/polymorphichelpers/rollout_status.go,
+// DeploymentStatusViewer.Status): the controller has seen the current
+// generation, its progress deadline has not passed, every replica runs the
+// current template, no old one is left, and each updated one is available.
+// A Deployment with no available replica serves nothing, so that counts as
+// pending too.
+func DeploymentRolloutPending(deployment []byte) string {
+	var d struct {
+		Metadata struct {
+			Generation int64 `json:"generation"`
+		} `json:"metadata"`
+		Spec struct {
+			Replicas *int64 `json:"replicas"`
+		} `json:"spec"`
+		Status struct {
+			ObservedGeneration int64            `json:"observedGeneration"`
+			Replicas           int64            `json:"replicas"`
+			UpdatedReplicas    int64            `json:"updatedReplicas"`
+			AvailableReplicas  int64            `json:"availableReplicas"`
+			Conditions         []kube.Condition `json:"conditions"`
+		} `json:"status"`
+	}
+	if json.Unmarshal(deployment, &d) != nil {
+		return "the Deployment cannot be parsed"
+	}
+	st := d.Status
+	if cond, ok := kube.FindCondition(st.Conditions, "Progressing"); ok && cond.Reason == "ProgressDeadlineExceeded" {
+		return "its rollout exceeded its progress deadline"
+	}
+	switch {
+	case st.ObservedGeneration < d.Metadata.Generation:
+		return "the Deployment controller has not seen its latest change yet"
+	case d.Spec.Replicas != nil && st.UpdatedReplicas < *d.Spec.Replicas:
+		return fmt.Sprintf("%d of %d new replicas are updated", st.UpdatedReplicas, *d.Spec.Replicas)
+	case st.Replicas > st.UpdatedReplicas:
+		return fmt.Sprintf("%d old replicas are pending termination", st.Replicas-st.UpdatedReplicas)
+	case st.AvailableReplicas < st.UpdatedReplicas:
+		return fmt.Sprintf("%d of %d updated replicas are available", st.AvailableReplicas, st.UpdatedReplicas)
+	case st.AvailableReplicas < 1:
+		return "no replica is available"
+	}
+	return ""
 }
 
 // AuthorinoTrustsServiceCA says whether Authorino's Deployment trusts an
@@ -1328,9 +1454,9 @@ func (r *maasStatusRun) statusRHCL() (rhcl, cnpg envkit.OperatorState, cnpgReadE
 	kVersion, kvErr = KuadrantServedVersion(c)
 	// Kuadrant's API alone is not an installed operator: its CRDs stay
 	// after an uninstall (envkit.ControllerDeployed).
-	kRuns, kRunsErr := kVersion != "", error(nil)
+	kRuns, kAvailable, kRunsErr := kVersion != "", false, error(nil)
 	if kvErr == nil && kRuns && !rhcl.Installed() && rhclErr == nil {
-		kRuns, kRunsErr = envkit.ControllerDeployed(c, KuadrantController)
+		kRuns, kAvailable, kRunsErr = envkit.ControllerAvailable(c, KuadrantController)
 	}
 	rhclPart := types.MaaSPart{ID: "rhcl", Title: "Red Hat Connectivity Link", DocURL: maasDocsBase + "install/platform-setup.md#install-gateway-api-controller"}
 	_, rhclByTool := rec.Shared["rhcl"]
@@ -1379,9 +1505,14 @@ func (r *maasStatusRun) statusRHCL() (rhcl, cnpg envkit.OperatorState, cnpgReadE
 		}
 	case kRunsErr != nil:
 		rhclPart.State, rhclPart.Message = "unknown", "Cannot tell whether Kuadrant's operator runs: "+kRunsErr.Error()
+	case kvErr == nil && kRuns && !kAvailable:
+		// Without a CSV, the Deployment is all there is to observe: one
+		// without an available replica reconciles nothing.
+		rhclPart.State, rhclPart.NotManaged = "waiting", true
+		rhclPart.Message = "Kuadrant's API is served without an rhcl-operator CSV (an upstream Kuadrant, or another install), and Deployment " + KuadrantController + " has no available replica, so nothing reconciles the gateway's policies"
 	case kvErr == nil && kRuns:
 		rhclPart.State, rhclPart.NotManaged = "ready", true
-		rhclPart.Message = "Kuadrant's API is served without an rhcl-operator CSV (an upstream Kuadrant, or another install); MaaS uses it as it is"
+		rhclPart.Message = "Kuadrant's API is served without an rhcl-operator CSV (an upstream Kuadrant, or another install), and Deployment " + KuadrantController + " has an available replica; MaaS uses it as it is"
 	case rhcl.Pending() != nil:
 		p := rhcl.Pending()
 		// A record is written before the install: the Subscription itself
@@ -1461,9 +1592,29 @@ func (r *maasStatusRun) statusGateway() {
 	// The gateway.
 	gwPart := types.MaaSPart{ID: "gateway", Title: "MaaS gateway", DocURL: maasDocsBase + "install/maas-setup.md#create-gateway"}
 	gw, gwErr := readMaaSGateway(c)
+	// What setup's gateway check (maasGatewayRefusal) refuses blocks Set up
+	// here too; a gateway someone else made needs no options ConfigMap and
+	// no class of OpenShift's.
+	var refusal, refusalCode string
+	if gwErr == nil && (!gw.found || gw.owned) {
+		read, why, _ := readMaaSGatewayChecked(c, gw.gw.Metadata, gw.found)
+		if why != "" {
+			refusal = why
+		} else {
+			refusal, refusalCode = read.refusal()
+		}
+		if refusal != "" {
+			r.blockers = append(r.blockers, refusal)
+		}
+	}
 	switch {
 	case gwErr != nil:
 		gwPart.State, gwPart.Message = "unknown", "Cannot read the gateway: "+gwErr.Error()
+	case !gw.found && refusal != "":
+		gwPart.State, gwPart.Message = "problem", refusal
+		if refusalCode == "" {
+			gwPart.State = "unknown"
+		}
 	case !gw.found:
 		gwPart.State, gwPart.Message = "missing", "Set up creates it with an external load balancer at "+kube.FirstNonEmpty(st.URL, "maas.<apps domain>")
 		plan(fmt.Sprintf("Create Gateway %s/%s with an external load balancer at %s (a cloud cost while it exists), and GatewayClass %s if the cluster has none", inferenceGatewayNamespace, MaaSGatewayName, kube.FirstNonEmpty(strings.TrimPrefix(st.URL, "https://"), "maas.<apps domain>"), maasGatewayClass))
@@ -1497,6 +1648,9 @@ func (r *maasStatusRun) statusGateway() {
 		}
 		gone, modelsErr := r.gone, r.modelsErr
 		var warnings []string
+		if refusal != "" {
+			warnings = append(warnings, refusal)
+		}
 		if len(gone) > 0 {
 			w := "It still admits routes from published projects that are gone (" + goneMaaSText(gone) + "). Anyone who creates a project of such a name could attach routes to it. The background check (every few minutes) or the next MaaS change, Models change or Clean up removes them."
 			if !gw.owned {
@@ -1521,7 +1675,7 @@ func (r *maasStatusRun) statusAuthorinoTLS(kq kuadrantState) {
 	_, tlsByTool := rec.Shared["authorino-tls"]
 	tlsPlan := "Configure Authorino TLS as the docs' setup-authorino-tls.sh does: the serving-certificate annotation on Service authorino-authorino-authorization, TLS on the Authorino CR's listener, SSL_CERT_FILE on Deployment authorino, then restart it"
 	if kq.Found {
-		missing, known, secret := AuthorinoTLS(c, kq.Namespace)
+		missing, known, secret, live := AuthorinoTLS(c, kq.Namespace)
 		switch {
 		case missing != "":
 			cmds, why := AuthorinoTLSCommands(kq.Namespace, secret)
@@ -1535,11 +1689,18 @@ func (r *maasStatusRun) statusAuthorinoTLS(kq kuadrantState) {
 			tlsPart.Commands = cmds
 			tlsPart.Actions = []types.MaaSAction{authorinoTLSAction(kq.Namespace, secret, missing)}
 			plan(tlsPlan + " (in " + kq.Namespace + ")")
+		case known && live != "":
+			// Configured, not observed serving yet: not ready, so Publish
+			// waits for it.
+			tlsPart.State, tlsPart.Message = "waiting", "Configured in "+kq.Namespace+", not serving yet: "+live
+			tlsPart.ManagedByTool, tlsPart.NotManaged = tlsByTool, !tlsByTool
 		case known:
-			tlsPart.State, tlsPart.Message = "ready", "Authorino in "+kq.Namespace+" serves TLS and trusts the service CA"
+			tlsPart.State, tlsPart.Message = "ready", "Authorino in "+kq.Namespace+" serves TLS with certificate Secret "+secret+" and trusts the service CA: Deployment authorino has rolled them out"
 			tlsPart.ManagedByTool, tlsPart.NotManaged = tlsByTool, !tlsByTool
 		default:
-			tlsPart.State, tlsPart.Message = "unknown", "Cannot read Authorino's configuration"
+			// Not read is not ready (fail closed): the platform is not
+			// Ready, and Publish refuses with this reason.
+			tlsPart.State, tlsPart.Message = "unknown", "Cannot read Authorino's configuration in "+kq.Namespace+", so whether it serves TLS is unknown"
 		}
 	} else {
 		tlsPart.State, tlsPart.Message = "missing", "Set up configures it once Kuadrant has made Authorino, as the docs' setup-authorino-tls.sh does."
@@ -1688,7 +1849,7 @@ func (r *maasStatusRun) statusPlatform(dsc maasDSC) {
 		if pt.ManagedByTool && !maasSharedPart(pt.ID) {
 			p.ManagedByTool = true
 		}
-		if pt.State != "ready" && (pt.ID != "authorino-tls" || pt.State != "unknown") {
+		if pt.State != "ready" {
 			p.Ready = false
 			if pt.State != "missing" {
 				waiting = append(waiting, pt.Title)

@@ -186,7 +186,7 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 		kube.LogFactReadFailure("cannot read the DataScienceCluster for a workbench setup", "DataScienceCluster", err, "project", project)
 		return r.fail("check", fmt.Sprintf("Cannot read the DataScienceCluster (%s). Nothing was changed.", kube.FactReadProblem(err)), kube.ErrorCodeFromK8sErr(err), "dsc read failed")
 	}
-	if b := envkit.ComponentBlock(dsc, Component); b != nil {
+	if b := envkit.ComponentBlockFor(c, dsc, Component); b != nil {
 		return r.fail("check", b.Reason+" Nothing was changed.", "prerequisites", "component off")
 	}
 	if why := Unsupported(dsc); why != "" {
@@ -224,15 +224,14 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 	if err != nil {
 		return r.fail("check", fmt.Sprintf("Cannot read storage %s in %s: %v. Nothing was changed.", StorageName, project, err), kube.ErrorCodeFromK8sErr(err), "read failed")
 	}
-	switch {
-	case pvcFound && !rec.OwnsStorage(pvc.Metadata):
-		return r.fail("check", fmt.Sprintf("Storage %s in %s already exists and was not created by this tool, so it is not used for the workbench. Delete or rename it in the dashboard, then set up again. Nothing was changed.", StorageName, project), "not_managed", "foreign storage")
-	case pvcFound && pvc.Metadata.Terminating():
-		return r.fail("check", fmt.Sprintf("Storage %s in %s is being deleted; set up again once it is gone. Nothing was changed.", StorageName, project), "terminating", "storage terminating")
-	}
 	if pvcFound {
-		if msg, code := r.keptStorageInUse(project, rec); msg != "" {
-			return r.fail("check", msg+" Nothing was changed.", code, "kept storage in use")
+		var users []string
+		var usersErr error
+		if storageUsable(pvc.Metadata, rec) {
+			users, usersErr = r.keptStorageUsers(project, rec)
+		}
+		if msg, code, activity := storageSetupRefusal(project, pvc.Metadata, rec, users, usersErr); msg != "" {
+			return r.fail("check", msg+" Nothing was changed.", code, activity)
 		}
 	}
 	plan, msg, code := BuildPlan(c, project, dsc, false)
@@ -309,8 +308,9 @@ func (r *run) setup(project string) (*types.OperationResponse, error) {
 	// Again right before the create: a workbench that mounted the kept
 	// storage in the meantime keeps it (fail closed).
 	if pvcFound {
-		if msg, code := r.keptStorageInUse(project, rec); msg != "" {
-			return r.fail("workbench", msg+" No workbench was created.", code, "kept storage in use")
+		users, usersErr := r.keptStorageUsers(project, rec)
+		if msg, code, activity := storageSetupRefusal(project, pvc.Metadata, rec, users, usersErr); msg != "" {
+			return r.fail("workbench", msg+" No workbench was created.", code, activity)
 		}
 	}
 	// ROSA HCP: the workbench image is pulled through the internal
@@ -591,7 +591,7 @@ func (r *run) teardown(project string, deleteStorage bool) (*types.OperationResp
 		// Notebook finalizers are cleared solely by odh-notebook-controller;
 		// deleting while that component is off would hang indefinitely.
 		if dsc, err := rhoai.ReadFirstDSC(c.Facts()); err == nil {
-			if b := envkit.ComponentBlock(dsc, Component); b != nil {
+			if b := envkit.ComponentBlockFor(c, dsc, Component); b != nil {
 				return r.fail("workbench", b.Reason+" The workbench's controller removes its finalizers, so it cannot be deleted now. Nothing was deleted.", "prerequisites", "component off")
 			}
 		}
@@ -810,21 +810,40 @@ func (r *run) storageInUseCheck(project string, rec Record) (string, string) {
 	return "", ""
 }
 
-// keptStorageInUse is Set up's refusal when the kept storage is mounted by
-// another workbench or pod (a new workbench could not mount it on
-// single-node storage), or "". Users that cannot be read refuse too.
-func (r *run) keptStorageInUse(project string, rec Record) (string, string) {
+// keptStorageUsers are the other workbenches and pods that mount the
+// project's storage, read with r's client.
+func (r *run) keptStorageUsers(project string, rec Record) ([]string, error) {
 	e, _ := rec.Get(project)
-	users, err := storageUsers(r.c, project, e.UID)
-	if err != nil {
-		return fmt.Sprintf("Cannot check what uses storage %s in %s: %v.", StorageName, project, err), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "internal")
+	return storageUsers(r.c, project, e.UID)
+}
+
+// storageUsable reports whether Set up may use the project's existing
+// storage once nothing else mounts it: this tool's, not being deleted.
+func storageUsable(pvc kube.ObjectMeta, rec Record) bool {
+	return rec.OwnsStorage(pvc) && !pvc.Terminating()
+}
+
+// storageSetupRefusal is why Set up does not use the project's existing
+// storage (pvc), with its error code and activity, or "": storage this
+// tool did not create, storage being deleted, or kept storage that another
+// workbench or pod mounts (users) or whose users cannot be read
+// (usersErr; users are needed only for usable storage). Set up and the
+// workbench status both decide by it, so the page offers Set up only when
+// Set up accepts the storage.
+func storageSetupRefusal(project string, pvc kube.ObjectMeta, rec Record, users []string, usersErr error) (string, string, string) {
+	switch {
+	case !rec.OwnsStorage(pvc):
+		return fmt.Sprintf("Storage %s in %s already exists and was not created by this tool, so it is not used for the workbench. Delete or rename it in the dashboard, then set up again.", StorageName, project), "not_managed", "foreign storage"
+	case pvc.Terminating():
+		return fmt.Sprintf("Storage %s in %s is being deleted; set up again once it is gone.", StorageName, project), "terminating", "storage terminating"
+	case usersErr != nil:
+		return fmt.Sprintf("Cannot check what uses storage %s in %s: %v.", StorageName, project, usersErr), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(usersErr), "internal"), "kept storage in use"
+	case len(users) > 0:
+		from := "them"
+		if len(users) == 1 {
+			_, from, _ = strings.Cut(users[0], " ")
+		}
+		return fmt.Sprintf("Storage %s is used by %s; a new workbench could not mount it (single-node storage). Remove it from %s in the dashboard first.", StorageName, strings.Join(users, ", "), from), "storage_in_use", "kept storage in use"
 	}
-	if len(users) == 0 {
-		return "", ""
-	}
-	from := "them"
-	if len(users) == 1 {
-		_, from, _ = strings.Cut(users[0], " ")
-	}
-	return fmt.Sprintf("Storage %s is used by %s; a new workbench could not mount it (single-node storage). Remove it from %s in the dashboard first.", StorageName, strings.Join(users, ", "), from), "storage_in_use"
+	return "", "", ""
 }

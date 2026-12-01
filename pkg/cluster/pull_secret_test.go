@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,8 @@ func pullSecretBody(t *testing.T, auths map[string]any) string {
 	}
 	body, err := json.Marshal(map[string]any{
 		"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/dockerconfigjson",
-		"data": map[string]string{".dockerconfigjson": base64.StdEncoding.EncodeToString(cfg)},
+		"metadata": map[string]any{"name": "additional-pull-secret", "namespace": "kube-system", "uid": "uid-pull-secret", "resourceVersion": "1"},
+		"data":     map[string]string{".dockerconfigjson": base64.StdEncoding.EncodeToString(cfg)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -207,44 +209,151 @@ func TestVerifyQuayCredentialsCached_CachesOnlyDefinitiveAnswers(t *testing.T) {
 // pullSecretServer serves the pull secret and records the payload written to it.
 func pullSecretServer(t *testing.T, existing string) (*Client, func() []map[string]any) {
 	t.Helper()
-	var mu sync.Mutex
-	var writes []map[string]any
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/secrets/additional-pull-secret"):
-			mu.Lock()
-			last := existing
-			if n := len(writes); n > 0 {
-				b, _ := json.Marshal(writes[n-1])
-				last = string(b)
-			}
-			mu.Unlock()
-			if last == "" {
-				w.WriteHeader(http.StatusNotFound)
-				io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"NotFound","code":404}`)
-				return
-			}
-			io.WriteString(w, last)
-		case strings.Contains(r.URL.Path, "/namespaces/kube-system/secrets"):
-			var obj map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&obj); err != nil {
-				t.Errorf("decode write: %v", err)
-			}
-			mu.Lock()
-			writes = append(writes, obj)
-			mu.Unlock()
-			io.WriteString(w, `{}`)
-		default:
-			io.WriteString(w, `{}`)
+	f := newFakePullSecret(t, existing)
+	return f.client(), f.accepted
+}
+
+// fakePullSecret is kube-system/additional-pull-secret as the API server
+// keeps it: a GET answers it with its uid and resourceVersion; a POST
+// creates it (409 when it exists); a server-side apply that carries
+// metadata.uid never creates (409 when the Secret is gone), is refused with
+// 409 when metadata.resourceVersion is not the current one (checked first,
+// so also for a Secret replaced under the name) and with 422 when only the
+// uid is another object's (immutable). afterRead, when set,
+// runs after each GET: another writer acting between the tool's read and
+// its write.
+type fakePullSecret struct {
+	t         *testing.T
+	mu        sync.Mutex
+	obj       map[string]any // nil: absent
+	rv, seq   int
+	writes    []map[string]any // the writes the server took
+	afterRead func(f *fakePullSecret)
+}
+
+func newFakePullSecret(t *testing.T, existing string) *fakePullSecret {
+	f := &fakePullSecret{t: t}
+	if existing != "" {
+		if err := json.Unmarshal([]byte(existing), &f.obj); err != nil {
+			t.Fatal(err)
 		}
-	}))
-	t.Cleanup(srv.Close)
-	client := newTestClient(testClientOptions{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client(), Ctx: context.Background()})
-	return client, func() []map[string]any {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]map[string]any(nil), writes...)
+		f.stamp(false)
+	}
+	return f
+}
+
+// stamp gives the stored Secret a new resourceVersion, and a new uid when
+// it was made now.
+func (f *fakePullSecret) stamp(created bool) {
+	meta, _ := f.obj["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		f.obj["metadata"] = meta
+	}
+	if uid, _ := meta["uid"].(string); created || uid == "" {
+		f.seq++
+		meta["uid"] = fmt.Sprintf("uid-pull-secret-%d", f.seq)
+	}
+	f.rv++
+	meta["resourceVersion"] = fmt.Sprint(f.rv)
+}
+
+// setAuths is another writer saving the Secret with these logins: a new
+// Secret (a new uid) when none exists.
+func (f *fakePullSecret) setAuths(auths map[string]any) {
+	var obj map[string]any
+	_ = json.Unmarshal([]byte(pullSecretBody(f.t, auths)), &obj)
+	created := f.obj == nil
+	if !created {
+		obj["metadata"] = f.obj["metadata"]
+	}
+	f.obj = obj
+	f.stamp(created)
+}
+
+func (f *fakePullSecret) stored() map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.obj
+}
+
+func (f *fakePullSecret) accepted() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any(nil), f.writes...)
+}
+
+func (f *fakePullSecret) client() *Client {
+	srv := httptest.NewTLSServer(http.HandlerFunc(f.serve))
+	f.t.Cleanup(srv.Close)
+	return newTestClient(testClientOptions{BaseURL: srv.URL, Token: "t", HTTPClient: srv.Client(), Ctx: context.Background()})
+}
+
+func (f *fakePullSecret) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	status := func(code int, reason, msg string) {
+		w.WriteHeader(code)
+		_, _ = fmt.Fprintf(w, `{"kind":"Status","status":"Failure","reason":%q,"message":%q,"code":%d}`, reason, msg, code)
+	}
+	switch {
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/secrets/additional-pull-secret"):
+		if f.obj == nil {
+			status(http.StatusNotFound, "NotFound", "not found")
+			return
+		}
+		writeJSON(w, f.obj)
+		if f.afterRead != nil {
+			f.afterRead(f)
+		}
+	case strings.Contains(r.URL.Path, "/namespaces/kube-system/secrets"):
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			f.t.Errorf("decode write: %v", err)
+		}
+		meta, _ := body["metadata"].(map[string]any)
+		uid, _ := meta["uid"].(string)
+		rv, _ := meta["resourceVersion"].(string)
+		var cur map[string]any
+		if f.obj != nil {
+			cur, _ = f.obj["metadata"].(map[string]any)
+		}
+		switch {
+		case r.Method == http.MethodPost && f.obj != nil:
+			status(http.StatusConflict, "AlreadyExists", `secrets "additional-pull-secret" already exists`)
+			return
+		case r.Method == http.MethodPatch && f.obj == nil && uid != "":
+			status(http.StatusConflict, "Conflict", "Precondition failed: UID in precondition does not match")
+			return
+		case r.Method == http.MethodPatch && f.obj != nil && rv != "" && rv != cur["resourceVersion"]:
+			// The API server compares the resourceVersion before it
+			// validates the update (apiserver registry/generic/registry/
+			// store.go, Store.Update: the OptimisticLockErrorMsg conflict
+			// comes before rest.BeforeUpdate), so a replacement, whose
+			// resourceVersion is always newer, is a 409 too.
+			status(http.StatusConflict, "Conflict", "the object has been modified; please apply your changes to the latest version and try again")
+			return
+		case r.Method == http.MethodPatch && f.obj != nil && uid != "" && uid != cur["uid"]:
+			status(http.StatusUnprocessableEntity, "Invalid", "metadata.uid: Invalid value: field is immutable")
+			return
+		}
+		f.writes = append(f.writes, body)
+		created := f.obj == nil
+		stored := map[string]any{}
+		for k, v := range body {
+			if k != "metadata" {
+				stored[k] = v
+			}
+		}
+		if !created {
+			stored["metadata"] = cur
+		}
+		f.obj = stored
+		f.stamp(created)
+		writeJSON(w, f.obj)
+	default:
+		_, _ = io.WriteString(w, `{}`)
 	}
 }
 
@@ -323,4 +432,74 @@ func TestCreatePullSecret_RequiresUserAndPassword(t *testing.T) {
 	if len(writes()) != 0 {
 		t.Fatal("invalid credentials must not be written")
 	}
+}
+
+// Saving the pull secret merges the new credential into the Secret it read.
+// A change another writer made after that read (an administrator fixing
+// another registry's login), the Secret deleted meanwhile, or replaced by
+// another one of that name, is never written over with the stale copy, nor
+// made again: the write fails, the Secret is left as that writer left it,
+// and the message says so without showing a credential.
+func TestCreatePullSecret_WritesOnlyOverTheSecretItRead(t *testing.T) {
+	other := exampleAuth("someone:other-registry-secret")
+	fixed := exampleAuth("someone:fixed-registry-secret")
+	for _, tc := range []struct {
+		name      string
+		meanwhile func(f *fakePullSecret)
+		check     func(t *testing.T, stored map[string]any)
+	}{
+		{"changed", func(f *fakePullSecret) {
+			f.setAuths(map[string]any{"registry.example.com": map[string]any{"auth": fixed}})
+		}, func(t *testing.T, stored map[string]any) {
+			if auths := writtenAuths(t, stored); len(auths) != 1 || registry.AuthFromEntry(auths["registry.example.com"]) != fixed {
+				t.Fatalf("the other writer's change was written over: %v", auths)
+			}
+		}},
+		{"deleted", func(f *fakePullSecret) { f.obj = nil }, func(t *testing.T, stored map[string]any) {
+			if stored != nil {
+				t.Fatalf("the deleted Secret was made again: %v", stored)
+			}
+		}},
+		{"replaced", func(f *fakePullSecret) {
+			f.obj = nil
+			f.setAuths(map[string]any{"registry.example.com": map[string]any{"auth": fixed}})
+		}, func(t *testing.T, stored map[string]any) {
+			if auths := writtenAuths(t, stored); len(auths) != 1 || registry.AuthFromEntry(auths["registry.example.com"]) != fixed {
+				t.Fatalf("the replacement was written over: %v", auths)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakePullSecret(t, pullSecretBody(t, map[string]any{"registry.example.com": map[string]any{"auth": other}}))
+			f.afterRead = func(f *fakePullSecret) {
+				f.afterRead = nil
+				tc.meanwhile(f)
+			}
+			res, err := CreatePullSecret(f.client(), "bmV3OnBhc3M=")
+			if err != nil || res.Success || res.ErrorCode != "conflict" {
+				t.Fatalf("got %+v, %v", res, err)
+			}
+			if len(f.accepted()) != 0 {
+				t.Fatalf("a write was taken: %v", f.accepted())
+			}
+			tc.check(t, f.stored())
+			out := res.Message + "\n" + strings.Join(res.Logs, "\n")
+			for _, secret := range []string{"bmV3OnBhc3M=", "new:pass", other, fixed} {
+				if strings.Contains(out, secret) {
+					t.Errorf("the message shows %q:\n%s", secret, out)
+				}
+			}
+		})
+	}
+	t.Run("the message names a change made meanwhile", func(t *testing.T) {
+		f := newFakePullSecret(t, pullSecretBody(t, map[string]any{"registry.example.com": map[string]any{"auth": other}}))
+		f.afterRead = func(f *fakePullSecret) {
+			f.afterRead = nil
+			f.setAuths(map[string]any{"registry.example.com": map[string]any{"auth": fixed}})
+		}
+		res, _ := CreatePullSecret(f.client(), "bmV3OnBhc3M=")
+		if res == nil || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "was changed or deleted after it was read") {
+			t.Fatalf("got %+v", res)
+		}
+	})
 }

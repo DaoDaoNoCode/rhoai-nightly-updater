@@ -25,7 +25,7 @@ func sampleProject(w http.ResponseWriter, r *http.Request) (string, bool) {
 // user's projects, read with their own token (tier user-token;
 // cluster.GetMLflowSamplesStatus: named reads only, cached briefly per
 // user).
-var HandleMLflowSamplesStatus = withUserRead(func(sa, u *cluster.Client, w http.ResponseWriter, r *http.Request) {
+var HandleMLflowSamplesStatus = withUserRead(func(sa, u *cluster.Client, admin bool, w http.ResponseWriter, r *http.Request) {
 	project, ok := sampleProject(w, r)
 	if !ok {
 		return
@@ -41,10 +41,6 @@ var HandleMLflowSamplesStatus = withUserRead(func(sa, u *cluster.Client, w http.
 	}
 	// A user who is not a cluster-admin is not offered what their Add would
 	// refuse (a demo removed in MLflow: a cluster-admin restores it).
-	admin, ok := requestRole(w, r)
-	if !ok {
-		return
-	}
 	if !admin {
 		st = cluster.MLflowSamplesStatusForUser(st)
 	}

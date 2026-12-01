@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,11 +58,11 @@ func newMaaSCluster(t *testing.T) *modelsCluster {
 	// runs by its controller here, without the models fixture's CSV: the
 	// MaaS tests put the CSV of the version they test.
 	f.deleteObject(testRHCLCSV)
-	f.putJSON("/apis/apps/v1/namespaces/openshift-operators/deployments/kuadrant-operator-controller-manager", `{}`)
+	f.putJSON("/apis/apps/v1/namespaces/openshift-operators/deployments/kuadrant-operator-controller-manager", `{"status":{"availableReplicas":1}}`)
 	f.putJSON("/apis/apps/v1/namespaces/cnpg-system/deployments/cnpg-controller-manager", `{}`)
 	f.putJSON("/api/v1/namespaces/kuadrant-system/services/authorino-authorino-authorization", `{"metadata":{"annotations":{"service.beta.openshift.io/serving-cert-secret-name":"authorino-server-cert"}}}`)
 	f.putJSON("/apis/operator.authorino.kuadrant.io/v1beta1/namespaces/kuadrant-system/authorinos/authorino", `{"spec":{"listener":{"tls":{"enabled":true}}}}`)
-	f.putJSON("/apis/apps/v1/namespaces/kuadrant-system/deployments/authorino", `{"spec":{"template":{"spec":{"containers":[{"name":"authorino","env":[{"name":"SSL_CERT_FILE","value":"/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"}]}]}}}}`)
+	f.putJSON("/apis/apps/v1/namespaces/kuadrant-system/deployments/authorino", authorinoServingDeployment)
 	f.putJSON("/api/v1/namespaces/redhat-ai-gateway-infra", `{}`)
 	f.putJSON("/apis/ingress.operator.openshift.io/v1/namespaces/openshift-ingress/dnsrecords/maas", `{"spec":{"dnsName":"maas.apps.example.com."},"status":{"zones":[{"conditions":[{"type":"Published","status":"True"}]}]}}`)
 	prev := f.onGet
@@ -564,5 +565,91 @@ func TestMaaSUnpublish_FinishesAHalfUndonePublication(t *testing.T) {
 	}
 	if st, _ := GetMaaSStatus(mc.c); len(st.Items) != 1 || st.Items[0].Published || st.Items[0].Message != "Not published" {
 		t.Fatalf("status after unpublish = %+v", st.Items)
+	}
+}
+
+// rc.1: with no MaaS gateway, an options ConfigMap someone else made
+// blocks Set up in status as the setup's own check refuses it: one shared
+// ownership check, the same words on the button as in the refusal.
+func TestMaaSStatus_ForeignGatewayOptionsBlockSetupAsSetupRefuses(t *testing.T) {
+	mc := newMaaSCluster(t)
+	mc.f.putJSON("/api/v1/namespaces/openshift-ingress/configmaps/maas-gateway-options", `{"metadata":{"name":"maas-gateway-options"},"data":{}}`)
+	st, err := GetMaaSStatus(mc.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG})
+	if res.Success || res.ErrorCode != "not_managed" {
+		t.Fatalf("setup: %+v", res)
+	}
+	why := st.Platform.SetupBlockedReason
+	if why == "" || !strings.Contains(why, "ConfigMap openshift-ingress/maas-gateway-options") || !strings.HasPrefix(res.Message, why) {
+		t.Fatalf("status blocker %q, setup refusal %q", why, res.Message)
+	}
+	for _, p := range st.Parts {
+		if p.ID == "gateway" && (p.State != "problem" || p.Message != why) {
+			t.Fatalf("gateway part = %+v", p)
+		}
+	}
+	for _, step := range st.SetupPlan {
+		if strings.HasPrefix(step, "Create Gateway") {
+			t.Fatalf("plan still creates the gateway: %v", st.SetupPlan)
+		}
+	}
+	// Without it, nothing blocks Set up and the plan creates the gateway.
+	mc.f.deleteObject("/api/v1/namespaces/openshift-ingress/configmaps/maas-gateway-options")
+	if st, err := GetMaaSStatus(mc.c); err != nil || st.Platform.SetupBlockedReason != "" || !slices.ContainsFunc(st.SetupPlan, func(s string) bool { return strings.HasPrefix(s, "Create Gateway") }) {
+		t.Fatalf("no options: %q %v %v", st.Platform.SetupBlockedReason, st.SetupPlan, err)
+	}
+}
+
+// authorinoServingDeployment is Kuadrant's Authorino Deployment once TLS is
+// live: the Authorino operator mounted the listener's certificate Secret,
+// the pod template trusts the service CA, and it has rolled out.
+const authorinoServingDeployment = `{"metadata":{"generation":1},"spec":{"replicas":1,"template":{"spec":{
+	"volumes":[{"name":"tls-cert","secret":{"secretName":"authorino-server-cert"}}],
+	"containers":[{"name":"authorino","env":[{"name":"SSL_CERT_FILE","value":"/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"}]}]}}},
+	"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}`
+
+// rc.1: a GatewayClass openshift-default of another controller, which setup
+// refuses, blocks Set up in status with the setup's own words, shown on the
+// gateway row: one shared check, so the tab no longer offers a Set up that
+// is then refused.
+func TestMaaSStatus_ForeignGatewayClassBlocksSetupAsSetupRefuses(t *testing.T) {
+	mc := newMaaSCluster(t)
+	mc.f.putJSON(tMaaSClass, `{"metadata":{"name":"openshift-default"},"spec":{"controllerName":"example.com/other-controller"}}`)
+	st, err := GetMaaSStatus(mc.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG})
+	if res.Success || res.ErrorCode != "not_managed" {
+		t.Fatalf("setup: %+v", res)
+	}
+	why := st.Platform.SetupBlockedReason
+	if why == "" || !strings.Contains(why, `"example.com/other-controller"`) || !strings.HasPrefix(res.Message, why) {
+		t.Fatalf("status blocker %q, setup refusal %q", why, res.Message)
+	}
+	seen := false
+	for _, p := range st.Parts {
+		if p.ID == "gateway" {
+			seen = true
+			if p.State != "problem" || p.Message != why {
+				t.Fatalf("gateway part = %+v", p)
+			}
+		}
+	}
+	if !seen {
+		t.Fatalf("no gateway part: %+v", st.Parts)
+	}
+	for _, step := range st.SetupPlan {
+		if strings.HasPrefix(step, "Create Gateway") {
+			t.Fatalf("plan still creates the gateway: %v", st.SetupPlan)
+		}
+	}
+	// OpenShift's own class is used as it is: nothing blocks Set up.
+	mc.f.putJSON(tMaaSClass, `{"metadata":{"name":"openshift-default"},"spec":{"controllerName":"openshift.io/gateway-controller/v1"}}`)
+	if st, err := GetMaaSStatus(mc.c); err != nil || st.Platform.SetupBlockedReason != "" || !slices.ContainsFunc(st.SetupPlan, func(s string) bool { return strings.HasPrefix(s, "Create Gateway") }) {
+		t.Fatalf("OpenShift's class: %q %v %v", st.Platform.SetupBlockedReason, st.SetupPlan, err)
 	}
 }

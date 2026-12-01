@@ -21,7 +21,7 @@ import (
 )
 
 // succeededCSV is the CSV the simulated OLM reports after installing.
-const succeededCSV = `{"metadata":{"name":"rhods-operator.v3.5.0"},"spec":{"displayName":"Red Hat OpenShift AI","version":"3.5.0"},"status":{"phase":"Succeeded"}}`
+const succeededCSV = `{"metadata":{"name":"rhods-operator.v3.5.0","uid":"uid-csv-3.5.0"},"spec":{"displayName":"Red Hat OpenShift AI","version":"3.5.0"},"status":{"phase":"Succeeded"}}`
 
 type mockResponse struct {
 	body       string
@@ -239,15 +239,21 @@ func (a *appliedCatalog) applied() string {
 }
 
 func (a *appliedCatalog) serve(w http.ResponseWriter, r *http.Request) bool {
-	if strings.HasSuffix(r.URL.Path, "/catalogsources/"+rhoai.CatalogName) && (r.Method == http.MethodPatch || r.Method == http.MethodPut || r.Method == http.MethodPost) {
+	// An apply of the catalog, or its create (a POST to the collection
+	// that names it).
+	if strings.HasSuffix(r.URL.Path, "/catalogsources/"+rhoai.CatalogName) && (r.Method == http.MethodPatch || r.Method == http.MethodPut || r.Method == http.MethodPost) ||
+		strings.HasSuffix(r.URL.Path, "/namespaces/"+rhoai.CatalogNS+"/catalogsources") && r.Method == http.MethodPost {
 		var obj struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
 			Spec struct {
 				Image string `json:"image"`
 			} `json:"spec"`
 		}
 		body, err := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(strings.NewReader(string(body)))
-		if err == nil && json.Unmarshal(body, &obj) == nil && obj.Spec.Image != "" {
+		if err == nil && json.Unmarshal(body, &obj) == nil && obj.Spec.Image != "" && (obj.Metadata.Name == "" || obj.Metadata.Name == rhoai.CatalogName) {
 			a.mu.Lock()
 			a.image = obj.Spec.Image
 			a.mu.Unlock()
@@ -712,6 +718,7 @@ func TestCreatePullSecret_AcceptsValidAuth(t *testing.T) {
 	secretData := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
+		"metadata":   map[string]any{"name": "additional-pull-secret", "namespace": "kube-system", "uid": "uid-pull-secret", "resourceVersion": "1"},
 		"data": map[string]any{
 			".dockerconfigjson": dockerConfigB64,
 		},
@@ -770,7 +777,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	// Build CatalogSource response (already exists with old image)
 	csResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "CatalogSource",
-		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS},
+		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS, "uid": "uid-catalog"},
 		"spec":     map[string]any{"image": "quay.io/rhoai/rhoai-fbc-fragment:old"},
 		"status": map[string]any{
 			"connectionState": map[string]any{"lastObservedState": "READY"},
@@ -798,7 +805,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -887,12 +894,16 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	// Verify the mock received the expected requests:
 	// New flow: apply Subscription FIRST (idempotent), then delete CSV.
 	// No Subscription delete — keeps cluster safe if request times out.
+	// The catalog is created with a create-only POST after its delete.
+	csCollection := strings.TrimSuffix(csPath, "/"+rhoai.CatalogName)
+	// The Subscription is created with a create-only POST too.
+	subCollection := strings.TrimSuffix(subPath, "/"+rhoai.SubName)
 	var csApplied, subApplied, csvDeleted bool
 	for _, rec := range *records {
 		switch {
-		case rec.Method == "PATCH" && rec.Path == csPath:
+		case rec.Method == "POST" && rec.Path == csCollection:
 			csApplied = true
-		case rec.Method == "PATCH" && rec.Path == subPath:
+		case rec.Method == "POST" && rec.Path == subCollection:
 			subApplied = true
 		case rec.Method == "DELETE" && rec.Path == csvDeletePath:
 			csvDeleted = true
@@ -900,10 +911,10 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	}
 
 	if !csApplied {
-		t.Error("expected CatalogSource apply (PATCH) request")
+		t.Error("expected CatalogSource create (POST) request")
 	}
 	if !subApplied {
-		t.Error("expected Subscription apply (PATCH) request")
+		t.Error("expected Subscription create (POST) request")
 	}
 	if !csvDeleted {
 		t.Error("expected CSV delete request")
@@ -913,9 +924,9 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	var csApplyIdx, subApplyIdx, csvDelIdx int
 	for i, rec := range *records {
 		switch {
-		case rec.Method == "PATCH" && rec.Path == csPath && csApplyIdx == 0:
+		case rec.Method == "POST" && rec.Path == csCollection && csApplyIdx == 0:
 			csApplyIdx = i + 1
-		case rec.Method == "PATCH" && rec.Path == subPath && subApplyIdx == 0:
+		case rec.Method == "POST" && rec.Path == subCollection && subApplyIdx == 0:
 			subApplyIdx = i + 1
 		case rec.Method == "DELETE" && rec.Path == csvDeletePath && csvDelIdx == 0:
 			csvDelIdx = i + 1
@@ -991,7 +1002,7 @@ func TestReinstall_StableCSVSucceeded(t *testing.T) {
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -1041,7 +1052,7 @@ func TestReinstall_NightlyCatalogAndChannel(t *testing.T) {
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -1158,7 +1169,7 @@ func buildRefreshMocks() (map[string]mockResponse, map[string]string) {
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -1280,7 +1291,7 @@ func TestRefreshOperator_RetriesSubscriptionCreation(t *testing.T) {
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -1424,6 +1435,7 @@ func TestRefreshOperator_ContextCancellation(t *testing.T) {
 	defer cancel()
 	var mu sync.Mutex
 	var recs []requestRecord
+	csvGone := false
 	catalogState := &appliedCatalog{}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if dashboardOperatorAbsent(w, r) {
@@ -1432,8 +1444,24 @@ func TestRefreshOperator_ContextCancellation(t *testing.T) {
 		mu.Lock()
 		recs = append(recs, requestRecord{Method: r.Method, Path: r.URL.Path})
 		mu.Unlock()
+		mu.Lock()
 		if r.Method == "DELETE" && r.URL.Path == paths["csvDelete"] {
+			csvGone = true
 			cancel()
+		}
+		gone := csvGone
+		mu.Unlock()
+		// The deleted CSV is gone, whether or not its DELETE's answer
+		// arrives before the cancellation.
+		if gone && r.Method == "GET" && (r.URL.Path == paths["csvDelete"] || r.URL.Path == paths["csvList"]) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == paths["csvList"] {
+				w.Write([]byte(`{"items":[]}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"kind":"Status","status":"Failure","reason":"NotFound","code":404}`))
+			return
 		}
 		if catalogState.serve(w, r) {
 			return
@@ -1538,7 +1566,7 @@ func buildUpdateStreamMocks(testImage string) (map[string]mockResponse, map[stri
 	// CatalogSource (READY)
 	csResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "CatalogSource",
-		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS},
+		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS, "uid": "uid-catalog"},
 		"spec":     map[string]any{"image": testImage},
 		"status": map[string]any{
 			"connectionState": map[string]any{"lastObservedState": "READY"},
@@ -1566,7 +1594,7 @@ func buildUpdateStreamMocks(testImage string) (map[string]mockResponse, map[stri
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -1780,7 +1808,7 @@ func TestUpdateStream_CatalogSourceTimeout(t *testing.T) {
 	// CatalogSource that always returns TRANSIENT_FAILURE
 	csResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "CatalogSource",
-		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS},
+		"metadata": map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS, "uid": "uid-catalog"},
 		"spec":     map[string]any{"image": testImage},
 		"status": map[string]any{
 			"connectionState": map[string]any{"lastObservedState": "TRANSIENT_FAILURE"},

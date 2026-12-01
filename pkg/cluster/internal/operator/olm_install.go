@@ -237,25 +237,6 @@ func GroupsUsable(groups []rhoaiOperatorGroup) (ok, problem string) {
 	return fmt.Sprintf("OK: OperatorGroup %s exists in %s", g.Metadata.Name, rhoai.SubNS), ""
 }
 
-// waitForCSVGone waits, up to csvDeletionTimeout, until a deleted CSV no
-// longer exists. It returns false on timeout and the context error if the
-// operation is canceled.
-func waitForCSVGone(c *kube.Client, name string) (bool, error) {
-	deadline := kube.Clock().Now().Add(csvDeletionTimeout)
-	for {
-		_, _, err := c.Get(CSVPath(name))
-		if kube.IsK8sNotFound(err) {
-			return true, nil
-		}
-		if kube.Clock().Now().After(deadline) {
-			return false, nil
-		}
-		if err := kube.Clock().Sleep(c.Context(), InstallPlanPollInterval); err != nil {
-			return false, err
-		}
-	}
-}
-
 // installOutcome is OLM's verdict on a new Subscription.
 type installOutcome struct {
 	Succeeded bool
@@ -704,6 +685,9 @@ func checkInstallPlan(c *kube.Client, name, expectedCSV string, approved map[str
 		return installOutcome{}, false
 	}
 	var ip struct {
+		Metadata struct {
+			ResourceVersion string `json:"resourceVersion"`
+		} `json:"metadata"`
 		Spec struct {
 			Approved bool     `json:"approved"`
 			CSVNames []string `json:"clusterServiceVersionNames"`
@@ -748,7 +732,18 @@ func checkInstallPlan(c *kube.Client, name, expectedCSV string, approved map[str
 				ErrorCode: "approval_required",
 			}, true
 		}
-		if _, _, err := c.Patch(path, []byte(`{"spec":{"approved":true}}`)); err != nil {
+		// The approval is bound to the plan just checked: the merge patch
+		// carries its resourceVersion, so a plan changed or recreated under
+		// that name since fails it with 409 and is read and checked again
+		// on the next poll instead of being approved unchecked.
+		if ip.Metadata.ResourceVersion == "" {
+			return installOutcome{Message: fmt.Sprintf("InstallPlan %s needs manual approval, but it has no resourceVersion to bind the approval to, so the tool did not approve it. Approve it in the console (Operators > Installed Operators) only if %s is intended.", name, proposed), ErrorCode: "approval_required"}, true
+		}
+		approval, _ := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": ip.Metadata.ResourceVersion}, "spec": map[string]any{"approved": true}})
+		if _, _, err := c.Patch(path, approval); kube.IsK8sConflict(err) {
+			progress(fmt.Sprintf("InstallPlan %s changed before it was approved; checking it again", name))
+			return installOutcome{}, false
+		} else if err != nil {
 			return installOutcome{Message: fmt.Sprintf("InstallPlan %s needs manual approval and approving it failed: %v", name, err), ErrorCode: kube.ErrorCodeOr(err, "approval_required")}, true
 		}
 		approved[name] = true

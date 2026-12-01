@@ -185,6 +185,8 @@ func TestStableReinstallMovesOlderChannelToLatestGA(t *testing.T) {
 			io.WriteString(w, `{"spec":{"source":"redhat-operators","channel":"stable-3.4"},"status":{"currentCSV":"rhods-operator.v3.5.0","installedCSV":"rhods-operator.v3.5.0","installPlanRef":{"name":"install-ga"}}}`)
 		case strings.Contains(r.URL.Path, "/clusterserviceversions/"):
 			io.WriteString(w, succeededCSV)
+		case strings.HasSuffix(r.URL.Path, "/clusterserviceversions"):
+			io.WriteString(w, `{"items":[`+succeededCSV+`]}`)
 		case strings.HasSuffix(r.URL.Path, "/packagemanifests"):
 			io.WriteString(w, stableCatalogMock("redhat-operators", "stable-3.5", "3.5.0").body)
 		default:

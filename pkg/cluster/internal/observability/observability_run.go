@@ -661,29 +661,67 @@ func teardown(m *serving.Run) (*types.OperationResponse, error) {
 		if err != nil {
 			return m.Fail(StepStorage, fmt.Sprintf("Cannot read Secret %s/%s: %v. Clean up again to continue.", ns, secret, err), kube.ErrorCodeFromK8sErr(err), "secret read failed")
 		}
+		// What this step saw, each part as it found it.
+		var seen []string
 		switch {
 		case found && !serving.ToolOwned(sm):
 			notes = append(notes, fmt.Sprintf("Secret %s/%s was not created by this tool, so it was kept.", ns, secret))
+			seen = append(seen, fmt.Sprintf("Secret %s was kept: this tool did not create it", secret))
 		case found:
 			if _, err := kube.DeleteWithUID(c, path, sm.UID); err != nil && !kube.IsK8sNotFound(err) {
 				return m.Fail(StepStorage, fmt.Sprintf("Failed to delete Secret %s/%s: %v. Clean up again to continue.", ns, secret, err), kube.ErrorCodeFromK8sErr(err), "secret delete failed")
 			}
 			m.Logs = append(m.Logs, fmt.Sprintf("OK: Secret %s/%s deleted", ns, secret))
+			seen = append(seen, fmt.Sprintf("Secret %s is deleted", secret))
+		default:
+			seen = append(seen, fmt.Sprintf("Secret %s was already gone", secret))
 		}
-		st := storage.S3Status(c)
-		if st.Deployed {
+		s3 := storage.ObserveS3(c)
+		switch {
+		case s3.ReadErr != nil:
+			// The record stays: Clean up again checks the bucket and user.
+			return m.Fail(StepStorage, fmt.Sprintf("%s. Cannot read this tool's S3 storage, so SeaweedFS user %s and bucket %s were not checked: %v. Clean up again to check them.", strings.Join(seen, "; "), nm.User, nm.Bucket, s3.ReadErr), kube.ErrorCodeFromK8sErr(s3.ReadErr), "s3 read failed")
+		case s3.State.Deployed:
 			logs, err := storage.DeleteUsageLogsStorage(c, nm)
 			m.Logs = append(m.Logs, logs...)
 			if err != nil {
 				return m.Fail(StepStorage, fmt.Sprintf("%v. Clean up again to continue.", err), "s3_keys", "usage-logs storage delete failed")
 			}
-		} else {
-			notes = append(notes, fmt.Sprintf("This tool's S3 storage is not deployed, so bucket %s and user %s went with it.", nm.Bucket, nm.User))
+			seen = append(seen, fmt.Sprintf("SeaweedFS user %s and bucket %s no longer exist", nm.User, nm.Bucket))
+		case !s3.NamespaceExists:
+			gone := fmt.Sprintf("Namespace %s does not exist, so SeaweedFS user %s and bucket %s are gone with this tool's S3 storage", storage.S3Namespace, nm.User, nm.Bucket)
+			seen, notes = append(seen, gone), append(notes, gone+".")
+		case s3.State.Terminating:
+			going := fmt.Sprintf("Namespace %s is being deleted, so SeaweedFS user %s and bucket %s go with this tool's S3 storage", storage.S3Namespace, nm.User, nm.Bucket)
+			seen, notes = append(seen, going), append(notes, going+".")
+		case s3.DataPVC:
+			// SeaweedFS keeps the user and bucket on its data PVC, so a
+			// Repair of the S3 storage brings them back: the record that
+			// names them stays until they are deleted or the PVC is gone.
+			return m.Fail(StepStorage, fmt.Sprintf("%s. SeaweedFS is not deployed in namespace %s (no Deployment %s), but its data PVC %s remains, and SeaweedFS user %s and bucket %s are kept on it: they come back when the S3 storage is repaired. Repair the S3 storage on the Environment page so Clean up can delete them, or remove the S3 storage (its PVC goes with it), then Clean up again.", strings.Join(seen, "; "), storage.S3Namespace, storage.S3Deployment, storage.S3DataPVC, nm.User, nm.Bucket), "not_ready", "s3 storage not deployed")
+		default:
+			gone := fmt.Sprintf("SeaweedFS is not deployed in namespace %s and its data PVC %s is gone, so SeaweedFS user %s and bucket %s are gone with it", storage.S3Namespace, storage.S3DataPVC, nm.User, nm.Bucket)
+			seen, notes = append(seen, gone), append(notes, gone+".")
 		}
-		m.Step(StepStorage, "success", fmt.Sprintf("Secret %s, SeaweedFS user %s and bucket %s are deleted.", secret, nm.User, nm.Bucket))
+		m.Step(StepStorage, "success", strings.Join(seen, "; ")+".")
 	}
 
-	// 5. The record goes last: until then Clean up can continue.
+	// 5. MaaS's user IDs setting: the consent to record user IDs was given
+	// with these usage logs (MaaS Set up's Record user IDs), so it goes with
+	// them. A later usage-logs setup on this tab asks nothing about user IDs
+	// and must not record them again.
+	if _, ok := rec.Added[fieldUsageLogs]; ok || rec.Storage {
+		logs, problem := restoreCaptureUser(c, "capture-user-off-observability")
+		m.Logs = append(m.Logs, logs...)
+		if problem != "" {
+			return m.Fail(StepStorage, problem+" Clean up again to continue.", "partial_failure", "capture user restore failed")
+		}
+		if len(logs) > 0 {
+			notes = append(notes, "MaaS no longer records user IDs: its setting is as before this tool turned it on.")
+		}
+	}
+
+	// 6. The record goes last: until then Clean up can continue.
 	if err := dropRecord(c); err != nil {
 		notes = append(notes, "Could not remove this tool's annotation from the DSCInitialization: "+err.Error()+"; Clean up again removes it.")
 	}

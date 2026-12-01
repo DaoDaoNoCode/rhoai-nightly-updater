@@ -148,7 +148,7 @@ func TestUpdateStream_OrderAndSingleSubscriptionApply(t *testing.T) {
 			idx[w] = i + 1
 		}
 	}
-	order := []string{"DELETE " + subPath, "DELETE " + csPath, "PATCH " + csPath, "DELETE " + operator.CSVPath("rhods-operator.3.6.0"), "PATCH " + subPath}
+	order := []string{"DELETE " + subPath, "DELETE " + csPath, "POST " + rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, ""), "DELETE " + operator.CSVPath("rhods-operator.3.6.0"), "POST " + rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, "")}
 	for i := 1; i < len(order); i++ {
 		if idx[order[i-1]] == 0 || idx[order[i]] == 0 || idx[order[i-1]] > idx[order[i]] {
 			t.Fatalf("expected %q before %q; writes: %v", order[i-1], order[i], f.writes())
@@ -575,8 +575,9 @@ func TestAdminAckReported(t *testing.T) {
 // with ErrOperationLockLost; requestHooks put that at a defined point of the
 // Subscription apply, so each case takes its own path in every run.
 func TestLostLockSkipsTheRestore(t *testing.T) {
+	// Update creates its Subscription with a POST.
 	isSubscriptionApply := func(r *http.Request) bool {
-		return r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/subscriptions/"+rhoai.SubName)
+		return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/namespaces/"+rhoai.SubNS+"/subscriptions")
 	}
 	for _, tc := range []struct {
 		name string
@@ -839,10 +840,16 @@ func TestRestore_KeepsAPreExistingCSV(t *testing.T) {
 	if lastStatus(events(), operator.RestoreStepName) != "success" || f.sub == nil {
 		t.Fatalf("restore: %v sub=%v", events(), f.sub)
 	}
-	// A CSV with the same name but a new UID was created by the attempt.
+	// A CSV with the same name but a new UID is someone else's while the
+	// attempt has created no Subscription, and the attempt's once it has.
 	f.csvs["rhods-operator.3.6.0"]["metadata"].(map[string]any)["uid"] = "recreated"
 	f.mu.Unlock()
 	csvs, err := r.AttemptCSVsToRemove(c)
+	if err != nil || len(csvs) != 0 {
+		t.Fatalf("attempt CSVs without the attempt's Subscription = %v, %v", csvs, err)
+	}
+	r.AttemptSubscriptionUID = "uid-sub-attempt"
+	csvs, err = r.AttemptCSVsToRemove(c)
 	f.mu.Lock()
 	if err != nil || fmt.Sprint(csvs) != "[{rhods-operator.3.6.0 recreated}]" {
 		t.Fatalf("attempt CSVs = %v, %v", csvs, err)
@@ -860,6 +867,7 @@ func TestRestore_CSVDeletionTimeoutIsIncomplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.SubscriptionChanged, r.CSVRemoved = true, true
+	r.AttemptSubscriptionUID = "uid-sub-installed" // the attempt's Subscription installed the new CSV
 	f.mu.Lock()
 	delete(f.csvs, "rhods-operator.3.6.0")
 	f.addCSV("rhods-operator.3.6.1", "Failed")
@@ -889,6 +897,7 @@ func TestRestore_ReapplyRunsAfterTheDeletionBudget(t *testing.T) {
 	c := f.client(context.Background())
 	r, _ := operator.CaptureRecovery(c)
 	r.SubscriptionChanged, r.CSVRemoved = true, true
+	r.AttemptSubscriptionUID = "uid-sub-installed" // the attempt's Subscription installed the new CSV
 	r.NoteCatalogChanged()
 	f.mu.Lock()
 	delete(f.csvs, "rhods-operator.3.6.0")
@@ -947,6 +956,35 @@ func TestManualApproval_OnlyTheConfirmedCSV(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The approval is bound to the InstallPlan the tool checked: a plan that
+// OLM recreated under the same name for another CSV between the check and
+// the approval is read and checked again, never approved unchecked.
+func TestManualApproval_BoundToThePlanItChecked(t *testing.T) {
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"installPlanApproval": "Manual"})
+	ipPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, "install-new")
+	f.onSubscribe = func(f *fakeOLM, _ map[string]any) {
+		f.installPlans["install-new"] = map[string]any{"spec": map[string]any{"approved": false, "clusterServiceVersionNames": []any{"rhods-operator.3.6.0"}}, "status": map[string]any{"phase": "RequiresApproval"}}
+		f.sub["status"] = map[string]any{"currentCSV": "rhods-operator.3.6.0", "installPlanRef": map[string]any{"name": "install-new"}}
+	}
+	f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPatch && r.URL.Path == ipPath && installPlanRV(f.installPlans["install-new"]) == "1" {
+			// Recreated for another CSV just before the approval arrives.
+			f.installPlans["install-new"] = map[string]any{"metadata": map[string]any{"resourceVersion": "7"},
+				"spec": map[string]any{"approved": false, "clusterServiceVersionNames": []any{"rhods-operator.3.7.0"}}, "status": map[string]any{"phase": "RequiresApproval"}}
+		}
+		return false
+	}
+	r, _ := operator.UpdateStream(f.client(context.Background()), testNightlyImage, func(UpdateStepEvent) {})
+	if r == nil || r.Success || r.ErrorCode != "approval_required" || !strings.Contains(r.Message, "rhods-operator.3.7.0") {
+		t.Fatalf("result = %+v", r)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ip := f.installPlans["install-new"]; ip != nil && ip["spec"].(map[string]any)["approved"] == true {
+		t.Fatalf("approved an InstallPlan whose CSVs were not checked: %v", ip)
 	}
 }
 

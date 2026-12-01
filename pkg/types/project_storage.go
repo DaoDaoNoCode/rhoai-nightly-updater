@@ -52,12 +52,20 @@ type ProjectStorageStatus struct {
 	Ready       bool   `json:"ready"`
 	Terminating bool   `json:"terminating"`
 	Message     string `json:"message"`
+	// ReadyForPipelineServer: a pipeline server can be set up on it now,
+	// by the pipeline setup's own check (recorded as this tool's; its
+	// Secret, NetworkPolicy, Service and Deployment present, this tool's
+	// and not being deleted; the Deployment ready).
+	ReadyForPipelineServer bool `json:"readyForPipelineServer"`
 	// Missing are objects of a storage that are gone (Repair makes them).
 	Missing []string `json:"missing,omitempty"`
 	// NetworkPolicyProblem says how its NetworkPolicy differs from what
 	// setup applies (Repair applies it again).
-	NetworkPolicyProblem string                 `json:"networkPolicyProblem,omitempty"`
-	Objects              []ProjectStorageObject `json:"objects"`
+	NetworkPolicyProblem string `json:"networkPolicyProblem,omitempty"`
+	// NetworkPolicyUnverified: NetworkPolicyProblem says the NetworkPolicy
+	// could not be read or checked, not that it differs.
+	NetworkPolicyUnverified bool                   `json:"networkPolicyUnverified,omitempty"`
+	Objects                 []ProjectStorageObject `json:"objects"`
 	// UsedBy are the pipeline servers of the project that use it (a delete
 	// is refused while there are any); UsersProblem says why they could
 	// not be read.

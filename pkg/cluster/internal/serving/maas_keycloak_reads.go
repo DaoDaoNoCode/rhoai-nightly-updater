@@ -677,6 +677,24 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 			}
 		}
 	}
+	// A connected tenant is ready once the gateway takes the realm, not
+	// when its spec names it: the AuthPolicy maas-controller writes from it
+	// names the issuer, and Kuadrant enforces that generation.
+	if st.Connected && tenantPart.State == "ready" {
+		ga, err := readKeycloakGatewayAuth(c, []string{rec.Issuer})
+		switch {
+		case err != nil:
+			problem("the MaaS gateway's AuthPolicy", err)
+			tenantPart.State, tenantPart.Message = "unknown", "spec.oidc names this realm ("+ten.issuer()+"), but whether the MaaS gateway takes it cannot be read."
+		case !ga.names:
+			tenantPart.State, tenantPart.Message = "waiting", "spec.oidc names this realm ("+ten.issuer()+"), but the MaaS gateway's AuthPolicy does not take it yet: maas-controller has not reconciled it."
+		case !ga.enforced:
+			tenantPart.State, tenantPart.Message = "waiting", "spec.oidc names this realm ("+ten.issuer()+") and the MaaS gateway's AuthPolicy takes it, but Kuadrant does not report it enforced yet."
+		default:
+			tenantPart.Message = "spec.oidc names this realm (" + ten.issuer() + "), and the MaaS gateway's AuthPolicy takes it, enforced by Kuadrant; OpenShift sign-in keeps working next to it."
+		}
+		st.Parts[len(st.Parts)-1] = tenantPart
+	}
 	if st.GatewayNamesRealm {
 		tenantPart.State = "waiting"
 		tenantPart.Message = "The tenant no longer names the realm, but the MaaS gateway's AuthPolicy still does: maas-controller has not reconciled it yet. Clean up waits for it before it deletes Keycloak."

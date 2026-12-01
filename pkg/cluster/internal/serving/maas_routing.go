@@ -463,7 +463,7 @@ func (m *Run) removeModelRoute(project, name, rv string, say func(id, status, ms
 	c := m.Client
 	internal := ExposurePlan{Exposure: ExposureInternal}
 	if rv != "" {
-		auth, _, authErr := authReadiness(c)
+		auth, authErr := authReadiness(c)
 		internal.authOff = internalAuthOff(auth, authErr)
 		if err := writeModelRouter(c, project, name, rv, internal); err != nil {
 			return fmt.Sprintf("Failed to remove the model's route: %v. Unpublish again to retry.", err), MaaSWriteCode(err)

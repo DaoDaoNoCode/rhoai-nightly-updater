@@ -730,6 +730,165 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A project recipe no longer offers MLflow sample data while MLflow is not
+  available.** On the Environment page, Run a recipe in this project offered
+  the MLflow sample data step while MLflow was not deployed (or not ready),
+  and the run then failed at once. The step is now disabled with the samples
+  read's own reason and "A cluster-admin sets this up.", as the playground
+  step is without a usable chat model; while that read is pending it says it
+  is checking. A failed run whose remaining step cannot succeed now says so
+  next to Resume. A project admin who can set up the project's S3 storage is
+  no longer told to ask a cluster-admin for a pipeline server.
+- **MaaS Set up no longer offers recording user IDs while their setting is
+  unknown.** When the MaasTenantConfig could not be read, the status row
+  said "User IDs: unknown", but the Set up dialog still offered (and could
+  send) Record user IDs. The checkbox is now disabled while the setting
+  cannot be read, with the read error as the reason.
+- **A project's pipeline server is offered and set up only behind its
+  storage's network policy as set up.** The check that a project's S3
+  storage can serve a pipeline server looked at who owns NetworkPolicy
+  `nightly-s3-ingress`, not at its rules, so a policy widened in place (or
+  one whose rules cannot be checked) showed "Network policy changed" next
+  to a Set up pipeline server button, and that setup ran. The status and
+  the setup now use the same check, which also needs the policy's rules as
+  setup applies them; the setup says what is wrong with the policy, and
+  Repair of the storage applies it again.
+- **Observability Clean up keeps its record while the usage-logs user and
+  bucket can come back.** With namespace `seaweedfs` there but no SeaweedFS
+  Deployment, Clean up said it could not check the SeaweedFS user and
+  bucket, finished, and removed the record that names them; SeaweedFS keeps
+  them on its data PVC `seaweedfs-data`, so a Repair brought them back with
+  nothing left to clean them up. Clean up now stops while that PVC is there
+  (or cannot be read) and keeps the record: Repair the S3 storage so Clean
+  up can delete them, or remove the S3 storage, then Clean up again.
+  Without the PVC they are gone with it, and Clean up finishes.
+- **Set up of a feature's prerequisites no longer changes a
+  DataScienceCluster replaced since its check.** Set up checks the
+  DataScienceCluster (Argo CD ownership, the components' states), then reads
+  it again right before each write, also after a conflict. A
+  DataScienceCluster deleted and created again in between was patched
+  without that check. Set up now stops with a conflict when the one it
+  reads is not the one it checked (another UID), before it records or
+  changes anything in it; Set up again checks the new one.
+- **The MaaS tab no longer offers Set up when GatewayClass
+  `openshift-default` belongs to another controller.** Setup refuses such a
+  class, but the status did not check it, so the tab offered a Set up that
+  then failed. The status now uses setup's own gateway check: the refusal is
+  shown on the MaaS gateway row, in the same words, and Set up is disabled.
+- **The automatic restore no longer writes over a Subscription or catalog
+  someone else created while it ran.** After a failed Update or Install a
+  different build, the restore re-applied the previous Subscription with a
+  forced server-side apply that matched any object of the name: one an
+  administrator or an Argo CD sync recreated while the restore waited for the
+  attempt's CSVs to go got the previous channel, source and startingCSV, and
+  the message said "restored". The restore now reads the Subscription right
+  before its write: with none there it creates the previous one (a create the
+  API server refuses when one appeared since), the one it could not delete
+  gets an apply bound to its uid and resourceVersion, and any other is left as
+  it is and reported. The nightly CatalogSource that Install a different build
+  deleted is put back the same way, and one created meanwhile is left alone
+  and reported instead of getting the previous image.
+- **Saving the pull secret no longer drops a change made at the same time.**
+  Saving it read `kube-system/additional-pull-secret`, merged the quay.io/rhoai
+  login and force-applied the whole config, so a registry login
+  another writer changed in between was lost, and a Secret deleted in between
+  was created again. The write now carries the uid and resourceVersion it
+  read: a change made meanwhile fails it with a conflict that says so, and
+  nothing is written.
+- **Update, Install a different build and Refresh delete only the CSV they
+  checked.** The installed CSV was deleted by name, so another build of the
+  same version installed meanwhile (same CSV name) was deleted unchecked. The
+  delete is now bound to the CSV's UID recorded before the first change; a
+  replacement is left in place, by the operation and by its restore, and the
+  operation stops and says so. A CSV that takes the name after the delete,
+  while the operation waits for OLM to remove the old one, is handled the
+  same way, and the restore deletes a CSV it did not see before only when the
+  operation's own Subscription could have installed it.
+- **Update deletes only the old InstallPlan it checked.** Update (and Update
+  under GitOps) deleted the InstallPlan the Subscription referenced by name,
+  so a plan someone else created under that name meanwhile was deleted
+  unchecked. The delete is now bound to the UID in the Subscription's
+  `installPlanRef`, recorded before the first change; a replacement is left
+  in place and the log says so. Deleting the old plan only tidies up, so
+  Update goes on.
+- **Update no longer takes over a nightly catalog or Subscription created
+  while it ran.** Update force-applied CatalogSource `rhoai-catalog-dev`
+  after deleting the previous one (or when there was none), and the
+  Subscription after the old CSV was deleted, which took over one someone
+  else created under that name in between. Update now creates both with a
+  create-only request, as the restore does: one that appeared meanwhile is
+  left as it is, by Update and by its restore, and Update stops with a
+  conflict that says so.
+- A project S3 storage whose network policy cannot be read now shows it under
+  "Network policy cannot be checked" on the Environment page, not "Network
+  policy changed": the status says the policy was not verified
+  (`networkPolicyUnverified`), so a read failure no longer reads as a change.
+- **Update deletes only the Subscription and nightly catalog it checked.**
+  Before replacing the catalog, Update deleted the Subscription and the
+  CatalogSource `rhoai-catalog-dev` by name, so one someone else (an
+  administrator or an Argo CD sync) put in place meanwhile was deleted
+  unchecked. Both deletes are now bound to the UIDs recorded before the first
+  change; a replacement is left in place, and Update stops with a conflict
+  that says so.
+- **Manual InstallPlan approval is bound to the plan that was checked.** The
+  approval now carries the plan's resourceVersion, so a plan OLM recreated
+  under the same name (for another CSV) between the check and the approval is
+  read and checked again instead of being approved.
+- A feature whose component is turned off no longer names the
+  DataScienceCluster to a user who is not a cluster-admin. This covers the
+  project actions' refusals and capabilities, the workbench and model
+  registry status, and the workbench and playground checks. The playground
+  status already worked this way.
+
+- **MaaS Set up is off while its gateway check would refuse.** With no MaaS
+  gateway and a `maas-gateway-options` ConfigMap in `openshift-ingress` that
+  this tool did not create, the MaaS tab planned "Create Gateway" and offered
+  Set up, which then refused. Status and Set up now use one check: the MaaS
+  gateway row and the disabled Set up button give the refusal's words, and
+  the tab no longer says "Set up runs" while Set up is off.
+- **Workbench Set up is off while its storage would be refused.** In a project
+  with no workbench, a `nightly-workbench-storage` this tool did not create,
+  one being deleted, kept storage another workbench mounts, or kept storage
+  whose users cannot be read left Set up on, and Set up refused. The status
+  now carries Set up's own storage check, and the button gives its reason.
+- **Set up pipeline server is offered only when the project's S3 storage can
+  serve one.** The button followed the storage's Deployment alone, so it stayed
+  on with the storage's Service, Secret or NetworkPolicy gone, and the setup
+  refused. The storage status now reports the pipeline setup's own check.
+- **The S3 storage tab no longer calls a namespace being deleted someone
+  else's.** While namespace `seaweedfs` is being deleted, the tab says so;
+  the advice to delete the namespace or ask its owner shows only for a
+  namespace this tool did not create.
+- **The inference gateway's description claims the token check only when it
+  is on.** It said the gateway checks the caller's OpenShift token even
+  while its AuthPolicy was missing or not enforced; it now says it does so
+  once its AuthPolicy is enforced (the Authentication row shows the state).
+- **Results say only what was observed (rc.1 claims audit).** A hard reset
+  that stops after ending a Dashboard Dev session (saving its record or the
+  DataScienceCluster delete fails) says the session was ended instead of
+  "Nothing was changed". Observability Clean up reports the usage-logs
+  Secret, SeaweedFS user and bucket as it found each (kept, deleted, gone
+  with the storage, or not checkable) and keeps its record when the S3
+  storage cannot be read, so Clean up again checks them. Models and MaaS
+  actions drop MaaS publications that are gone only after the requested
+  action succeeded, so a refusal comes before any write; Models teardown,
+  whose checks need the drop first, names what it changed. A refused
+  recipe Resume says this resume started
+  no steps, not that nothing has run. A playground that failed and that
+  this tool did not set up points to the dashboard's Gen AI studio.
+- **A retired model is never advised to be deleted.** The MaaS spec-change
+  refusal asks to change the fields back instead of deleting the model and
+  setting it up again, and the Models tab's Delete confirmation warns that
+  Set up cannot bring a retired model back.
+- **Set up turns a DataScienceCluster component on from a fresh read.** The
+  managementState patch carries the resourceVersion of a read right before
+  it, is read again on a conflict, and the record keeps the value from that
+  read, so Clean up puts back what was there.
+
+- **The MaaS tab shows user IDs as unknown when the tenant cannot be
+  read.** The User IDs line and its Turn off disappeared on a failed
+  MaasTenantConfig read; it now says the setting is unknown, with the
+  reason, and keeps Stop recording user IDs.
 - **Deploy a model and the recipe's Model step are off while a model's setup
   would refuse.** A project's capabilities checked only that KServe is
   turned on, so both looked allowed while KServe had not run its dependency
@@ -2283,6 +2442,69 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Security
 
+- **Model setup takes a model off a gateway that does not check tokens.**
+  When a model set up through a gateway also answered a request without a
+  token, setup failed but left it reachable by anyone. Setup now asks again
+  for up to a minute (a refusal in that time is a pass: the gateway's
+  authentication was still being set up); if nothing refused and
+  the last answer it saw was a 2xx (calls with no answer do not clear it),
+  setup removes the route from the model it just applied, so the model answers
+  only inside the cluster, and says what a further request without a token
+  got. The model, its token and the project's place on the gateway stay;
+  the operation still fails, and the message says to fix the gateway's
+  AuthPolicy and set the model up again. A model replaced meanwhile is not
+  changed. The Check and the status only report it and point to Set up
+  again inside the cluster.
+- **A user's reads no longer show what the ServiceAccount read.** Every
+  read client of a user who is not a cluster-admin is now marked as theirs,
+  as their project actions are. So the Environment status of their project
+  no longer names the cluster's image mirror (its name and registries) or a
+  new node while a model's pull waits for a mirror. The model registry
+  status reports a failed read of this tool's record by its HTTP status
+  only.
+- **The playground's Set up shows a project user no ServiceAccount error
+  text.** When this tool's records cannot be read, the ownership check
+  gives only the HTTP status. The hint to re-apply the template
+  (`make upgrade`) is shown to cluster-admins only.
+- **Gateway authentication counts as ready only while it runs.**
+  Connectivity Link's CSV must have Succeeded (or Kuadrant's controller
+  must have an available replica), and its Kuadrant CR must be Ready, as
+  the MaaS status reads them. Until then, a model set up through a gateway
+  is refused with the reason to wait. A model reached inside the cluster
+  keeps its token authentication.
+- **The project S3 storage's fence check fails closed.** A NetworkPolicy
+  `nightly-s3-ingress` that cannot be read now says that the fence is not
+  verified. The storage then needs attention instead of reading as Ready.
+- **The shared S3 storage's fence is never hidden by another repair
+  reason.** NetworkPolicy `seaweedfs-ingress` is the only control in front
+  of SeaweedFS's unauthenticated IAM gRPC port, but its check ran only when
+  no other repair reason was set, so a different image or the old
+  admin-password layout hid a missing or widened fence. It now comes first
+  (the others become warnings), and a policy that cannot be read says the
+  fence is not verified instead of nothing.
+- **"Secured" S3 storage is this tool's record, not the IAM flags.** Flags
+  added by hand left the old admin key working while the S3 tab said it no
+  longer works, and Secure S3 storage skipped the key rotation. The claim
+  now needs the pod template's `rhoai-nightly-updater/secured-admin-key`,
+  which only the rotating flows write (Repair keeps it only where it was);
+  the flags alone stay a capability. Storage with the flags but no record
+  (a 5.0.0 pre-release's, or flags set by hand) still gives new pipeline
+  servers keys of their own and looks each server's key up live; it shows
+  "Admin key rotation not recorded" instead of claiming the old key stopped
+  working, and Secure S3 storage rotates the admin key and records it.
+- **Observability Clean up puts MaaS's user IDs setting back.** It removed
+  the usage logs but left `captureUser: true` that this tool set, so a
+  later usage-logs Set up recorded user names without a new opt-in. Clean
+  up now restores the recorded value (only while it is this tool's) and
+  stops before its record goes when the tenant cannot be read.
+- **MaaS readiness claims only what is observed.** Authorino TLS is ready
+  only once its Deployment mounts the certificate and has rolled out, and
+  an unreadable Authorino now blocks Publish (fail closed); the gateway's
+  authentication counts as enforced only when every managed AuthPolicy is
+  Enforced at its current generation; the Kuadrant CR read is the oldest not
+  being deleted, as Kuadrant chooses; Kuadrant without a Connectivity Link
+  CSV needs an available controller replica; Keycloak Set up and status say
+  the gateway takes the realm only once Kuadrant enforces it.
 - **This tool's MaaS subscription no longer outranks other
   subscriptions.** maas-api binds a key minted without naming a
   subscription to the caller's subscription with the highest priority, and

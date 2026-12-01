@@ -53,10 +53,12 @@ export interface RecipeActivity {
   steps: Record<string, "running" | "waiting">;
 }
 
-/** Why the playground step cannot succeed now: one line, and the longer why for a popover. */
-export interface PlaygroundBlock {
+/** Why a step cannot succeed now (the page's own reads): one line, and the longer why for a popover when there is more to say. */
+export interface StepBlock {
   short: string;
-  why: string;
+  why?: { heading: string; body: string };
+  /** The page is still reading what decides it: the step waits, and nothing is claimed about why it would fail. */
+  checking?: boolean;
 }
 
 /** What the last run is now, for its label and its outcome. */
@@ -183,7 +185,7 @@ const StepChoice: React.FC<{
   /** The part is in the project already (the page's own reads). */
   present: boolean;
   /** Why the part cannot succeed in the project as it is (after what RBAC says), or null. */
-  blocked?: PlaygroundBlock | null;
+  blocked?: StepBlock | null;
   /** The parts it needs first that are neither chosen nor there, as a sentence; null when none. */
   needs: string | null;
   onChange: (checked: boolean) => void;
@@ -207,10 +209,15 @@ const StepChoice: React.FC<{
     description = (
       <HelperText>
         <HelperTextItem variant="warning">
-          {blocked.short}{" "}
-          <Popover headerContent="Why the playground cannot be set up" bodyContent={blocked.why}>
-            <Button variant="link" isInline>Why?</Button>
-          </Popover>
+          {blocked.short}
+          {blocked.why && (
+            <>
+              {" "}
+              <Popover headerContent={blocked.why.heading} bodyContent={blocked.why.body}>
+                <Button variant="link" isInline>Why?</Button>
+              </Popover>
+            </>
+          )}
         </HelperTextItem>
       </HelperText>
     );
@@ -243,8 +250,8 @@ export const ProjectRecipeCard: React.FC<{
   catalog: CatalogModel[];
   /** Another action of this page runs in the project. */
   busy: boolean;
-  /** Why the playground step cannot succeed now (no chat model the playground can use), null when it can. */
-  playgroundBlocked: PlaygroundBlock | null;
+  /** Why a step cannot succeed now, by step ID (the playground without a chat model it can use, MLflow not available); null or absent when it can. */
+  blocked: Record<string, StepBlock | null>;
   /** The parts the project has already, by step ID (the page's own reads; unknown counts as not there). */
   present: Record<string, boolean>;
   /** The catalog models deployed in the project already. */
@@ -258,7 +265,7 @@ export const ProjectRecipeCard: React.FC<{
   /** What a running run does to the parts; null while none runs. */
   onActivity: (activity: RecipeActivity | null) => void;
   onRunEnd: () => void;
-}> = ({ project, refreshKey, catalog, busy, playgroundBlocked, present, deployedModels, details, connectionWorkbenches, cleanupNotes, onActivity, onRunEnd }) => {
+}> = ({ project, refreshKey, catalog, busy, blocked, present, deployedModels, details, connectionWorkbenches, cleanupNotes, onActivity, onRunEnd }) => {
   const [state, setState] = useState<{ project: string; status: ProjectRecipeStatus | null; error: string | null }>({ project: "", status: null, error: null });
   const [chosen, setChosen] = useState<string[]>([]);
   const [model, setModel] = useState("");
@@ -389,6 +396,11 @@ export const ProjectRecipeCard: React.FC<{
   // never a bare Resume: what it still removes may need confirming anew.
   const canResume = !!run && !running && run.state !== "succeeded" && status.canControl && !run.projectRecipe?.cleanup;
   const canCleanup = !!run && !running && status.canControl && (status.cleanup?.length ?? 0) > 0;
+  // A step Resume runs again (not done before) that cannot succeed now is said next to Resume; one still being checked is not.
+  const resumeBlocked = canResume ? run.steps.filter((s) => s.status !== "success" && s.status !== "skipped").flatMap((s) => {
+    const b = blocked[s.id];
+    return b && !b.checking ? [`Resume cannot set up ${s.title} now. ${b.short}`] : [];
+  }) : [];
   const phase = run ? phaseOf(status, run) : null;
   const told = run && phase ? outcomeOf(phase, run, status.canControl) : null;
   // An outcome with nothing to add to the run's label (another member sees no reason) is left out.
@@ -485,6 +497,11 @@ export const ProjectRecipeCard: React.FC<{
                       <Content component="p">This run sets up {modelName(run.projectRecipe.model)}, which is retired from the catalog: Resume finishes only where this tool already has that model in {project}.</Content>
                     </StackItem>
                   )}
+                  {resumeBlocked.length > 0 && (
+                    <StackItem>
+                      <Content component="p">{resumeBlocked.join(" ")}</Content>
+                    </StackItem>
+                  )}
                   {(canResume || canCleanup) && (
                     <StackItem>
                       <ActionList>
@@ -524,7 +541,7 @@ export const ProjectRecipeCard: React.FC<{
                 <FormGroup role="group" isStack label="Parts to set up" fieldId="project-recipe-parts">
                   {steps.map((step) => (
                     <StepChoice key={step.id} project={project} step={step} target={step.id === "model" ? offeredTarget : undefined} checked={chosen.includes(step.id)}
-                      disabled={blockedByOther || !!acting} present={!!present[step.id]} blocked={step.id === "playground" ? playgroundBlocked : null}
+                      disabled={blockedByOther || !!acting} present={!!present[step.id]} blocked={blocked[step.id] ?? null}
                       needs={chosen.includes(step.id) ? needsText(step.id) : null} onChange={(on) => toggle(step.id, on)} onAllowed={allowedOf(step.id)}>
                       {step.id === "model" && catalog.length > 0 && (
                         <FormGroup label="Model" fieldId="project-recipe-model">

@@ -184,6 +184,30 @@ func ModelInClusterURL(m LLMISvcObject) string {
 	return service
 }
 
+// modelServiceURL is the model's own Service among the addresses KServe
+// reports (ModelInClusterURL's second choice), never a gateway's path: the
+// address a model without a route answers at. "" when KServe does not
+// report it (yet).
+func modelServiceURL(m LLMISvcObject) string {
+	ns, name := m.Metadata.Namespace, m.Metadata.Name
+	for _, a := range m.Status.Addresses {
+		if !kube.SnippetURL(a.URL) {
+			continue
+		}
+		u, err := url.Parse(a.URL)
+		if err != nil || strings.Trim(u.Path, "/") != "" {
+			continue
+		}
+		host := u.Hostname()
+		if strings.HasSuffix(host, ".svc.cluster.local") || strings.HasSuffix(host, ".svc") {
+			if childOf(strings.SplitN(host, ".", 2)[0], name) && strings.Contains(host, "."+ns+".svc") {
+				return a.URL
+			}
+		}
+	}
+	return ""
+}
+
 // WithServicePort completes an in-cluster address that names a Service with
 // no port. KServe reports the model's own Service as "https://<svc>.<ns>.svc
 // .cluster.local" while the Service listens on another port (8000 on RHOAI
@@ -343,51 +367,88 @@ func foreignGatewayAdmitReason(g GatewayObject, project string) string {
 		gatewayKey(g.Metadata.Namespace, g.Metadata.Name), project, project, namespaceNameLabel)
 }
 
+// gatewayAuth is whether calls through a gateway are authenticated
+// (authReadiness).
+type gatewayAuth struct {
+	// installed: Connectivity Link's operator is installed (or Kuadrant's
+	// controller is deployed), its AuthPolicy API is served and its
+	// Kuadrant CR exists, so KServe starts a model with token
+	// authentication; a model inside the cluster keeps it on.
+	installed bool
+	// ready: installed, and its operator runs (its CSV Succeeded, or the
+	// controller has an available replica) and its Kuadrant CR is Ready, as
+	// the MaaS status reads them: the gateway's AuthPolicy is enforced.
+	ready bool
+	// why the gateway's calls are not authenticated yet, in words ("" when
+	// ready).
+	why string
+}
+
 // authReadiness reads whether calls through a gateway can be authenticated:
 // Connectivity Link's AuthPolicy API is served (KServe's precondition), its
 // operator is installed (a CSV, as the Models prerequisites read it:
-// envkit.ReadOperator), or Kuadrant's controller runs without one, and its
-// Kuadrant CR exists (which enforces the policies). A served API alone is
-// not an installed operator: OLM leaves the kuadrant.io CRDs after an
-// uninstall (seen live). It returns a reason when not, in words.
-func authReadiness(c *kube.Client) (bool, string, error) {
+// envkit.ReadOperator), or Kuadrant's controller is deployed without one,
+// and its Kuadrant CR exists (which enforces the policies). A served API
+// alone is not an installed operator: OLM leaves the kuadrant.io CRDs after
+// an uninstall (seen live). Ready also needs the operator running and the
+// Kuadrant CR Ready: a CSV that has not Succeeded, a controller with no
+// available replica, or a Kuadrant that is not Ready is waited for.
+func authReadiness(c *kube.Client) (gatewayAuth, error) {
 	served, err := GroupServed(c, KuadrantGroup)
 	if err != nil {
-		return false, "", err
+		return gatewayAuth{}, err
 	}
 	rhcl, err := envkit.ReadOperator(c, RHCLOperator)
 	if err != nil {
-		return false, "", err
+		return gatewayAuth{}, err
 	}
 	runs := rhcl.Installed()
+	running := runs && rhcl.Phase == "Succeeded"
 	if !runs && served {
-		if runs, err = envkit.ControllerDeployed(c, KuadrantController); err != nil {
-			return false, "", err
+		if runs, running, err = envkit.ControllerAvailable(c, KuadrantController); err != nil {
+			return gatewayAuth{}, err
 		}
 	}
 	switch {
 	case !runs && rhcl.Pending() != nil:
 		sub := rhcl.Pending()
-		return false, fmt.Sprintf("Red Hat Connectivity Link is not installed yet: OLM is installing it from Subscription %s/%s. It authenticates the calls on a gateway, and KServe does not start a model with token authentication until its AuthPolicy API exists.", sub.Metadata.Namespace, sub.Metadata.Name), nil
+		return gatewayAuth{why: fmt.Sprintf("Red Hat Connectivity Link is not installed yet: OLM is installing it from Subscription %s/%s. It authenticates the calls on a gateway, and KServe does not start a model with token authentication until its AuthPolicy API exists.", sub.Metadata.Namespace, sub.Metadata.Name)}, nil
 	case !runs && served:
-		return false, "Red Hat Connectivity Link is not installed (its APIs remain from an earlier install). It authenticates the calls on a gateway; without it nothing enforces the gateway's AuthPolicy.", nil
+		return gatewayAuth{why: "Red Hat Connectivity Link is not installed (its APIs remain from an earlier install). It authenticates the calls on a gateway; without it nothing enforces the gateway's AuthPolicy."}, nil
 	case !runs:
-		return false, "Red Hat Connectivity Link (Kuadrant) is not installed. It authenticates the calls on a gateway, and KServe does not start a model with token authentication until its AuthPolicy API exists.", nil
+		return gatewayAuth{why: "Red Hat Connectivity Link (Kuadrant) is not installed. It authenticates the calls on a gateway, and KServe does not start a model with token authentication until its AuthPolicy API exists."}, nil
 	case !served:
-		return false, "Red Hat Connectivity Link is installed, but its AuthPolicy API (kuadrant.io) is not served yet, and KServe does not start a model with token authentication until it is.", nil
+		return gatewayAuth{why: "Red Hat Connectivity Link is installed, but its AuthPolicy API (kuadrant.io) is not served yet, and KServe does not start a model with token authentication until it is."}, nil
 	}
 	k, err := ReadKuadrant(c)
 	if err != nil {
-		return false, "", err
+		return gatewayAuth{}, err
 	}
 	if !k.Found {
 		who := "Red Hat Connectivity Link is installed"
 		if !rhcl.Installed() {
-			who = "Kuadrant's operator runs (not installed from OperatorHub)"
+			who = "Kuadrant's operator is deployed (not installed from OperatorHub)"
 		}
-		return false, who + ", but it has no Kuadrant CR, so the gateway's AuthPolicy is not enforced.", nil
+		return gatewayAuth{why: who + ", but it has no Kuadrant CR, so the gateway's AuthPolicy is not enforced."}, nil
 	}
-	return true, "", nil
+	switch {
+	case !running && rhcl.Installed():
+		return gatewayAuth{installed: true, why: fmt.Sprintf("Red Hat Connectivity Link is not running yet (its operator is %s), so the gateway's AuthPolicy may not be enforced. Wait until its operator runs; the Models prerequisites show it.", kube.FirstNonEmpty(rhcl.Phase, "pending"))}, nil
+	case !running:
+		return gatewayAuth{installed: true, why: fmt.Sprintf("Kuadrant's operator (Deployment %s, not installed from OperatorHub) has no available replica, so the gateway's AuthPolicy may not be enforced. Wait until it runs.", KuadrantController)}, nil
+	case !k.Ready:
+		return gatewayAuth{installed: true, why: fmt.Sprintf("Red Hat Connectivity Link runs, but its Kuadrant CR is not Ready yet (%s), so the gateway's AuthPolicy may not be enforced. Wait until Kuadrant is Ready.", kube.FirstNonEmpty(k.readyText(), "it reports no Ready condition"))}, nil
+	}
+	// Ready says Connectivity Link can enforce the gateway's AuthPolicy, not
+	// that it does: odh-model-controller creates that policy
+	// (<gateway>-authn) only once a model uses the gateway, so before the
+	// first model there is nothing to check. What proves enforcement is the
+	// call without a token once the model answers (probeWithoutToken), which
+	// fails the setup when the gateway does not check who calls, whatever
+	// the cause (policy missing, rejected or not enforced). An existing
+	// policy's Enforced=False is not a refusal here: Kuadrant also reports it
+	// for a policy another one overrides, and while it reconciles.
+	return gatewayAuth{installed: true, ready: true}, nil
 }
 
 // ExposurePlan is the exposure a model setup writes, decided by the checks
@@ -437,8 +498,7 @@ type ExposureReads struct {
 	defErr  error
 	gws     []GatewayObject
 	gwsErr  error
-	auth    bool
-	authWhy string
+	auth    gatewayAuth
 	authErr error
 	// maas is GetMaaSStatus's verdict: "" ready, else why not.
 	maas      string
@@ -457,7 +517,7 @@ func readExposureInputs(c *kube.Client, project string, labels map[string]string
 	// be added to a list it does not need).
 	r.def, r.defErr = readKServeGateway(c)
 	r.gws, r.gwsErr = listAllGateways(c)
-	r.auth, r.authWhy, r.authErr = authReadiness(c)
+	r.auth, r.authErr = authReadiness(c)
 	if needMaaS && entry.Type == ModelTypeChat {
 		r.MaaSKnown = true
 		st, err := GetMaaSStatus(c)
@@ -524,7 +584,7 @@ func (r ExposureReads) gatewayOption(opt *types.ModelExposureOption, plan *Expos
 		plan.authUncertain = true
 	}
 	opt.Available = true
-	if !r.auth {
+	if !r.auth.ready {
 		opt.NeedsAuth, plan.needsAuth = true, true
 	}
 }
@@ -538,9 +598,9 @@ func planExposures(c *kube.Client, project string, labels map[string]string, ent
 }
 
 func (r ExposureReads) Options() (*types.ModelExposures, map[string]ExposurePlan) {
-	out := &types.ModelExposures{Project: r.Project, Model: r.Entry.Name, KServeDefaultGateway: gatewayKey(r.def.Namespace, r.def.Name), AuthReady: r.auth}
+	out := &types.ModelExposures{Project: r.Project, Model: r.Entry.Name, KServeDefaultGateway: gatewayKey(r.def.Namespace, r.def.Name), AuthReady: r.auth.ready}
 	plans := map[string]ExposurePlan{}
-	authWords := r.authWhy
+	authWords := r.auth.why
 	if r.authErr != nil {
 		authWords = "Whether Red Hat Connectivity Link is installed cannot be read: " + r.authErr.Error()
 	}
@@ -685,9 +745,10 @@ func (r ExposureReads) Options() (*types.ModelExposures, map[string]ExposurePlan
 // internalAuthOff is the "Only inside the cluster" exposure's choice of
 // token authentication: off (security.opendatahub.io/enable-auth "false")
 // only while Connectivity Link is known to be missing, since KServe would
-// not start the model with it on; on when that cannot be read.
-func internalAuthOff(auth bool, authErr error) bool {
-	return !auth && authErr == nil
+// not start the model with it on; on when that cannot be read, and while
+// an installed Connectivity Link is not running or Ready yet.
+func internalAuthOff(auth gatewayAuth, authErr error) bool {
+	return !auth.installed && authErr == nil
 }
 
 // exposureKey is the option key of a request's exposure.
@@ -714,9 +775,9 @@ func GetModelExposures(c *kube.Client, project, model string) (*types.ModelExpos
 }
 
 // authNeededRefusal is why a setup through a gateway stops while
-// Connectivity Link is missing.
+// Connectivity Link is missing or not ready (authReadiness).
 func authNeededRefusal(gateway, why string) string {
-	return fmt.Sprintf("Calls through gateway %s are authenticated by Red Hat Connectivity Link, which is not set up: %s Set up the Models prerequisites for this choice first (the Models tab's Set up does it), or choose 'Only inside the cluster'. Nothing was changed.", gateway, strings.TrimSpace(why))
+	return fmt.Sprintf("Calls through gateway %s are authenticated by Red Hat Connectivity Link, which is not ready: %s Set up the Models prerequisites for this choice first (the Models tab's Set up does it), or choose 'Only inside the cluster'. Nothing was changed.", gateway, strings.TrimSpace(why))
 }
 
 // planModelExposure decides how the model is reached: for a model that
@@ -727,12 +788,12 @@ func authNeededRefusal(gateway, why string) string {
 // through it.
 func (m *modelsRun) planModelExposure(req types.ModelsRequest, labels map[string]string, entry CatalogModel, gw *gatewayPlan, existing LLMISvcObject, found bool) (ExposurePlan, string, string) {
 	c := m.c
-	auth := func() (bool, string, string) {
-		ok, why, err := authReadiness(c)
+	auth := func() (gatewayAuth, string, string) {
+		a, err := authReadiness(c)
 		if err != nil {
-			return false, fmt.Sprintf("Cannot tell whether Red Hat Connectivity Link is set up, which authenticates the model's calls; nothing was changed: %v.%s", err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
+			return gatewayAuth{}, fmt.Sprintf("Cannot tell whether Red Hat Connectivity Link is set up, which authenticates the model's calls; nothing was changed: %v.%s", err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
 		}
-		return ok, why, ""
+		return a, a.why, ""
 	}
 	if gw != nil && !found {
 		def, err := readKServeGateway(c)
@@ -747,11 +808,11 @@ func (m *modelsRun) planModelExposure(req types.ModelsRequest, labels map[string
 		if gw.foreign && gw.gateway.Admits(req.Project, labels) == "no" {
 			return ExposurePlan{}, foreignGatewayRefusal(req.Project), "prerequisites"
 		}
-		ok, why, code := auth()
+		a, why, code := auth()
 		if code != "" {
 			return ExposurePlan{}, why, code
 		}
-		if !ok {
+		if !a.ready {
 			return ExposurePlan{}, authNeededRefusal(gatewayKey(inferenceGatewayNamespace, inferenceGatewayName), why), "prerequisites"
 		}
 		return ExposurePlan{Exposure: ExposureDefault, gwNS: inferenceGatewayNamespace, gwName: inferenceGatewayName, toolGateway: !gw.foreign}, "", ""
@@ -774,11 +835,12 @@ func (m *modelsRun) planModelExposure(req types.ModelsRequest, labels map[string
 			p.toolGateway = curGW == gatewayKey(inferenceGatewayNamespace, inferenceGatewayName)
 			return p, "", ""
 		case ExposureInternal:
-			ok, _, code := auth()
+			a, _, code := auth()
+			on := a.installed
 			if code != "" {
-				ok = existing.Metadata.Annotations[EnableAuthAnnot] != "false"
+				on = existing.Metadata.Annotations[EnableAuthAnnot] != "false"
 			}
-			return ExposurePlan{Exposure: ExposureInternal, authOff: !ok}, "", ""
+			return ExposurePlan{Exposure: ExposureInternal, authOff: !on}, "", ""
 		}
 		want = ExposureDefault
 	}
@@ -824,7 +886,7 @@ func (m *modelsRun) planModelExposure(req types.ModelsRequest, labels map[string
 	}
 	plan := plans[want]
 	if plan.needsAuth {
-		why := r.authWhy
+		why := r.auth.why
 		if r.authErr != nil {
 			why = r.authErr.Error() + "."
 		}

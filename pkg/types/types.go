@@ -1675,6 +1675,10 @@ type WorkbenchStorage struct {
 	// UsedByProblem says why they could not be read.
 	UsedBy        []string `json:"usedBy,omitempty"`
 	UsedByProblem string   `json:"usedByProblem,omitempty"`
+	// SetupBlockedReason is why Set up refuses this storage while the
+	// project has no workbench, in the refusal's words; "" when it may use
+	// it or make it.
+	SetupBlockedReason string `json:"setupBlockedReason,omitempty"`
 }
 
 // WorkbenchRequest is the body of POST /api/resources/workbench/stream.
@@ -1856,6 +1860,9 @@ type MaaSUsageLogs struct {
 	CaptureUserByTool   bool   `json:"captureUserByTool,omitempty"`
 	CaptureUserPrevious string `json:"captureUserPrevious,omitempty"`
 	TenantFound         bool   `json:"tenantFound,omitempty"`
+	// CaptureUserError says why the tenant could not be read: whether MaaS
+	// records user IDs is then unknown ("" when it was read).
+	CaptureUserError string `json:"captureUserError,omitempty"`
 }
 
 // MaaSPortal is the MaaS tab's portal row: the DataScienceCluster's
@@ -2308,8 +2315,14 @@ type MigrateStorageRequest struct {
 // secured state (POST /api/resources/s3/secure/stream).
 type S3KeysState struct {
 	// Secured is true once the storage runs with the secured IAM settings
-	// and a new admin key.
+	// and this tool's record that it rotated the admin key with them.
 	Secured bool `json:"secured"`
+	// IAMOn: the storage runs with the secured IAM settings (per-server
+	// keys), whether or not the record is there. IAMOn without Secured:
+	// pipeline servers get keys of their own, but nothing records that the
+	// admin key was rotated (an earlier pre-release, or flags set by hand);
+	// Secure S3 storage rotates it and records it.
+	IAMOn bool `json:"iamOn"`
 	// NeedsSecuring is true when the storage is not secured, or a recorded
 	// pipeline server still uses a key that is not its own (Secure S3
 	// storage stopped part-way): the storage's state is "Not secured".
@@ -2789,8 +2802,9 @@ type ModelExposures struct {
 	// KServeDefaultGateway is the gateway KServe routes a model through by
 	// default ("namespace/name", from inferenceservice-config), or "".
 	KServeDefaultGateway string `json:"kserveDefaultGateway,omitempty"`
-	// AuthReady: Red Hat Connectivity Link's AuthPolicy API is served and
-	// its Kuadrant CR exists, so calls through a gateway are authenticated.
+	// AuthReady: Red Hat Connectivity Link's AuthPolicy API is served, its
+	// operator runs and its Kuadrant CR is Ready, so calls through a
+	// gateway are authenticated.
 	AuthReady bool `json:"authReady"`
 	// RecommendGateway: setting up this tool's inference gateway (the
 	// Models tab's own part) is the way to reach the model from outside

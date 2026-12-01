@@ -130,6 +130,19 @@ describe("MaaS: usage logs, user IDs and the portal", () => {
     expect(maasRequestOf({ kind: "maas-capture-user", on: false }, maasBase)).toEqual({ action: "capture-user-off" });
   });
 
+  it("Set up does not offer recording user IDs while their setting cannot be read", () => {
+    const unread: MaaSStatus = { ...maasBase, usageLogs: { state: "missing", message: "Not set up.", captureUserError: "Cannot read MaasTenantConfig models-as-a-service/default-tenant: k8s API error 503" } };
+    expect(maasSetupChoices({ kind: "setup-maas", captureUser: true }, unread)).toMatchObject({ captureUser: false, offerCapture: true });
+    expect(maasRequestOf({ kind: "setup-maas", captureUser: true }, unread)).toEqual({ action: "setup", usageLogs: true });
+    const spec = maasConfirm({ kind: "setup-maas", captureUser: true }, unread, () => {})!;
+    render(<>{spec.extra}</>);
+    const box = screen.getByRole("checkbox", { name: "Record user IDs for per-user usage (My Usage)" });
+    expect(box).toBeDisabled();
+    expect(box).not.toBeChecked();
+    expect(screen.getByText(/whether user IDs are recorded is unknown/i)).toBeInTheDocument();
+    expect(screen.getByText(/k8s API error 503/)).toBeInTheDocument();
+  });
+
   it("Set up's steps: the usage logs first, user IDs last", () => {
     const ids = maasSteps({ kind: "setup-maas" }, { action: "setup", usageLogs: true, captureUser: true }).map((s) => s.id);
     expect(ids.slice(0, 2)).toEqual(["observability-check", "cert-manager"]);
@@ -161,6 +174,21 @@ describe("MaaS: usage logs, user IDs and the portal", () => {
     expect(setPending).toHaveBeenCalledWith({ kind: "maas-capture-user", on: true });
     screen.getByRole("button", { name: "Turn on" }).click();
     expect(setPending).toHaveBeenCalledWith({ kind: "maas-portal", on: true });
+  });
+
+  it("a tenant that cannot be read leaves user IDs unknown, with Stop recording user IDs", () => {
+    const setPending = vi.fn();
+    const unread: MaaSStatus = { ...maasBase, usageLogs: { state: "missing", message: "Not set up.", captureUserError: "Cannot read MaasTenantConfig models-as-a-service/default-tenant: k8s API error 503" } };
+    render(
+      <MemoryRouter>
+        <MaaSTab maas={unread} maasError={null} onRetry={() => {}} state={{ status: "ready", label: "Ready", next: null, project: null }} busy={IDLE} baseReason={null} readOnly={false}
+          setPending={setPending} onSetUp={() => {}} onModels={() => {}} onObservability={() => {}} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(/User IDs: unknown\. Cannot read MaasTenantConfig/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Record user IDs" })).not.toBeInTheDocument();
+    screen.getByRole("button", { name: "Stop recording user IDs" }).click();
+    expect(setPending).toHaveBeenCalledWith({ kind: "maas-capture-user", on: false });
   });
 });
 

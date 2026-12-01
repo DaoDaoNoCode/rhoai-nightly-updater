@@ -169,6 +169,12 @@ func envEquals(raw any, want []envVar) bool {
 }
 
 // specChangedRefusal says why publish stops on a model whose spec differs.
+// A retired model is never set up again once deleted (RetiredModelName),
+// so its advice keeps it.
 func specChangedRefusal(name, project string, fields []string, after string) string {
-	return fmt.Sprintf("The spec of %s in %s was changed since this tool set it up: %s. Set it up again on the Models tab, then publish; if a difference stays (a field someone added is kept), delete the model there and set it up again. %s", name, project, strings.Join(fields, ", "), after)
+	last := "delete the model there and set it up again."
+	if RetiredModelName(name) {
+		last = fmt.Sprintf("change those fields back in the model's spec in %s; do not delete it: %s was retired from this tool's model catalog, so it cannot be set up again once deleted.", project, name)
+	}
+	return fmt.Sprintf("The spec of %s in %s was changed since this tool set it up: %s. Set it up again on the Models tab, then publish; if a difference stays (a field someone added is kept), %s %s", name, project, strings.Join(fields, ", "), last, after)
 }

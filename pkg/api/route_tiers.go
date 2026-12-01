@@ -203,22 +203,34 @@ func requestRole(w http.ResponseWriter, r *http.Request) (admin, ok bool) {
 // is (the dashboard's and MLflow's addresses), the cluster facts (u's
 // read-only Facts client) and the updater's own records (u's
 // bookkeeping), which a handler filters to the user's projects. A cache of
-// what u reads is keyed by the token (cluster.tokenKey).
-func withUserRead(fn func(sa, u *cluster.Client, w http.ResponseWriter, r *http.Request)) http.HandlerFunc {
+// what u reads is keyed by the token (cluster.tokenKey). The role is read
+// first (requestRole): admin is passed on, and u of anyone else is a
+// project user's (userReadClient).
+func withUserRead(fn func(sa, u *cluster.Client, admin bool, w http.ResponseWriter, r *http.Request)) http.HandlerFunc {
 	return withAuth(func(sa *cluster.Client, w http.ResponseWriter, r *http.Request) {
-		u := userReadClient(r.Context(), sa, extractUserToken(r), resolveUsername(r))
-		fn(sa, u, w, r)
+		admin, ok := requestRole(w, r)
+		if !ok {
+			return
+		}
+		fn(sa, userReadClient(r.Context(), sa, extractUserToken(r), resolveUsername(r), admin), admin, w, r)
 	})
 }
 
 // userReadClient is the signed-in user's client of a read: their token,
 // the ServiceAccount's client for the updater's own records and, read-only,
-// for the cluster facts (Facts).
-func userReadClient(ctx context.Context, sa *cluster.Client, token, username string) *cluster.Client {
+// for the cluster facts (Facts). Unless admin (the request passed the
+// mutation gate), it is marked a project user's (SetProjectUser), so what
+// it reads with the ServiceAccount is reduced as in their project actions:
+// no object names, no ServiceAccount error text. A role that is not known
+// counts as a user's (fail closed).
+func userReadClient(ctx context.Context, sa *cluster.Client, token, username string, admin bool) *cluster.Client {
 	u := cluster.NewUserClient(ctx, token)
 	u.SetUsername(username)
 	u.SetBookkeeping(sa)
 	u.SetFacts(sa)
+	if !admin {
+		u.SetProjectUser("")
+	}
 	return u
 }
 

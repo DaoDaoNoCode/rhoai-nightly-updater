@@ -413,6 +413,19 @@ describe("Models tab", () => {
     expect(within(gw).queryByText(/apps domain/)).toBeNull();
   });
 
+  it("claims the token check only once the gateway's AuthPolicy is enforced", async () => {
+    stubApi({ "/api/resources/status": status({ inferenceGateway: { ...gateway, authPolicy: "missing" } }), "/api/resources/projects": { projects: ["dev"] } });
+    const view = renderAt("/test-resources?tab=models&project=dev");
+    let gw = await screen.findByRole("listitem", { name: "Inference gateway" });
+    expect(gw).toHaveTextContent("sends each call to its model and, once its AuthPolicy is enforced, checks the caller's OpenShift token.");
+    expect(gw).not.toHaveTextContent("sends each call to its model, and checks the caller's OpenShift token.");
+    view.unmount();
+    stubApi({ "/api/resources/status": status({ inferenceGateway: gateway }), "/api/resources/projects": { projects: ["dev"] } });
+    renderAt("/test-resources?tab=models&project=dev");
+    gw = await screen.findByRole("listitem", { name: "Inference gateway" });
+    expect(gw).toHaveTextContent("sends each call to its model, and checks the caller's OpenShift token.");
+  });
+
   it("shows both parts with their details and how to call a ready model", async () => {
     stubApi({ "/api/resources/status": status({ inferenceGateway: { ...gateway, usedBy: ["dev/qwen35-0-8b"], teardownBlockedReason: "Models route through it: dev/qwen35-0-8b. Delete that model first." }, models: modelsStatus({ items: [model("dev", { hardwareProfile: "redhat-ods-applications/default-profile" })] }) }), "/api/resources/projects": { projects: ["dev"] } });
     renderAt("/test-resources?tab=models&project=dev");

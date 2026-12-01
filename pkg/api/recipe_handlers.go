@@ -153,6 +153,6 @@ var HandleRecipeStop = withMutationAuth(func(_ *cluster.Client, w http.ResponseW
 var HandleRecipeRunStatus = withAuth(func(c *cluster.Client, w http.ResponseWriter, r *http.Request) {
 	// The model registry a run created is read with the user's own token,
 	// as the Model registry tab reads it.
-	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r))
+	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), adminVerified(r))
 	writeJSON(w, recipeRunStatus(c, u), "recipe-run")
 })

@@ -183,12 +183,18 @@ func writeMissingPermissions(w http.ResponseWriter, label, project string, missi
 
 // projectCheckClient is the user's client of the gate's checks: their own
 // token, with the ServiceAccount's client for the cluster facts only.
-func projectCheckClient(ctx context.Context, userToken, username, saToken string) *cluster.Client {
+// Unless admin, it is a project user's (SetProjectUser), as their action's
+// client is: the checks' words then carry nothing the ServiceAccount read
+// (a DataScienceCluster's name).
+func projectCheckClient(ctx context.Context, userToken, username, saToken string, admin bool) *cluster.Client {
 	u := cluster.NewUserClient(ctx, userToken)
 	u.SetUsername(username)
 	sa := cluster.NewClientWithContext(ctx, saToken)
 	sa.SetUsername(username)
 	u.SetFacts(sa)
+	if !admin {
+		u.SetProjectUser("")
+	}
 	return u
 }
 
@@ -431,7 +437,7 @@ func withProjectMutationAuth(route projectRoute, fn func(c *cluster.Client, w ht
 		if !known {
 			label = action
 		}
-		u := projectCheckClient(r.Context(), userToken, username, saToken)
+		u := projectCheckClient(r.Context(), userToken, username, saToken, admin)
 		// 5. An action users may run; one a cluster-admin may not.
 		if !admin && (!known || !pa.ForUsers) {
 			writeError(w, adminOnlyActionMessage(label), http.StatusForbidden, adminOnlyCode)
