@@ -486,7 +486,7 @@ describe("Clean up while MLflow is not deployed", () => {
 });
 
 describe("Clean up of a run whose only parts are skipped", () => {
-  it("says it removes nothing and finishes, and keeps its Clean up enabled", async () => {
+  it("says nothing can be removed now and what Clean up does, keeps it enabled, and confirms that nothing is removed", async () => {
     const done = run("succeeded", [{ id: "mlflow-samples", title: "MLflow sample data", status: "success", typicalSeconds: 60, maxSeconds: 900 }]);
     const api = stubUserApi({
       "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: done, cleanup: ["mlflow-samples"] })),
@@ -500,7 +500,7 @@ describe("Clean up of a run whose only parts are skipped", () => {
     await waitFor(() => expect(within(region).getByText("MLflow is not deployed on this cluster. A cluster-admin sets it up.")).toBeInTheDocument());
     fireEvent.click(within(region).getByRole("button", { name: "Clean up" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Nothing is removed from team-a: each part below is gone or cannot be reached. Clean up checks them again, skips them and finishes, so it is no longer offered for this run.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Nothing can be removed from team-a right now: each part below is gone or cannot be reached. Clean up checks them again when it runs: if one can be removed by then, it stops and asks you to review Clean up again; otherwise it skips them and finishes, so it is no longer offered for this run.")).toBeInTheDocument();
     expect(within(dialog).queryByText("This removes from team-a:")).toBeNull();
     expect(within(dialog).getByText("Left unchanged: MLflow sample data (cannot be reached while MLflow is not deployed; skipped).")).toBeInTheDocument();
     const confirm = within(dialog).getByRole("button", { name: "Clean up" });
@@ -508,7 +508,8 @@ describe("Clean up of a run whose only parts are skipped", () => {
     fireEvent.click(confirm);
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]).toEqual([
       { project: "team-a", runId: "0123456789abcdef", preview: true },
-      { project: "team-a", runId: "0123456789abcdef" },
+      // An empty confirmRemove: the server refuses if anything became removable since.
+      { project: "team-a", runId: "0123456789abcdef", confirmRemove: [] },
     ]));
   });
 });

@@ -945,10 +945,26 @@ install shows "deployment is out of date" until it is redeployed.
   removed since, offered Clean up, but its dialog showed "This removes
   from <project>:" over an empty list and kept its Clean up disabled, so the
   run could never be cleaned up. When nothing is left to remove and every
-  part is skipped, the dialog now says "Nothing is removed from <project>:
-  each part below is gone or cannot be reached. Clean up checks them again,
-  skips them and finishes, so it is no longer offered for this run." and its
-  Clean up runs.
+  part is skipped, the dialog now says "Nothing can be removed from
+  <project> right now: each part below is gone or cannot be reached. Clean
+  up checks them again when it runs: if one can be removed by then, it stops
+  and asks you to review Clean up again; otherwise it skips them and
+  finishes, so it is no longer offered for this run." and its Clean up runs.
+- **A project recipe's Clean up removes only what its dialog listed
+  (rc.2).** The dialog lists what Clean up removes and what it leaves
+  unchanged, but the Clean up then removed whatever it found: a part shown
+  as skipped or unchanged that became removable before or while it ran
+  (MLflow back, with the run's sample data) was removed although the user
+  was told it stays. The dialog now sends what it listed (`confirmRemove`;
+  an empty list when nothing is removed). Clean up checks again under the
+  project's lock and refuses with 409, nothing changed, when another part
+  would now be removed ("What Clean up would remove in <project> changed
+  since you reviewed it. Open Clean up again to review it. Nothing was
+  changed."), and a step outside the list that becomes removable while the
+  Clean up runs stops before it removes anything ("This part became
+  removable after you reviewed Clean up, so this run stopped before
+  removing it. Open Clean up again to review it."). A request without
+  `confirmRemove` (an earlier client) is handled as before.
 - **A project recipe's finished run tells what the run did (rc.2).** A run
   that succeeded said "Every part you chose is set up in <project>.", which
   read as the project's state now and stayed so after a part was removed

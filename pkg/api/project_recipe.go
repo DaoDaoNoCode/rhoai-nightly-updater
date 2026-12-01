@@ -387,6 +387,9 @@ type projectRecipeStart struct {
 	// slot: the run's mutation slot is taken; handedOff: the runner owns
 	// the lock; ended: abandon ran.
 	slot, handedOff, ended bool
+	// reviewed, for a Clean up sent with confirmRemove, are the steps the
+	// user reviewed as removed (recipeExec.reviewed); nil otherwise.
+	reviewed map[string]bool
 }
 
 func (st *projectRecipeStart) abandon() {
@@ -643,7 +646,7 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 		gate:   st.scope.sessionGate,
 		client: client, newBookkeeper: st.scope.bookkeeper, state: state, steps: steps, done: done,
 		rr: rr, name: name, kind: "project-recipe", doneMessage: doneMessage,
-		saveRun: saveProjectRecipeRun, release: func() { releaseProjectLock(st.uid) }, project: st.scope,
+		saveRun: saveProjectRecipeRun, release: func() { releaseProjectLock(st.uid) }, project: st.scope, reviewed: st.reviewed,
 		retire: func() { projectRunners.retire(st.uid, rr) }, written: copyRecipeRun(run),
 	}
 	verb := "Started"
@@ -679,6 +682,10 @@ func decodeProjectRecipeRun(w http.ResponseWriter, r *http.Request, needRunID bo
 	}
 	if !validConfirmWorkbenches(req.ConfirmWorkbenches) {
 		writeError(w, fmt.Sprintf("confirmWorkbenches maps at most %d workbench names to their UIDs", maxConfirmWorkbenches), http.StatusBadRequest, "validation")
+		return req, false
+	}
+	if len(req.ConfirmRemove) > maxConfirmRemove || slices.ContainsFunc(req.ConfirmRemove, func(id string) bool { return len(id) > maxStepIDBytes }) {
+		writeError(w, fmt.Sprintf("confirmRemove names at most %d steps", maxConfirmRemove), http.StatusBadRequest, "validation")
 		return req, false
 	}
 	if !namespaceRegex.MatchString(req.Project) {
@@ -889,10 +896,37 @@ var HandleProjectRecipeCleanup = withProjectRecipeAuth(func(w http.ResponseWrite
 	// writes) confirms them in spec.
 	provisional := spec
 	provisional.Parts = slices.Clone(spec.Parts)
-	if unresolved, _ := resolveProjectRecipePending(client, prior, &provisional, false); len(unresolved) > 0 {
+	unresolved, adoptable := resolveProjectRecipePending(client, prior, &provisional, false)
+	if len(unresolved) > 0 {
 		w.Header().Set("Retry-After", "30")
 		writeRecipeRefusal(w, http.StatusServiceUnavailable, "unknown", fmt.Sprintf("Cannot check now whether the last project recipe run in %s made some of its parts. Nothing was changed; try again.", req.Project), unresolvedProblems(spec, unresolved), nil)
 		return
+	}
+	// A Clean up the user reviewed (confirmRemove) removes nothing they
+	// were not shown as removed: a part its preview skipped or left
+	// unchanged that is removable now (MLflow back, say) refuses it, under
+	// the lock and before anything is written; its steps check again as
+	// they run (recipeExec.reviewed).
+	if req.ConfirmRemove != nil {
+		st.reviewed = make(map[string]bool, len(req.ConfirmRemove))
+		for _, id := range req.ConfirmRemove {
+			st.reviewed[id] = true
+		}
+		for _, s := range projectRecipeSteps(provisional) {
+			if st.reviewed[s.ID] {
+				continue
+			}
+			removes, _, err := cleanupStepRemoves(client, s, adoptable)
+			if err != nil {
+				w.Header().Set("Retry-After", "30")
+				writeError(w, fmt.Sprintf("Cannot check now what Clean up would remove in %s (%s: %s). Nothing was changed; try again.", req.Project, s.Title, cluster.FactReadProblem(err)), http.StatusServiceUnavailable, "unknown")
+				return
+			}
+			if removes {
+				writeError(w, fmt.Sprintf("What Clean up would remove in %s changed since you reviewed it. Open Clean up again to review it. Nothing was changed.", req.Project), http.StatusConflict, "conflict")
+				return
+			}
+		}
 	}
 	adopt := func(spec *types.ProjectRecipe) map[string]string {
 		unresolved, _ := resolveProjectRecipePending(client, prior, spec, true)
@@ -947,32 +981,43 @@ func projectRecipeCleanupPreview(w http.ResponseWriter, r *http.Request, usernam
 				out.Unresolved[s.ID] = sanitizeRunText(why)
 				continue
 			}
-			if slices.Contains(adoptable, s.ID) {
-				// Made by the run, not recorded yet: Clean up records it as
-				// this tool's first (under the lock), then removes it.
+			removes, reason, _ := cleanupStepRemoves(c, s, adoptable)
+			if removes {
 				out.Remove = append(out.Remove, s.ID)
-				continue
 			}
-			chk, err := s.Check(c, &cluster.RecipeState{})
-			if err != nil || !chk.Done {
-				out.Remove = append(out.Remove, s.ID)
-				if err == nil && chk.Reason != "" {
-					// Removed in part: what it leaves unchanged, and why
-					// (MLflow samples this tool cannot tell as the run's).
-					if out.Unchanged == nil {
-						out.Unchanged = map[string]string{}
-					}
-					out.Unchanged[s.ID] = sanitizeRunText(chk.Reason)
+			// Removed in part (MLflow samples this tool cannot tell as the
+			// run's), or left as it is: what it leaves unchanged, and why.
+			if !removes || reason != "" {
+				if out.Unchanged == nil {
+					out.Unchanged = map[string]string{}
 				}
-				continue
+				out.Unchanged[s.ID] = sanitizeRunText(reason)
 			}
-			if out.Unchanged == nil {
-				out.Unchanged = map[string]string{}
-			}
-			out.Unchanged[s.ID] = sanitizeRunText(chk.Reason)
 		}
 	}
 	writeJSON(w, out, "project-recipe-cleanup-preview")
+}
+
+// maxConfirmRemove bounds the steps a Clean up's confirmRemove names (a
+// project recipe has far fewer), and maxStepIDBytes each step ID.
+const (
+	maxConfirmRemove = 32
+	maxStepIDBytes   = 64
+)
+
+// cleanupStepRemoves reports whether Clean up's step s would remove
+// something now, as its preview tells it: a part the run made that Clean
+// up takes on first (adoptable), or one its check does not find done (or
+// cannot check: err). reason is what its check says it leaves unchanged.
+func cleanupStepRemoves(c *cluster.Client, s cluster.RecipeStep, adoptable []string) (removes bool, reason string, err error) {
+	if slices.Contains(adoptable, s.ID) {
+		return true, "", nil
+	}
+	chk, err := s.Check(c, &cluster.RecipeState{})
+	if err != nil {
+		return true, "", err
+	}
+	return !chk.Done, chk.Reason, nil
 }
 
 // projectRetiredModelProblem is cluster.ProjectRecipeRetiredModelProblem;

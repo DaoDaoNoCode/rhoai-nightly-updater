@@ -170,7 +170,8 @@ describe("a project recipe", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]).toEqual([
       { project: "team-a", runId: "0123456789abcdef", preview: true },
-      { project: "team-a", runId: "0123456789abcdef" },
+      // What the preview removes, so the server removes nothing else.
+      { project: "team-a", runId: "0123456789abcdef", confirmRemove: ["project-s3"] },
     ]));
   });
 
@@ -342,7 +343,7 @@ describe("a project recipe", () => {
     await waitFor(() => expect(confirm).not.toBeDisabled());
     fireEvent.click(confirm);
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]?.[1]).toEqual(
-      { project: "team-a", runId: "0123456789abcdef", confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
+      { project: "team-a", runId: "0123456789abcdef", confirmRemove: ["project-pipeline-server"], confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
   });
 
   it("disables the playground step, with why, when no chat model of the project can be used by the playground (MaaS ones do not count)", async () => {
@@ -387,7 +388,7 @@ describe("a project recipe", () => {
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /Take the dashboard connection off my-wb/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]?.[1]).toEqual(
-      { project: "team-a", runId: "0123456789abcdef", confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
+      { project: "team-a", runId: "0123456789abcdef", confirmRemove: ["project-pipeline-server", "project-s3"], confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
   });
 
   it("reads a run cancelled during a step as cancelled: its step, its outcome, and the steps after it not run", async () => {
