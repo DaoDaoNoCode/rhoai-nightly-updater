@@ -730,6 +730,19 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A project recipe's S3 storage and pipeline server steps say why they
+  cannot run (rc.2).** The Project S3 storage step was offered while the
+  project's storage was being deleted, not this tool's, still starting or in
+  need of a repair, and the run then stopped at it; it is now disabled with
+  why (a repair names Repair under S3 storage, or the project's admins for an
+  editor). The pipeline server step read "Already set up" for a pipeline
+  server this tool did not set up or one on the cluster's shared storage,
+  which its setup refuses; it now says so. A failed read shows its error
+  with Try again. A run stopped at storage that is not ready now says
+  whether it is still starting or needs a repair, and who runs it, instead
+  of "Repair it on the Environment page". The Pipelines part no longer says
+  a pipeline server can be set up on storage this tool did not create or on
+  storage being deleted.
 - **A project's playground is offered only while the cluster can make one
   (rc.2).** For a user who is not a cluster-admin, Set up playground and a
   project recipe's Playground step were offered while the playground's

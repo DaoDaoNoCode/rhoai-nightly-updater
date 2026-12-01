@@ -5,7 +5,7 @@ import { UserProjectView } from "./UserProjectView";
 import { projectStatus, stubUserApi } from "../../test/userFixtures";
 import { jsonResponse } from "../../test/apiStub";
 import { contract } from "../../test/contract";
-import type { CatalogModel, ModelExposures, ModelState, PlaygroundStatus, WorkbenchState, WorkbenchStatus } from "../../types";
+import type { CatalogModel, ModelExposures, ModelState, PlaygroundStatus, ProjectCapabilities, ProjectStorageStatus, WorkbenchState, WorkbenchStatus } from "../../types";
 
 // The rc.2 sweep of a user's project view: a control is offered only when
 // its action would not be refused by state the page already read, and a
@@ -308,5 +308,77 @@ describe("the playground's Set up and the recipe's playground step", () => {
     const region = await card();
     expect(await within(region).findByText("Project team-a already has a playground that this tool did not set up; the recipe does not change it.")).toBeInTheDocument();
     expect(within(region).getByRole("checkbox", { name: "Playground" })).toBeDisabled();
+  });
+});
+
+/** team-a's S3 storage read, as given. */
+function storageOf(overrides: Partial<ProjectStorageStatus>): ProjectStorageStatus {
+  return { ...contract.projectStorageUser("team-a"), ...overrides };
+}
+
+/** Capabilities with the storage's Repair refused (an editor). */
+function editorCaps(): ProjectCapabilities {
+  const caps = contract.capabilitiesUser("team-a");
+  caps.actions["project-s3.repair"] = { ...caps.actions["project-s3.repair"], allowed: false, reason: "Ask an admin of project team-a.", code: "missing_permissions" };
+  return caps;
+}
+
+describe("the recipe's S3 storage and pipeline server steps", () => {
+  it("are disabled, with why, while the storage is being deleted, not this tool's, starting or in need of a repair", async () => {
+    for (const [storage, why, caps] of [
+      [{ terminating: true, ready: false, readyForPipelineServer: false }, "The S3 storage of team-a is being deleted. The recipe can set it up once it is gone.", undefined],
+      [{ managedByTool: false, readyForPipelineServer: false }, "Project team-a has S3 storage objects this tool did not record; the recipe does not change them.", undefined],
+      [{ ready: false, readyForPipelineServer: false }, "The S3 storage of team-a is still starting.", undefined],
+      [{ ready: false, readyForPipelineServer: false, missing: ["Service nightly-s3"] }, "The S3 storage of team-a needs a repair: run Repair under S3 storage below.", undefined],
+      [{ ready: false, readyForPipelineServer: false, missing: ["Service nightly-s3"] }, "The S3 storage of team-a needs a repair, which an admin of team-a runs.", editorCaps()],
+    ] as [Partial<ProjectStorageStatus>, string, ProjectCapabilities | undefined][]) {
+      stubUserApi({
+        "/api/resources/project-s3": () => jsonResponse(storageOf(storage)),
+        ...(caps ? { "/api/resources/projects/capabilities": () => jsonResponse(caps) } : {}),
+      });
+      const { unmount } = render(<UserProjectView project="team-a" refreshKey={0} />);
+      const region = await card();
+      expect(await within(region).findByText(why)).toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("the S3 storage step shows the read's error with Try again", async () => {
+    stubUserApi({ "/api/resources/project-s3": () => jsonResponse({ error: "The API server did not answer.", errorCode: "unavailable" }, 503) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText(/Cannot check the project's S3 storage: The API server did not answer\./)).toBeInTheDocument();
+    expect(within(region).getByRole("checkbox", { name: "Project S3 storage" })).toBeDisabled();
+  });
+
+  it("the pipeline server step says a pipeline server on the shared storage, or someone else's, is not changed, rather than set up", async () => {
+    const st = projectStatus("team-a");
+    for (const [server, why] of [
+      [{ managedByTool: true, projectStorage: false }, "The pipeline server in team-a uses the cluster's shared S3 storage and stays on it; a cluster-admin manages it."],
+      [{ managedByTool: false }, "Project team-a already has a pipeline server (dspa) that this tool did not set up; the recipe does not change it."],
+    ] as [Record<string, unknown>, string][]) {
+      stubUserApi({ "/api/resources/status": () => jsonResponse({ ...st, pipelineServers: [{ ...st.pipelineServers![0], ...server }] }) });
+      const { unmount } = render(<UserProjectView project="team-a" refreshKey={0} />);
+      const region = await card();
+      expect(await within(region).findByText(why)).toBeInTheDocument();
+      expect(within(region).getByRole("checkbox", { name: "Pipeline server (on the project's S3 storage)" })).toBeDisabled();
+      unmount();
+    }
+  });
+});
+
+describe("the Pipelines part before a pipeline server", () => {
+  it("does not promise a pipeline server on storage this tool did not create, or on storage being deleted", async () => {
+    const st = { ...projectStatus("team-a"), pipelineServers: [] };
+    stubUserApi({ "/api/resources/status": () => jsonResponse(st), "/api/resources/project-s3": () => jsonResponse(storageOf({ managedByTool: false, readyForPipelineServer: false })) });
+    const { unmount } = render(<UserProjectView project="team-a" refreshKey={0} />);
+    let pipelines = await screen.findByRole("region", { name: "Pipelines" });
+    expect(await within(pipelines).findByText("No pipeline server in team-a. Its S3 storage objects were not created by this tool, so no pipeline server is set up on them here. Add one in the RHOAI dashboard, or ask a cluster-admin to set one up here.")).toBeInTheDocument();
+    unmount();
+
+    stubUserApi({ "/api/resources/status": () => jsonResponse(st), "/api/resources/project-s3": () => jsonResponse(storageOf({ terminating: true, readyForPipelineServer: false })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    pipelines = await screen.findByRole("region", { name: "Pipelines" });
+    expect(await within(pipelines).findByText(/^No pipeline server in team-a\. The project's S3 storage is being deleted; once it is set up again and ready, its pipeline server can be set up here\./)).toBeInTheDocument();
   });
 });

@@ -206,7 +206,11 @@ const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus
   const storageSetup = useProjectCapability(project, "project-s3.setup");
   // Whether the user sets the pipeline server up here once the storage is ready (an admin or editor of the project).
   const pipelineSetup = useProjectCapability(project, "project-pipeline-server.setup");
-  const noServer = storage?.deployed
+  const noServer = storage?.terminating
+    ? `No pipeline server in ${project}. The project's S3 storage is being deleted; once it is set up again and ready, its pipeline server can be set up here. ${pipelineSetup.allowed ? DASHBOARD_HINT : IN_PROJECT_HINT}`
+    : storage?.deployed && !storage.managedByTool
+      ? `No pipeline server in ${project}. Its S3 storage objects were not created by this tool, so no pipeline server is set up on them here. ${IN_PROJECT_HINT}`
+    : storage?.deployed
     ? `No pipeline server in ${project}. Once the project's S3 storage is ready, its pipeline server can be set up here. ${pipelineSetup.allowed ? DASHBOARD_HINT : IN_PROJECT_HINT}`
     : storage && storageSetup.allowed
       ? `No pipeline server in ${project}. Set up the project's S3 storage first; then its pipeline server can be set up here. ${DASHBOARD_HINT}`
@@ -546,6 +550,42 @@ const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 function unreadBlock<T>(read: ProjectRead<T>, checking: Omit<StepBlock, "checking">, what: string): StepBlock {
   if (read.error) return { short: `Cannot check ${what}: ${sentence(read.error.message)}`, checking: true, ...(isNotForUser(read.error) ? {} : { retry: read.reload }) };
   return { ...checking, checking: true };
+}
+
+/**
+ * Why a recipe's Project S3 storage step cannot succeed now, from the
+ * storage read, as its check (pkg/cluster/internal/recipe checkProjectS3)
+ * stops: storage being deleted, objects this tool did not record, storage
+ * still starting or needing a repair (repairable: the user may run Repair);
+ * null when it can (or it is there: present). Not read is no claim.
+ */
+function recipeStorageBlocked(read: ProjectRead<ProjectStorageStatus>, project: string, repairable: boolean): StepBlock | null {
+  const st = read.data;
+  if (!st || st.project !== project) return unreadBlock(read, { short: "Checking the project's S3 storage." }, "the project's S3 storage");
+  if (st.problem) return { short: `Cannot check the project's S3 storage: ${sentence(st.problem)}`, checking: true, ...(st.problemCode === "forbidden_for_user" || st.problemCode === "forbidden" ? {} : { retry: read.reload }) };
+  if (st.terminating) return { short: `The S3 storage of ${project} is being deleted. The recipe can set it up once it is gone.` };
+  if (!st.deployed || st.readyForPipelineServer) return null;
+  if (!st.managedByTool) return { short: `Project ${project} has S3 storage objects this tool did not record; the recipe does not change them.` };
+  if (storageSettling(st)) return { short: `The S3 storage of ${project} is still starting.` };
+  return { short: repairable ? `The S3 storage of ${project} needs a repair: run Repair under S3 storage below.` : `The S3 storage of ${project} needs a repair, which an admin of ${project} runs.` };
+}
+
+/**
+ * Why a recipe's pipeline server step cannot succeed now: the project has a
+ * pipeline server this tool did not set up on the project's storage (one of
+ * someone else's, or this tool's on the cluster's shared storage), or one
+ * being deleted, which its setup refuses; null when it can.
+ */
+function recipePipelineBlocked(read: ProjectRead<ProjectStatus>, project: string): StepBlock | null {
+  const st = read.data;
+  if (!st || st.project !== project) return unreadBlock(read, { short: "Checking the pipeline server." }, "the pipeline server");
+  if (st.pipelineServersProblem) return { short: `Cannot check the pipeline server: ${sentence(st.pipelineServersProblem)}`, checking: true, retry: read.reload };
+  const server = projectServer(st, project);
+  if (!server || (!server.deployed && !server.terminating)) return null;
+  if (server.terminating) return { short: `The pipeline server in ${project} is being deleted. The recipe can set it up once it is gone.` };
+  if (!server.managedByTool) return { short: `Project ${project} already has a pipeline server (${server.name}) that this tool did not set up; the recipe does not change it.` };
+  if (!server.projectStorage) return { short: `The pipeline server in ${project} uses the cluster's shared S3 storage and stays on it; a cluster-admin manages it.` };
+  return null;
 }
 
 /**
@@ -927,6 +967,8 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
   const workbench = useProjectRead(loadWorkbench, project, refreshKey, workbenchSettling, reading);
   const storage = useProjectRead(loadStorage, project, refreshKey, storageSettling, reading);
   const reads = [status, playground, samples, workbench, storage];
+  // Whether the user runs the storage's Repair themselves (an admin of the project), for the recipe's storage step.
+  const storageRepair = useProjectCapability(project, "project-s3.repair");
   const server = projectServer(status.data, project);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [choiceChecked, setChoiceChecked] = useState(false);
@@ -947,7 +989,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
   const present: Record<string, boolean> = {
     // Ready and this tool's, as the pipeline server's Set up needs it; storage that is not (yet) is left to the recipe's own check.
     "project-s3": !!storage.data?.readyForPipelineServer,
-    "project-pipeline-server": !!server?.deployed,
+    "project-pipeline-server": !!server?.deployed && !!server.managedByTool && !!server.projectStorage && !server.terminating,
     workbench: !!workbenchItem?.deployed && !!workbenchItem.managedByTool && !workbenchItem.terminating,
     playground: !!playgroundItem?.deployed && !!playgroundItem.managedByTool && !playgroundItem.terminating,
     "mlflow-samples": !!samples.data?.available && samples.data.samples.length > 0 && samples.data.samples.every((s) => !s.actions.includes("add")),
@@ -982,7 +1024,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
       {run && <StackItem><Card><CardBody><ProjectRunPanel run={run} idPrefix="user-env-run" /></CardBody></Card></StackItem>}
       <StackItem>
         <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
-          blocked={{ workbench: recipeWorkbenchBlocked(workbench, project), playground: recipePlaygroundBlocked(playground, project), "mlflow-samples": recipeSamplesBlocked(samples.data, project) }} present={present}
+          blocked={{ "project-s3": recipeStorageBlocked(storage, project, storageRepair.allowed), "project-pipeline-server": recipePipelineBlocked(status, project), workbench: recipeWorkbenchBlocked(workbench, project), playground: recipePlaygroundBlocked(playground, project), "mlflow-samples": recipeSamplesBlocked(samples.data, project) }} present={present}
           deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} modelBlocked={modelBlocked} details={details}
           connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}
           onActivity={setActivity} onRunEnd={onRunEnd} />

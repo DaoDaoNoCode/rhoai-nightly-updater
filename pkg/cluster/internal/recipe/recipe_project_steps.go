@@ -798,8 +798,11 @@ func checkProjectS3(project string) checkFunc {
 			return blockedAt(fmt.Sprintf("Project %s has S3 storage objects this tool did not record; the recipe does not change them. Nothing was changed.", project)), nil
 		case st.Deployed && st.Ready:
 			return Check{Done: true, Reason: fmt.Sprintf("The S3 storage of %s is ready.", project)}, nil
+		case st.Deployed && len(st.Missing) == 0 && st.NetworkPolicyProblem == "":
+			// Nothing to repair: it is still starting.
+			return blockedAt(fmt.Sprintf("The S3 storage of %s is still starting. Resume once it is ready. Nothing was changed.", project)), nil
 		case st.Deployed:
-			return blockedAt(fmt.Sprintf("The S3 storage of %s is set up but not ready. Repair it on the Environment page, then Resume. Nothing was changed.", project)), nil
+			return blockedAt(fmt.Sprintf("The S3 storage of %s needs a repair (Repair under S3 storage), which an admin of %s runs. Resume once it is repaired. Nothing was changed.", project, project)), nil
 		}
 		return Check{}, nil
 	}

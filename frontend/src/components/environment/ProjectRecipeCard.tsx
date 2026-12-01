@@ -383,6 +383,8 @@ export const ProjectRecipeCard: React.FC<{
   const needsText = (id: string): string | null => {
     const need = missingNeed(id);
     if (!need) return null;
+    // A part the recipe cannot set up now cannot be chosen: its own line says why.
+    if (blocked[need] && !blocked[need]?.checking) return `Needs ${titleOf(need)} first, which cannot be set up now (see it above).`;
     return allowedSteps[need] === false
       ? `Needs ${titleOf(need)} first, which an admin of ${project} sets up.`
       : `Needs ${titleOf(need)} first: choose it too.`;

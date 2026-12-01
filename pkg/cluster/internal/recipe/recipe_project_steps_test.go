@@ -386,6 +386,29 @@ func TestProjectRecipe_UnownedAndRemadeParts(t *testing.T) {
 	}
 }
 
+// Storage that is set up but not ready says whether it is still starting
+// or needs a repair, and who repairs it (rc.2): the reader is on the
+// Environment page already.
+func TestProjectRecipe_StorageNotReadySaysWhy(t *testing.T) {
+	installProjectSeams(t)
+	c := testClient()
+	for _, tc := range []struct {
+		st   types.ProjectStorageStatus
+		want string
+	}{
+		{types.ProjectStorageStatus{Deployed: true, ManagedByTool: true}, "The S3 storage of p is still starting. Resume once it is ready. Nothing was changed."},
+		{types.ProjectStorageStatus{Deployed: true, ManagedByTool: true, Missing: []string{"Service nightly-s3"}}, "The S3 storage of p needs a repair (Repair under S3 storage), which an admin of p runs. Resume once it is repaired. Nothing was changed."},
+		{types.ProjectStorageStatus{Deployed: true, ManagedByTool: true, NetworkPolicyProblem: "changed"}, "The S3 storage of p needs a repair (Repair under S3 storage), which an admin of p runs. Resume once it is repaired. Nothing was changed."},
+	} {
+		st := tc.st
+		projectStorageStatus = func(*kube.Client, string) *types.ProjectStorageStatus { return &st }
+		chk, err := checkProjectS3("p")(c, &State{})
+		if err != nil || chk.Blocked != tc.want {
+			t.Errorf("%+v: got %+v %v", tc.st, chk, err)
+		}
+	}
+}
+
 // A setup records the part it made as soon as its action ran, whatever
 // its outcome: a model whose readiness wait failed, samples of which only
 // the first was added before a cancel.
