@@ -688,7 +688,12 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 		st.Objects = append(st.Objects, o)
 	}
 	st.ManagedByTool = recorded && st.Deployed
-	st.ReadyForPipelineServer = recErr == nil && projectStorageServes(recorded, reads, deployFound && deploy.ready())
+	// The fence: as setup applies it, or what differs. A pipeline server
+	// is offered only behind it (projectStorageServes, as its setup checks).
+	if st.Deployed && !st.Terminating {
+		st.NetworkPolicyProblem, st.NetworkPolicyUnverified = projectStorageFenceProblem(c, project)
+	}
+	st.ReadyForPipelineServer = recErr == nil && projectStorageServes(recorded, reads, deployFound && deploy.ready(), st.NetworkPolicyProblem)
 	for _, o := range st.Objects {
 		if o.Present && !o.Owned {
 			st.ManagedByTool = false
@@ -715,10 +720,6 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 	}
 	if len(missing) > 0 && !st.Terminating {
 		st.Missing = missing
-	}
-	// The fence: as setup applies it, or what differs.
-	if st.Deployed && !st.Terminating {
-		st.NetworkPolicyProblem, st.NetworkPolicyUnverified = projectStorageFenceProblem(c, project)
 	}
 	if users, err := projectStorageUsers(c, project); err != nil {
 		st.UsersProblem = projectReadProblem("DataSciencePipelinesApplication", err)

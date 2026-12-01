@@ -730,6 +730,15 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A project's pipeline server is offered and set up only behind its
+  storage's network policy as set up.** The check that a project's S3
+  storage can serve a pipeline server looked at who owns NetworkPolicy
+  `nightly-s3-ingress`, not at its rules, so a policy widened in place (or
+  one whose rules cannot be checked) showed "Network policy changed" next
+  to a Set up pipeline server button, and that setup ran. The status and
+  the setup now use the same check, which also needs the policy's rules as
+  setup applies them; the setup says what is wrong with the policy, and
+  Repair of the storage applies it again.
 - **Observability Clean up keeps its record while the usage-logs user and
   bucket can come back.** With namespace `seaweedfs` there but no SeaweedFS
   Deployment, Clean up said it could not check the SeaweedFS user and
