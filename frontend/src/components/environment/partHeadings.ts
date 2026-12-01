@@ -41,24 +41,60 @@ export function landingTarget(hash: string, key: string): LandingTarget | undefi
   return hash.length > 1 ? { id: hash.slice(1), key } : undefined;
 }
 
+/** Input by which the reader takes over the page: they move the focus or scroll it themselves. */
+const READER_INPUT = ["keydown", "pointerdown", "wheel", "touchmove"] as const;
+
 /**
- * Land on target's heading once the page is ready: scroll its card to the
- * top and move the focus to the heading (it takes tabIndex -1 and
- * HEADING_FOCUS_STYLE), as an in-page link does. Once per navigation, so the
- * page's later reads do not pull the reader back.
+ * Land on target's heading as soon as it is on the page, while the cards'
+ * bodies may still load: scroll its card to the top and move the focus to
+ * the heading (it takes tabIndex -1 and HEADING_FOCUS_STYLE), as an in-page
+ * link and PatternFly's JumpLinks do. The cards above it still grow as their
+ * reads answer: the card is kept at the top (before the browser paints, as
+ * scroll anchoring would) until the reader takes over. Once per navigation,
+ * and not at all once the reader has pressed a key, pointed, or scrolled
+ * since the navigation: neither the focus nor the page moves under them
+ * (WCAG 3.2, Predictable). Their input, or the focus leaving the heading,
+ * ends the keeping, so the page's later reads do not pull them back.
  */
-export function useLandOnHeading(target: LandingTarget | undefined, ready: boolean): void {
-  const landed = useRef<string | null>(null);
+export function useLandOnHeading(target: LandingTarget | undefined): void {
+  const settled = useRef<string | null>(null);
   const id = target?.id;
   const key = target?.key;
   useEffect(() => {
-    if (!ready || !id || landed.current === key) return;
-    const el = document.getElementById(id);
-    if (!el) return;
-    landed.current = key ?? null;
-    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    // Its card to the top, so the card's edge shows above the heading. Optional call: jsdom has no scrollIntoView.
-    (el.closest("section") ?? el).scrollIntoView?.({ block: "start", behavior: reduce ? "auto" : "smooth" });
-    el.focus({ preventScroll: true });
-  }, [ready, id, key]);
+    if (!id || settled.current === key) return;
+    let card: Element | null = null;
+    let heading: HTMLElement | null = null;
+    const end = () => {
+      observer.disconnect();
+      READER_INPUT.forEach((type) => window.removeEventListener(type, readerTookOver, true));
+      heading?.removeEventListener("focusout", readerTookOver);
+    };
+    const readerTookOver = () => {
+      settled.current = key ?? null;
+      end();
+    };
+    const land = () => {
+      if (card) {
+        // Optional call: jsdom has no scrollIntoView.
+        card.scrollIntoView?.({ block: "start", behavior: "auto" });
+        return;
+      }
+      const el = document.getElementById(id);
+      if (!el) return;
+      settled.current = key ?? null;
+      // Its card to the top, so the card's edge shows above the heading.
+      card = el.closest("section") ?? el;
+      const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      card.scrollIntoView?.({ block: "start", behavior: reduce ? "auto" : "smooth" });
+      el.focus({ preventScroll: true });
+      heading = el;
+      el.addEventListener("focusout", readerTookOver);
+    };
+    // Every change to the page: the heading mounts with its card, before the page's reads answer; then the cards above it grow.
+    const observer = new MutationObserver(land);
+    READER_INPUT.forEach((type) => window.addEventListener(type, readerTookOver, { capture: true, passive: true }));
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    land();
+    return end;
+  }, [id, key]);
 }
