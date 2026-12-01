@@ -115,11 +115,14 @@ type projectStorageRead struct{ found, owned, terminating bool }
 // projectStorageServes reports whether a project storage, as read, can
 // serve a pipeline server: recorded as this tool's; its Secret,
 // NetworkPolicy, Service and Deployment there, this tool's and not being
-// deleted; the Deployment ready. The pipeline server's setup
+// deleted; the Deployment ready; and the NetworkPolicy's rules as setup
+// applies them (fence: projectStorageFenceProblem, "" when they are; a
+// policy widened in place keeps its UID, and one whose rules cannot be
+// checked is not a verified fence). The pipeline server's setup
 // (projectStorageReady) and the storage's status (ReadyForPipelineServer)
 // both decide by it, so the page offers the setup only when it runs.
-func projectStorageServes(recorded bool, objs map[string]projectStorageRead, deployReady bool) bool {
-	if !recorded || !deployReady {
+func projectStorageServes(recorded bool, objs map[string]projectStorageRead, deployReady bool, fence string) bool {
+	if !recorded || !deployReady || fence != "" {
 		return false
 	}
 	for _, kind := range []string{kindSecret, kindNetworkPolicy, kindService, kindDeployment} {
@@ -155,7 +158,12 @@ func projectStorageReady(c *kube.Client, project string) (string, string) {
 		return fmt.Sprintf("Cannot read Deployment %s in %s: %v.", ProjectS3Deployment, project, err), kube.ErrorCodeFromK8sErr(err)
 	}
 	objs[kindDeployment] = projectStorageRead{found, found && rec.Owns(kindDeployment, d.Metadata), d.Metadata.Terminating()}
-	if !projectStorageServes(true, objs, found && d.ready()) {
+	fence, _ := projectStorageFenceProblem(c, project)
+	if ready := found && d.ready(); !projectStorageServes(true, objs, ready, fence) {
+		// Only the fence's rules stand in the way: say which.
+		if projectStorageServes(true, objs, ready, "") {
+			return fmt.Sprintf("The S3 storage of %s is not ready for a pipeline server: %s An admin of %s repairs it first (S3 storage, on this page).", project, fence, project), "prerequisites"
+		}
 		return notReady, "prerequisites"
 	}
 	return "", ""

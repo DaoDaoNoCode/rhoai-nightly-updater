@@ -223,7 +223,7 @@ func RunPrerequisitesSet(c *kube.Client, items []SetItem, onStep func(types.Upda
 		if !cp.turnOn {
 			continue
 		}
-		if _, err := patchDSCComponent(c, cp.key, cp.fc.OnState(), "", true); err != nil {
+		if _, err := patchDSCComponentAt(c, plans[0].reviewed(), cp.key, cp.fc.OnState(), "", true); err != nil {
 			return m.Fail("prerequisites", fmt.Sprintf("The API server rejects setting %s to %s in the DataScienceCluster: %v. Nothing was changed.%s", cp.key, cp.fc.OnState(), err, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dry run failed")
 		}
 	}
@@ -288,7 +288,7 @@ func RunPrerequisitesSet(c *kube.Client, items []SetItem, onStep func(types.Upda
 			rec = next
 			return nil
 		}
-		if r, err := turnOnComponents(m, u.componentPlans(), plans[0].dscName, correct); r != nil || err != nil {
+		if r, err := turnOnComponents(m, u.componentPlans(), plans[0].reviewed(), correct); r != nil || err != nil {
 			return r, err
 		}
 	}

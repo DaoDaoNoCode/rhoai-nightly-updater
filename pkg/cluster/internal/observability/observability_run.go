@@ -694,9 +694,14 @@ func teardown(m *serving.Run) (*types.OperationResponse, error) {
 		case s3.State.Terminating:
 			going := fmt.Sprintf("Namespace %s is being deleted, so SeaweedFS user %s and bucket %s go with this tool's S3 storage", storage.S3Namespace, nm.User, nm.Bucket)
 			seen, notes = append(seen, going), append(notes, going+".")
+		case s3.DataPVC:
+			// SeaweedFS keeps the user and bucket on its data PVC, so a
+			// Repair of the S3 storage brings them back: the record that
+			// names them stays until they are deleted or the PVC is gone.
+			return m.Fail(StepStorage, fmt.Sprintf("%s. SeaweedFS is not deployed in namespace %s (no Deployment %s), but its data PVC %s remains, and SeaweedFS user %s and bucket %s are kept on it: they come back when the S3 storage is repaired. Repair the S3 storage on the Environment page so Clean up can delete them, or remove the S3 storage (its PVC goes with it), then Clean up again.", strings.Join(seen, "; "), storage.S3Namespace, storage.S3Deployment, storage.S3DataPVC, nm.User, nm.Bucket), "not_ready", "s3 storage not deployed")
 		default:
-			left := fmt.Sprintf("SeaweedFS is not deployed in namespace %s (no Deployment %s), so SeaweedFS user %s and bucket %s could not be checked or deleted", storage.S3Namespace, storage.S3Deployment, nm.User, nm.Bucket)
-			seen, notes = append(seen, left), append(notes, left+".")
+			gone := fmt.Sprintf("SeaweedFS is not deployed in namespace %s and its data PVC %s is gone, so SeaweedFS user %s and bucket %s are gone with it", storage.S3Namespace, storage.S3DataPVC, nm.User, nm.Bucket)
+			seen, notes = append(seen, gone), append(notes, gone+".")
 		}
 		m.Step(StepStorage, "success", strings.Join(seen, "; ")+".")
 	}

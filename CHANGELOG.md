@@ -730,6 +730,37 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **MaaS Set up no longer offers recording user IDs while their setting is
+  unknown.** When the MaasTenantConfig could not be read, the status row
+  said "User IDs: unknown", but the Set up dialog still offered (and could
+  send) Record user IDs. The checkbox is now disabled while the setting
+  cannot be read, with the read error as the reason.
+- **A project's pipeline server is offered and set up only behind its
+  storage's network policy as set up.** The check that a project's S3
+  storage can serve a pipeline server looked at who owns NetworkPolicy
+  `nightly-s3-ingress`, not at its rules, so a policy widened in place (or
+  one whose rules cannot be checked) showed "Network policy changed" next
+  to a Set up pipeline server button, and that setup ran. The status and
+  the setup now use the same check, which also needs the policy's rules as
+  setup applies them; the setup says what is wrong with the policy, and
+  Repair of the storage applies it again.
+- **Observability Clean up keeps its record while the usage-logs user and
+  bucket can come back.** With namespace `seaweedfs` there but no SeaweedFS
+  Deployment, Clean up said it could not check the SeaweedFS user and
+  bucket, finished, and removed the record that names them; SeaweedFS keeps
+  them on its data PVC `seaweedfs-data`, so a Repair brought them back with
+  nothing left to clean them up. Clean up now stops while that PVC is there
+  (or cannot be read) and keeps the record: Repair the S3 storage so Clean
+  up can delete them, or remove the S3 storage, then Clean up again.
+  Without the PVC they are gone with it, and Clean up finishes.
+- **Set up of a feature's prerequisites no longer changes a
+  DataScienceCluster replaced since its check.** Set up checks the
+  DataScienceCluster (Argo CD ownership, the components' states), then reads
+  it again right before each write, also after a conflict. A
+  DataScienceCluster deleted and created again in between was patched
+  without that check. Set up now stops with a conflict when the one it
+  reads is not the one it checked (another UID), before it records or
+  changes anything in it; Set up again checks the new one.
 - **The MaaS tab no longer offers Set up when GatewayClass
   `openshift-default` belongs to another controller.** Setup refuses such a
   class, but the status did not check it, so the tab offered a Set up that
@@ -2402,6 +2433,18 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Security
 
+- **Model setup takes a model off a gateway that does not check tokens.**
+  When a model set up through a gateway also answered a request without a
+  token, setup failed but left it reachable by anyone. Setup now asks again
+  for up to a minute (a refusal in that time is a pass: the gateway's
+  authentication was still being set up); if it still answers, setup
+  removes the route from the model it just applied, so the model answers
+  only inside the cluster, and says what a further request without a token
+  got. The model, its token and the project's place on the gateway stay;
+  the operation still fails, and the message says to fix the gateway's
+  AuthPolicy and set the model up again. A model replaced meanwhile is not
+  changed. The Check and the status only report it and point to Set up
+  again inside the cluster.
 - **A user's reads no longer show what the ServiceAccount read.** Every
   read client of a user who is not a cluster-admin is now marked as theirs,
   as their project actions are. So the Environment status of their project

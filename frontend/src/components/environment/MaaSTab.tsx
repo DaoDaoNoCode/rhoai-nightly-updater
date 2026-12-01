@@ -562,12 +562,20 @@ const PortalRow: React.FC<{ p: MaaSPortal; reason: string | null; readOnly: bool
   );
 };
 
-/** What Set up's usage-logs checkboxes start as: ticked when the S3 storage allows them; user IDs unticked. */
-export function maasSetupChoices(p: Extract<Pending, { kind: "setup-maas" }>, m: MaaSStatus | null): { offer: boolean; usageLogs: boolean; captureUser: boolean; offerCapture: boolean } {
+/**
+ * What Set up's usage-logs checkboxes start as: ticked when the S3 storage allows them; user IDs unticked.
+ * While the user IDs setting cannot be read (captureUserError) it may be on already, so recording them
+ * cannot be chosen: captureBlockedReason says why.
+ */
+export function maasSetupChoices(p: Extract<Pending, { kind: "setup-maas" }>, m: MaaSStatus | null): { offer: boolean; usageLogs: boolean; captureUser: boolean; offerCapture: boolean; captureBlockedReason?: string } {
   const u = m?.usageLogs;
   const offer = !!u && u.state === "missing";
   const usageLogs = offer && (p.usageLogs ?? !u?.setUpBlockedReason) && !u?.setUpBlockedReason;
   const offerCapture = !!u && !u.captureUser && (usageLogs || u.state !== "missing");
+  if (offerCapture && u.captureUserError) {
+    const captureBlockedReason = `Whether user IDs are recorded is unknown: ${u.captureUserError.replace(/\.$/, "")}. They may be recorded already, so this cannot be chosen until the setting can be read.`;
+    return { offer, usageLogs, captureUser: false, offerCapture, captureBlockedReason };
+  }
   return { offer, usageLogs, captureUser: offerCapture && !!p.captureUser, offerCapture };
 }
 
@@ -745,8 +753,8 @@ export function maasConfirm(pending: Pending, m: MaaSStatus | null, setPending?:
             )}
             {ch.offerCapture && (
               <StackItem>
-                <Checkbox id="maas-setup-capture-user" label="Record user IDs for per-user usage (My Usage)" isChecked={ch.captureUser}
-                  onChange={(_e, v) => setPending?.({ ...pending, captureUser: v })} description={CAPTURE_USER_EFFECT} />
+                <Checkbox id="maas-setup-capture-user" label="Record user IDs for per-user usage (My Usage)" isChecked={ch.captureUser} isDisabled={!!ch.captureBlockedReason}
+                  onChange={(_e, v) => setPending?.({ ...pending, captureUser: v })} description={ch.captureBlockedReason ?? CAPTURE_USER_EFFECT} />
               </StackItem>
             )}
           </Stack>

@@ -1751,6 +1751,13 @@ func (m *modelsRun) setupModelReady(s *modelsSetup) (*types.OperationResponse, e
 			rec = mp.rec
 		}
 		check := checkModelCall(c, mp.project, mp.entry.Name, rec, func(line string) { m.step("callable", "running", line) })
+		if check.Result == "unauthenticated" {
+			m.step("callable", "running", fmt.Sprintf("It answered a request without a token; asking again for up to %s before taking it off the gateway", ClockText(unauthenticatedConfirmWindow)))
+			check = closeOpenModel(c, mp.project, mp.entry.Name, mp.current.UID, mp.entry.Type, gatewayKey(mp.exp.gwNS, mp.exp.gwName), mp.exp.toolGateway, check)
+			if check.Result == "unauthenticated" && strings.Contains(check.Message, "Setup took it off the gateway") {
+				return m.fail("callable", check.Message, "not_callable", "model not callable (unauthenticated, taken off the gateway)")
+			}
+		}
 		if !check.OK && check.Result != "not-checked" {
 			return m.fail("callable", callFailureWords(fmt.Sprintf("%s is ready in %s", mp.entry.DisplayName, mp.project), check)+" It stays set up; check again on the Models tab after fixing the cause.", "not_callable", "model not callable ("+check.Result+")")
 		}

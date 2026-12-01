@@ -29,13 +29,15 @@ import (
 // filer, S3 gateway and admin UI) in its own namespace. Storage that earlier
 // versions set up in namespace minio is handled in s3_legacy.go.
 const (
-	S3Namespace     = "seaweedfs"
-	s3Bucket        = "pipelines"
-	s3Service       = "seaweedfs-s3"
-	S3Secret        = "seaweedfs-s3-credentials"
-	s3AdminRoute    = "seaweedfs-admin"
-	S3Deployment    = "seaweedfs"
-	s3PVC           = "seaweedfs-data"
+	S3Namespace  = "seaweedfs"
+	s3Bucket     = "pipelines"
+	s3Service    = "seaweedfs-s3"
+	S3Secret     = "seaweedfs-s3-credentials"
+	s3AdminRoute = "seaweedfs-admin"
+	S3Deployment = "seaweedfs"
+	s3PVC        = "seaweedfs-data"
+	// S3DataPVC is the data PVC's name, for messages of other packages.
+	S3DataPVC       = s3PVC
 	s3NetworkPolicy = "seaweedfs-ingress"
 	s3Container     = "seaweedfs"
 	s3AppLabel      = "seaweedfs"
@@ -667,13 +669,18 @@ func S3Status(c *kube.Client) types.ResourceState {
 }
 
 // S3Observed is what a read of the S3 storage saw: its status, whether
-// namespace seaweedfs exists, and the error of a read of the namespace or
-// the SeaweedFS Deployment that failed (nil when both were read; a 404 is
-// a read). A failed read leaves Deployed false without saying the storage
-// is gone.
+// namespace seaweedfs exists, and the error of a read of the namespace, the
+// SeaweedFS Deployment or (without the Deployment) its PVCs that failed
+// (nil when they were read; a 404 is a read). A failed read leaves Deployed
+// false without saying the storage is gone. DataPVC is whether the data PVC
+// seaweedfs-data exists, read only when the namespace exists, is not being
+// deleted, and has no SeaweedFS Deployment: SeaweedFS keeps its filer
+// metadata (IAM identities, buckets) and objects on it, so a Repair finds
+// them again.
 type S3Observed struct {
 	State           types.ResourceState
 	NamespaceExists bool
+	DataPVC         bool
 	ReadErr         error
 }
 
@@ -681,6 +688,14 @@ type S3Observed struct {
 func ObserveS3(c *kube.Client) S3Observed {
 	var o S3Observed
 	o.State, _, _ = s3StatusAndEndpoints(c, &o)
+	if o.ReadErr == nil && o.NamespaceExists && !o.State.Terminating && !o.State.Deployed {
+		// Whoever owns it: the data on it is SeaweedFS's either way.
+		_, found, err := findPVC(c, S3Namespace, s3PVC)
+		if err != nil {
+			o.ReadErr = fmt.Errorf("list the PVCs in namespace %s: %w", S3Namespace, err)
+		}
+		o.DataPVC = found
+	}
 	return o
 }
 
