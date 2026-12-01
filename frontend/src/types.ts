@@ -761,6 +761,8 @@ export interface LegacyStorageState {
    * project's editor): Migrate storage moves one only when the user confirms its project (confirmProjects).
    */
   unrecorded?: string[] | null;
+  /** Why Migrate storage cannot copy from the old storage now (its server is not running, or none is left); the run refuses on the same rule. */
+  migrateBlockedReason?: string;
   /** Why the old storage cannot be removed yet. */
   removeBlockedReason?: string;
   /** True when namespace minio carries this tool's label and the tool wrote it: removing the old storage offers to delete it. */

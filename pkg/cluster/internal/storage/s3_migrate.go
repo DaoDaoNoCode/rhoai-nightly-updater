@@ -531,15 +531,40 @@ func Migrate(c *kube.Client, opts MigrateOptions, onStep func(types.UpdateStepEv
 	return m.migrate(legacy, dspas, opts.ConfirmProjects)
 }
 
+// legacySourceProblem says why the old storage's objects cannot be copied
+// ("" when its server runs), and the Deployment to start again ("" when no
+// server is left). Migrate storage refuses on it (sourceReady), and the
+// status gives it as why Migrate storage is not available
+// (MigrateBlockedReason): one rule for both.
+func legacySourceProblem(legacy *Legacy) (why, deployment string) {
+	switch {
+	case legacy.Server == "":
+		return fmt.Sprintf("No server runs in namespace %s any more, so its objects cannot be copied.", LegacyNamespace), ""
+	case !legacy.Ready:
+		return fmt.Sprintf("%s in namespace %s is not running, so its objects cannot be copied.", legacy.Server, LegacyNamespace), map[string]string{"SeaweedFS": S3Deployment, "MinIO": legacyMinIODeployment}[legacy.Server]
+	}
+	return "", ""
+}
+
+// MigrateBlocked is why Migrate storage cannot copy from the old storage
+// now, as the status says it ("" when it can).
+func MigrateBlocked(legacy *Legacy) string {
+	why, deployment := legacySourceProblem(legacy)
+	if why == "" || deployment == "" {
+		return why
+	}
+	return fmt.Sprintf("%s Start it again (Deployment %s), then use Migrate storage.", why, deployment)
+}
+
 // sourceReady checks that the old storage's server can be copied from and
 // reads its keys.
 func (m *migrateRun) sourceReady(legacy *Legacy, step string) (S3Keys, *types.OperationResponse) {
-	switch {
-	case legacy.Server == "":
-		resp, _ := m.fail(step, fmt.Sprintf("No server runs in namespace %s any more, so its objects cannot be copied. Nothing was changed, and a retry gives the same result while no server runs there.", LegacyNamespace), "prerequisites", "no server")
+	switch why, deployment := legacySourceProblem(legacy); {
+	case why != "" && deployment == "":
+		resp, _ := m.fail(step, why+" Nothing was changed, and a retry gives the same result while no server runs there.", "prerequisites", "no server")
 		return S3Keys{}, resp
-	case !legacy.Ready:
-		resp, _ := m.fail(step, fmt.Sprintf("%s in namespace %s is not running, so its objects cannot be copied. Nothing was changed. Start it again (Deployment %s), then retry.", legacy.Server, LegacyNamespace, map[string]string{"SeaweedFS": S3Deployment, "MinIO": legacyMinIODeployment}[legacy.Server]), "prerequisites", "server not ready")
+	case why != "":
+		resp, _ := m.fail(step, fmt.Sprintf("%s Nothing was changed. Start it again (Deployment %s), then retry.", why, deployment), "prerequisites", "server not ready")
 		return S3Keys{}, resp
 	}
 	keys, err := readLegacyKeys(m.c)

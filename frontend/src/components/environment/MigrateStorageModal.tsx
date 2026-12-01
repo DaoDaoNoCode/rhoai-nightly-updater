@@ -182,7 +182,7 @@ export const MigrateStorageModal: React.FC<{
   // The action until a run starts, and again after a failure (the outcome says why).
   const showAction = !!legacy && !ownRun?.running && !succeeded;
   const showPlan = showAction && !finished;
-  const blocked = baseReason ?? (stage === "remove" ? legacy?.removeBlockedReason || null : null);
+  const blocked = baseReason ?? (stage === "remove" ? legacy?.removeBlockedReason || null : stage === "migrate" ? legacy?.migrateBlockedReason || null : null);
   const outcome = ownRun ? migrateOutcome(ownRun) : null;
   return (
     <Modal aria-labelledby={titleId} variant={ModalVariant.medium} isOpen={isOpen} onClose={onClose}>

@@ -1,0 +1,65 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { QuickResourceCreator } from "../QuickResourceCreator";
+import { stubApi } from "../../test/apiStub";
+import type { LegacyStorageState, ResourceState, ResourcesStatus } from "../../types";
+
+// rc.2: actions the server refuses in the state the page shows are not offered; the reason is the server's.
+
+const none: ResourceState = { deployed: false, ready: false, managedByTool: false, message: "Not deployed" };
+const dspa: ResourceState = { deployed: true, ready: true, managedByTool: true, namespace: "dev", name: "dspa", message: "Running", uiRoute: "https://dash/dev" };
+const legacy: LegacyStorageState = { namespace: "minio", server: "SeaweedFS", ready: true, endpoint: "minio-service.minio.svc:9000", objects: ["Deployment seaweedfs"], stage: "migrate", namespaceDeletable: false, usedBy: ["dev/dspa"] };
+const statusOf = (over: Partial<ResourcesStatus>): ResourcesStatus => ({ minio: none, mlflow: none, pipelineServers: [], ...over });
+
+function renderAt(path: string) {
+  return render(<MemoryRouter initialEntries={[path]}><QuickResourceCreator mutateBlocker={null} readBlocker={null} /></MemoryRouter>);
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/** The disabled reason a TooltipButton shows on hover. */
+async function reasonOf(button: HTMLElement): Promise<string> {
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  fireEvent.mouseEnter(button);
+  const tip = await screen.findByRole("tooltip");
+  const text = tip.textContent ?? "";
+  fireEvent.mouseLeave(button);
+  return text;
+}
+
+describe("A1/B6: Migrate storage while the old storage's server does not run", () => {
+  const notRunning = "SeaweedFS in namespace minio is not running, so its objects cannot be copied. Start it again (Deployment seaweedfs), then use Migrate storage.";
+
+  it("disables Migrate storage with the server's reason, and the banner does not say the servers keep working", async () => {
+    stubApi({ "/api/resources/status": statusOf({ minio: { ...none, namespace: "seaweedfs", migrationPending: true }, legacyStorage: { ...legacy, ready: false, migrateBlockedReason: notRunning }, pipelineServers: [dspa] }), "/api/resources/projects": { projects: ["dev"] } });
+    renderAt("/test-resources?tab=storage");
+    const migrate = await screen.findByRole("button", { name: "Migrate storage" });
+    expect(await reasonOf(migrate)).toBe(notRunning);
+    const banner = screen.getByText("Your pipeline data is in storage from an earlier version").closest(".pf-v6-c-alert") as HTMLElement;
+    expect(banner).not.toHaveTextContent("keep working on the old storage");
+    expect(banner).toHaveTextContent("Pipeline servers still on the old storage cannot reach their artifacts while SeaweedFS there is not running.");
+    expect(banner).toHaveTextContent(`Migrate storage is not available now: ${notRunning}`);
+  });
+
+  it("no server left: says so", async () => {
+    const gone = "No server runs in namespace minio any more, so its objects cannot be copied.";
+    stubApi({ "/api/resources/status": statusOf({ minio: { ...none, namespace: "seaweedfs", migrationPending: true }, legacyStorage: { ...legacy, server: undefined, ready: false, migrateBlockedReason: gone }, pipelineServers: [dspa] }), "/api/resources/projects": { projects: ["dev"] } });
+    renderAt("/test-resources?tab=storage");
+    const migrate = await screen.findByRole("button", { name: "Migrate storage" });
+    expect(await reasonOf(migrate)).toBe(gone);
+    const banner = screen.getByText("Your pipeline data is in storage from an earlier version").closest(".pf-v6-c-alert") as HTMLElement;
+    expect(banner).toHaveTextContent("no server runs there any more");
+  });
+
+  it("a running old server: Migrate storage stays offered, and the servers keep working", async () => {
+    stubApi({ "/api/resources/status": statusOf({ minio: { ...none, namespace: "seaweedfs", migrationPending: true }, legacyStorage: legacy, pipelineServers: [dspa] }), "/api/resources/projects": { projects: ["dev"] } });
+    renderAt("/test-resources?tab=storage");
+    const migrate = await screen.findByRole("button", { name: "Migrate storage" });
+    expect(migrate).not.toHaveAttribute("aria-disabled", "true");
+    const banner = screen.getByText("Your pipeline data is in storage from an earlier version").closest(".pf-v6-c-alert") as HTMLElement;
+    expect(within(banner).getByText(/keep working on the old storage meanwhile/)).toBeInTheDocument();
+  });
+});

@@ -730,6 +730,14 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Migrate storage is not offered while the old storage's server does not
+  run.** With the earlier version's SeaweedFS or MinIO in namespace `minio`
+  stopped (or gone), the S3 storage tab offered Migrate storage, which then
+  refused at once, and its banner said the pipeline servers kept working on
+  the old storage. The status now gives the run's own reason (one rule for
+  both), Migrate storage is disabled with it, and the banner says that
+  pipeline servers on the old storage cannot reach their artifacts while its
+  server is not running.
 - **A project recipe no longer offers MLflow sample data while MLflow is not
   available.** On the Environment page, Run a recipe in this project offered
   the MLflow sample data step while MLflow was not deployed (or not ready),
