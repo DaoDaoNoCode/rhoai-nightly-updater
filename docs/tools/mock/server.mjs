@@ -301,7 +301,7 @@ function removeModel(project, name) {
 
 /** POST /api/resources/models/stream (pkg/cluster RunModels). */
 async function modelsStream(req, res) {
-  const { action, gateway = false, project, releasedImage = false, model = "qwen35-0-8b", exposure = "default-gateway" } = await body(req);
+  const { action, gateway = false, project, releasedImage = false, model = "qwen35-0-8b", exposure: asked } = await body(req);
   const display = F.MODEL_CATALOG.find((c) => c.name === model)?.displayName ?? model;
   beginOperation("models", "Models", action === "allow" ? `allow project ${project} on the inference gateway` : `${action} ${[gateway ? "inference gateway" : "", project ? `model ${model} in ${project}` : ""].filter(Boolean).join(", ")}`);
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
@@ -380,6 +380,12 @@ async function modelsStream(req, res) {
       done.push("The inference gateway is set up.");
     }
     if (project) {
+      // A setup over this tool's model keeps how it is reached (pkg/cluster
+      // planModelExposure); reached through MaaS, it is published only when
+      // its publication is missing (planModel), and always when it is new.
+      const prev = (m.items ?? []).find((i) => i.namespace === project && i.name === model && i.managedByTool !== false);
+      const exposure = prev?.exposure ?? asked ?? "default-gateway";
+      const publish = exposure === "maas" && (!prev || !(world.maas.items ?? []).some((i) => i.namespace === project && i.name === model && i.published));
       send({ step: "model", status: "running", message: `Creating ${display} in ${project} (the newest released Red Hat vLLM CPU image 3.5.3)` });
       const others = (i) => i.namespace !== project || i.name !== model;
       m.items = [...(m.items ?? []).filter(others), F.modelStates.startingAs(model, project)];
@@ -391,19 +397,19 @@ async function modelsStream(req, res) {
       m.items = [...m.items.filter(others), model !== "qwen35-0-8b" ? F.modelStates.readyAs(model, project) : releasedImage || m.imagePlan === "released" ? F.modelStates.released(project) : F.modelStates.ready(project)];
       const users = m.items.filter((i) => i.managedByTool !== false).map((i) => `${i.namespace}/${i.name}`);
       if (world.resources.inferenceGateway?.managedByTool) world.resources.inferenceGateway = F.gatewayStates.ready(users);
-      if (exposure === "maas") {
+      if (publish) {
         // Published as part of its setup (pkg/cluster publishToMaaS).
         send({ step: "model-ready", status: "success", message: "The model's server runs; publishing it to MaaS gives it its route." });
         send({ step: "publish", status: "running", message: "Publishing the model to MaaS (its route is on the MaaS gateway alone)" });
         await nextStep();
         send({ step: "publish", status: "success", message: `${model} in '${project}' is published to MaaS under subscription rhoai-nightly-updater-subscription.` });
       } else {
-        send({ step: "model-ready", status: "success", message: `Ready at https://inference.apps.example-cluster.example.com/${project}/${model}.` });
+        send({ step: "model-ready", status: "success", message: `Ready at ${prev?.url ?? `https://inference.apps.example-cluster.example.com/${project}/${model}`}.` });
       }
       send({ step: "callable", status: "running", message: "Calling the model once, as a user would" });
       await nextStep();
       const msg = `Answers requests: a request for model "${model}" got 200.`;
-      m.items = m.items.map((i) => (i.namespace === project && i.name === model ? F.routed(i, { exposure }) : i));
+      m.items = m.items.map((i) => (i.namespace === project && i.name === model ? { ...F.routed(i, { exposure }), ...(prev?.gateway ? { gateway: prev.gateway } : {}) } : i));
       if (exposure === "maas") {
         F.setMaaSPublished(world.resources, project, model, true, { maasOnlySetup: true });
         const others = (world.maas.items ?? []).filter((i) => i.namespace !== project || i.name !== model);
