@@ -130,20 +130,6 @@ func (e *UnsentRequestError) Error() string {
 	return "this updater did not send the request (" + e.Reason + "); nothing was changed. This is a bug in the updater"
 }
 
-// WriteNotApplied reports whether a write to one object (create, update or
-// patch) that failed with err is known not to have been applied: this
-// updater did not send it (UnsentRequestError), or the API server answered
-// with a status that refuses a request before it is applied
-// (refusedBeforeApplied, as Changes counts it). A 5xx, a timeout or a lost
-// connection may have been applied: false.
-func WriteNotApplied(err error) bool {
-	if _, ok := errors.AsType[*UnsentRequestError](err); ok {
-		return true
-	}
-	ke, ok := errors.AsType[*K8sError](err)
-	return ok && refusedBeforeApplied(http.MethodPatch, "", ke.Status)
-}
-
 // RefusedBy names who refused a request that failed with err: this
 // updater, which did not send it (UnsentRequestError), or the API server.
 func RefusedBy(err error) string {
@@ -172,18 +158,18 @@ func IsDryRun(method string, u *url.URL, body []byte) bool {
 	return u.Query().Get("dryRun") == "All"
 }
 
-// WriteRefused reports whether a write to one object that failed with err
-// was not applied: this updater did not send it (UnsentRequestError), or
-// the API server refused it before storage (refusedBeforeApplied). A 5xx,
-// a timeout or no answer at all may have been applied: false.
+// WriteRefused reports whether a write to one object (create, update or
+// patch) that failed with err is known not to have been applied: this
+// updater did not send it (UnsentRequestError), or the API server answered
+// with a status that refuses a request before storage
+// (refusedBeforeApplied, as Changes counts it). A 5xx, a timeout or a lost
+// connection may have been applied: false. RefusedBy names who refused it.
 func WriteRefused(err error) bool {
 	if _, ok := errors.AsType[*UnsentRequestError](err); ok {
 		return true
 	}
-	if e, ok := errors.AsType[*K8sError](err); ok {
-		return refusedBeforeApplied(http.MethodPatch, "", e.Status)
-	}
-	return false
+	ke, ok := errors.AsType[*K8sError](err)
+	return ok && refusedBeforeApplied(http.MethodPatch, "", ke.Status)
 }
 
 // refusedBeforeApplied reports whether a write the API server answered

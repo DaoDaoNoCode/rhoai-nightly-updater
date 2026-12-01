@@ -49,11 +49,11 @@ func maasPublished(c *kube.Client) (maasToolSub, []MaaSPub, string, string) {
 
 // maasApplyNotApplied: the real apply of applyMaaSObject failed with err
 // before anything was written: the API server refused it
-// (kube.WriteNotApplied), the object is not this tool's, or it kept
+// (kube.WriteRefused), the object is not this tool's, or it kept
 // changing between reads. Any other failure may have been applied.
 func maasApplyNotApplied(err error) bool {
 	_, foreign := errors.AsType[*envkit.ForeignObjectError](err)
-	return foreign || errors.Is(err, envkit.ErrObjectChanged) || kube.WriteNotApplied(err)
+	return foreign || errors.Is(err, envkit.ErrObjectChanged) || kube.WriteRefused(err)
 }
 
 // changeLimit sets the token limit of the published model name in project.
@@ -202,7 +202,7 @@ func (m *Run) setSubscriptionPriority() (*types.OperationResponse, error) {
 		if kube.IsK8sConflict(err) {
 			return m.Fail("priority", desc+" changed since it was read, so it was not changed. Run it again.", "conflict", "subscription changed")
 		}
-		if !kube.WriteNotApplied(err) {
+		if !kube.WriteRefused(err) {
 			return m.Fail("priority", fmt.Sprintf("Failed to update %s: %v. Whether its priority changed is unknown: the MaaS tab shows it once it reads it again, and running it again is safe.", desc, err), MaaSWriteCode(err), "patch failed")
 		}
 		return m.Fail("priority", fmt.Sprintf("Failed to update %s: %v. Its priority is unchanged; run it again to retry.", desc, err), MaaSWriteCode(err), "patch failed")
