@@ -822,6 +822,31 @@ func ModelItems(c *kube.Client, models []LLMISvcObject, visible map[string]bool,
 // KServeComponent is the DataScienceCluster component that serves models.
 var KServeComponent = envkit.FeatureComponent{Feature: "Model serving (KServe)", Keys: []string{"kserve"}}
 
+// KServeStartingWords: KServe's dependency check has not run yet.
+const KServeStartingWords = "KServe is still starting: it has not finished checking what LLMInferenceServices need. Try again in a few minutes."
+
+// DependencyCheckStarting: the DataScienceCluster condition typ (one of
+// KServe's dependency checks) says that the KServe module has not reported
+// it yet, not that something is missing. RHOAI's operator sets it False
+// with reason AwaitingReadiness ("Submodule is enabled (Managed) but the
+// module operator has not reported its status yet") while the module's own
+// condition is missing (opendatahub-operator modules_controller_actions.go,
+// mirrorSubmoduleConditions); the message is matched too.
+func DependencyCheckStarting(dsc map[string]any, typ string) bool {
+	status, _ := dsc["status"].(map[string]any)
+	conds, _ := status["conditions"].([]any)
+	for _, raw := range conds {
+		cond, _ := raw.(map[string]any)
+		if t, _ := cond["type"].(string); t != typ {
+			continue
+		}
+		reason, _ := cond["reason"].(string)
+		msg, _ := cond["message"].(string)
+		return reason == "AwaitingReadiness" || strings.Contains(strings.ToLower(msg), "has not reported its status yet")
+	}
+	return false
+}
+
 // llmDependencies reads the DataScienceCluster condition that says whether
 // LLMInferenceService's dependencies are met: "True", "False" or "" (not
 // reported: unknown), with its message.
@@ -856,6 +881,9 @@ func ModelsBlock(dsc rhoai.DSCRead) (*types.ComponentBlock, string) {
 	// a model that needs it says so.
 	if deps == "False" && onlyConnectivityLinkMissing(msg) {
 		return nil, deps
+	}
+	if deps == "False" && DependencyCheckStarting(dsc.Object, LLMDependenciesCondition) {
+		return &types.ComponentBlock{Component: "kserve", Reason: KServeStartingWords}, deps
 	}
 	if deps == "False" {
 		meta, _ := dsc.Object["metadata"].(map[string]any)
