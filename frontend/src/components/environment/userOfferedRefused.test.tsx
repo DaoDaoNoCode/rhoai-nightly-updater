@@ -207,7 +207,7 @@ describe("a user's models", () => {
     expect(await within(models).findByText("No models in team-a. Deploy a small CPU model of this tool's catalog here, or add one in the RHOAI dashboard.")).toBeInTheDocument();
   });
 
-  it("disables Deploy for a model in the project that the setup here refuses, with why", async () => {
+  it("opens Deploy on a model the setup accepts, and disables it for one the setup here refuses, with why", async () => {
     stubUserApi({
       "/api/resources/status": () => jsonResponse(withQwen({ exposure: "default-gateway" })),
       "/api/resources/models/exposures": () => jsonResponse(INTERNAL),
@@ -218,11 +218,13 @@ describe("a user's models", () => {
     await waitFor(() => expect(deploy).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(deploy);
     const dialog = await screen.findByRole("dialog", { name: "Deploy a model in team-a" });
+    // The catalog's default (qwen) is refused here: it opens on the first model the setup accepts, ready to deploy.
+    expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("smollm2-135m-instruct");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled());
+    // Choosing the refused model disables Deploy, with why.
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "qwen35-0-8b" } });
     expect(await within(dialog).findByText("qwen35-0-8b in team-a is reached through a gateway, which a cluster-admin manages.")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled();
-    // Another model of the catalog is not in the project: offered.
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "smollm2-135m-instruct" } });
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled());
   });
 
   it("does not offer the recipe's model step a model in the project that the step would refuse", async () => {

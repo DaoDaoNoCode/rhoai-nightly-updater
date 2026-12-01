@@ -1019,7 +1019,9 @@ install shows "deployment is out of date" until it is redeployed.
   the project in a shape their setup refuses (not this tool's, being
   deleted, published to Models as a Service, reached through a gateway, or
   with token authentication on): Deploy is now disabled with the setup's
-  reason, and the recipe's choice is disabled with it. The delete's
+  reason, and the recipe's choice is disabled with it; the dialog opens on
+  the first model the user may deploy that the setup accepts, as the
+  recipe's choice does, not on a refused catalog default. The delete's
   confirmation names the token Secret and ServiceAccount when this tool made
   them, instead of "its token objects if it has them", and "Deploy a small
   CPU model of this tool's catalog here" is said only while Deploy a model is

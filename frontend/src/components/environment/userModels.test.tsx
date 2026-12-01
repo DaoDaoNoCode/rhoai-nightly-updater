@@ -181,12 +181,14 @@ describe("a user's models", () => {
   });
 
   it("opens on the catalog's default when it is allowed, or when no model is", async () => {
+    // The default is not in the project here (the fixture's qwen is reached through a gateway, which the setup refuses).
+    const status = projectStatus("team-a");
     for (const allowed of [["qwen35-0-8b", "smollm2-135m-instruct"], []]) {
       const caps = perModelCaps();
       caps.actions["models.setup"] = { ...caps.actions["models.setup"], allowed: allowed.length > 0,
         targets: Object.fromEntries(CATALOG.map((m) => [m.name, allowed.includes(m.name) ? { allowed: true, missing: [] } : { allowed: false, missing: ["x"], reason: QWEN_DENIED, code: "missing_permissions" }])) };
       stubUserApi({
-        "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: CATALOG }),
+        "/api/resources/status": () => jsonResponse({ ...status, models: status.models?.filter((m) => m.name !== "qwen35-0-8b"), modelCatalog: CATALOG }),
         "/api/resources/models/exposures": () => jsonResponse(exposures()),
         "/api/resources/projects/capabilities": () => jsonResponse(caps),
       });
