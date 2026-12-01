@@ -45,13 +45,11 @@ import (
 //     Its namespace is left to the component's default (it cannot change
 //     while Managed).
 //   - Models: kserve Managed, and the cert-manager Operator for Red Hat
-//     OpenShift, which KServe checks for (red-hat-data-services/kserve
-//     rhoai-3.6 kserve-module/pkg/kservemodule/dependencies.go, the
-//     subscription dependencies behind KserveLLMInferenceServiceDependencies).
-//     KServe also checks for Red Hat Connectivity Link; whether a model needs
-//     it, and a gateway, depends on how the model is routed, so it is not
-//     part of this plan (the MaaS tab installs it). A routing choice adds
-//     its operators to featureSetup.operators.
+//     OpenShift, which RHOAI's component requirements list for KServe and
+//     which KServe's dependency check names (serving.DependencyInstalls,
+//     models_dependencies.go: on OpenShift that check is informational).
+//     Red Hat Connectivity Link only for a model reached through a gateway
+//     or MaaS: a routing choice adds its operators to featureSetup.operators.
 //   - Playground: ogx and dashboard Managed (its models come from the
 //     Models and MaaS tabs).
 //
@@ -61,26 +59,6 @@ import (
 // field (the API server gives a field to whoever last set it) and nothing
 // on the cluster uses the component. Operators are never removed: other
 // features share them.
-
-// certManagerOperator is the cert-manager Operator for Red Hat OpenShift as
-// odh-gitops installs it (opendatahub-io/odh-gitops at 72ffa08,
-// components/operators/cert-manager: Namespace cert-manager-operator,
-// OperatorGroup cert-manager-operator without a spec, Subscription
-// openshift-cert-manager-operator from redhat-operators with automatic
-// approval). The channel is the package's default (stable-v1 when this was
-// written). The operator makes its operand, CertManager/cluster, itself.
-// Its CSV declares AWS token auth (a role ARN the console asks for), which
-// is optional: RHOAI uses self-signed and CA issuers only, so no role is
-// set. An install found elsewhere (the console puts it in
-// cert-manager-operator with an own-namespace OperatorGroup named after the
-// package) is used as it is. cert-manager.io served with a cert-manager
-// Deployment but no CSV is a cert-manager not installed by OLM: KServe does
-// not count it, and a second one would fight it, so setup refuses.
-var certManagerOperator = envkit.OperatorSpec{ID: "cert-manager", Title: "cert-manager Operator for Red Hat OpenShift", Pkg: "openshift-cert-manager-operator",
-	SubName: "openshift-cert-manager-operator", SubNames: []string{"openshift-cert-manager-operator"}, Namespace: "cert-manager-operator",
-	Source: "redhat-operators", Group: "cert-manager-operator", API: certManagerGroup, Controller: "cert-manager"}
-
-const certManagerGroup = "cert-manager.io"
 
 // dashboardComponent is the RHOAI dashboard, whose gen-ai API runs the
 // playground.
@@ -103,10 +81,11 @@ type featureSetup struct {
 	// operators (KserveLLMInferenceServiceDependencies), waited on while it
 	// names one of operators ("" none).
 	dependency string
-	// dependencyInstalls are the operators of dependencyOperators that Set
-	// up installs when dependency names them, and without which it does
-	// not end set up; one it names that is not here is not needed for
-	// this setup (featureSetupFor decides, by how a model is reached).
+	// dependencyInstalls are the operators of serving.DependencyOperators
+	// that Set up installs when dependency names them, and without which it
+	// does not end set up; one it names that is not here is not needed for
+	// this setup (serving.DependencyInstalls decides, by how a model is
+	// reached, for Set up and a model's own setup alike).
 	dependencyInstalls []envkit.OperatorSpec
 	// kuadrant: a Kuadrant CR is made after the operators (Models routed
 	// through a gateway: featureSetupFor).
@@ -121,35 +100,28 @@ type featureSetup struct {
 }
 
 // featureSetupFor is the feature's setup for how its model is reached
-// (models only): through a gateway ("default-gateway", "gateway"), calls are
-// authenticated by Red Hat Connectivity Link, which KServe also requires
-// before it starts a model with token authentication
-// (router_preconditions_odh.go), so its operator and its Kuadrant CR are
-// added, as the MaaS docs install them (the MaaS tab's own steps). "maas"
-// needs the MaaS platform (its tab sets it up, Connectivity Link included);
+// (models only): through a gateway ("default-gateway", "gateway") or MaaS,
+// calls are authenticated by Red Hat Connectivity Link, which KServe also
+// requires before it starts a model with token authentication
+// (router_preconditions_odh.go), so its operator is added, as the MaaS docs
+// install it, and listed in the confirmation up front (KServe names it only
+// once it runs, after the plan on a fresh cluster). Through a gateway its
+// Kuadrant CR is added too; for MaaS the MaaS tab makes it (with the Ready
+// wait and Authorino TLS that need it, recorded as MaaS's), and a model is
+// reached through MaaS only once that tab has set the platform up.
 // "internal" and "" need neither.
 func featureSetupFor(id, exposure string) featureSetup {
 	fs, _ := featureSetupOf(id)
 	if id != "models" {
 		return fs
 	}
-	if exposure == serving.ExposureDefault || exposure == serving.ExposureGateway {
+	if exposure == serving.ExposureDefault || exposure == serving.ExposureGateway || exposure == serving.ExposureMaaS {
 		fs.operators = append(append([]envkit.OperatorSpec(nil), fs.operators...), serving.RHCLOperator)
-		fs.kuadrant = true
+		fs.kuadrant = exposure != serving.ExposureMaaS
 	}
-	// What KServe's dependency check names that Set up installs. cert-
-	// manager for every exposure: KServe's module needs its CRDs
-	// (kserve-module dependencies.go, severity Error). Connectivity Link
-	// only for a model reached through a gateway or MaaS: the module marks
-	// its check optional (availSeverityNone), KServe's controller needs its
-	// AuthPolicy CRD only for a model with token authentication
-	// (router_preconditions_odh.go), and live on RHOAI 3.7.0-ea.1 a new
-	// model reached inside the cluster was Ready and answered with it
-	// removed while the condition named it.
-	fs.dependencyInstalls = dependencyOperators
-	if exposure == serving.ExposureInternal || exposure == "" {
-		fs.dependencyInstalls = []envkit.OperatorSpec{certManagerOperator}
-	}
+	// What KServe's dependency check names that Set up installs: the rule a
+	// model's own setup follows too (serving.DependencyInstalls).
+	fs.dependencyInstalls = serving.DependencyInstalls(exposure)
 	return fs
 }
 
@@ -157,13 +129,13 @@ var featureSetups = []featureSetup{
 	{id: "pipelines", title: "Pipelines", components: []envkit.FeatureComponent{envkit.PipelinesComponent}},
 	{id: "mlflow", title: "MLflow", components: []envkit.FeatureComponent{envkit.MLflowComponent}},
 	{id: "model-registry", title: "Model registry", components: []envkit.FeatureComponent{envkit.ModelRegistryComponent}},
-	{id: "models", title: "Models", components: []envkit.FeatureComponent{serving.KServeComponent}, operators: []envkit.OperatorSpec{certManagerOperator}, dependency: serving.LLMDependenciesCondition},
+	{id: "models", title: "Models", components: []envkit.FeatureComponent{serving.KServeComponent}, operators: []envkit.OperatorSpec{serving.CertManagerOperator}, dependency: serving.LLMDependenciesCondition},
 	{id: "playground", title: "Playground", components: []envkit.FeatureComponent{playgroundComponent, dashboardComponent}},
 	// Distributed workloads, as the RHOAI docs set Kueue up ("Manage
 	// workloads with Kueue"): cert-manager and the Red Hat build of Kueue
 	// first, then the DataScienceCluster's kueue Unmanaged; RHOAI then
 	// creates the Kueue CR cluster, which ready waits for (kueueReady).
-	{id: "kueue", title: "Distributed workloads", components: []envkit.FeatureComponent{envkit.KueueComponent}, operators: []envkit.OperatorSpec{certManagerOperator, kueue.Operator}, operatorsFirst: true, ready: kueue.InstanceWaiting},
+	{id: "kueue", title: "Distributed workloads", components: []envkit.FeatureComponent{envkit.KueueComponent}, operators: []envkit.OperatorSpec{serving.CertManagerOperator, kueue.Operator}, operatorsFirst: true, ready: kueue.InstanceWaiting},
 }
 
 func featureSetupOf(id string) (featureSetup, bool) {
@@ -493,9 +465,9 @@ func planFeature(c *kube.Client, fs featureSetup, r clusterReads) *featurePlan {
 	}
 
 	// The operators, in order, and every operator KServe's dependency
-	// condition names as missing that this tool knows how to install
-	// (dependencyOperators), whatever the exposure: which ones KServe
-	// requires differs between RHOAI versions, so the condition decides.
+	// condition names as missing that Set up installs for this exposure
+	// (fs.dependencyInstalls): which ones KServe names differs between RHOAI
+	// versions, so the condition decides.
 	ops := fs.operators
 	if fs.dependency != "" && p.depStatus == "False" {
 		ops = withNamedDependencies(ops, components.ParseMissingDependencies(p.depMsg), fs.dependencyInstalls)
@@ -639,8 +611,8 @@ func planFeatureOperator(c *kube.Client, p *featurePlan, op envkit.OperatorSpec,
 // named, so the RBAC coverage test resolves the discovery path).
 func operatorAPIServed(c *kube.Client, op envkit.OperatorSpec) (bool, error) {
 	switch op.API {
-	case certManagerGroup:
-		return serving.GroupServed(c, certManagerGroup)
+	case serving.CertManagerGroup:
+		return serving.GroupServed(c, serving.CertManagerGroup)
 	case serving.KuadrantGroup:
 		return serving.GroupServed(c, serving.KuadrantGroup)
 	case serving.CNPGGroup:
@@ -652,12 +624,7 @@ func operatorAPIServed(c *kube.Client, op envkit.OperatorSpec) (bool, error) {
 // dependencyPart is KServe's own view of its operators.
 func dependencyPart(p *featurePlan) types.MaaSPart {
 	pt := types.MaaSPart{ID: "dependencies", Title: "KServe's dependency check"}
-	var missing []string
-	for _, m := range components.ParseMissingDependencies(p.depMsg) {
-		if p.needed(m) && p.installs(m) {
-			missing = append(missing, m)
-		}
-	}
+	missing := serving.ReadDependencies(p.dsc.Object, p.fs.dependencyInstalls).Installs
 	pending := slices.ContainsFunc(p.components, func(cp componentPlan) bool { return cp.turnOn || cp.ready == "False" })
 	switch {
 	case p.depStatus == "True":
@@ -669,15 +636,15 @@ func dependencyPart(p *featurePlan) types.MaaSPart {
 	case len(missing) > 0:
 		names := strings.Join(missing, " and ")
 		pt.State, pt.Message = "waiting", fmt.Sprintf("Waits for %s: KServe reports %s. Set up installs %s, then waits until KServe sees %s.", names, kube.Verb(len(missing), "it isn't installed", "they aren't installed"), kube.Verb(len(missing), "it", "them"), kube.Verb(len(missing), "it", "them"))
-		if note, _ := dependencyNote(p, p.depMsg); note != "" {
+		if note, _ := dependencyNote(p, p.dsc.Object); note != "" {
 			pt.Message += " " + note
 		}
 	case pending || serving.DependencyCheckStarting(p.dsc.Object, p.fs.dependency):
 		pt.State, pt.Message = "waiting", "KServe reports: "+kube.TruncateText(kube.FirstNonEmpty(p.depMsg, "not met"), 300)+". Set up waits until KServe has checked, then installs what it names that this tool installs."
 	default:
 		// Informational: KServe's module reports this whole group with
-		// severity None, and models it does not name an operator for run.
-		note, manual := dependencyNote(p, p.depMsg)
+		// severity None on OpenShift (serving.Dependencies).
+		note, manual := dependencyNote(p, p.dsc.Object)
 		pt.State, pt.Message = "ready", note
 		if manual {
 			pt.State = "manual"
@@ -686,47 +653,12 @@ func dependencyPart(p *featurePlan) types.MaaSPart {
 	return pt
 }
 
-// dependencyNote says what KServe's dependency condition (its message
-// msg, status False) names that Set up for p does not install: what this
-// exposure does not use, and (manual) what this tool does not install or
-// cannot recognise, for a cluster-admin. "" when it names nothing else.
-func dependencyNote(p *featurePlan, msg string) (string, bool) {
-	mentions := components.ParseMissingDependencies(msg)
-	var unneeded, others []string
-	for _, m := range mentions {
-		switch {
-		case !p.needed(m):
-			unneeded = append(unneeded, m)
-		case !p.installs(m):
-			others = append(others, m)
-		}
-	}
-	if len(mentions) == 0 {
-		others = []string{kube.TruncateText(kube.FirstNonEmpty(msg, "not met"), 300)}
-	}
-	var out []string
-	if len(unneeded) > 0 {
-		out = append(out, fmt.Sprintf("KServe reports %s not installed; models reached inside the cluster do not use %s, and Set up for a gateway (or the MaaS tab) installs %s.", strings.Join(unneeded, " and "), kube.Verb(len(unneeded), "it", "them"), kube.Verb(len(unneeded), "it", "them")))
-	}
-	if len(others) > 0 {
-		out = append(out, fmt.Sprintf("KServe also reports missing: %s, which this tool does not install; a cluster-admin installs %s if a model needs %s (the Components page shows the details).", strings.Join(others, ", "), kube.Verb(len(others), "it", "them"), kube.Verb(len(others), "it", "them")))
-	}
-	return strings.Join(out, " "), len(others) > 0
-}
-
-// dependencyOperators are the operators a dependency condition may name
-// that this tool installs (as the features and MaaS set them up).
-var dependencyOperators = []envkit.OperatorSpec{certManagerOperator, serving.RHCLOperator}
-
-// operatorNamed: op is the operator a condition's mention names.
-func operatorNamed(op envkit.OperatorSpec, mention string) bool {
-	key := components.NormalizeOperatorName(mention)
-	for _, n := range []string{op.Pkg, op.Title, op.ID, op.SubName} {
-		if n != "" && components.NormalizeOperatorName(n) == key {
-			return true
-		}
-	}
-	return false
+// dependencyNote says what KServe's dependency condition on the
+// DataScienceCluster dsc names that Set up for p does not install
+// (serving.Dependencies.Note: the note a model's setup shows too), and
+// whether it is for a cluster-admin. "" when it names nothing else.
+func dependencyNote(p *featurePlan, dsc map[string]any) (string, bool) {
+	return serving.ReadDependencies(dsc, p.fs.dependencyInstalls).Note()
 }
 
 // withNamedDependencies is ops with each operator of installs that
@@ -734,37 +666,12 @@ func operatorNamed(op envkit.OperatorSpec, mention string) bool {
 func withNamedDependencies(ops []envkit.OperatorSpec, missing []string, installs []envkit.OperatorSpec) []envkit.OperatorSpec {
 	out := slices.Clone(ops)
 	for _, dep := range installs {
-		named := slices.ContainsFunc(missing, func(m string) bool { return operatorNamed(dep, m) })
+		named := slices.ContainsFunc(missing, func(m string) bool { return serving.OperatorNamed(dep, m) })
 		if named && !slices.ContainsFunc(out, func(o envkit.OperatorSpec) bool { return o.ID == dep.ID }) {
 			out = append(out, dep)
 		}
 	}
 	return out
-}
-
-// needed: the plan needs what a condition's mention names: anything but an
-// operator of dependencyOperators that it does not install
-// (fs.dependencyInstalls).
-func (p *featurePlan) needed(mention string) bool {
-	for _, dep := range dependencyOperators {
-		if operatorNamed(dep, mention) {
-			return slices.ContainsFunc(p.fs.dependencyInstalls, func(o envkit.OperatorSpec) bool { return o.ID == dep.ID })
-		}
-	}
-	return true
-}
-
-// installs: the plan installs (or has) the operator a condition names.
-func (p *featurePlan) installs(mention string) bool {
-	key := components.NormalizeOperatorName(mention)
-	for _, o := range p.operators {
-		for _, n := range []string{o.op.Pkg, o.op.Title, o.op.ID} {
-			if components.NormalizeOperatorName(n) == key {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // operatorInstallCommands are the plan's objects from a terminal.
@@ -1210,7 +1117,7 @@ func planComponents(plans []*featurePlan) []componentPlan {
 
 // installNamedDependencies installs the operators KServe's dependency
 // condition names as missing, now, that this tool installs
-// (dependencyOperators) and plans did not: KServe reports them only once
+// (fs.dependencyInstalls) and plans did not: KServe reports them only once
 // it runs, which on a fresh cluster is after the plan, and which ones it
 // requires differs between RHOAI versions. Each is planned from a fresh
 // read (as Set up plans it), dry-run, then installed and waited for on its
@@ -1292,18 +1199,14 @@ func waitReady(m *serving.Run, plans []*featurePlan, timeout time.Duration, cut 
 			if p.fs.dependency == "" {
 				continue
 			}
-			s, msg := serving.DSCConditionStatus(r.Object, p.fs.dependency)
-			switch {
-			case s == "False" && serving.DependencyCheckStarting(r.Object, p.fs.dependency):
+			d := serving.ReadDependencies(r.Object, p.fs.dependencyInstalls)
+			if d.Starting {
 				// What it names comes once it has checked.
 				checking = true
 				waiting = append(waiting, "KServe has not finished checking what it needs yet")
-			case s == "False":
-				for _, mention := range components.ParseMissingDependencies(msg) {
-					if p.installs(mention) {
-						waiting = append(waiting, fmt.Sprintf("KServe does not see %s yet", mention))
-					}
-				}
+			}
+			for _, mention := range d.Installs {
+				waiting = append(waiting, fmt.Sprintf("KServe does not see %s yet", mention))
 			}
 		}
 		var extras []string
@@ -1368,10 +1271,8 @@ func waitReady(m *serving.Run, plans []*featurePlan, timeout time.Duration, cut 
 		if p.fs.dependency == "" {
 			continue
 		}
-		if s, msg := serving.DSCConditionStatus(dsc.Object, p.fs.dependency); s == "False" {
-			if n, _ := dependencyNote(p, msg); n != "" {
-				notes = append(notes, n)
-			}
+		if n, _ := dependencyNote(p, dsc.Object); n != "" {
+			notes = append(notes, n)
 		}
 	}
 	return strings.Join(notes, " "), nil, nil

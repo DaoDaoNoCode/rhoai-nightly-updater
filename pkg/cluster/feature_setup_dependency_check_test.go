@@ -187,25 +187,24 @@ func TestPrerequisites_ResultFollowsTheLatestDependencyRead(t *testing.T) {
 	}
 }
 
-// An install that KServe names once it runs, and that the API server
-// refuses, says that only it was not installed: what Set up did before
-// (KServe turned on, cert-manager installed) stays.
-func TestPrerequisites_ALateDryRunRefusalKeepsWhatWasSetUp(t *testing.T) {
+// For a model reached through MaaS, Connectivity Link is planned up front
+// (KServe names it only once it runs): an install the API server refuses
+// stops Set up before it changes anything.
+func TestPrerequisites_MaaSConnectivityLinkDryRunRefusalChangesNothing(t *testing.T) {
 	pc := newPrereqCluster(t)
 	pc.sim.packages["rhcl-operator"] = rhclFakePackage()
 	pc.putPackage("rhcl-operator")
-	pc.depMissing = "Red Hat Connectivity Link not installed"
 	// Its namespace exists, so its dry run starts with its OperatorGroup.
 	pc.f.putJSON("/api/v1/namespaces/"+serving.RHCLOperator.Namespace, `{"metadata":{"name":"`+serving.RHCLOperator.Namespace+`"}}`)
 	pc.f.mu.Lock()
 	pc.f.failDryRun["POST /apis/operators.coreos.com/v1/namespaces/"+serving.RHCLOperator.Namespace+"/operatorgroups"] = http.StatusForbidden
 	pc.f.mu.Unlock()
 	res, events := prereqRunners[0].run(t, pc)
-	if res.Success || !strings.Contains(res.Message, "Red Hat Connectivity Link was not installed; what was set up before stays.") || strings.Contains(res.Message, "Nothing was changed") {
+	if res.Success || !strings.Contains(res.Message, "Red Hat Connectivity Link") || !strings.Contains(res.Message, "Nothing was changed") {
 		t.Fatalf("setup: %+v (%s)", res, finalSteps(events))
 	}
-	if componentState(pc.f, "kserve") != "Managed" || !pc.certIn {
-		t.Errorf("what was set up before: kserve %s, cert-manager installed %v", componentState(pc.f, "kserve"), pc.certIn)
+	if componentState(pc.f, "kserve") != "Removed" || pc.certIn {
+		t.Errorf("changed: kserve %s, cert-manager installed %v", componentState(pc.f, "kserve"), pc.certIn)
 	}
 }
 
@@ -237,28 +236,25 @@ func dependenciesPart(st types.FeaturePrerequisites) *types.MaaSPart {
 	return nil
 }
 
-// A plan that refuses once KServe names Connectivity Link (here: it runs
-// outside OperatorHub), after Set up turned KServe on and installed
-// cert-manager, says that what KServe names was not installed and that
-// what was set up before stays, not that nothing was changed.
-func TestPrerequisites_ALatePlanRefusalKeepsWhatWasSetUp(t *testing.T) {
+// A Connectivity Link that runs outside OperatorHub refuses Set up for a
+// model reached through MaaS up front, before KServe names it and before
+// anything is changed.
+func TestPrerequisites_MaaSConnectivityLinkPlanRefusalChangesNothing(t *testing.T) {
 	for _, tc := range prereqRunners {
 		t.Run(tc.name, func(t *testing.T) {
 			pc := newPrereqCluster(t)
 			pc.sim.packages["rhcl-operator"] = rhclFakePackage()
 			pc.putPackage("rhcl-operator")
-			pc.depMissing = "Red Hat Connectivity Link not installed"
 			pc.f.mu.Lock()
 			pc.f.groups = map[string]string{"/apis/kuadrant.io": kuadrantGroupDoc}
 			pc.f.mu.Unlock()
 			pc.f.putJSON("/apis/apps/v1/namespaces/kuadrant-system/deployments/"+serving.KuadrantController, `{}`)
 			res, events := tc.run(t, pc)
-			if res.Success || !strings.Contains(res.Message, "without being installed from OperatorHub") ||
-				!strings.HasSuffix(res.Message, "What KServe names was not installed; what was set up before stays.") || strings.Contains(res.Message, "Nothing was changed") {
+			if res.Success || !strings.Contains(res.Message, "without being installed from OperatorHub") || !strings.HasSuffix(strings.TrimSpace(res.Message), "Nothing was changed.") {
 				t.Fatalf("setup: %+v (%s)", res, finalSteps(events))
 			}
-			if componentState(pc.f, "kserve") != "Managed" || !pc.certIn {
-				t.Errorf("what was set up before: kserve %s, cert-manager installed %v", componentState(pc.f, "kserve"), pc.certIn)
+			if componentState(pc.f, "kserve") != "Removed" || pc.certIn {
+				t.Errorf("changed: kserve %s, cert-manager installed %v", componentState(pc.f, "kserve"), pc.certIn)
 			}
 		})
 	}

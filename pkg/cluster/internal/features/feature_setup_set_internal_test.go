@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 )
 
 // A component two features of a set need is recorded once, for the first
@@ -12,7 +13,7 @@ import (
 // record it started from is not changed.
 func TestUnionOf_TheFirstFeatureKeepsASharedComponent(t *testing.T) {
 	dashboard := componentPlan{fc: dashboardComponent, key: "dashboard", state: "Removed", turnOn: true}
-	cert := operatorPlan{op: certManagerOperator, install: &envkit.OperatorInstallPlan{Channel: "stable-v1"}}
+	cert := operatorPlan{op: serving.CertManagerOperator, install: &envkit.OperatorInstallPlan{Channel: "stable-v1"}}
 	plans := []*featurePlan{
 		{fs: featureSetup{id: "first"}, components: []componentPlan{dashboard, {key: "ogx", state: "Removed", turnOn: true}}},
 		{fs: featureSetup{id: "second"}, components: []componentPlan{dashboard, {key: "kserve", state: "Managed"}}, operators: []operatorPlan{cert}},

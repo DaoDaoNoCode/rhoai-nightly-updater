@@ -451,7 +451,7 @@ export const scenarios = {
   },
   "env-models-blocked": (w) => {
     w.resources.models = F.modelsStatus({ imagePlan: undefined, imagePlanReason: undefined, preset: undefined, dependencies: "False",
-      blocked: { component: "kserve", reason: "KServe cannot serve LLMInferenceServices yet: DataScienceCluster default-dsc reports KserveLLMInferenceServiceDependencies=False (LeaderWorkerSet operator is not installed). A cluster-admin installs what it names; the Components page shows the details." } });
+      blocked: { component: "kserve", reason: "KServe reports cert-manager operator not installed (DataScienceCluster default-dsc, KserveLLMInferenceServiceDependencies=False: cert-manager operator not installed). Set up what Models needs (Models tab) sets it up and waits until KServe sees it; run it first." } });
   },
   "env-models-reader": (w) => { scenarios["env-models-ready"](w); w.canMutate = false; },
   // Models routing: how a new model is reached, and whether a ready one can be called.

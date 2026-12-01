@@ -48,7 +48,7 @@ var (
 // DataScienceCluster component (RHOAI's monitoring is configured in the
 // DSCInitialization), four operators, cert-manager first.
 var observabilitySetup = featureSetup{id: "observability", title: "Observability",
-	operators: []envkit.OperatorSpec{certManagerOperator, COOOperator, OpenTelemetryOperator, LokiOperator}}
+	operators: []envkit.OperatorSpec{serving.CertManagerOperator, COOOperator, OpenTelemetryOperator, LokiOperator}}
 
 // ObservabilityOperatorIDs are the step IDs of the Observability operators,
 // in install order.

@@ -868,32 +868,6 @@ func llmDependencies(dsc map[string]any) (string, string) {
 	return "", ""
 }
 
-// ModelsBlock says why no model can be set up from the DataScienceCluster:
-// KServe is not turned on, or its LLMInferenceService dependencies are
-// reported missing. Not reported is not a block.
-func ModelsBlock(dsc rhoai.DSCRead) (*types.ComponentBlock, string) {
-	if block := envkit.ComponentBlock(dsc, KServeComponent); block != nil {
-		return block, ""
-	}
-	deps, msg := llmDependencies(dsc.Object)
-	// Connectivity Link alone is not a block: whether a model needs it
-	// depends on how it is reached (models_exposure.go), and the setup of
-	// a model that needs it says so.
-	if deps == "False" && onlyConnectivityLinkMissing(msg) {
-		return nil, deps
-	}
-	if deps == "False" && DependencyCheckStarting(dsc.Object, LLMDependenciesCondition) {
-		return &types.ComponentBlock{Component: "kserve", Reason: KServeStartingWords}, deps
-	}
-	if deps == "False" {
-		meta, _ := dsc.Object["metadata"].(map[string]any)
-		name, _ := meta["name"].(string)
-		return &types.ComponentBlock{Component: "kserve",
-			Reason: fmt.Sprintf("KServe cannot serve LLMInferenceServices yet: DataScienceCluster %s reports %s=False (%s). A cluster-admin installs what it names; the Components page shows the details.", name, LLMDependenciesCondition, kube.FirstNonEmpty(msg, "no message"))}, deps
-	}
-	return nil, deps
-}
-
 // cpuPreset is the CPU preset as found at run time. err is the read
 // error behind a problem, when a read failed (its text may be the API
 // server's; a project user's setup says only its status).
@@ -1465,6 +1439,9 @@ type modelPlan struct {
 	exp       ExposurePlan
 	published bool
 	publish   bool
+	// depNote is what KServe's dependency check names that does not stop
+	// this model (Dependencies.Note), "" for nothing.
+	depNote string
 }
 
 // modelsSetup is what Set up's check step planned, and the summary the
@@ -1552,6 +1529,9 @@ func (m *modelsRun) setupCheck(req types.ModelsRequest, s *modelsSetup) (*types.
 		}
 		if warning := quotaWarning(c, mp.project, mp.entry, mp.ephemeral); warning != "" {
 			notes = append(notes, warning)
+		}
+		if mp.depNote != "" {
+			notes = append(notes, mp.depNote)
 		}
 	}
 
@@ -1746,8 +1726,10 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 	if msg != "" {
 		return nil, msg + " Nothing was changed.", code
 	}
-	if dsc, err := rhoai.ReadFirstDSC(c); err == nil {
-		block, deps := ModelsBlock(dsc)
+	// What stops every exposure first; the rest once the exposure is known.
+	dsc, dscErr := rhoai.ReadFirstDSC(c)
+	if dscErr == nil {
+		block, deps := ModelsBlock(dsc, "")
 		if block != nil {
 			return nil, block.Reason + " Nothing was changed.", "prerequisites"
 		}
@@ -1785,6 +1767,13 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 	exp, msg, code := m.planModelExposure(req, labels, entry, gw, existing, found)
 	if msg != "" {
 		return nil, msg, code
+	}
+	depNote := ""
+	if dscErr == nil {
+		if block, _ := ModelsBlock(dsc, exp.Exposure); block != nil {
+			return nil, block.Reason + " Nothing was changed.", "prerequisites"
+		}
+		depNote, _ = ReadDependencies(dsc.Object, DependencyInstalls(exp.Exposure)).Note()
 	}
 	var prev *LLMISvcObject
 	if found {
@@ -1833,96 +1822,100 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 	}
 	return &modelPlan{entry: entry, project: req.Project, preset: preset.name, image: img, hardware: hw,
 		obj: ModelManifest(req.Project, entry, preset.name, img, hw, published, ephemeral, exp), current: existing.Metadata, found: found, rec: rec, token: tok, ephemeral: ephemeral,
-		exp: exp, published: published, publish: publish}, "", ""
+		exp: exp, published: published, publish: publish, depNote: depNote}, "", ""
 }
 
-// applyModel writes the model (a server-side dry run when dryRun).
-// retiredRemovable are the annotations this tool sets on a model only in
-// some setups: one the manifest no longer has is removed (as server-side
-// apply removes a field its manager stops sending).
-var retiredRemovable = []string{HardwareProfileNameAnnotation, HardwareProfileNamespaceAnnotation, HardwareProfileVersionAnnotation, ModelImageSourceAnnotation, ModelImageVersionAnnotation}
-
-// patchRetiredModel writes the manifest of a retired model over the model
-// the plan checked, as one JSON Patch whose first operations test its UID
-// and resourceVersion: the API server applies all of it to that very
-// object or nothing, and a JSON Patch never creates (a model deleted since
-// answers 404). Unlike server-side apply it sets the manifest's labels,
-// annotations and top-level spec fields (each replaced whole) and removes
-// only the tool's conditional annotations (retiredRemovable); fields of
-// other managers outside those stay, and field ownership is recorded as
-// an Update by this tool's field manager. A model changed since the plan
-// (a failed test, a conflict) is not written over with the stale plan:
-// the setup stops and asks for a fresh one.
-func patchRetiredModel(c *kube.Client, path, desc string, p *modelPlan, dryRun bool) (string, string) {
-	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
-	esc := strings.NewReplacer("~", "~0", "/", "~1")
-	ops := []kube.JSONPatchOp{
-		{Op: "test", Path: "/metadata/uid", Value: raw(p.current.UID)},
-		{Op: "test", Path: "/metadata/resourceVersion", Value: raw(p.current.ResourceVersion)},
-	}
-	meta, _ := p.obj["metadata"].(map[string]any)
-	for key, live := range map[string]map[string]string{"labels": p.current.Labels, "annotations": p.current.Annotations} {
-		want, _ := meta[key].(map[string]any)
-		if live == nil {
-			ops = append(ops, kube.JSONPatchOp{Op: "add", Path: "/metadata/" + key, Value: raw(want)})
-			continue
-		}
-		for _, k := range slices.Sorted(maps.Keys(want)) {
-			ops = append(ops, kube.JSONPatchOp{Op: "add", Path: "/metadata/" + key + "/" + esc.Replace(k), Value: raw(want[k])})
-		}
-		if key == "annotations" {
-			for _, k := range retiredRemovable {
-				if _, gone := want[k]; !gone {
-					if _, there := live[k]; there {
-						ops = append(ops, kube.JSONPatchOp{Op: "remove", Path: "/metadata/annotations/" + esc.Replace(k)})
-					}
-				}
-			}
-		}
-	}
-	spec, _ := p.obj["spec"].(map[string]any)
-	for _, k := range slices.Sorted(maps.Keys(spec)) {
-		ops = append(ops, kube.JSONPatchOp{Op: "add", Path: "/spec/" + esc.Replace(k), Value: raw(spec[k])})
-	}
-	body, err := json.Marshal(ops)
+// applyRetiredModel writes the manifest of a retired model over the model
+// the plan checked, and never creates it. Like EnsureToolObject it first
+// upgrades the tool's field ownership to server-side apply, then sends one
+// server-side apply (force, the tool's field manager), so it merges as a
+// normal setup does: fields other managers own (a nodeSelector,
+// tolerations or volumes on the pod template) stay, and a field the tool
+// applied before and no longer applies (a conditional annotation) is
+// removed. Unlike EnsureToolObject the apply carries metadata.uid as well
+// as metadata.resourceVersion, and nothing is created or retried: the API
+// server answers 409 for a model deleted since (an apply with a UID never
+// creates), 422 for one replaced by another of that name (the UID is
+// immutable) and 409 for one changed since (live on OpenShift,
+// 2026-11-30). A model changed since the plan is not written over with the
+// stale plan: the setup stops and asks for a fresh one.
+func applyRetiredModel(c *kube.Client, path, desc string, p *modelPlan, dryRun bool) (string, string) {
+	sent := p.current
+	upgraded, err := envkit.UpgradeToolFieldOwnership(c, path, sent)
 	if err != nil {
-		return fmt.Sprintf("Failed to apply %s: %v.", desc, err), "internal"
+		return retiredWriteFailed(c, desc, p, sent, fmt.Errorf("upgrade the field ownership of %s to server-side apply: %w", desc, err), dryRun)
 	}
-	query := url.Values{"fieldManager": {envkit.ToolFieldManager}}
+	if upgraded.UID != sent.UID {
+		return retiredChanged(desc), "conflict"
+	}
+	// The upgrade is made for real in a dry run too (EnsureToolObject):
+	// the real write is guarded by the version it left.
+	p.current, sent = upgraded, upgraded
+	obj := make(map[string]any, len(p.obj))
+	maps.Copy(obj, p.obj)
+	meta := map[string]any{}
+	if m, ok := p.obj["metadata"].(map[string]any); ok {
+		maps.Copy(meta, m)
+	}
+	meta["uid"], meta["resourceVersion"] = sent.UID, sent.ResourceVersion
+	obj["metadata"] = meta
+	var out []byte
 	if dryRun {
-		query.Set("dryRun", "All")
+		out, _, err = c.DryRunApply(path, obj)
+	} else {
+		out, _, err = c.Apply(path, obj)
 	}
-	out, _, err := c.Do(http.MethodPatch, path, "application/json-patch+json", body, query)
-	switch {
-	case err == nil:
-		if !dryRun {
-			if m, perr := kube.ParseObjectMeta(out); perr == nil && m.UID == p.current.UID {
-				p.current = m
-			}
+	if err != nil {
+		return retiredWriteFailed(c, desc, p, sent, err, dryRun)
+	}
+	if !dryRun {
+		if m, perr := kube.ParseObjectMeta(out); perr == nil && m.UID == sent.UID && m.ResourceVersion != "" {
+			p.current = m
 		}
-		return "", ""
-	case kube.IsK8sNotFound(err):
-		return fmt.Sprintf("%s is gone: it was deleted while it was being set up again. A retired model is set up again only in place, so nothing was created.", desc), "conflict"
-	case kube.IsK8sConflict(err), kube.IsK8sError(err, http.StatusUnprocessableEntity):
-		// A failed test (another UID or resourceVersion) answers 422.
-		return fmt.Sprintf("%s changed while it was being set up again, so it was not written over. Review it and try again. Nothing was changed.", desc), "conflict"
+	}
+	return "", ""
+}
+
+// retiredWriteFailed says why the write of a retired model (guarded by
+// sent) failed. A 404, 409 or 422 is told apart by reading the model
+// again, never by the error's text: a model gone is gone, one with another
+// UID, a newer resourceVersion or being deleted changed; anything else (a
+// model that did not change, which the API server rejects) is the error.
+func retiredWriteFailed(c *kube.Client, desc string, p *modelPlan, sent kube.ObjectMeta, err error, dryRun bool) (string, string) {
+	if kube.IsK8sNotFound(err) || kube.IsK8sConflict(err) || kube.IsK8sError(err, http.StatusUnprocessableEntity) {
+		now, found, rerr := ReadToolModel(c, p.project, p.entry.Name)
+		switch {
+		case rerr != nil:
+		case !found:
+			return fmt.Sprintf("%s is gone: it was deleted while it was being set up again. A retired model is set up again only in place, so nothing was created.", desc), "conflict"
+		case now.Metadata.UID != sent.UID || now.Metadata.ResourceVersion != sent.ResourceVersion || now.Metadata.Terminating():
+			return retiredChanged(desc), "conflict"
+		}
+	}
+	if dryRun {
+		return fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.%s", desc, err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
 	}
 	return fmt.Sprintf("Failed to apply %s: %v.%s", desc, err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
 }
 
+func retiredChanged(desc string) string {
+	return fmt.Sprintf("%s changed while it was being set up again, so it was not written over. Review it and try again. Nothing was changed.", desc)
+}
+
+// applyModel writes the model (a server-side dry run when dryRun).
 func (m *modelsRun) applyModel(p *modelPlan, dryRun bool) (string, string) {
 	c := m.c
 	path, _ := ToolModelPath(p.project, p.entry.Name)
 	createPath := envkit.WithToolFieldManager(rhoai.NamespacedPath("serving.kserve.io/v1alpha2", "llminferenceservices", p.project, ""))
 	project, name := p.project, p.entry.Name
 	desc := fmt.Sprintf("LLMInferenceService %s/%s", p.project, p.entry.Name)
-	// A retired model is set up again only in place: one update of the
-	// very model the plan checked, which never creates (patchRetiredModel).
+	// A retired model is set up again only in place: one apply to the
+	// very model the plan checked, which never creates (applyRetiredModel).
 	if p.entry.Retired {
 		if !p.found || p.current.UID == "" {
 			return RetiredModelRefusal(name) + " Nothing was changed.", "validation"
 		}
-		return patchRetiredModel(c, path, desc, p, dryRun)
+		return applyRetiredModel(c, path, desc, p, dryRun)
 	}
 	read := func() (kube.ObjectMeta, bool, error) {
 		obj, found, err := ReadToolModel(c, project, name)

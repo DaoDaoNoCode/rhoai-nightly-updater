@@ -335,7 +335,7 @@ export const RecipeEditor: React.FC<{
               <GridItem lg={6}>
                 <FormSection>
                   <FeatureSwitch id="recipe-models" label="Models" checked={form.models} reason={needsProjectReason(form, "Models needs")} onChange={(v) => set("models", v)}
-                    help="A model of the catalog in the project, served on a CPU worker. First adds what Models needs: KServe and cert-manager, and Connectivity Link for a gateway. Usually about 9 minutes in all, up to 30.">
+                    help="A model of the catalog in the project, served on a CPU worker. First adds what Models needs: KServe and cert-manager, and Connectivity Link for a gateway or MaaS. Usually about 9 minutes in all, up to 30.">
                     <FormGroup label="Model" fieldId="recipe-model">
                       <SingleSelect id="recipe-model" label="Model" selected={form.model || defaultModel?.name} text={modelText} isDisabled={!catalog || catalog.length === 0}
                         options={(catalog ?? []).map((m) => ({ value: m.name, label: m.displayName }))} onSelect={(v) => set("model", v === defaultModel?.name ? "" : v)} />

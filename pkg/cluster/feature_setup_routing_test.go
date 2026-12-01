@@ -9,16 +9,18 @@ import (
 )
 
 // Models' prerequisites depend on how the model is reached: through a
-// gateway they add Connectivity Link and its Kuadrant CR; inside the
-// cluster only (or MaaS, whose own tab sets up its platform) they do not.
+// gateway they add Connectivity Link and its Kuadrant CR; through MaaS
+// Connectivity Link alone (the MaaS tab makes the Kuadrant CR), listed even
+// on a fresh cluster whose KServe names nothing yet; inside the cluster
+// only, neither.
 func TestPrerequisites_ModelsPlanDependsOnTheExposure(t *testing.T) {
 	pc := newPrereqCluster(t)
 	pc.sim.packages["rhcl-operator"] = rhclFakePackage()
 	pc.putPackage("rhcl-operator")
 	for _, tc := range []struct {
-		exposure string
-		rhcl     bool
-	}{{"", false}, {serving.ExposureInternal, false}, {serving.ExposureMaaS, false}, {serving.ExposureDefault, true}, {serving.ExposureGateway, true}} {
+		exposure       string
+		rhcl, kuadrant bool
+	}{{"", false, false}, {serving.ExposureInternal, false, false}, {serving.ExposureMaaS, true, false}, {serving.ExposureDefault, true, true}, {serving.ExposureGateway, true, true}} {
 		st, err := GetPrerequisitesStatusFor(pc.c, tc.exposure)
 		if err != nil {
 			t.Fatal(err)
@@ -28,9 +30,12 @@ func TestPrerequisites_ModelsPlanDependsOnTheExposure(t *testing.T) {
 		for _, p := range st.Features["models"].Parts {
 			ids = append(ids, p.ID)
 		}
-		got := strings.Contains(plan, "Install Red Hat Connectivity Link") && strings.Contains(plan, "Create the Kuadrant CR kuadrant-system/kuadrant") && strings.Contains(strings.Join(ids, ","), "rhcl,kuadrant")
-		if got != tc.rhcl {
-			t.Errorf("%q: plan %q parts %v", tc.exposure, plan, ids)
+		parts := strings.Join(ids, ",")
+		if rhcl := strings.Contains(plan, "Install Red Hat Connectivity Link") && strings.Contains(parts, "rhcl"); rhcl != tc.rhcl {
+			t.Errorf("%q: Connectivity Link: plan %q parts %v", tc.exposure, plan, ids)
+		}
+		if kuadrant := strings.Contains(plan, "Create the Kuadrant CR kuadrant-system/kuadrant") && strings.Contains(parts, "rhcl,kuadrant"); kuadrant != tc.kuadrant {
+			t.Errorf("%q: Kuadrant: plan %q parts %v", tc.exposure, plan, ids)
 		}
 		// Only Models changes.
 		if p := st.Features["pipelines"].SetupPlan; strings.Contains(strings.Join(p, " "), "Connectivity") {

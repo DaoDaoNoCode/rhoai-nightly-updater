@@ -419,7 +419,9 @@ install shows "deployment is out of date" until it is redeployed.
   checked, published, unpublished, deleted, cleaned up, and set up again in
   place exactly as their entry says (which gives a model set up by 4.0.1 or
   earlier `--enable-force-include-usage` and its token, so it can be
-  published). A project's admin or editor does the same on their own
+  published), keeping what others set on the model (a node selector,
+  tolerations, volumes) as a normal setup does. A project's admin or
+  editor does the same on their own
   Environment view for a model of their project this tool set up there
   (inside the cluster, token authentication off), with their own
   permissions; any other retired model there is a cluster-admin's to set
@@ -728,6 +730,18 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Deploy a model and the recipe's Model step give the real reason they are
+  off.** When the whole action was refused (a prerequisite missing, a cluster
+  operation running, the project being deleted), they said that what you may
+  do in the project could not be checked and to refresh the page. They now
+  give the refusal's own reason. An allowed action without an answer for the
+  offered models still stays off.
+- **Model registry: the sample step names the sample it registered.** In a
+  registry set up before 5.0.0, Set up completes that registry's earlier
+  sample (Qwen2.5 0.5B Instruct) but said the current sample was registered.
+- **Test sign-in Clean up says what was already gone.** An object that Set up
+  recorded and that was gone before Clean up ran was listed as deleted. Clean
+  up now lists it under "Already gone".
 - **A running project action's banner offers View progress.** A banner for
   an action this tab did not start (another tab, the API, another person)
   had only Cancel. A cluster-admin's View progress opens the read-only view
@@ -752,6 +766,22 @@ install shows "deployment is out of date" until it is redeployed.
   fails, without naming anything to install, when it does not run in
   time). A model setup while KServe is still starting says so ("try again
   in a few minutes") instead of naming missing dependencies.
+- **A model's setup follows KServe's dependency check as Set up what Models
+  needs does.** A model setup (Models tab, recipe step, a project's model)
+  refused whenever the check named anything but Connectivity Link ("KServe
+  cannot serve LLMInferenceServices yet"), while Set up what Models needs
+  ended set up with a note for the same report; on OpenShift KServe reports
+  the check as informational. A model setup now stops only while KServe has
+  not run the check yet, or while it names what Set up what Models needs
+  installs for the model's way of being reached (cert-manager always,
+  Connectivity Link through a gateway or MaaS), and points to **Set up what
+  Models needs**; otherwise it goes on with the same note. For an operator
+  this tool does not install, the note quotes KServe and says only that
+  this tool does not block on it. A project user's refusal and note name
+  neither the operator nor KServe's message. For a model reached through
+  MaaS, the confirmation of Set up what Models needs now lists Connectivity
+  Link up front (the MaaS tab still makes its Kuadrant instance), instead of
+  Set up installing it only once KServe named it.
 - **A model's failing container is named by its role in plain words.** The
   setup, a project's model action and the Models tab said "container main
   (the model's runtime)" and "container storage-initializer (KServe's
@@ -2273,11 +2303,6 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Known issues
 
-- **Connectivity Link named at the last moment.** For a model reached
-  through MaaS, when KServe first names Red Hat Connectivity Link on the
-  ready wait's last read, after Set up planned what it names, Set up ends
-  set up with a note that it is missing instead of installing it; Set up
-  again installs it.
 - **Qwen3.5 on an older CPU preset image.** Qwen3.5 needs a vLLM CPU image of
   Red Hat AI Inference 3.5.0 or later. Choosing an older CPU preset image (or
   a `VLLM_CPU_IMAGE` that old) makes the model restart over and over; use the
