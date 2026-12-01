@@ -1,17 +1,17 @@
 # Written by docs/tools/screenshots.sh: each docs image and the commit it was last
 # captured at (make docs-stale). Commit it with the images; do not edit it by hand.
-environment-maas.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-environment-mlflow.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-environment-models.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-environment-pipelines.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-environment-playground.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-environment-storage.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-page-build-explorer.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-page-components.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-page-dashboard-dev.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-page-diagnostics.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-page-status.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-page-test-resources.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-page-user-environment.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-page-user-status.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
-status-cluster-setup.png 23edc9d8ec881afaa0e1d52e599e59aef2400f05
+environment-maas.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+environment-mlflow.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+environment-models.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+environment-pipelines.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+environment-playground.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+environment-storage.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+page-build-explorer.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+page-components.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+page-dashboard-dev.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+page-diagnostics.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+page-status.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+page-test-resources.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+page-user-environment.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+page-user-status.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+status-cluster-setup.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
