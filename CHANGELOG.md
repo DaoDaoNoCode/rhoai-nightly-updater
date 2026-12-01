@@ -818,6 +818,17 @@ install shows "deployment is out of date" until it is redeployed.
   the current value once it reads it again, and (for the limit and the
   priority) that running it again is safe. A refusal by the API server
   still says nothing changed.
+- **A run whose field-ownership move got no answer no longer says "Nothing
+  was changed".** Before its dry runs, a run moves this tool's own
+  field-ownership record of an object it created to server-side apply, a
+  real write. When that write failed with a timeout, a 5xx or a lost
+  answer, the run still ended "Nothing was changed.", although the record
+  may have moved. It now says that this tool changed no configuration and
+  that whether it moved that record is unknown, naming the object. A
+  refusal of the move still says nothing changed. This covers every run
+  that checks its objects this way: MaaS (Set up, publish, Change who can
+  use them, the limit, Change database), models and the inference gateway,
+  S3 storage, pipeline servers and usage logs.
 - **MaaS Change who can use them finishes when it is run again.** When it
   wrote the subscription and then failed to write the access policy
   (MaaSAuthPolicy rhoai-nightly-updater-access), it said "run it again to

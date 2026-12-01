@@ -73,3 +73,41 @@ func TestMaaSChangeAccess_RerunFinishesTheAccessPolicy(t *testing.T) {
 		})
 	}
 }
+
+// rc.2: the dry runs of a MaaS change first move this tool's field
+// ownership of its objects to server-side apply, a real write
+// (envkit.EnsureToolObject). When that write gets no definite answer (a
+// 5xx here), the run does not say "Nothing was changed": whether the
+// record moved is unknown. A refusal of it (a 422) still says nothing
+// changed.
+func TestMaaSChangeAccess_OwnershipUpgradeWithoutAnswerIsNotNothingChanged(t *testing.T) {
+	const unknown = "Whether it moved its own field-ownership record of MaaSSubscription rhoai-nightly-updater-subscription to server-side apply is unknown"
+	for _, status := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusUnprocessableEntity} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			mc := publishedCluster(t)
+			premiseLegacy(t, mc.f, tMaaSSub)
+			before := asJSON(mc.f.get(tMaaSSub)["spec"])
+			mc.f.intercept = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+				if r.Method != http.MethodPatch || r.URL.Path != tMaaSSub || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json-patch+json") {
+					return false
+				}
+				mc.f.status(w, status, "injected failure")
+				return true
+			}
+			res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "change-access", Access: &types.MaaSAudience{Users: []string{"alice"}}})
+			if res.Success {
+				t.Fatalf("res = %+v", res)
+			}
+			if status == http.StatusUnprocessableEntity {
+				if !strings.HasSuffix(res.Message, "Nothing was changed.") || strings.Contains(res.Message, "unknown") {
+					t.Fatalf("message = %q", res.Message)
+				}
+			} else if !strings.Contains(res.Message, unknown) || strings.Contains(res.Message, "Nothing was changed") {
+				t.Fatalf("message = %q", res.Message)
+			}
+			if after := asJSON(mc.f.get(tMaaSSub)["spec"]); after != before {
+				t.Fatalf("the subscription changed:\n%s\nto\n%s", before, after)
+			}
+		})
+	}
+}

@@ -622,7 +622,7 @@ func setupPipelineServer(c *kube.Client, project string, recreate bool, confirme
 	}
 	if err != nil {
 		unchanged := fmt.Sprintf("Nothing in %s was changed; re-run setup.", project)
-		if len(moved) > 0 {
+		if !moved.Empty() {
 			unchanged = moved.Text() + " Re-run setup."
 		}
 		return fail(fmt.Sprintf("Cannot make the project's S3 key: %v. %s", err, unchanged), "s3_keys", "scoped key failed")

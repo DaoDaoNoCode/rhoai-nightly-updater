@@ -1593,7 +1593,7 @@ func (m *modelsRun) setupCheck(req types.ModelsRequest, s *modelsSetup) (*types.
 		// What the gateway's dry runs moved, the model's messages name too.
 		for _, plan := range []*gatewayPlan{gw, allow} {
 			if plan != nil {
-				mp.moved = append(mp.moved, plan.moved...)
+				mp.moved.Merge(plan.moved)
 			}
 		}
 		if msg, code := m.applyModel(mp, true); msg != "" {
@@ -1903,11 +1903,9 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 func applyRetiredModel(c *kube.Client, path, desc string, p *modelPlan, dryRun bool) (string, string) {
 	sent := p.current
 	upgraded, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, sent)
+	p.moved.NoteUpgrade(desc, wrote, err)
 	if err != nil {
 		return retiredWriteFailed(c, desc, p, sent, fmt.Errorf("upgrade the field ownership of %s to server-side apply: %w", desc, err), dryRun)
-	}
-	if wrote {
-		p.moved.Add(desc)
 	}
 	if upgraded.UID != sent.UID {
 		return retiredChanged(desc, p), "conflict"

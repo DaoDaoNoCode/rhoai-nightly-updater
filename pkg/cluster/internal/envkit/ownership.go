@@ -116,7 +116,9 @@ type ToolObjectReader func() (kube.ObjectMeta, bool, error)
 // moved gets desc when an upgrade of this call wrote, noted at that write:
 // a retry after a conflict, a later error, or an object found gone or
 // replaced afterwards does not undo it, and an upgrade another writer made
-// before this call's is not this call's. A nil moved notes nothing.
+// before this call's is not this call's. An upgrade that failed without a
+// definite refusal (a timeout, a 5xx) is noted as unknown
+// (MovedRecords.NoteUpgrade). A nil moved notes nothing.
 //
 // current is the object as already read by the caller (found=false when it
 // was absent). createPath is the collection POST path (query allowed), path
@@ -156,9 +158,7 @@ func EnsureToolObject(c *kube.Client, desc, path, createPath string, obj map[str
 			return "", current, found, fmt.Errorf("%s is being deleted; wait until it is gone, then retry", desc)
 		}
 		upgraded, wrote, upErr := UpgradeToolFieldOwnership(c, path, current)
-		if wrote {
-			moved.Add(desc)
-		}
+		moved.NoteUpgrade(desc, wrote, upErr)
 		if upErr != nil {
 			if !kube.IsK8sConflict(upErr) {
 				return "", current, found, fmt.Errorf("upgrade the field ownership of %s to server-side apply: %w", desc, upErr)
@@ -314,23 +314,82 @@ func toolEntry(e kube.ManagedFieldsEntry, op string) bool {
 
 // MovedRecords names the objects whose field ownership a run moved to
 // server-side apply (UpgradeToolFieldOwnership wrote), in the order it
-// moved them. The preflight persists those moves, so a run that stops
-// before its real writes says it made them (Text) instead of "Nothing was
-// changed".
-type MovedRecords []string
+// moved them, and those whose upgrade got no definite answer, so whether
+// it moved them is unknown. The preflight persists those moves, so a run
+// that stops before its real writes says it made them (Text) instead of
+// "Nothing was changed".
+type MovedRecords struct {
+	moved, unknown []string
+}
 
 // Add notes that this run's own upgrade of desc wrote. A nil m notes
 // nothing.
 func (m *MovedRecords) Add(desc string) {
-	if m == nil || slices.Contains(*m, desc) {
+	if m == nil || slices.Contains(m.moved, desc) {
 		return
 	}
-	*m = append(*m, desc)
+	m.unknown = slices.DeleteFunc(m.unknown, func(d string) bool { return d == desc })
+	m.moved = append(m.moved, desc)
 }
 
-// Text ends the message of a run that stopped before its real writes
-// (NothingChangedText).
-func (m MovedRecords) Text() string { return NothingChangedText(m...) }
+// NoteUpgrade notes how this run's UpgradeToolFieldOwnership of desc
+// ended: it wrote (Add), or it failed without an answer that proves it
+// was refused (kube.WriteRefused: a timeout, a 5xx, a lost answer), so
+// whether it moved the record is unknown. An error before its PATCH was
+// sent counts as unknown too: it cannot happen with the fieldsV1 the API
+// server sent, and unknown never claims too little. A refusal notes
+// nothing. A nil m notes nothing.
+func (m *MovedRecords) NoteUpgrade(desc string, wrote bool, err error) {
+	switch {
+	case m == nil:
+	case wrote:
+		m.Add(desc)
+	case err != nil && !kube.WriteRefused(err) && !slices.Contains(m.moved, desc) && !slices.Contains(m.unknown, desc):
+		m.unknown = append(m.unknown, desc)
+	}
+}
+
+// Empty reports whether nothing was noted.
+func (m MovedRecords) Empty() bool { return len(m.moved) == 0 && len(m.unknown) == 0 }
+
+// Merge notes what o noted as well.
+func (m *MovedRecords) Merge(o MovedRecords) {
+	for _, d := range o.moved {
+		m.Add(d)
+	}
+	for _, d := range o.unknown {
+		if !slices.Contains(m.moved, d) && !slices.Contains(m.unknown, d) {
+			m.unknown = append(m.unknown, d)
+		}
+	}
+}
+
+// Text ends the message of a run that stopped before its real writes:
+// NothingChangedText of the records it moved, and the records whose move
+// is unknown.
+func (m MovedRecords) Text() string {
+	if len(m.unknown) == 0 {
+		return NothingChangedText(m.moved...)
+	}
+	records := kube.Verb(len(m.unknown), "record", "records")
+	answer := "that request got no definite answer"
+	if len(m.unknown) > 1 {
+		answer = "those requests got no definite answer"
+	}
+	if len(m.moved) == 0 {
+		return fmt.Sprintf("This tool changed no configuration. Whether it moved its own field-ownership %s of %s to server-side apply is unknown: %s.", records, joinDescs(m.unknown), answer)
+	}
+	return fmt.Sprintf("This tool changed no configuration; it only moved its own field-ownership %s of %s to server-side apply. Whether it also moved its %s of %s is unknown: %s.",
+		kube.Verb(len(m.moved), "record", "records"), joinDescs(m.moved), records, joinDescs(m.unknown), answer)
+}
+
+// joinDescs is "a", "a and b" or "a, b and c".
+func joinDescs(descs []string) string {
+	if len(descs) < 2 {
+		return strings.Join(descs, "")
+	}
+	return strings.Join(descs[:len(descs)-1], ", ") + " and " + descs[len(descs)-1]
+}
 
 // NothingChangedText ends the message of a run that stopped before its
 // real writes: "Nothing was changed." when its preflight moved no field
@@ -343,8 +402,7 @@ func NothingChangedText(descs ...string) string {
 	case 1:
 		return fmt.Sprintf("This tool changed nothing in the configuration of %s; it only moved its own field-ownership record to server-side apply.", descs[0])
 	}
-	list := strings.Join(descs[:len(descs)-1], ", ") + " and " + descs[len(descs)-1]
-	return fmt.Sprintf("This tool changed no configuration; it only moved its own field-ownership records of %s to server-side apply.", list)
+	return fmt.Sprintf("This tool changed no configuration; it only moved its own field-ownership records of %s to server-side apply.", joinDescs(descs))
 }
 
 // unionFieldsV1 returns the union of two field sets in their fieldsV1 form:
