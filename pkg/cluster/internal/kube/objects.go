@@ -6,6 +6,7 @@ package kube
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 )
@@ -115,6 +116,24 @@ func DeleteWithOptions(c *Client, path string, opts map[string]any, dryRun bool)
 		return nil, 0, err
 	}
 	return c.Do(http.MethodDelete, path, "application/json", data, nil)
+}
+
+// DeleteWithOptionsTimeout is DeleteWithOptions (not a dry run) that asks
+// the API server to give up on the delete after timeout: the timeout query
+// parameter, which is not a DeleteOptions field, so the API server reads it
+// from the query of a DELETE with a body. A delete answered with a timeout
+// or a 5xx, or not answered at all, may still be applied after its answer,
+// but not after that limit (as a create of CreateTimeout).
+func DeleteWithOptionsTimeout(c *Client, path string, opts map[string]any, timeout time.Duration) ([]byte, int, error) {
+	body := map[string]any{"apiVersion": "v1", "kind": "DeleteOptions"}
+	for k, v := range opts {
+		body[k] = v
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, 0, err
+	}
+	return c.Do(http.MethodDelete, path, "application/json", data, url.Values{"timeout": {timeout.String()}})
 }
 
 // DeleteWithPreconditions is DeleteWithUID that also requires the object's

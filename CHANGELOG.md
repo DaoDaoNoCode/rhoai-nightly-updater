@@ -730,6 +730,18 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A hard reset keeps its record when its delete gets no answer.** The
+  delete of the DataScienceCluster cleared the record behind Finish the hard
+  reset on any error, so a delete the API server applied but whose answer
+  was lost (a broken connection, a timeout, a 5xx) left the
+  DataScienceCluster gone with nothing to finish. Only a refusal of the
+  delete (a 4xx but 408) now clears the record at once. Otherwise the delete
+  asks the API server to give up after 30 seconds, and the reset reads the
+  DataScienceCluster until the delete can no longer be applied (1 minute 30
+  seconds after it was sent): gone or being deleted, the reset goes on and
+  waits for it; still there and unchanged after that, nothing was changed
+  and the record goes; unreadable, or the reset stopped, the record stays and
+  the result says the outcome is unknown and what to check.
 - **A project recipe no longer offers MLflow sample data while MLflow is not
   available.** On the Environment page, Run a recipe in this project offered
   the MLflow sample data step while MLflow was not deployed (or not ready),
