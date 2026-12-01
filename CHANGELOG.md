@@ -730,6 +730,9 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Old-storage messages name the action the page has.** Messages of the
+  old storage's removal said "Run Remove old storage again", but the
+  Storage tab's action is Delete old storage; they now say so.
 - **Dashboard Dev no longer offers a Deploy the server refuses.** While the
   session panel showed a state Deploy refuses (RHOAI updated during the
   session, the operator at 0 replicas from an older version's pause, an

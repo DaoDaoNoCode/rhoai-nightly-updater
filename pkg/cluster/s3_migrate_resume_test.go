@@ -85,7 +85,7 @@ func TestRemoveOldStorage_ResumesAfterTheServerIsDeleted(t *testing.T) {
 		releasePVCWhenServerGone(f, &stuck)
 		f.fail["DELETE "+legacyS3NPPath] = 403
 		ok, msg, code, _ := runMigrate(t, c, MigrateOptions{RemoveOldStorage: true})
-		if ok || code != "partial_failure" || !strings.Contains(msg, "NetworkPolicy minio/seaweedfs-ingress") || !strings.Contains(msg, "Run Remove old storage again to continue") || !strings.Contains(msg, "make upgrade") {
+		if ok || code != "partial_failure" || !strings.Contains(msg, "NetworkPolicy minio/seaweedfs-ingress") || !strings.Contains(msg, "Run Delete old storage again to continue") || !strings.Contains(msg, "make upgrade") {
 			t.Fatalf("got %v %s: %s", ok, code, msg)
 		}
 		noTearDownAdvice(t, msg)
@@ -116,7 +116,7 @@ func TestRemoveOldStorage_ResumesAfterTheServerIsDeleted(t *testing.T) {
 		stuck := true
 		releasePVCWhenServerGone(f, &stuck)
 		ok, msg, code, _ := runMigrate(t, c, MigrateOptions{RemoveOldStorage: true})
-		if ok || code != "in_progress" || !strings.Contains(msg, "PVC minio/seaweedfs-pvc is still terminating") || !strings.Contains(msg, "Run Remove old storage again to continue") {
+		if ok || code != "in_progress" || !strings.Contains(msg, "PVC minio/seaweedfs-pvc is still terminating") || !strings.Contains(msg, "Run Delete old storage again to continue") {
 			t.Fatalf("got %v %s: %s", ok, code, msg)
 		}
 		noTearDownAdvice(t, msg)
