@@ -730,6 +730,15 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A model setup that stops before its write no longer says "Nothing was
+  changed" when it moved its field-ownership record.** Before checking a
+  model this tool created, setup moves the tool's own field-ownership record
+  of it to server-side apply, for real, so the API server's dry run tests the
+  write that follows. When the dry run is refused, the project user cancels
+  before the write, or a later check stops the setup, the message now says
+  that nothing in the model's configuration was changed and that this tool
+  only moved that record. A model moved by an earlier run still gets
+  "Nothing was changed".
 - **Deploy a model and the recipe's Model step give the real reason they are
   off.** When the whole action was refused (a prerequisite missing, a cluster
   operation running, the project being deleted), they said that what you may
