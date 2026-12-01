@@ -62,8 +62,14 @@ export interface ProjectCapabilityAnswer {
 export const WORKBENCH_KEEP_STORAGE = "keep-storage";
 export const WORKBENCH_DELETE_STORAGE = "delete-storage";
 
-/** Which choice of an action a control makes: one target (a model's name, an MLflow sample, a workbench storage choice), or any of them (an entry to choose one). */
-export type CapabilityTarget = string | { any: true };
+/**
+ * Which choice of an action a control makes: one target (a model's name, an MLflow sample, a workbench storage choice),
+ * or any of them (an entry to choose one), limited to among when given (a model picker offers no retired model).
+ */
+/** Why a control limited to some choices is off when it has none (the catalog not read yet, or nothing offered). */
+export const NO_CHOICE = "Nothing can be chosen here yet.";
+
+export type CapabilityTarget = string | { any: true; among?: readonly string[] };
 
 /**
  * Decides if action ("workbench.setup", ...) may run in project and supplies
@@ -86,6 +92,15 @@ function capabilityOf(value: CapabilitiesValue | null, project: string, action: 
   if (!value.caps) return { allowed: false, reason: CAPABILITY_CHECKING };
   const cap = value.caps.actions[action];
   if (!cap) return { allowed: false, reason: CAPABILITY_UNKNOWN };
+  // A control limited to some choices (a model picker offers no retired model) is allowed only by one of them, never by
+  // the action's answer over every target: no choice (none offered, or the catalog not read yet), or none allowed, refuses it.
+  if (target !== undefined && typeof target !== "string" && target.among) {
+    const all = cap.targets ?? {};
+    const choices = target.among.flatMap((n) => (all[n] ? [all[n]] : []));
+    if (choices.some((t) => t.allowed)) return { allowed: true, reason: null };
+    if (choices[0]) return { allowed: false, reason: choices[0].reason || CAPABILITY_UNKNOWN, code: choices[0].code };
+    return { allowed: false, reason: target.among.length === 0 ? NO_CHOICE : CAPABILITY_UNKNOWN };
+  }
   if (cap.targets && target !== undefined) {
     if (typeof target !== "string") {
       if (Object.values(cap.targets).some((t) => t.allowed)) return { allowed: true, reason: null };

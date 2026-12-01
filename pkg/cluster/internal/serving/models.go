@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -1807,16 +1809,97 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 }
 
 // applyModel writes the model (a server-side dry run when dryRun).
+// retiredRemovable are the annotations this tool sets on a model only in
+// some setups: one the manifest no longer has is removed (as server-side
+// apply removes a field its manager stops sending).
+var retiredRemovable = []string{HardwareProfileNameAnnotation, HardwareProfileNamespaceAnnotation, HardwareProfileVersionAnnotation, ModelImageSourceAnnotation, ModelImageVersionAnnotation}
+
+// patchRetiredModel writes the manifest of a retired model over the model
+// the plan checked, as one JSON Patch whose first operations test its UID
+// and resourceVersion: the API server applies all of it to that very
+// object or nothing, and a JSON Patch never creates (a model deleted since
+// answers 404). Unlike server-side apply it sets the manifest's labels,
+// annotations and top-level spec fields (each replaced whole) and removes
+// only the tool's conditional annotations (retiredRemovable); fields of
+// other managers outside those stay, and field ownership is recorded as
+// an Update by this tool's field manager. A model changed since the plan
+// (a failed test, a conflict) is not written over with the stale plan:
+// the setup stops and asks for a fresh one.
+func patchRetiredModel(c *kube.Client, path, desc string, p *modelPlan, dryRun bool) (string, string) {
+	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+	esc := strings.NewReplacer("~", "~0", "/", "~1")
+	ops := []kube.JSONPatchOp{
+		{Op: "test", Path: "/metadata/uid", Value: raw(p.current.UID)},
+		{Op: "test", Path: "/metadata/resourceVersion", Value: raw(p.current.ResourceVersion)},
+	}
+	meta, _ := p.obj["metadata"].(map[string]any)
+	for key, live := range map[string]map[string]string{"labels": p.current.Labels, "annotations": p.current.Annotations} {
+		want, _ := meta[key].(map[string]any)
+		if live == nil {
+			ops = append(ops, kube.JSONPatchOp{Op: "add", Path: "/metadata/" + key, Value: raw(want)})
+			continue
+		}
+		for _, k := range slices.Sorted(maps.Keys(want)) {
+			ops = append(ops, kube.JSONPatchOp{Op: "add", Path: "/metadata/" + key + "/" + esc.Replace(k), Value: raw(want[k])})
+		}
+		if key == "annotations" {
+			for _, k := range retiredRemovable {
+				if _, gone := want[k]; !gone {
+					if _, there := live[k]; there {
+						ops = append(ops, kube.JSONPatchOp{Op: "remove", Path: "/metadata/annotations/" + esc.Replace(k)})
+					}
+				}
+			}
+		}
+	}
+	spec, _ := p.obj["spec"].(map[string]any)
+	for _, k := range slices.Sorted(maps.Keys(spec)) {
+		ops = append(ops, kube.JSONPatchOp{Op: "add", Path: "/spec/" + esc.Replace(k), Value: raw(spec[k])})
+	}
+	body, err := json.Marshal(ops)
+	if err != nil {
+		return fmt.Sprintf("Failed to apply %s: %v.", desc, err), "internal"
+	}
+	query := url.Values{"fieldManager": {envkit.ToolFieldManager}}
+	if dryRun {
+		query.Set("dryRun", "All")
+	}
+	out, _, err := c.Do(http.MethodPatch, path, "application/json-patch+json", body, query)
+	switch {
+	case err == nil:
+		if !dryRun {
+			if m, perr := kube.ParseObjectMeta(out); perr == nil && m.UID == p.current.UID {
+				p.current = m
+			}
+		}
+		return "", ""
+	case kube.IsK8sNotFound(err):
+		return fmt.Sprintf("%s is gone: it was deleted while it was being set up again. A retired model is set up again only in place, so nothing was created.", desc), "conflict"
+	case kube.IsK8sConflict(err), kube.IsK8sError(err, http.StatusUnprocessableEntity):
+		// A failed test (another UID or resourceVersion) answers 422.
+		return fmt.Sprintf("%s changed while it was being set up again, so it was not written over. Review it and try again. Nothing was changed.", desc), "conflict"
+	}
+	return fmt.Sprintf("Failed to apply %s: %v.%s", desc, err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
+}
+
 func (m *modelsRun) applyModel(p *modelPlan, dryRun bool) (string, string) {
 	c := m.c
 	path, _ := ToolModelPath(p.project, p.entry.Name)
 	createPath := envkit.WithToolFieldManager(rhoai.NamespacedPath("serving.kserve.io/v1alpha2", "llminferenceservices", p.project, ""))
 	project, name := p.project, p.entry.Name
+	desc := fmt.Sprintf("LLMInferenceService %s/%s", p.project, p.entry.Name)
+	// A retired model is set up again only in place: one update of the
+	// very model the plan checked, which never creates (patchRetiredModel).
+	if p.entry.Retired {
+		if !p.found || p.current.UID == "" {
+			return RetiredModelRefusal(name) + " Nothing was changed.", "validation"
+		}
+		return patchRetiredModel(c, path, desc, p, dryRun)
+	}
 	read := func() (kube.ObjectMeta, bool, error) {
 		obj, found, err := ReadToolModel(c, project, name)
 		return obj.Metadata, found, err
 	}
-	desc := fmt.Sprintf("LLMInferenceService %s/%s", p.project, p.entry.Name)
 	ensure := func(obj map[string]any) (string, error) {
 		action, meta, found, err := envkit.EnsureToolObject(c, desc, path, createPath, obj, p.current, p.found, read, p.rec.Owns, dryRun)
 		p.current, p.found = meta, found

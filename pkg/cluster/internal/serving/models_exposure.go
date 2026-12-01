@@ -910,6 +910,16 @@ func AddModelRouting(c *kube.Client, s *types.ModelState, m LLMISvcObject, def K
 
 // modelExposureOf reads how an existing model is reached (ModelState
 // Exposure and Gateway) from its spec.router and KServe's default gateway.
+// ModelExposureKind is how model m is reached (ExposureInternal,
+// ExposureDefault, ExposureGateway or ExposureMaaS), from its spec alone:
+// no read, so a project user's status says it without the cluster's
+// gateway settings (which gateway is the default needs them; the kind
+// does not).
+func ModelExposureKind(m LLMISvcObject) string {
+	kind, _ := modelExposureOf(m, KServeGateway{})
+	return kind
+}
+
 func modelExposureOf(m LLMISvcObject, def KServeGateway) (string, string) {
 	r := m.Spec.Router
 	if r == nil || r.Route == nil {

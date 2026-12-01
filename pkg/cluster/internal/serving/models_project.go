@@ -76,9 +76,8 @@ func ValidateProjectModelRequest(req types.ProjectModelRequest) string {
 	}
 	switch req.Action {
 	case ProjectModelSetup:
-		if RetiredModelName(req.Model) {
-			return RetiredModelRefusal(req.Model)
-		}
+		// A retired model is set up again only in place (planned with
+		// the cluster: the tool's own model of it in the project).
 		// Asked for, they are refused (never set up without them).
 		if req.Exposure != "" && req.Exposure != ExposureInternal || req.TokenAuth {
 			return "a model is set up here only inside the cluster, without token authentication. " + ClusterAdminModelWords
@@ -253,6 +252,12 @@ func (r *projectModelRun) check() (*modelPlan, []string, *types.OperationRespons
 	if found && existing.Metadata.Terminating() {
 		return stop(fmt.Sprintf("The model %s in %s is still being deleted. Wait until it is gone, then set it up again.", entry.Name, project), "terminating", "model terminating")
 	}
+	// A retired model is set up again only in place, over this tool's own
+	// model of it (owned, checked above), exactly as its entry says; the
+	// Models tab's setup does the same (planModel).
+	if entry.Retired && !found {
+		return stop(RetiredModelRefusal(entry.Name)+" Nothing was changed.", "validation", "retired model")
+	}
 	exp := ExposurePlan{Exposure: ExposureInternal, authOff: true}
 	if found {
 		maasRec, err := ReadMaaSRecord(c)
@@ -267,6 +272,11 @@ func (r *projectModelRun) check() (*modelPlan, []string, *types.OperationRespons
 			return stop(fmt.Sprintf("%s in %s is set up to be reached %s, which a cluster-admin manages (Models tab). Nothing was changed.", entry.Name, project, exposureWords(exposurePlanOf(cur, curGW))), "validation", "exposure differs")
 		}
 		if existing.Metadata.Annotations[EnableAuthAnnot] != "false" {
+			// A retired model deleted here could not be deployed again (it
+			// is set up again only in place): a cluster-admin's.
+			if entry.Retired {
+				return stop(fmt.Sprintf("%s in %s has token authentication, which a cluster-admin manages: they set it up again on the Models tab (Environment page). Nothing was changed.", entry.Name, project), "validation", "token auth on")
+			}
 			return stop(fmt.Sprintf("%s in %s has token authentication, which a cluster-admin manages (Models tab); setting it up here would turn it off. Delete it and deploy it again here, or ask a cluster-admin. Nothing was changed.", entry.Name, project), "validation", "token auth on")
 		}
 	}

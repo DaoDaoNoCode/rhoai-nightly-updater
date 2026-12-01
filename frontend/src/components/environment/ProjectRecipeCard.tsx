@@ -45,7 +45,6 @@ import { formatDuration, usuallySentence } from "../recipes/recipeForm";
 export const RECIPE_CARD_ID = "user-env-recipe";
 
 /** The model step is offered while any model may be deployed; the chosen one is checked again at Run. */
-const ANY_MODEL = { any: true } as const;
 
 /** What a running project recipe does to the page's parts (by step ID), so each part can say so. */
 export interface RecipeActivity {
@@ -313,6 +312,8 @@ export const ProjectRecipeCard: React.FC<{
   const permitted = (name: string) => !targets || !!targets[name]?.allowed;
   // New runs take the models offered; a recorded run may name a retired one.
   const offered = catalog.filter((m) => !m.retired);
+  // The Model step is enabled by the models a new run may take, never a retired one.
+  const offeredTarget = useMemo(() => ({ any: true as const, among: catalog.filter((m) => !m.retired).map((m) => m.name) }), [catalog]);
   const orderedCatalog = [...offered.filter((m) => m.default), ...offered.filter((m) => !m.default)];
   const defaultModel = orderedCatalog.find((m) => permitted(m.name) && !deployedModels.includes(m.name))?.name ?? orderedCatalog.find((m) => permitted(m.name))?.name ?? orderedCatalog[0]?.name ?? "";
   const chosenModel = model || defaultModel;
@@ -521,7 +522,7 @@ export const ProjectRecipeCard: React.FC<{
                 {run && <Title headingLevel="h3" size="md" id="project-recipe-new-title">New run</Title>}
                 <FormGroup role="group" isStack label="Parts to set up" fieldId="project-recipe-parts">
                   {steps.map((step) => (
-                    <StepChoice key={step.id} project={project} step={step} target={step.id === "model" ? ANY_MODEL : undefined} checked={chosen.includes(step.id)}
+                    <StepChoice key={step.id} project={project} step={step} target={step.id === "model" ? offeredTarget : undefined} checked={chosen.includes(step.id)}
                       disabled={blockedByOther || !!acting} present={!!present[step.id]} blocked={step.id === "playground" ? playgroundBlocked : null}
                       needs={chosen.includes(step.id) ? needsText(step.id) : null} onChange={(on) => toggle(step.id, on)} onAllowed={allowedOf(step.id)}>
                       {step.id === "model" && catalog.length > 0 && (

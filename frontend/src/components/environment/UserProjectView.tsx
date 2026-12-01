@@ -18,7 +18,7 @@ import {
 } from "@patternfly/react-core";
 import { Table, Tbody, Td, Th, Thead, Tr } from "@patternfly/react-table";
 import ExternalLinkAltIcon from "@patternfly/react-icons/dist/esm/icons/external-link-alt-icon";
-import type { MLflowSampleId, MLflowSamplesStatus, PlaygroundStatus, ProjectProblemCode, ProjectStatus, ProjectStorageStatus, ResourceState, WorkbenchStatus } from "../../types";
+import type { MLflowSampleId, MLflowSamplesStatus, ModelState, PlaygroundStatus, ProjectProblemCode, ProjectStatus, ProjectStorageStatus, ResourceState, WorkbenchStatus } from "../../types";
 import { getMLflowSamples, getPlayground, getProjectStatus, getProjectStorage, getWorkbench, toApiError, type ApiError } from "../../services/api";
 import { Checkbox, TextInput } from "@patternfly/react-core";
 import { ConfirmActionModal } from "../ConfirmActionModal";
@@ -26,7 +26,7 @@ import { keptStorage, workbenchSettling, workbenchStatusOf } from "./workbenchSt
 import { CapabilityReasons, ProjectActionButton, ProjectCapabilitiesProvider, ProjectRunPanel, useProjectCapability, useProjectRun, WORKBENCH_DELETE_STORAGE, WORKBENCH_KEEP_STORAGE, type ProjectRunRequest } from "./projectActions";
 import { FORBIDDEN_FOR_USER_BODY, FORBIDDEN_FOR_USER_TITLE, describeError, isNotForUser } from "../../errors";
 import { EnvStatusLabel, envStatus } from "./resourceStatus";
-import { IDLE, RETIRED_NOTE, modelsWithoutPortText, offeredModels, playgroundIn } from "./featureState";
+import { IDLE, RETIRED_ADMIN_NOTE, RETIRED_NOTE, modelsWithoutPortText, offeredModels, playgroundIn } from "./featureState";
 import { playgroundSettling } from "./usePlaygroundStatus";
 import { isTerminating, terminalReason } from "./resourceRow";
 import { useResourcePolling } from "./useResourceStatus";
@@ -184,7 +184,6 @@ const Note: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 );
 
 /** "Deploy a model" opens the choice of a model: it is offered while any model may be deployed. */
-const ANY_MODEL = { any: true } as const;
 
 const loadStatus = (project: string, signal?: AbortSignal) => getProjectStatus(project, signal);
 const loadStorage = (project: string, signal?: AbortSignal) => getProjectStorage(project, signal);
@@ -405,6 +404,9 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
   const data = read.data;
   const models = data?.models ?? [];
   const inferenceServices = data?.inferenceServices ?? [];
+  const retired = (m: ModelState) => (data?.modelCatalog ?? []).some((c) => c.name === m.name && c.retired);
+  // A retired model is set up again here only in place, in the shape this page sets up (inside the cluster, token authentication off, not published); otherwise a cluster-admin's (Models tab).
+  const retiredHere = (m: ModelState) => retired(m) && m.exposure === "internal" && !!m.tokenAuthOff && !m.maasPublished;
   let body: React.ReactNode;
   if (read.error && !data) body = <ReadProblem what="the models" error={read.error} onRetry={read.reload} />;
   else if (!data) body = <LinesSkeleton what="the models" lines={2} />;
@@ -424,7 +426,7 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
           <Tbody>
             {models.map((m) => (
               <Tr key={m.name ?? m.displayName}>
-                <Td dataLabel="Model">{m.displayName || m.name}{(data?.modelCatalog ?? []).some((c) => c.name === m.name && c.retired) && <Content component="small"><br />{RETIRED_NOTE}</Content>}</Td>
+                <Td dataLabel="Model">{m.displayName || m.name}{retired(m) && <Content component="small"><br />{retiredHere(m) ? RETIRED_NOTE : RETIRED_ADMIN_NOTE}</Content>}</Td>
                 <Td dataLabel="Status"><EnvStatusLabel status={envStatus(m)} /></Td>
                 <Td dataLabel="Address">
                   {m.url ? <ModelAddress name={m.displayName || m.name || "the model"} url={m.url} />
@@ -432,13 +434,25 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
                       : <span className="pf-v6-u-text-color-subtle">None</span>}
                 </Td>
                 <Td dataLabel="Actions" modifier="nowrap">
-                  {m.managedByTool && !m.terminating && m.name && (
-                    <ProjectActionButton project={project} action="models.teardown" target={m.name} busy={busy} variant="link" isDanger
-                      onClick={() => start(`Delete ${m.displayName || m.name} in ${project}`, { kind: "models", req: { action: "teardown", project, model: m.name } },
-                        { changes: [`Model ${m.name} in ${project}, with its token objects if it has them`], label: "Delete" })}>
-                      Delete
-                    </ProjectActionButton>
-                  )}
+                  <Flex spaceItems={{ default: "spaceItemsMd" }} flexWrap={{ default: "nowrap" }} alignItems={{ default: "alignItemsCenter" }}>
+                    {m.managedByTool && !m.terminating && m.name && retiredHere(m) && (
+                      <ProjectActionButton project={project} action="models.setup" target={m.name} busy={busy} variant="link"
+                        onClick={() => start(`Set up ${m.displayName || m.name} again in ${project}`, { kind: "models", req: { action: "setup", project, model: m.name!, exposure: "internal" } },
+                          { changes: [`Model ${m.name} in ${project}: set up again in place, with the options of its retired catalog entry (it restarts)`], label: "Set up again" })}>
+                        Set up again
+                      </ProjectActionButton>
+                    )}
+                    {m.managedByTool && !m.terminating && m.name && retired(m) && !retiredHere(m) && (
+                      <FlexItem><Content component="small">A cluster-admin sets it up again on the Models tab.</Content></FlexItem>
+                    )}
+                    {m.managedByTool && !m.terminating && m.name && (
+                      <ProjectActionButton project={project} action="models.teardown" target={m.name} busy={busy} variant="link" isDanger
+                        onClick={() => start(`Delete ${m.displayName || m.name} in ${project}`, { kind: "models", req: { action: "teardown", project, model: m.name } },
+                          { changes: [`Model ${m.name} in ${project}, with its token objects if it has them`], label: "Delete" })}>
+                        Delete
+                      </ProjectActionButton>
+                    )}
+                  </Flex>
                 </Td>
               </Tr>
             ))}
@@ -470,8 +484,10 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
           </Tbody>
         </Table>
       ) : null;
+    // Deploy a model offers the catalog's models, not the retired ones (each row's Set up again answers for its own model).
+    const offeredTarget = { any: true as const, among: offeredModels(data.modelCatalog ?? []).map((c) => c.name) };
     const deploy = (data.modelCatalog ?? []).length > 0 && !data.modelsProblem && (
-      <ProjectActionButton project={project} action="models.setup" target={ANY_MODEL} busy={busy} variant="secondary" onClick={onDeploy}>
+      <ProjectActionButton project={project} action="models.setup" target={offeredTarget} busy={busy} variant="secondary" onClick={onDeploy}>
         Deploy a model
       </ProjectActionButton>
     );
@@ -481,7 +497,7 @@ const ModelsPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus>; 
         {llm && <StackItem>{llm}</StackItem>}
         {isvc && <StackItem>{isvc}</StackItem>}
         {deploy && <StackItem>{deploy}</StackItem>}
-        <CapabilityReasons project={project} actions={[...(deploy ? [{ action: "models.setup", target: ANY_MODEL }] : []),
+        <CapabilityReasons project={project} actions={[...(deploy ? [{ action: "models.setup", target: offeredTarget }] : []),
           ...models.filter((m) => m.managedByTool && !m.terminating && m.name).map((m) => ({ action: "models.teardown", target: m.name }))]} />
       </Stack>
     );
