@@ -730,6 +730,12 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Remove leftover keys no longer says "Nothing was changed." after it
+  removed access keys.** It removes a user's access keys before the user;
+  when deleting the user then failed, the message still said nothing was
+  changed. It now says the keys are removed (or may be, when SeaweedFS did
+  not answer), and says "Nothing was changed." only when no delete was sent
+  or the first one was refused. Secure S3 storage reports the same.
 - **A project recipe no longer offers MLflow sample data while MLflow is not
   available.** On the Environment page, Run a recipe in this project offered
   the MLflow sample data step while MLflow was not deployed (or not ready),

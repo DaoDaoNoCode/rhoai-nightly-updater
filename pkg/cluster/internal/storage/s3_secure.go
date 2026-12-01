@@ -260,7 +260,7 @@ func SecureS3(c *kube.Client, removeLeftover []string, onStep func(types.UpdateS
 
 	// Keys of pipeline servers that no longer exist: only those the user
 	// confirmed, and only if they are still leftovers now.
-	left, leftErr := deleteConfirmedLeftovers(c, sw, removeLeftover)
+	left, leftPartial, leftErr := deleteConfirmedLeftovers(c, sw, removeLeftover)
 
 	msg := "New admin key, kept out of every project."
 	if s := summary(done, skipped, failed, true); s != "" {
@@ -270,6 +270,9 @@ func SecureS3(c *kube.Client, removeLeftover []string, onStep func(types.UpdateS
 		msg += fmt.Sprintf(" The leftover keys could not all be removed: %v.", leftErr)
 		if len(left) > 0 {
 			msg += fmt.Sprintf(" Removed before that: %s.", strings.Join(left, ", "))
+		}
+		if leftPartial != "" {
+			msg += " " + leftPartial
 		}
 	} else if len(left) > 0 {
 		msg += fmt.Sprintf(" Removed the keys of pipeline servers that no longer exist: %s.", strings.Join(left, ", "))
