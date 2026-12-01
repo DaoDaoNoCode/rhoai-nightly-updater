@@ -478,4 +478,4 @@ flowchart LR
 
 ## License
 
-Apache License 2.0
+Apache License 2.0: see [LICENSE](LICENSE).
