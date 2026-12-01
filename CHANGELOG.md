@@ -818,6 +818,14 @@ install shows "deployment is out of date" until it is redeployed.
   the current value once it reads it again, and (for the limit and the
   priority) that running it again is safe. A refusal by the API server
   still says nothing changed.
+- **MaaS Change who can use them finishes when it is run again.** When it
+  wrote the subscription and then failed to write the access policy
+  (MaaSAuthPolicy rhoai-nightly-updater-access), it said "run it again to
+  finish", but a rerun compared only the subscription's audience, stopped
+  at "already", and the access policy kept its old subjects. A rerun now
+  compares both objects with the chosen audience and writes both. The
+  failure says who the subscription is for now, and whether the access
+  policy was not changed or its outcome is unknown.
 - **Publish is not offered on Connectivity Link 1.4.x while others'
   subscriptions exist.** Below the MaaS docs' minimum (1.5), Publish
   refuses while MaaS has other subscriptions (a caller in two or more can
