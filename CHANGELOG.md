@@ -730,6 +730,13 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The user IDs and MaaS portal settings no longer say "Nothing was
+  changed." inside a larger outcome.** Record user IDs, the MaaS portal,
+  and putting either back run at the end of MaaS Set up, Clean up MaaS and
+  Clean up usage logs, after those changed things; a failure there still
+  ended with "Nothing was changed.". It now speaks of that setting only:
+  not changed when the API server refused the write, and "may or may not
+  have been changed; the MaaS tab shows it" when the write got no answer.
 - **Dashboard Dev Revert to default and Deploy no longer say nothing changed
   after they changed something.** Revert restores the workload opt-outs of
   this tool's old PR flow and scales a paused operator back up before it
