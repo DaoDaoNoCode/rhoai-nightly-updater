@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -25,28 +26,79 @@ import (
 // for long. The first refusal (401 or 403) ends it as a pass.
 var unauthenticatedConfirmWindow = time.Minute
 
-// openConfirm is the outcome of confirmOpen: refused (a pass), or the last
-// answer at the end of the window.
+// openConfirm is what confirmOpen observed: a refusal (a pass), or the
+// answers to the calls without a token in the window.
 type openConfirm struct {
-	refused bool
-	status  int  // the last answer's HTTP status (0: none)
-	open    bool // the last answer was a 2xx
+	refused       bool
+	refusalStatus int
+	// answered counts 2xx answers, other non-2xx answers that are not a
+	// refusal, noAnswer calls that got no answer at all.
+	answered, other, noAnswer int
+	// last is the last answer's status (starting with the probe's), lastAt
+	// when it came.
+	last   int
+	lastAt string
+}
+
+// open: nothing refused and the last answer seen was a 2xx. Calls that got
+// no answer do not clear it: the gateway was seen answering without a
+// token, and nothing showed it stopped (fail closed).
+func (o openConfirm) open() bool { return !o.refused && o.last >= 200 && o.last < 300 }
+
+// observed says, in words, what the calls of the window got.
+func (o openConfirm) observed() string {
+	var parts []string
+	if o.answered > 0 {
+		parts = append(parts, fmt.Sprintf("answered %s", times(o.answered)))
+	}
+	if o.other > 0 {
+		parts = append(parts, fmt.Sprintf("another answer %s", times(o.other)))
+	}
+	if o.noAnswer > 0 {
+		parts = append(parts, fmt.Sprintf("no answer %s", times(o.noAnswer)))
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "no call was made")
+	}
+	return fmt.Sprintf("%s, never refused; the last answer was HTTP %d at %s", strings.Join(parts, ", "), o.last, o.lastAt)
+}
+
+func times(n int) string {
+	if n == 1 {
+		return "once"
+	}
+	return fmt.Sprintf("%d times", n)
 }
 
 // confirmOpen repeats the call without a token every modelCallPoll, up to
-// unauthenticatedConfirmWindow, on the injected clock.
-func confirmOpen(c *kube.Client, target string, body []byte) openConfirm {
-	var out openConfirm
+// unauthenticatedConfirmWindow, on the injected clock, after the probe
+// answered probeStatus at probeAt. WaitForGone runs one more poll once its
+// deadline has passed, with the window's context already ended: that call
+// is never sent (net/http refuses a request whose context ended), so it is
+// not counted as an observation; nor is any call the window's own deadline
+// cut short.
+func confirmOpen(c *kube.Client, target string, body []byte, probeStatus int, probeAt string) openConfirm {
+	out := openConfirm{last: probeStatus, lastAt: probeAt}
 	_, _ = kube.WaitForGone(c, unauthenticatedConfirmWindow, modelCallPoll, func(cc *kube.Client) (bool, error) {
+		if cc.Context().Err() != nil {
+			return false, nil
+		}
 		status, _, err := callModelOnce(cc.Context(), target, body, "")
 		switch {
+		case err != nil && cc.Context().Err() != nil:
+			// Cut short by the window's end: not an observation.
 		case err != nil:
-			out.status, out.open = 0, false
+			out.noAnswer++
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
-			out = openConfirm{refused: true, status: status}
+			out.refused, out.refusalStatus = true, status
 			return true, nil
 		default:
-			out.status, out.open = status, status >= 200 && status < 300
+			if status >= 200 && status < 300 {
+				out.answered++
+			} else {
+				out.other++
+			}
+			out.last, out.lastAt = status, kube.NowRFC3339()
 		}
 		return false, nil
 	})
@@ -87,16 +139,16 @@ func closeOpenModel(c *kube.Client, project, name, uid, typ, gw string, toolGate
 	served := kube.FirstNonEmpty(model.Spec.Model.Name, name)
 	target, body := modelCallRequest(model.Status.URL, served, typ)
 	gw = kube.FirstNonEmpty(gw, "the gateway")
-	conf := confirmOpen(c, target, body)
+	conf := confirmOpen(c, target, body, check.Status, kube.FirstNonEmpty(check.At, kube.NowRFC3339()))
 	if conf.refused {
 		return types.ModelCallCheck{OK: true, Result: "ok", Status: check.Status, URL: check.URL,
-			Message: fmt.Sprintf("The model answers. A request without a token was answered once right after it became ready, then refused (HTTP %d): gateway %s's authentication was still being set up.", conf.status, gw)}
+			Message: fmt.Sprintf("The model answers. A request without a token was answered right after it became ready (HTTP %d), then refused (HTTP %d): gateway %s's authentication was still being set up.", check.Status, conf.refusalStatus, gw)}
 	}
-	if !conf.open {
-		check.Message += fmt.Sprintf(" Asked again for %s, it neither refused nor answered a request without a token (%s), so it was not taken off the gateway.", ClockText(unauthenticatedConfirmWindow), statusText(conf.status))
+	if !conf.open() {
+		check.Message += fmt.Sprintf(" Asked again without a token for %s: %s, not a 2xx, so it was not taken off the gateway.", ClockText(unauthenticatedConfirmWindow), conf.observed())
 		return check
 	}
-	first := fmt.Sprintf("%s answered without a token through gateway %s (HTTP %d, again after %s).", name, gw, conf.status, ClockText(unauthenticatedConfirmWindow))
+	first := fmt.Sprintf("%s answered without a token through gateway %s (HTTP %d, again after %s: %s).", name, gw, check.Status, ClockText(unauthenticatedConfirmWindow), conf.observed())
 	if err := takeModelOffGateway(c, project, name, uid); err != nil {
 		if errors.Is(err, errModelReplaced) {
 			check.Message = fmt.Sprintf("%s It was not taken off the gateway: %v, so nothing was changed. Gateway %s does not check who calls, so models routed through it may be reachable the same way.", first, err, gw)
@@ -127,12 +179,5 @@ func closeOpenModel(c *kube.Client, project, name, uid, typ, gw string, toolGate
 	// this model is that it was taken off the gateway.
 	rememberCallCheck(c, project, name, uid, types.ModelCallCheck{Result: "not-checked", At: now,
 		Message: fmt.Sprintf("Not checked since Set up took it off gateway %s at %s, after it answered without a token there; it is reached only inside the cluster now. Check again to call it there.", gw, now)})
-	return types.ModelCallCheck{Result: "unauthenticated", Status: conf.status, URL: target, Message: msg, At: now}
-}
-
-func statusText(status int) string {
-	if status == 0 {
-		return "no answer"
-	}
-	return fmt.Sprintf("HTTP %d", status)
+	return types.ModelCallCheck{Result: "unauthenticated", Status: conf.last, URL: target, Message: msg, At: now}
 }

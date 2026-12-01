@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -50,6 +51,35 @@ func TestModelsSetup_TakesAnOpenModelOffTheGateway(t *testing.T) {
 		st, _ := GetResourcesStatus(mc.c)
 		if c := st.Models.Items[0].CallCheck; c == nil || c.Result == "unauthenticated" {
 			t.Fatalf("status check: %+v", c)
+		}
+	})
+	// Live on recipe-e2e5 (rc.1): every repeat answered 200, but the
+	// last poll of the window ran after its deadline, got no answer, and
+	// the model was left open as "neither refused nor answered".
+	t.Run("the window's last poll after its deadline does not leave it open", func(t *testing.T) {
+		mc := newModelsCluster(t)
+		mc.calls.open = true
+		res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
+		if res.Success || !strings.Contains(res.Message, "Setup took it off the gateway") || routerOf(mc) != nil {
+			t.Fatalf("setup: %+v router %v", res, routerOf(mc))
+		}
+		if strings.Contains(res.Message, "no answer") || !strings.Contains(res.Message, "answered 12 times, never refused; the last answer was HTTP 200") {
+			t.Errorf("reports a no-answer that was its own expired deadline: %s", res.Message)
+		}
+	})
+	t.Run("no answer after a confirmed answer: taken off (fail closed)", func(t *testing.T) {
+		mc := newModelsCluster(t)
+		mc.calls.open = true
+		mc.calls.onProbe = func(n int) {
+			if n == 2 {
+				// From the first repeat on, nothing answers: the probe
+				// count stays, the transport fails.
+				mc.calls.probeErr = errors.New("connection reset by peer")
+			}
+		}
+		res, _ := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
+		if res.Success || !strings.Contains(res.Message, "Setup took it off the gateway") || routerOf(mc) != nil || !strings.Contains(res.Message, "no answer 12 times, never refused; the last answer was HTTP 200") {
+			t.Fatalf("setup: %+v router %v", res, routerOf(mc))
 		}
 	})
 	t.Run("refused after it was taken off", func(t *testing.T) {

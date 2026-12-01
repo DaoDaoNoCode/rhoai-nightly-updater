@@ -2432,8 +2432,9 @@ install shows "deployment is out of date" until it is redeployed.
   When a model set up through a gateway also answered a request without a
   token, setup failed but left it reachable by anyone. Setup now asks again
   for up to a minute (a refusal in that time is a pass: the gateway's
-  authentication was still being set up); if it still answers, setup
-  removes the route from the model it just applied, so the model answers
+  authentication was still being set up); if nothing refused and
+  the last answer it saw was a 2xx (calls with no answer do not clear it),
+  setup removes the route from the model it just applied, so the model answers
   only inside the cluster, and says what a further request without a token
   got. The model, its token and the project's place on the gateway stay;
   the operation still fails, and the message says to fix the gateway's
