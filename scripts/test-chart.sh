@@ -862,6 +862,13 @@ REMOVAL_SH="$WORK/oauthclient-removal.sh"
 helm template rnu "$CHART" --namespace ns1 "${BASE[@]}" --set profile=full --show-only templates/oauth-client-removal.yaml 2>&1 |
 	awk '!d && /^            - \|$/ { f = 1; next } f && /^          [a-z]/ { f = 0; d = 1 } f' | sed -e 's/^              //' >"$REMOVAL_SH"
 bash -n "$REMOVAL_SH" && grep -q 'oc delete oauthaccesstokens' "$REMOVAL_SH" && pass || fail "OAuthClient removal: script not extracted"
+# The hook scripts run under pipefail: their pipeline readers read to the
+# end (scripts/check-pipe-readers.sh, as scripts/test-install.sh checks the
+# scripts).
+for f in "$SESSION_SH" "$LINK_SH" "$OSECRET_SH" "$OCLIENT_SH" "$REMOVAL_SH"; do
+	expect_eq "hook script ${f##*/}: every pipeline reader reads its input to the end" "" \
+		"$(bash "$SRC/scripts/check-pipe-readers.sh" "$f" 2>&1 || true)"
+done
 deletes() { grep '^oc delete' "$HOOKLOG" || true; }
 # Argo CD runs the hook on every deletion of the Application, also without
 # its resources (appcontroller.go finalizeApplicationDeletion). The Route

@@ -39,7 +39,8 @@ commit() { git add -A && git commit -q -m "$1"; }
 receipt() {
 	printf '# receipts\na.png %s\nb.png %s\n' "$1" "$1" >docs/tools/images.checked
 }
-# expect STATUS OUTPUT-PATTERN DESCRIPTION [ARGS...]: runs the check.
+# expect STATUS OUTPUT-TEXT DESCRIPTION [ARGS...]: runs the check; the output
+# must contain OUTPUT-TEXT, literal text, not a regex.
 expect() {
 	want=$1 pattern=$2 what=$3
 	shift 3
