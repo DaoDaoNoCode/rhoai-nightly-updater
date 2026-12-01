@@ -26,7 +26,7 @@ import { keptStorage, storageInUseText, workbenchIn, workbenchSettling, workbenc
 import { CapabilityReasons, ProjectActionButton, ProjectCapabilitiesProvider, ProjectRunPanel, useProjectCapability, useProjectRun, WORKBENCH_DELETE_STORAGE, WORKBENCH_KEEP_STORAGE, type ProjectRunRequest } from "./projectActions";
 import { FORBIDDEN_FOR_USER_BODY, FORBIDDEN_FOR_USER_TITLE, describeError, isNotForUser } from "../../errors";
 import { EnvStatusLabel, envStatus } from "./resourceStatus";
-import { IDLE, RETIRED_ADMIN_NOTE, RETIRED_NOTE, modelsWithoutPortText, offeredModels, playgroundIn } from "./featureState";
+import { IDLE, RETIRED_ADMIN_NOTE, RETIRED_NOTE, modelsWithoutPortText, offeredModels, playgroundClusterBlock, playgroundIn } from "./featureState";
 import { playgroundSettling } from "./usePlaygroundStatus";
 import { isTerminating, terminalReason } from "./resourceRow";
 import { useResourcePolling } from "./useResourceStatus";
@@ -569,15 +569,29 @@ function recipeWorkbenchBlocked(read: ProjectRead<WorkbenchStatus>, project: str
 }
 
 /**
- * Why a recipe's playground step cannot succeed now: none of the project's
- * chat models can be used by the playground (a model the recipe sets up is
- * reached only inside the cluster); null when one can. The Playground
- * part's Set up has the same rule (Models as a Service models are not
- * offered to users), and pkg/api playgroundUsable decides the same.
+ * Why a recipe's playground step cannot succeed now: a playground this tool
+ * did not set up, or one being deleted (the setup refuses both), the
+ * cluster's own block (playgroundClusterBlock: its component, Gen AI studio,
+ * its operator), or none of the project's chat models can be used by the
+ * playground (a model the recipe sets up is reached only inside the
+ * cluster); null when it can. The Playground part's Set up has the same
+ * rules (Models as a Service models are not offered to users), and pkg/api
+ * playgroundUsable decides the same. Models or a playground that could not
+ * be read are unknown: no claim.
  */
-function recipePlaygroundBlocked(pg: PlaygroundStatus | null, project: string): StepBlock | null {
+function recipePlaygroundBlocked(read: ProjectRead<PlaygroundStatus>, project: string): StepBlock | null {
   const heading = "Why the playground cannot be set up";
-  if (!pg || pg.project !== project) return { short: "Checking which models the playground can use.", why: { heading, body: "The page is still reading the project's models." }, checking: true };
+  const pg = read.data;
+  if (!pg || pg.project !== project) return unreadBlock(read, { short: "Checking which models the playground can use.", why: { heading, body: "The page is still reading the project's models." } }, "which models the playground can use");
+  const item = playgroundIn(pg, project);
+  if (item?.terminating) return { short: `The playground in ${project} is being deleted. The recipe can set it up once it is gone.` };
+  if (item?.deployed && !item.managedByTool) return { short: `Project ${project} already has a playground that this tool did not set up; the recipe does not change it.` };
+  if (item?.deployed) return null;
+  const cluster = playgroundClusterBlock(pg);
+  if (cluster) return { short: cluster };
+  const retry = (code?: string) => (code === "forbidden" || code === "forbidden_for_user" ? {} : { retry: read.reload });
+  if (pg.apiProblem) return { short: `Cannot check the playground: ${sentence(pg.apiProblem)}`, checking: true, ...retry(pg.apiCode) };
+  if (pg.modelsProblem) return { short: `Cannot check which models the playground can use: ${sentence(pg.modelsProblem)}`, checking: true, retry: read.reload };
   const usable = (pg.models ?? []).some((m) => m.source === "namespace" && m.ready && m.chat && !m.unusable);
   return usable ? null : {
     short: "Needs a chat model the playground can reach.",
@@ -603,12 +617,22 @@ const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundSt
   const models = ready.filter((m) => !m.unusable);
   const hasChat = models.some((m) => m.chat);
   const withoutPort = ready.filter((m) => m.chat && m.unusable);
+  // What the cluster refuses the setup for (its operator, Gen AI studio), whatever the models.
+  const cluster = read.data ? playgroundClusterBlock(read.data) : null;
   let body: React.ReactNode;
   if (read.error && !read.data) body = <ReadProblem what="the playground" error={read.error} onRetry={read.reload} />;
   else if (!read.data) body = <LinesSkeleton what="the playground" lines={1} />;
   else if (!item && read.data.apiProblem) body = <PartProblem what="the playground" code={read.data.apiCode} message={read.data.apiProblem} onRetry={read.reload} />;
   else if (!item && read.data.blocked) body = <Note>{read.data.blocked.reason}</Note>;
-  else if (!item || (!item.deployed && !item.terminating)) {
+  else if ((!item || (!item.deployed && !item.terminating)) && read.data.modelsProblem) {
+    // The models could not be read: what the playground could use is unknown, so nothing is claimed or offered.
+    body = (
+      <Stack hasGutter>
+        <StackItem><Note>No playground in {project}.</Note></StackItem>
+        <StackItem><PartProblem what="the models the playground can use" message={read.data.modelsProblem} onRetry={read.reload} /></StackItem>
+      </Stack>
+    );
+  } else if (!item || (!item.deployed && !item.terminating)) {
     body = (
       <Stack hasGutter>
         <StackItem>
@@ -629,13 +653,13 @@ const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundSt
         {(hasChat || withoutPort.length > 0) && (
           <StackItem>
             <ProjectActionButton project={project} action="playground.setup" busy={busy} variant="primary"
-              blockedReason={hasChat ? null : `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL}`}
+              blockedReason={cluster ?? (hasChat ? null : `None of the project's chat models can be used by the playground. ${ASK_FOR_GATEWAY_MODEL}`)}
               onClick={() => start(`Set up the playground in ${project}`, { kind: "playground", req: { action: "setup", project, models: models.map((m) => ({ name: m.name, source: m.source })) } })}>
               Set up playground
             </ProjectActionButton>
           </StackItem>
         )}
-        {hasChat && <CapabilityReasons project={project} actions={[{ action: "playground.setup" }]} />}
+        {(hasChat || withoutPort.length > 0) && <CapabilityReasons project={project} actions={hasChat ? [{ action: "playground.setup" }] : []} notes={[cluster]} />}
       </Stack>
     );
   } else {
@@ -925,7 +949,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
     "project-s3": !!storage.data?.readyForPipelineServer,
     "project-pipeline-server": !!server?.deployed,
     workbench: !!workbenchItem?.deployed && !!workbenchItem.managedByTool && !workbenchItem.terminating,
-    playground: !!playgroundItem?.deployed,
+    playground: !!playgroundItem?.deployed && !!playgroundItem.managedByTool && !playgroundItem.terminating,
     "mlflow-samples": !!samples.data?.available && samples.data.samples.length > 0 && samples.data.samples.every((s) => !s.actions.includes("add")),
   };
   // The catalog models the recipe's model step would refuse to set up (in the project in another shape), with why.
@@ -958,7 +982,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
       {run && <StackItem><Card><CardBody><ProjectRunPanel run={run} idPrefix="user-env-run" /></CardBody></Card></StackItem>}
       <StackItem>
         <ProjectRecipeCard key={project} project={project} refreshKey={refreshKey} catalog={status.data?.modelCatalog ?? []} busy={running}
-          blocked={{ workbench: recipeWorkbenchBlocked(workbench, project), playground: recipePlaygroundBlocked(playground.data, project), "mlflow-samples": recipeSamplesBlocked(samples.data, project) }} present={present}
+          blocked={{ workbench: recipeWorkbenchBlocked(workbench, project), playground: recipePlaygroundBlocked(playground, project), "mlflow-samples": recipeSamplesBlocked(samples.data, project) }} present={present}
           deployedModels={(status.data?.models ?? []).map((m) => m.name ?? "")} modelBlocked={modelBlocked} details={details}
           connectionWorkbenches={server?.connectionWorkbenches ?? []} cleanupNotes={cleanupNotes}
           onActivity={setActivity} onRunEnd={onRunEnd} />

@@ -730,6 +730,20 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A project's playground is offered only while the cluster can make one
+  (rc.2).** For a user who is not a cluster-admin, Set up playground and a
+  project recipe's Playground step were offered while the playground's
+  operator was not ready or the dashboard's Gen AI studio was missing or not
+  running, which the setup refuses at once; both are now disabled with the
+  admin tab's reason (an unknown state is not a reason). When the project's
+  models could not be read, the Playground part said the project "needs a
+  ready chat model" and the recipe step "Needs a chat model the playground
+  can reach"; both now show the read's problem with Try again and claim
+  nothing. A playground this tool did not set up reads "not changed" in the
+  recipe instead of "Already set up". The setup's refusal for a project
+  without a chat model no longer sends a project user to the Models tab:
+  "Add one in the RHOAI dashboard, or ask a cluster-admin to expose one
+  through the inference gateway."
 - **A project's models are offered only as their project actions accept them
   (rc.2).** For a user who is not a cluster-admin, Delete was offered for a
   model published to Models as a Service (the delete refuses it); it is now

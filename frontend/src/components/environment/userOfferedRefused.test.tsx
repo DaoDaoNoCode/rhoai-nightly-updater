@@ -5,7 +5,7 @@ import { UserProjectView } from "./UserProjectView";
 import { projectStatus, stubUserApi } from "../../test/userFixtures";
 import { jsonResponse } from "../../test/apiStub";
 import { contract } from "../../test/contract";
-import type { CatalogModel, ModelExposures, ModelState, WorkbenchState, WorkbenchStatus } from "../../types";
+import type { CatalogModel, ModelExposures, ModelState, PlaygroundStatus, WorkbenchState, WorkbenchStatus } from "../../types";
 
 // The rc.2 sweep of a user's project view: a control is offered only when
 // its action would not be refused by state the page already read, and a
@@ -238,5 +238,75 @@ describe("a user's models", () => {
     expect(qwen.textContent).toBe("Qwen3.5 0.8B (CPU) (Project team-a already has a model named qwen35-0-8b that this tool did not create; it is left unchanged.)");
     // It does not default to it.
     expect(select).toHaveValue("smollm2-135m-instruct");
+  });
+});
+
+/** team-a without a playground, with its ready chat model, as given. */
+function noPlayground(overrides: Partial<PlaygroundStatus> = {}): PlaygroundStatus {
+  return { ...contract.playground("team-a"), items: [], ...overrides };
+}
+
+const OPERATOR_NOT_READY = "The playground's operator is not ready.";
+
+describe("the playground's Set up and the recipe's playground step", () => {
+  it("are disabled while the playground's operator is not ready, with why", async () => {
+    stubUserApi({ "/api/resources/playground": () => jsonResponse(noPlayground({ operatorReady: "False" })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const part = await screen.findByRole("region", { name: "Playground" });
+    const setUp = await within(part).findByRole("button", { name: "Set up playground" });
+    await waitFor(() => expect(setUp).toHaveAttribute("aria-disabled", "true"));
+    expect(within(part).getByText(OPERATOR_NOT_READY)).toBeInTheDocument();
+    const region = await card();
+    expect(within(region).getByText(OPERATOR_NOT_READY)).toBeInTheDocument();
+    expect(within(region).getByRole("checkbox", { name: "Playground" })).toBeDisabled();
+  });
+
+  it("are disabled while Gen AI studio is not running", async () => {
+    stubUserApi({ "/api/resources/playground": () => jsonResponse(noPlayground({ genAiUi: "unavailable" })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const part = await screen.findByRole("region", { name: "Playground" });
+    await waitFor(() => expect(within(part).getByRole("button", { name: "Set up playground" })).toHaveAttribute("aria-disabled", "true"));
+    expect(within(await card()).getByText("The dashboard's Gen AI studio is not running yet. Wait until it is.")).toBeInTheDocument();
+  });
+
+  it("are offered while the operator's readiness is unknown (no claim)", async () => {
+    stubUserApi({ "/api/resources/playground": () => jsonResponse(noPlayground({ operatorReady: undefined, genAiUi: undefined })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const part = await screen.findByRole("region", { name: "Playground" });
+    await waitFor(() => expect(within(part).getByRole("button", { name: "Set up playground" })).not.toHaveAttribute("aria-disabled", "true"));
+    const region = await card();
+    await waitFor(() => expect(within(region).getByRole("checkbox", { name: "Playground" })).not.toBeDisabled());
+  });
+
+  it("claim nothing about the models when they could not be read: the read's problem, with Try again", async () => {
+    stubUserApi({ "/api/resources/playground": () => jsonResponse(noPlayground({ models: [], modelsProblem: "The dashboard's gen-ai API did not answer." })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const part = await screen.findByRole("region", { name: "Playground" });
+    expect(await within(part).findByText("Cannot read the models the playground can use")).toBeInTheDocument();
+    expect(within(part).queryByText(/It needs a ready chat model/)).toBeNull();
+    expect(within(part).queryByRole("button", { name: "Set up playground" })).toBeNull();
+    const region = await card();
+    expect(within(region).getByText(/Cannot check which models the playground can use: The dashboard's gen-ai API did not answer\./)).toBeInTheDocument();
+    expect(within(region).queryByText("Needs a chat model the playground can reach.")).toBeNull();
+    expect(within(region).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("the recipe's step shows the playground read's error with Try again, not Checking", async () => {
+    stubUserApi({ "/api/resources/playground": () => jsonResponse({ error: "The API server did not answer.", errorCode: "unavailable" }, 503) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText(/Cannot check which models the playground can use: The API server did not answer\./)).toBeInTheDocument();
+    expect(within(region).queryByText("Checking which models the playground can use.")).toBeNull();
+    expect(within(region).getByRole("checkbox", { name: "Playground" })).toBeDisabled();
+  });
+
+  it("the recipe's step says a playground this tool did not set up is not changed, rather than set up", async () => {
+    const pg = contract.playground("team-a");
+    pg.items = (pg.items ?? []).map((i) => ({ ...i, managedByTool: false }));
+    stubUserApi({ "/api/resources/playground": () => jsonResponse(pg) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText("Project team-a already has a playground that this tool did not set up; the recipe does not change it.")).toBeInTheDocument();
+    expect(within(region).getByRole("checkbox", { name: "Playground" })).toBeDisabled();
   });
 });
