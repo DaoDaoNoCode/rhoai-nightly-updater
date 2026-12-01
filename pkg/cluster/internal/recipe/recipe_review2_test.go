@@ -202,6 +202,28 @@ func TestModelCheck_ExposureMismatchBlocks(t *testing.T) {
 	}
 }
 
+// A retired model reached another way than the recipe's is not to be
+// deleted to set it up again (a new setup of a retired model is refused):
+// the block keeps the deployment and says deleting it cannot be undone.
+func TestModelCheck_ExposureMismatchOfARetiredModelKeepsIt(t *testing.T) {
+	// A run recorded before the model was retired (Resume reads it as recorded).
+	r, problems := ValidateRecorded([]byte(source(latest + "  project: {mode: existing, name: proj}\n  features: {models: {enabled: true, model: qwen3-1-7b, exposure: default-gateway}}\n")))
+	if len(problems) > 0 {
+		t.Fatalf("problems %+v", problems)
+	}
+	fc := readyCluster()
+	fc.model.Exposure = serving.ExposureInternal
+	fc.install(t)
+	chk, err := checkModel(nil, &State{Recipe: r})
+	if err != nil || !strings.Contains(chk.Blocked, "already reached only inside the cluster, not through the cluster's default gateway") {
+		t.Fatalf("%+v %v", chk, err)
+	}
+	if strings.Contains(chk.Blocked, "Delete it") || !strings.Contains(chk.Blocked, "Change how the recipe reaches it") ||
+		!strings.Contains(chk.Blocked, "a model the catalog offers") || !strings.Contains(chk.Blocked, "cannot be undone") {
+		t.Fatalf("advice for a retired model: %q", chk.Blocked)
+	}
+}
+
 // L10: guidance lists every project artifact the recipe enables (playground
 // and MLflow samples included); the cluster-scoped warning appears only when
 // the recipe enables the setting and it is not already active.

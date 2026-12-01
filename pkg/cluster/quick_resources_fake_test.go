@@ -518,6 +518,9 @@ func (f *resourceFake) serve(w http.ResponseWriter, r *http.Request) {
 		manager := kube.FirstNonEmpty(r.URL.Query().Get("fieldManager"), strings.SplitN(r.UserAgent(), "/", 2)[0], envkit.LegacyPostManager)
 		entry := map[string]any{"manager": manager, "operation": "Update", "apiVersion": k.gv, "time": now, "fieldsType": "FieldsV1"}
 		setOwnedPorts(entry, containerPorts(obj))
+		if ssaByFieldOwnership[k.plural] {
+			entry["fieldsV1"] = appliedFieldSet(obj)
+		}
 		meta["managedFields"] = []any{entry}
 		if msg := duplicatePortName(k, obj); msg != "" {
 			f.status(w, 422, msg)
@@ -542,6 +545,23 @@ func (f *resourceFake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/apply-patch") {
 			manager := r.URL.Query().Get("fieldManager")
+			// A metadata.uid in the applied object is a precondition, as on
+			// a real API server (live on OpenShift, 2026-11-30): no object
+			// answers 409 and nothing is created; another object's UID
+			// answers 422, since the UID is immutable.
+			if pm, ok := patch["metadata"].(map[string]any); ok {
+				if uid, ok := pm["uid"]; ok {
+					switch {
+					case obj == nil:
+						f.status(w, 409, fmt.Sprintf("Operation cannot be fulfilled on %s %q: uid mismatch: the provided object specified uid %v, and no existing object was found", k.plural, k.name, uid))
+						return
+					case uid != ensureMap(obj, "metadata")["uid"]:
+						f.status(w, 422, fmt.Sprintf("%s %q is invalid: metadata.uid: Invalid value: %q: field is immutable", k.plural, k.name, fmt.Sprint(uid)))
+						return
+					}
+					delete(pm, "uid")
+				}
+			}
 			if obj == nil {
 				f.nextID++
 				obj = map[string]any{}
@@ -553,6 +573,9 @@ func (f *resourceFake) serve(w http.ResponseWriter, r *http.Request) {
 				f.addManagedField(meta, manager, "Apply")
 				entries := meta["managedFields"].([]any)
 				setOwnedPorts(entries[len(entries)-1].(map[string]any), containerPorts(obj))
+				if ssaByFieldOwnership[k.plural] {
+					entries[len(entries)-1].(map[string]any)["fieldsV1"] = appliedFieldSet(obj)
+				}
 				foldStringData(obj)
 				if !dryRun {
 					f.objects[k] = obj
@@ -570,6 +593,15 @@ func (f *resourceFake) serve(w http.ResponseWriter, r *http.Request) {
 					}
 					delete(pm, "resourceVersion")
 				}
+			}
+			if ssaByFieldOwnership[k.plural] {
+				next := applyByFieldOwnership(obj, patch, manager, k.gv)
+				f.bumpRV(ensureMap(next, "metadata"))
+				if !dryRun {
+					f.objects[k] = next
+				}
+				f.write(w, 200, next)
+				return
 			}
 			// Server-side apply replaces the manager's fields; for these
 			// tests replacing spec/data and merging metadata is enough,
@@ -629,6 +661,10 @@ func (f *resourceFake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.onMergePatch != nil {
 			f.onMergePatch(r, k, patch, next)
+		}
+		if manager := r.URL.Query().Get("fieldManager"); manager != "" && ssaByFieldOwnership[k.plural] {
+			entries, _ := nextMeta["managedFields"].([]any)
+			nextMeta["managedFields"] = append(entries, map[string]any{"manager": manager, "operation": "Update", "apiVersion": k.gv, "fieldsType": "FieldsV1", "fieldsV1": appliedFieldSet(patch)})
 		}
 		// A terminating object whose last finalizer is removed is deleted.
 		if fin, _ := nextMeta["finalizers"].([]any); nextMeta["deletionTimestamp"] != nil && len(fin) == 0 {

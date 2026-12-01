@@ -518,8 +518,15 @@ func exposureMismatch(s *State, st types.ModelState, want string) string {
 	}
 	words := map[string]string{serving.ExposureDefault: "through the cluster's default gateway", serving.ExposureMaaS: "through Models as a Service",
 		serving.ExposureInternal: "only inside the cluster", serving.ExposureGateway: "through gateway " + st.Gateway}
-	return fmt.Sprintf("Model %s in %s is already reached %s, not %s as the recipe asks; the recipe does not change it. Delete it on the Models tab and run the recipe again, or change how the recipe reaches it.",
-		modelName(s.Recipe), projectOf(s), kube.FirstNonEmpty(words[st.Exposure], st.Exposure), kube.FirstNonEmpty(words[want], want))
+	name := modelName(s.Recipe)
+	reached := fmt.Sprintf("Model %s in %s is already reached %s, not %s as the recipe asks; the recipe does not change it.",
+		name, projectOf(s), kube.FirstNonEmpty(words[st.Exposure], st.Exposure), kube.FirstNonEmpty(words[want], want))
+	// A retired model deleted cannot be set up again (a new setup of it
+	// is refused), so the advice keeps it.
+	if serving.RetiredModelName(name) {
+		return reached + " Change how the recipe reaches it, or run the recipe with a model the catalog offers. Do not delete it to set it up again: the model is retired from the catalog, so deleting it cannot be undone."
+	}
+	return reached + " Delete it on the Models tab and run the recipe again, or change how the recipe reaches it."
 }
 
 // publishedThroughMaaS reports whether this tool's model name in project

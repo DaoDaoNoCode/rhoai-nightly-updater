@@ -920,13 +920,21 @@ func checkProjectModel(project, name string) checkFunc {
 // finish, or "": its model step would set up a model retired from the
 // catalog (the run started before), which only a model of it this tool
 // already has in the project satisfies (checkProjectModel). It is checked
-// before any step runs, failing closed when the model cannot be read.
+// before any step runs, failing closed when the model cannot be read. A
+// project user is told a failed read by its HTTP status or category only,
+// as the project's model actions do (serving readText): the tool's record
+// is the ServiceAccount's read, whose error names the ServiceAccount and
+// the ConfigMap. The error is logged without its text (LogFactReadFailure).
 func RetiredModelProblem(c *kube.Client, spec types.ProjectRecipe) string {
 	if spec.Cleanup || !slices.Contains(spec.Steps, StepModel) || !serving.RetiredModelName(spec.Model) {
 		return ""
 	}
 	uid, err := projectModelUID(c, spec.Project, spec.Model)
 	if err != nil {
+		if c.ProjectUser() {
+			kube.LogFactReadFailure("cannot read the model of a resumed project recipe run", "model "+spec.Model, err, "project", spec.Project)
+			return fmt.Sprintf("Cannot read model %s in %s, which this run sets up, or this tool's record of it (%s).", spec.Model, spec.Project, kube.FactReadProblem(err))
+		}
 		return fmt.Sprintf("Cannot read model %s in %s, which this run sets up: %v.", spec.Model, spec.Project, err)
 	}
 	if uid == "" {

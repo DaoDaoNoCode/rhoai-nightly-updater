@@ -3,10 +3,13 @@ package cluster
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/recipe"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
@@ -254,12 +257,15 @@ func TestUpgrade_RequestsWithoutAModelAreRefused(t *testing.T) {
 }
 
 // onRetiredWrite runs change once, under the fake's lock, just before
-// the first real (not dry-run) JSON Patch of the model at path: another
-// actor changing the model between the setup's check and its write.
-func onRetiredWrite(mc *modelsCluster, path string, change func(k fakeKey)) {
+// the first real (not dry-run) PATCH of the model at path whose
+// Content-Type starts with contentType: another actor changing the model
+// between the setup's check and that write. The field-ownership upgrade
+// is a JSON Patch (application/json-patch+json), the write itself a
+// server-side apply (application/apply-patch).
+func onRetiredWrite(mc *modelsCluster, path, contentType string, change func(k fakeKey)) {
 	done := false
 	mc.f.beforeRequest = func(r *http.Request) {
-		if done || r.Method != http.MethodPatch || r.URL.Path != path || r.Header.Get("Content-Type") != "application/json-patch+json" || r.URL.Query().Get("dryRun") != "" {
+		if done || r.Method != http.MethodPatch || r.URL.Path != path || !strings.HasPrefix(r.Header.Get("Content-Type"), contentType) || r.URL.Query().Get("dryRun") != "" {
 			return
 		}
 		done = true
@@ -270,37 +276,54 @@ func onRetiredWrite(mc *modelsCluster, path string, change func(k fakeKey)) {
 	}
 }
 
+const (
+	ctApply     = "application/apply-patch"
+	ctJSONPatch = "application/json-patch+json"
+)
+
 // The in-place setup of a retired model is one update of the model it
 // checked, never a create: a model deleted between the check and the
-// write stays absent (no POST, no create by the write itself), and the run
-// says so plainly.
+// write (before the field-ownership upgrade, or between it and the
+// apply) stays absent, and the run says so plainly. Every apply of the
+// model names the UID the setup checked, so the API server refuses it
+// (409) instead of creating the model again.
 func TestUserProjectModel_RetiredSetUpAgainNeverCreates(t *testing.T) {
-	mc := newModelsCluster(t)
-	refuseFactsToTheUser(mc)
-	const name = "qwen25-05b-instruct"
-	userSetUpBeforeRetirement(t, mc, name)
-	path := testModelsBase + name
-	mc.f.mu.Lock()
-	before := len(mc.f.calls)
-	mc.f.mu.Unlock()
-	onRetiredWrite(mc, path, func(k fakeKey) { delete(mc.f.objects, k) })
-	res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name})
-	if res.Success || !strings.Contains(res.Message, "is gone: it was deleted while it was being set up again") || !strings.Contains(res.Message, "nothing was created") {
-		t.Fatalf("set up again over a model gone: %+v", res)
-	}
-	mc.f.mu.Lock()
-	calls := mc.f.calls[before:]
-	mc.f.mu.Unlock()
-	for _, call := range calls {
-		if call.Method == http.MethodPost && strings.HasSuffix(call.Path, "/llminferenceservices") {
-			t.Fatalf("the retired model was created anew: %s %s", call.Method, call.Path)
-		}
-		if call.Path == path && call.Method == http.MethodPatch && call.ContentType != "application/json-patch+json" {
-			t.Fatalf("a write that can create was sent: %s %s", call.ContentType, call.Path)
-		}
-	}
-	if mc.f.has(path) {
-		t.Fatal("the retired model is there again")
+	for _, at := range []string{ctApply, ctJSONPatch} {
+		t.Run(at, func(t *testing.T) {
+			mc := newModelsCluster(t)
+			refuseFactsToTheUser(mc)
+			const name = "qwen25-05b-instruct"
+			userSetUpBeforeRetirement(t, mc, name)
+			path := testModelsBase + name
+			uid := metaOf(mc.f.get(path)).UID
+			mc.f.mu.Lock()
+			before := len(mc.f.calls)
+			mc.f.mu.Unlock()
+			onRetiredWrite(mc, path, at, func(k fakeKey) { delete(mc.f.objects, k) })
+			res, _ := runProjectModelForTest(t, projectModelUser(mc), types.ProjectModelRequest{Action: serving.ProjectModelSetup, Project: "proj", Model: name})
+			if res.Success || !strings.Contains(res.Message, "is gone: it was deleted while it was being set up again") || !strings.Contains(res.Message, "nothing was created") {
+				t.Fatalf("set up again over a model gone: %+v", res)
+			}
+			mc.f.mu.Lock()
+			calls := mc.f.calls[before:]
+			mc.f.mu.Unlock()
+			for _, call := range calls {
+				if call.Method == http.MethodPost && strings.HasSuffix(call.Path, "/llminferenceservices") {
+					t.Fatalf("the retired model was created anew: %s %s", call.Method, call.Path)
+				}
+				if call.Path == path && strings.HasPrefix(call.ContentType, ctApply) {
+					var sent struct {
+						Metadata struct{ UID string } `json:"metadata"`
+					}
+					if err := json.Unmarshal([]byte(call.Body), &sent); err != nil || sent.Metadata.UID != uid {
+						t.Fatalf("an apply that can create was sent (uid %q, want %q): %s", sent.Metadata.UID, uid, call.Body)
+					}
+				}
+			}
+			if mc.f.has(path) {
+				t.Fatal("the retired model is there again")
+			}
+		})
 	}
 }
 
@@ -314,7 +337,7 @@ func TestUserProjectModel_RetiredSetUpAgainStopsWhenTheModelChanged(t *testing.T
 	const name = "qwen3-1-7b"
 	userSetUpBeforeRetirement(t, mc, name)
 	path := testModelsBase + name
-	onRetiredWrite(mc, path, func(k fakeKey) {
+	onRetiredWrite(mc, path, ctApply, func(k fakeKey) {
 		meta := ensureMap(mc.f.objects[k], "metadata")
 		ensureMap(meta, "annotations")[serving.EnableAuthAnnot] = "true"
 		mc.f.bumpRV(meta)
@@ -361,5 +384,123 @@ func TestGetProjectStatus_SaysHowEachModelIsReached(t *testing.T) {
 	}
 	if got["qwen25-05b-instruct"] != "internal" || got["qwen3-1-7b"] != "default-gateway" {
 		t.Fatalf("exposures %v", got)
+	}
+}
+
+// A model replaced by another of the same name while a retired model is
+// set up again (a new UID) is not written over: the apply names the UID
+// the setup checked, which the API server refuses (422), and the run says
+// the model changed.
+func TestRetiredSetUpAgain_RefusesAReplacedModel(t *testing.T) {
+	mc := newModelsCluster(t)
+	const name = "qwen3-1-7b"
+	req := types.ModelsRequest{Action: "setup", Project: "proj", Model: name, Exposure: "internal"}
+	setUpBeforeRetirement(t, mc, req)
+	path := testModelsBase + name
+	onRetiredWrite(mc, path, ctApply, func(k fakeKey) {
+		mc.f.objects[k] = map[string]any{"metadata": map[string]any{"name": name, "namespace": "proj", "uid": "replacement", "resourceVersion": "1"},
+			"spec": map[string]any{"model": map[string]any{"name": "theirs"}}}
+	})
+	res, _ := runModels(t, mc.c, req)
+	if res.Success || !strings.Contains(res.Message, "changed while it was being set up again, so it was not written over. Review it and try again. Nothing was changed.") {
+		t.Fatalf("%+v", res)
+	}
+	got := mc.f.get(path)
+	if raw, _ := json.Marshal(got["spec"]); string(raw) != `{"model":{"name":"theirs"}}` || got["metadata"].(map[string]any)["labels"] != nil {
+		t.Fatalf("the replacement was written over: %v", got)
+	}
+}
+
+// Setting a retired model up again merges into the model as server-side
+// apply does: what another manager set inside spec (a nodeSelector,
+// tolerations, an extra volume on the pod template) stays, while the
+// tool's own fields are repaired.
+func TestRetiredSetUpAgain_KeepsOtherManagersFields(t *testing.T) {
+	mc := newModelsCluster(t)
+	const name = "qwen25-05b-instruct"
+	req := types.ModelsRequest{Action: "setup", Project: "proj", Model: name, Exposure: "internal"}
+	setUpBeforeRetirement(t, mc, req)
+	path := testModelsBase + name
+	theirs := `{"metadata":{"annotations":{"team.example.com/note":"keep"}},"spec":{"template":{"nodeSelector":{"pool":"cpu-big"},` +
+		`"tolerations":[{"key":"dedicated","operator":"Equal","value":"models","effect":"NoSchedule"}],"volumes":[{"name":"extra","emptyDir":{}}]}}}`
+	if _, _, err := mc.c.Do(http.MethodPatch, path, "application/merge-patch+json", []byte(theirs), url.Values{"fieldManager": {"kubectl-edit"}}); err != nil {
+		t.Fatal(err)
+	}
+	stripUsageFlag(mc, name)
+	if res, _ := runModels(t, mc.c, req); !res.Success {
+		t.Fatalf("set up again: %+v", res)
+	}
+	got := mc.f.get(path)
+	tmpl := got["spec"].(map[string]any)["template"].(map[string]any)
+	if raw, _ := json.Marshal([]any{tmpl["nodeSelector"], tmpl["tolerations"], tmpl["volumes"]}); string(raw) != `[{"pool":"cpu-big"},[{"effect":"NoSchedule","key":"dedicated","operator":"Equal","value":"models"}],[{"emptyDir":{},"name":"extra"}]]` {
+		t.Fatalf("another manager's fields after set up again: %s", raw)
+	}
+	if ann := got["metadata"].(map[string]any)["annotations"].(map[string]any); ann["team.example.com/note"] != "keep" {
+		t.Fatalf("another manager's annotation after set up again: %v", ann)
+	}
+	main := tmpl["containers"].([]any)[0].(map[string]any)
+	if got := envOf(main)["VLLM_ADDITIONAL_ARGS"]; got != "--max-model-len 4096 --enable-force-include-usage" {
+		t.Fatalf("args after set up again: %q", got)
+	}
+}
+
+// The annotations the tool sets on a model only in some setups (its
+// hardware profile here) are removed when setting a retired model up
+// again no longer sets them: server-side apply removes the fields its
+// manager stops applying.
+func TestRetiredSetUpAgain_RemovesTheToolsConditionalAnnotations(t *testing.T) {
+	mc := newModelsCluster(t)
+	const name = "qwen25-05b-instruct"
+	req := types.ModelsRequest{Action: "setup", Project: "proj", Model: name, Exposure: "internal"}
+	putProfiles(mc, hwProfile("big", "16", "64Gi", ""))
+	setUpBeforeRetirement(t, mc, req)
+	path := testModelsBase + name
+	ann := func() map[string]any {
+		return mc.f.get(path)["metadata"].(map[string]any)["annotations"].(map[string]any)
+	}
+	if ann()[serving.HardwareProfileNameAnnotation] != "big" {
+		t.Fatalf("set up before retirement without the profile: %v", ann())
+	}
+	mc.f.mu.Lock()
+	k, _ := parseFakePath(testHardwareProfiles + "/big")
+	delete(mc.f.objects, k)
+	mc.f.mu.Unlock()
+	if res, _ := runModels(t, mc.c, req); !res.Success {
+		t.Fatalf("set up again: %+v", res)
+	}
+	for _, a := range []string{serving.HardwareProfileNameAnnotation, serving.HardwareProfileNamespaceAnnotation, serving.HardwareProfileVersionAnnotation} {
+		if v, ok := ann()[a]; ok {
+			t.Errorf("%s left: %v", a, v)
+		}
+	}
+	if ann()["openshift.io/display-name"] == nil {
+		t.Errorf("the tool's other annotations went: %v", ann())
+	}
+}
+
+// A resumed project recipe run of a retired model refuses when this
+// tool's record of its models (the ServiceAccount's bookkeeping read)
+// cannot be read. A project user sees only the HTTP status: neither the
+// ServiceAccount's name, nor the ConfigMap's, nor the API server's denial.
+func TestProjectRecipe_RetiredModelProblemHidesTheServiceAccountsError(t *testing.T) {
+	mc := newModelsCluster(t)
+	refuseFactsToTheUser(mc)
+	const name = "qwen25-05b-instruct"
+	userSetUpBeforeRetirement(t, mc, name)
+	mc.f.fail["GET "+testSnapshotCM] = http.StatusForbidden
+	mc.f.failMessage["GET "+testSnapshotCM] = `configmaps "` + record.SnapshotConfigMapName + `" is forbidden: User "system:serviceaccount:rhoai-nightly-updater:rhoai-nightly-updater" cannot get resource "configmaps" in API group "" in the namespace "rhoai-nightly-updater"`
+	spec := types.ProjectRecipe{Project: "proj", Steps: []string{recipe.StepModel}, Model: name}
+	got := ProjectRecipeRetiredModelProblem(projectModelUser(mc), spec)
+	if !strings.Contains(got, "HTTP 403") {
+		t.Fatalf("problem %q", got)
+	}
+	for _, leak := range []string{"system:serviceaccount", record.SnapshotConfigMapName, "forbidden", "cannot get"} {
+		if strings.Contains(got, leak) {
+			t.Errorf("the problem shows %q: %q", leak, got)
+		}
+	}
+	// A cluster-admin sees the error as it is.
+	if got := ProjectRecipeRetiredModelProblem(mc.c, spec); !strings.Contains(got, "system:serviceaccount") {
+		t.Errorf("admin problem %q", got)
 	}
 }

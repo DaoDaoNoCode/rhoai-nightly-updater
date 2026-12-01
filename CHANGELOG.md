@@ -419,7 +419,9 @@ install shows "deployment is out of date" until it is redeployed.
   checked, published, unpublished, deleted, cleaned up, and set up again in
   place exactly as their entry says (which gives a model set up by 4.0.1 or
   earlier `--enable-force-include-usage` and its token, so it can be
-  published). A project's admin or editor does the same on their own
+  published), keeping what others set on the model (a node selector,
+  tolerations, volumes) as a normal setup does. A project's admin or
+  editor does the same on their own
   Environment view for a model of their project this tool set up there
   (inside the cluster, token authentication off), with their own
   permissions; any other retired model there is a cluster-admin's to set
