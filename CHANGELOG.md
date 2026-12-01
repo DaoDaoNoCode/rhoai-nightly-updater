@@ -934,6 +934,15 @@ install shows "deployment is out of date" until it is redeployed.
   disabled, with that line as why, when every step not yet done cannot be
   set up now; it stays offered when at least one of them can, or while what
   decides one is still being checked.
+- **A project recipe's Clean up can close a run whose parts are all
+  skipped (rc.2).** A run that set up only MLflow sample data, with MLflow
+  removed since, offered Clean up, but its dialog showed "This removes
+  from <project>:" over an empty list and kept its Clean up disabled, so the
+  run could never be cleaned up. When nothing is left to remove and every
+  part is skipped, the dialog now says "Nothing is removed from <project>:
+  each part below is gone or cannot be reached. Clean up checks them again,
+  skips them and finishes, so it is no longer offered for this run." and its
+  Clean up runs.
 - **A project recipe's S3 storage and pipeline server steps say why they
   cannot run (rc.2).** The Project S3 storage step was offered while the
   project's storage was being deleted, not this tool's, still starting or in

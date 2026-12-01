@@ -655,11 +655,15 @@ export const ProjectRecipeCard: React.FC<{
           const unresolved = Object.entries(preview.unresolved ?? {});
           const kept = preview.remove.map((id) => cleanupNotes.kept[id]).filter((n): n is string => !!n);
           const deleted = preview.remove.map((id) => cleanupNotes.deleted[id]).filter((n): n is string => !!n);
+          // Every part left is skipped (gone, or MLflow sample data while MLflow is not deployed): the clean-up
+          // removes nothing, ends cleaned up and drops them from the run, so it is the way to close the run.
+          const skipsOnly = preview.remove.length === 0 && unresolved.length === 0 && unchanged.length > 0;
           return (
             <ConfirmActionModal isOpen title="Clean up what the recipe set up?" confirmLabel="Clean up" confirmVariant="danger"
               changesIntro={`This removes from ${project}:`}
               changes={preview.remove.map(partTitle)}
-              confirmDisabled={unresolved.length > 0 || preview.remove.length === 0 || (needsConnection && !connectionConfirmed)}
+              summary={skipsOnly ? <Content component="p">{`Nothing is removed from ${project}: each part below is gone or cannot be reached. Clean up checks them again, skips them and finishes, so it is no longer offered for this run.`}</Content> : undefined}
+              confirmDisabled={unresolved.length > 0 || (preview.remove.length === 0 && !skipsOnly) || (needsConnection && !connectionConfirmed)}
               dataLoss={deleted.length > 0 ? deleted.join(" ") : undefined}
               choice={needsConnection ? (
                 <Checkbox id="project-recipe-cleanup-connection" isChecked={connectionConfirmed} onChange={(_e, v) => setConnectionConfirmed(v)}
