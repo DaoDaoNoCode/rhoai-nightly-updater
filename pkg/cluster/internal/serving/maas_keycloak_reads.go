@@ -553,6 +553,9 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	case nsFound && !ns.HasToolLabel():
 		opPart.State, opPart.Message = "problem", "Namespace "+KeycloakNamespace+" exists and was not created by this tool. Set up does not use it."
 		st.SetupBlockedReason = opPart.Message
+	case nsFound && ns.Terminating():
+		opPart.State, opPart.Message = "waiting", keycloakNamespaceTerminating
+		st.SetupBlockedReason = keycloakNamespaceTerminating
 	case subErr != nil:
 		problem("Subscription "+KeycloakNamespace+"/"+keycloakSubName, subErr)
 		opPart.State, opPart.Message = "unknown", "Cannot read Subscription "+keycloakSubName

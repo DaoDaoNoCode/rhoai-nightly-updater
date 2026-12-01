@@ -146,6 +146,10 @@ func keycloakIsLegacyName(name string) bool {
 	return false
 }
 
+// keycloakNamespaceTerminating is why Set up refuses while the tool's
+// namespace is being deleted, in the run and in the status.
+const keycloakNamespaceTerminating = "Namespace " + KeycloakNamespace + " is being deleted. Set up again once it is gone."
+
 // keycloakLegacyRealmReason is why Set up refuses a realm an earlier build
 // imported (keycloakLegacyRealm), in the run and in the status.
 const keycloakLegacyRealmReason = "The realm was imported by an earlier build of this tool, whose test users are named rnu-kc-<kind> (a name an OpenShift user can also have). Clean up, then set up again."

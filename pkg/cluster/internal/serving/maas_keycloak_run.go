@@ -316,7 +316,7 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 	case nsFound && !ns.HasToolLabel():
 		return m.Fail("keycloak-check", "Namespace "+KeycloakNamespace+" exists and was not created by this tool, so Set up does not use it. Nothing was changed.", "not_managed", "foreign namespace")
 	case nsFound && ns.Terminating():
-		return m.Fail("keycloak-check", "Namespace "+KeycloakNamespace+" is being deleted. Set up again once it is gone. Nothing was changed.", "terminating", "namespace terminating")
+		return m.Fail("keycloak-check", keycloakNamespaceTerminating+" Nothing was changed.", "terminating", "namespace terminating")
 	}
 	m.Step("keycloak-check", "success", "MaaS's tenant is Ready and its sign-in is free for this realm. Set up changes sign-in for the whole tenant: every MaaS user can also sign in with the realm's test users.")
 

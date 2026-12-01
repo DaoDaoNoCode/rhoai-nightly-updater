@@ -51,3 +51,18 @@ func TestKeycloakStatus_LegacyRealmBlocksSetUp(t *testing.T) {
 		t.Fatalf("set up = %+v, want the same refusal", res)
 	}
 }
+
+// rc.2 K1: the tool's namespace being deleted (a Set up soon after a Clean
+// up that deleted it) blocks Set up in the status, as in the run.
+func TestKeycloakStatus_TerminatingNamespaceBlocksSetUp(t *testing.T) {
+	const words = "Namespace rhoai-nightly-updater-keycloak is being deleted. Set up again once it is gone."
+	k := newKCCluster(t)
+	k.f.putJSON(kcNS, `{"metadata":{"labels":`+toolLabelJSON+`,"deletionTimestamp":"2026-12-01T10:00:00Z"},"status":{"phase":"Terminating"}}`)
+	st, err := GetKeycloakStatus(k.u)
+	if err != nil || st.SetupBlockedReason != words {
+		t.Fatalf("status reason = %q %v", st.SetupBlockedReason, err)
+	}
+	if res, _ := k.run(t, "setup"); res.Success || res.ErrorCode != "terminating" || res.Message != words+" Nothing was changed." {
+		t.Fatalf("set up = %+v, want the same refusal", res)
+	}
+}

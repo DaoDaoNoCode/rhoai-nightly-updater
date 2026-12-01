@@ -730,6 +730,11 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The test sign-in is not offered while its namespace is being deleted.**
+  Set up soon after a Clean up that deleted namespace
+  `rhoai-nightly-updater-keycloak` was offered and then refused. The status
+  now shows the operator part as waiting with the same reason, and Set up
+  is disabled with it.
 - **Finish setting up the test sign-in is not offered for a realm an
   earlier build imported.** Such a realm (test users named
   `rnu-kc-<kind>`) is refused by Set up, which asks for a Clean up first,
