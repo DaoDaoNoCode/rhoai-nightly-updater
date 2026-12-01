@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 )
@@ -109,8 +111,7 @@ type ToolObjectReader func() (kube.ObjectMeta, bool, error)
 // the object configures, and is a no-op once made. Callers dry-run every
 // write of a setup before making any, so an object the API server rejects
 // stops the setup before its configuration changed; a caller that then
-// says so names the upgrade when it was made (OwnershipMoved,
-// NothingChangedText).
+// says so names the upgrades it made (MovedRecords).
 //
 // current is the object as already read by the caller (found=false when it
 // was absent). createPath is the collection POST path (query allowed), path
@@ -318,15 +319,38 @@ func OwnershipMoved(before, after kube.ObjectMeta) bool {
 	return before.UID != "" && before.UID == after.UID && before.ResourceVersion != after.ResourceVersion && hasToolUpdate(before) && !hasToolUpdate(after)
 }
 
-// NothingChangedText ends the message of a run that stopped before its
-// real write: "Nothing was changed.", or, when the run's preflight moved
-// this tool's field ownership of the object desc names (OwnershipMoved),
-// what it did change.
-func NothingChangedText(desc string, moved bool) string {
-	if !moved {
-		return "Nothing was changed."
+// MovedRecords names the objects whose field ownership a run moved to
+// server-side apply (OwnershipMoved), in the order it moved them. The
+// preflight persists those moves, so a run that stops before its real
+// writes says it made them (Text) instead of "Nothing was changed".
+type MovedRecords []string
+
+// Note adds desc when the upgrade wrote between before and after
+// (OwnershipMoved). A nil m notes nothing.
+func (m *MovedRecords) Note(desc string, before, after kube.ObjectMeta) {
+	if m == nil || !OwnershipMoved(before, after) || slices.Contains(*m, desc) {
+		return
 	}
-	return fmt.Sprintf("This tool changed nothing in the configuration of %s; it only moved its own field-ownership record to server-side apply.", desc)
+	*m = append(*m, desc)
+}
+
+// Text ends the message of a run that stopped before its real writes
+// (NothingChangedText).
+func (m MovedRecords) Text() string { return NothingChangedText(m...) }
+
+// NothingChangedText ends the message of a run that stopped before its
+// real writes: "Nothing was changed." when its preflight moved no field
+// ownership, else what it did change, naming the objects (descs, for
+// example "Gateway openshift-ingress/openshift-ai-inference").
+func NothingChangedText(descs ...string) string {
+	switch len(descs) {
+	case 0:
+		return "Nothing was changed."
+	case 1:
+		return fmt.Sprintf("This tool changed nothing in the configuration of %s; it only moved its own field-ownership record to server-side apply.", descs[0])
+	}
+	list := strings.Join(descs[:len(descs)-1], ", ") + " and " + descs[len(descs)-1]
+	return fmt.Sprintf("This tool changed no configuration; it only moved its own field-ownership records of %s to server-side apply.", list)
 }
 
 // unionFieldsV1 returns the union of two field sets in their fieldsV1 form:

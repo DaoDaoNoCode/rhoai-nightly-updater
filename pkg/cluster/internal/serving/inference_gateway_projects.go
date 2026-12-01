@@ -192,7 +192,8 @@ func gatewayRoutedIn(c *kube.Client, gw GatewayObject, project string) ([]string
 // planGatewayRemove makes every check of taking project off this tool's
 // gateway's list, read-only, and a server-side dry run of the write. It
 // returns the plan; nil when there is nothing to write (no gateway, or
-// project is not on its list); or a refusal and a code.
+// project is not on its list); or a refusal and a code, with the plan
+// when the dry run refused it (its message says what changed).
 func planGatewayRemove(c *kube.Client, project string) (*gatewayPlan, string, string) {
 	if project == inferenceGatewayNamespace {
 		return nil, fmt.Sprintf("%s is the gateway's own namespace and always stays on its list.", project), "validation"
@@ -223,7 +224,7 @@ func planGatewayRemove(c *kube.Client, project string) (*gatewayPlan, string, st
 	}
 	plan.gatewayOnly = true
 	if msg, code, _ := applyInferenceGateway(c, plan, true, func(string) {}); msg != "" {
-		return nil, msg, code
+		return plan, msg, code
 	}
 	return plan, "", ""
 }
@@ -331,7 +332,10 @@ func (m *modelsRun) disallow(project string) (*types.OperationResponse, error) {
 	m.step("check", "running", fmt.Sprintf("Checking that no model in %s uses the inference gateway", project))
 	plan, msg, code := planGatewayRemove(c, project)
 	if msg != "" {
-		return m.fail("check", msg+" Nothing was changed.", code, "gateway check failed")
+		if plan == nil { // a refused dry run's message says what changed
+			msg += " Nothing was changed."
+		}
+		return m.fail("check", msg, code, "gateway check failed")
 	}
 	if plan == nil {
 		m.step("check", "success", "Checked.")
@@ -345,7 +349,7 @@ func (m *modelsRun) disallow(project string) (*types.OperationResponse, error) {
 	m.step("check", "success", fmt.Sprintf("No model in %s uses the inference gateway, and the API server accepts the change.", project))
 	m.step("gateway", "running", fmt.Sprintf("Taking %s off the projects the inference gateway allows", project))
 	if _, msg, code := writeInferenceGateway(c, plan, func(line string) { m.step("gateway", "running", line) }); msg != "" {
-		return m.fail("gateway", msg+" Nothing was changed.", code, "gateway list failed")
+		return m.fail("gateway", msg+" "+plan.moved.Text(), code, "gateway list failed")
 	}
 	if err := forgetGatewayProject(c, project); err != nil {
 		slog.Warn("cannot update the gateway projects record", "error", err)

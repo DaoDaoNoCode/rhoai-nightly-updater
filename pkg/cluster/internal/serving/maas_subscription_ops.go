@@ -79,15 +79,15 @@ func (m *Run) changeLimit(project, name string, req *types.MaaSLimit) (*types.Op
 	limits[pub.Key()] = limit
 	sub, _ := maasAccessObjects(c, live, limits, cur.audience)
 	desc := "MaaSSubscription " + MaaSSubscriptionName
-	if err := applyMaaSObject(c, desc, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub, true); err != nil {
+	if err := applyMaaSObject(c, desc, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub, true, &m.moved); err != nil {
 		if why := UnlimitedRefusal(err, limit); why != "" {
-			return m.Fail("check", why+" Nothing was changed.", "prerequisites", "unlimited not served")
+			return m.Fail("check", why+" "+m.NothingChanged(), "prerequisites", "unlimited not served")
 		}
-		return m.Fail("check", fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.", desc, err), MaaSWriteCode(err), "dry run failed")
+		return m.Fail("check", fmt.Sprintf("The API server rejects %s: %v. %s", desc, err, m.NothingChanged()), MaaSWriteCode(err), "dry run failed")
 	}
 	m.Step("check", "success", fmt.Sprintf("%s in %s can change from %s to %s.", name, project, before.Text(), limit.Text()))
 	m.Step("limit", "running", "Changing the model's entry in the subscription")
-	if err := applyMaaSObject(c, desc, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub, false); err != nil {
+	if err := applyMaaSObject(c, desc, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub, false, nil); err != nil {
 		return m.Fail("limit", fmt.Sprintf("Failed to update %s: %v. The limit is unchanged; run it again to retry.", desc, err), MaaSWriteCode(err), "apply failed")
 	}
 	m.Step("limit", "success", fmt.Sprintf("%s lists %s in %s with %s.", desc, name, project, limit.Text()))
@@ -130,18 +130,18 @@ func (m *Run) changeAccess(req *types.MaaSAudience) (*types.OperationResponse, e
 		}
 	}
 	subDesc, authDesc := "MaaSSubscription "+MaaSSubscriptionName, "MaaSAuthPolicy "+MaaSAuthPolicyName
-	if err := applyMaaSObject(c, subDesc, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub, true); err != nil {
-		return m.Fail("check", fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.", subDesc, err), MaaSWriteCode(err), "dry run failed")
+	if err := applyMaaSObject(c, subDesc, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub, true, &m.moved); err != nil {
+		return m.Fail("check", fmt.Sprintf("The API server rejects %s: %v. %s", subDesc, err, m.NothingChanged()), MaaSWriteCode(err), "dry run failed")
 	}
-	if err := applyMaaSObject(c, authDesc, maasAccessPath(c, "MaaSAuthPolicy"), maasAccessCreatePath(c, "MaaSAuthPolicy"), auth, true); err != nil {
-		return m.Fail("check", fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.", authDesc, err), MaaSWriteCode(err), "dry run failed")
+	if err := applyMaaSObject(c, authDesc, maasAccessPath(c, "MaaSAuthPolicy"), maasAccessCreatePath(c, "MaaSAuthPolicy"), auth, true, &m.moved); err != nil {
+		return m.Fail("check", fmt.Sprintf("The API server rejects %s: %v. %s", authDesc, err, m.NothingChanged()), MaaSWriteCode(err), "dry run failed")
 	}
 	m.Step("check", "success", fmt.Sprintf("Who can use the published models can change from %s to %s.", cur.audience.Text(), aud.Text()))
 	m.Step("access", "running", "Changing the subscription's owners and the authorization policy's subjects")
-	if err := applyMaaSObject(c, subDesc, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub, false); err != nil {
-		return m.Fail("access", fmt.Sprintf("Failed to update %s: %v. Nothing was changed.", subDesc, err), MaaSWriteCode(err), "apply failed")
+	if err := applyMaaSObject(c, subDesc, maasAccessPath(c, "MaaSSubscription"), maasAccessCreatePath(c, "MaaSSubscription"), sub, false, nil); err != nil {
+		return m.Fail("access", fmt.Sprintf("Failed to update %s: %v. %s", subDesc, err, m.NothingChanged()), MaaSWriteCode(err), "apply failed")
 	}
-	if err := applyMaaSObject(c, authDesc, maasAccessPath(c, "MaaSAuthPolicy"), maasAccessCreatePath(c, "MaaSAuthPolicy"), auth, false); err != nil {
+	if err := applyMaaSObject(c, authDesc, maasAccessPath(c, "MaaSAuthPolicy"), maasAccessCreatePath(c, "MaaSAuthPolicy"), auth, false, nil); err != nil {
 		return m.Fail("access", fmt.Sprintf("Failed to update %s: %v. %s was changed already; run it again to finish.", authDesc, err, subDesc), MaaSWriteCode(err), "apply failed")
 	}
 	m.Logs = append(m.Logs, "OK: "+subDesc, "OK: "+authDesc)

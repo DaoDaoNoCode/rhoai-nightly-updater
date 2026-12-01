@@ -194,7 +194,8 @@ func specsOf(f *resourceFake, paths ...string) string {
 }
 
 // Every write of a setup is sent as a server-side dry run first, so an
-// object the API server rejects changes nothing (seen live: before, the
+// object the API server rejects changes nothing but the field-ownership
+// records the dry runs moved, which the message names (seen live: before, the
 // PVC, Secret and NetworkPolicy were applied before the Deployment apply
 // failed, and the NetworkPolicy then blocked the admin UI SeaweedFS still
 // served).
@@ -215,9 +216,12 @@ func TestSetupS3Storage_DryRunFailureChangesNothing(t *testing.T) {
 	f.mu.Unlock()
 
 	resp, _ := SetupS3Storage(c)
-	if resp.Success || !strings.Contains(resp.Message, "The API server rejects Deployment") || !strings.Contains(resp.Message, "Nothing was changed") {
+	if resp.Success || !strings.Contains(resp.Message, "The API server rejects Deployment") {
 		t.Fatalf("setup = %s (%s)", resp.Message, resp.ErrorCode)
 	}
+	// The dry runs moved the field ownership of the objects they reached,
+	// which the message names instead of "Nothing was changed".
+	discloses(t, resp.Message, "records of PersistentVolumeClaim seaweedfs/seaweedfs-data, Secret seaweedfs/seaweedfs-s3-credentials, NetworkPolicy seaweedfs/seaweedfs-ingress and Deployment seaweedfs/seaweedfs to server-side apply.")
 	if after := specsOf(f, paths...); after != before {
 		t.Errorf("objects changed:\nbefore %s\nafter  %s", before, after)
 	}

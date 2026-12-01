@@ -9,6 +9,7 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/storage"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
@@ -21,9 +22,12 @@ const ownershipMovedWords = "; it only moved its own field-ownership record to s
 
 // toolUpdateEntries counts the tool's own Update entries of the model at
 // path: what the field-ownership upgrade removes.
-func toolUpdateEntries(mc *modelsCluster, path string) int {
+func toolUpdateEntries(mc *modelsCluster, path string) int { return toolUpdatesAt(mc.f, path) }
+
+// toolUpdatesAt counts the tool's own Update entries of the object at path.
+func toolUpdatesAt(f *resourceFake, path string) int {
 	n := 0
-	for _, e := range metaOf(mc.f.get(path)).ManagedFields {
+	for _, e := range metaOf(f.get(path)).ManagedFields {
 		if e.Manager == envkit.ToolFieldManager && e.Operation == "Update" && e.Subresource == "" {
 			n++
 		}
@@ -162,4 +166,106 @@ func TestModelAlreadyUpgraded_NothingWasChanged(t *testing.T) {
 	if after := snapshot(); after != before {
 		t.Fatalf("the model changed:\n%s\nto\n%s", before, after)
 	}
+}
+
+// premiseLegacy checks that the object at path still has the tool's Update
+// entry from its create (a POST), so the next preflight moves it.
+func premiseLegacy(t *testing.T, f *resourceFake, path string) {
+	t.Helper()
+	if toolUpdatesAt(f, path) == 0 {
+		t.Fatalf("fixture: %s has no Update entry of the tool: %v", path, metaOf(f.get(path)).ManagedFields)
+	}
+}
+
+// discloses fails unless msg names every object in descs as moved, and no
+// longer claims that nothing was changed.
+func discloses(t *testing.T, msg string, descs ...string) {
+	t.Helper()
+	if strings.Contains(msg, "Nothing was changed") || !strings.Contains(msg, "it only moved its own field-ownership record") {
+		t.Fatalf("message %q", msg)
+	}
+	for _, d := range descs {
+		if !strings.Contains(msg, d) {
+			t.Errorf("message does not name %s: %q", d, msg)
+		}
+	}
+}
+
+const testGatewayDesc = "Gateway openshift-ingress/openshift-ai-inference"
+
+// Set up again of the inference gateway, whose Gateway the API server's
+// dry run rejects: the dry runs before it moved the tool's field ownership
+// of the gateway's objects, and the message names them.
+func TestGatewayDryRunRejected_DisclosesTheOwnershipMoves(t *testing.T) {
+	mc := newModelsCluster(t)
+	req := types.ModelsRequest{Action: "setup", Gateway: true}
+	if res, _ := runModels(t, mc.c, req); !res.Success {
+		t.Fatalf("first setup: %+v", res)
+	}
+	premiseLegacy(t, mc.f, testGatewayPath)
+	mc.f.failDryRun["PATCH "+testGatewayPath] = http.StatusUnprocessableEntity
+	res, _ := runModels(t, mc.c, req)
+	if res.Success || !strings.Contains(res.Message, "The API server rejects "+testGatewayDesc) {
+		t.Fatalf("%+v", res)
+	}
+	discloses(t, res.Message, testGatewayDesc)
+	if got := toolUpdatesAt(mc.f, testGatewayPath); got != 0 {
+		t.Errorf("the Gateway's Update entries left: %d", got)
+	}
+}
+
+// A cluster-admin's setup of the gateway and a model, whose model dry run
+// is rejected after the gateway's dry runs moved its records: the message
+// names the gateway's objects and the model, not the model alone.
+func TestGatewayAndModelPreflight_DisclosesEveryMove(t *testing.T) {
+	mc := newModelsCluster(t)
+	req := types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj", Model: "qwen35-0-8b"}
+	if res, _ := runModels(t, mc.c, req); !res.Success {
+		t.Fatalf("first setup: %+v", res)
+	}
+	premiseLegacy(t, mc.f, testGatewayPath)
+	premiseLegacy(t, mc.f, testModelPath)
+	mc.f.failDryRun["PATCH "+testModelPath] = http.StatusUnprocessableEntity
+	res, _ := runModels(t, mc.c, req)
+	if res.Success || !strings.Contains(res.Message, "The API server rejects LLMInferenceService proj/qwen35-0-8b") {
+		t.Fatalf("%+v", res)
+	}
+	discloses(t, res.Message, "records of", testGatewayDesc, "LLMInferenceService proj/qwen35-0-8b")
+}
+
+// MaaS: Change who can use the published models, whose MaaSAuthPolicy dry
+// run is rejected after the MaaSSubscription's dry run moved its record.
+func TestMaaSChangeAccessDryRunRejected_DisclosesTheOwnershipMove(t *testing.T) {
+	mc := maasClusterWithModel(t)
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b", Limit: &types.MaaSLimit{Preset: "unlimited"}}); !res.Success {
+		t.Fatalf("publish: %+v", res)
+	}
+	premiseLegacy(t, mc.f, tMaaSSub)
+	before, _ := json.Marshal(mc.f.get(tMaaSSub)["spec"])
+	mc.f.failDryRun["PATCH "+tMaaSAuth] = http.StatusUnprocessableEntity
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "change-access", Access: &types.MaaSAudience{Groups: []string{"ml"}}})
+	if res.Success || !strings.Contains(res.Message, "The API server rejects MaaSAuthPolicy") {
+		t.Fatalf("%+v", res)
+	}
+	discloses(t, res.Message, "MaaSSubscription "+serving.MaaSSubscriptionName)
+	if after, _ := json.Marshal(mc.f.get(tMaaSSub)["spec"]); string(after) != string(before) {
+		t.Fatalf("the subscription changed:\n%s\nto\n%s", before, after)
+	}
+}
+
+// Usage logs: Set up again, whose Secret dry run is rejected after its
+// field ownership was moved.
+func TestObservabilityDryRunRejected_DisclosesTheOwnershipMove(t *testing.T) {
+	oc := newObsCluster(t, true)
+	if res, _ := obsRun(t, oc.c, "setup"); !res.Success {
+		t.Fatalf("setup: %+v", res)
+	}
+	path := obsSecrets + "/" + storage.UsageLogsSecret
+	premiseLegacy(t, oc.f, path)
+	oc.f.failDryRun["PATCH "+path] = http.StatusUnprocessableEntity
+	res, _ := obsRun(t, oc.c, "setup")
+	if res.Success || !strings.Contains(res.Message, "The API server rejects Secret") {
+		t.Fatalf("%+v", res)
+	}
+	discloses(t, res.Message, "Secret "+obsNS+"/"+storage.UsageLogsSecret)
 }

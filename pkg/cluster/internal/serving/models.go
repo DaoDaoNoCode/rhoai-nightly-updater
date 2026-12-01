@@ -1334,7 +1334,7 @@ func (m *modelsRun) allow(project string) (*types.OperationResponse, error) {
 	m.step("check", "success", "The gateway is this tool's; the project exists.")
 	m.step("gateway", "running", fmt.Sprintf("Adding %s to the projects the inference gateway allows", project))
 	if err := recordGatewayProject(c, project); err != nil {
-		return m.fail("gateway", err.Error()+" Nothing was changed.", kube.ErrorCodeFromK8sErr(err), "record write failed")
+		return m.fail("gateway", err.Error()+" "+plan.moved.Text(), kube.ErrorCodeFromK8sErr(err), "record write failed")
 	}
 	written, msg, code := writeInferenceGateway(c, plan, func(line string) { m.step("gateway", "running", line) })
 	if msg != "" {
@@ -1442,10 +1442,10 @@ type modelPlan struct {
 	// depNote is what KServe's dependency check names that does not stop
 	// this model (Dependencies.Note), "" for nothing.
 	depNote string
-	// ownershipMoved: this run moved the tool's field ownership of the
-	// model to server-side apply (envkit.OwnershipMoved), which persists
-	// even in the preflight dry run.
-	ownershipMoved bool
+	// moved names what this run's preflights moved to server-side apply
+	// (envkit.MovedRecords), which persists even in a dry run: the model,
+	// and in a cluster-admin's setup the gateway objects before it.
+	moved envkit.MovedRecords
 }
 
 // nothingChanged ends the message of a run that stopped before the
@@ -1453,9 +1453,19 @@ type modelPlan struct {
 // part).
 func (p *modelPlan) nothingChanged() string {
 	if p == nil {
-		return envkit.NothingChangedText("", false)
+		return envkit.NothingChangedText()
 	}
-	return envkit.NothingChangedText(fmt.Sprintf("LLMInferenceService %s/%s", p.project, p.entry.Name), p.ownershipMoved)
+	return p.moved.Text()
+}
+
+// nothingChanged ends the message of a setup that stopped before its real
+// writes: what its preflights moved (the model plan holds the gateway's
+// moves too, setupCheck).
+func (s *modelsSetup) nothingChanged() string {
+	if s.mp == nil && s.gw != nil {
+		return s.gw.moved.Text()
+	}
+	return s.mp.nothingChanged()
 }
 
 // modelsSetup is what Set up's check step planned, and the summary the
@@ -1558,6 +1568,12 @@ func (m *modelsRun) setupCheck(req types.ModelsRequest, s *modelsSetup) (*types.
 		}
 	}
 	if mp != nil {
+		// What the gateway's dry runs moved, the model's messages name too.
+		for _, plan := range []*gatewayPlan{gw, allow} {
+			if plan != nil {
+				mp.moved = append(mp.moved, plan.moved...)
+			}
+		}
 		if msg, code := m.applyModel(mp, true); msg != "" {
 			return m.fail("check", msg, code, "model dry run failed")
 		}
@@ -1583,7 +1599,7 @@ func (m *modelsRun) setupGateway(req types.ModelsRequest, s *modelsSetup) (*type
 		m.step("gateway", "running", "Creating the inference gateway")
 		if listed, _ := gw.gateway.listedNamespaces(); req.Project != "" && !slices.Contains(listed, req.Project) {
 			if err := recordGatewayProject(c, req.Project); err != nil {
-				return m.fail("gateway", err.Error()+" "+s.mp.nothingChanged(), kube.ErrorCodeFromK8sErr(err), "record write failed")
+				return m.fail("gateway", err.Error()+" "+s.nothingChanged(), kube.ErrorCodeFromK8sErr(err), "record write failed")
 			}
 		}
 		written, msg, code := writeInferenceGateway(c, gw, func(line string) { m.step("gateway", "running", line) })
@@ -1861,9 +1877,7 @@ func applyRetiredModel(c *kube.Client, path, desc string, p *modelPlan, dryRun b
 	if err != nil {
 		return retiredWriteFailed(c, desc, p, sent, fmt.Errorf("upgrade the field ownership of %s to server-side apply: %w", desc, err), dryRun)
 	}
-	if envkit.OwnershipMoved(sent, upgraded) {
-		p.ownershipMoved = true
-	}
+	p.moved.Note(desc, sent, upgraded)
 	if upgraded.UID != sent.UID {
 		return retiredChanged(desc, p), "conflict"
 	}
@@ -1944,9 +1958,7 @@ func (m *modelsRun) applyModel(p *modelPlan, dryRun bool) (string, string) {
 	}
 	ensure := func(obj map[string]any) (string, error) {
 		action, meta, found, err := envkit.EnsureToolObject(c, desc, path, createPath, obj, p.current, p.found, read, p.rec.Owns, dryRun)
-		if envkit.OwnershipMoved(p.current, meta) {
-			p.ownershipMoved = true
-		}
+		p.moved.Note(desc, p.current, meta)
 		p.current, p.found = meta, found
 		return action, err
 	}
