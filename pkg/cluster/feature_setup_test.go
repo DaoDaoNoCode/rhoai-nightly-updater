@@ -617,8 +617,8 @@ func TestPrerequisites_ModelsWaitsForKServe(t *testing.T) {
 		}
 	})
 	// RHOAI 3.7 names Connectivity Link for any LLMInferenceService (live,
-	// recipe-e2e5): whatever the exposure, Set up installs what KServe
-	// names once it runs, then waits until KServe sees it.
+	// recipe-e2e5): for a model reached through MaaS or a gateway, Set up
+	// installs it once KServe names it, then waits until KServe sees it.
 	t.Run("connectivity link named by KServe is installed", func(t *testing.T) {
 		pc := newPrereqCluster(t)
 		pc.sim.packages["rhcl-operator"] = rhclFakePackage()
@@ -632,7 +632,7 @@ func TestPrerequisites_ModelsWaitsForKServe(t *testing.T) {
 			}
 		}
 		var events []UpdateStepEvent
-		res, err := RunPrerequisites(pc.c, types.PrerequisitesRequest{Feature: "models", Exposure: serving.ExposureInternal}, func(e UpdateStepEvent) { events = append(events, e) })
+		res, err := RunPrerequisites(pc.c, types.PrerequisitesRequest{Feature: "models", Exposure: serving.ExposureMaaS}, func(e UpdateStepEvent) { events = append(events, e) })
 		if err != nil || !res.Success || res.Message != "What Models needs on the cluster is set up." {
 			t.Fatalf("setup: %+v %v", res, err)
 		}
@@ -644,14 +644,21 @@ func TestPrerequisites_ModelsWaitsForKServe(t *testing.T) {
 			t.Fatalf("Connectivity Link was not installed: %+v", events)
 		}
 	})
-	t.Run("what it cannot install is reported, never set up", func(t *testing.T) {
+	// KServe's module reports this condition with severity None: what it
+	// names that this tool does not install is a note for a cluster-admin.
+	// Set up ends set up with it, and the tab reads ready, alike.
+	t.Run("what it cannot install is a note", func(t *testing.T) {
 		pc := newPrereqCluster(t)
 		pc.depMissing = "Some Operator not installed"
 		res, _ := runPrereqs(t, pc.c, "models")
-		if res.Success || strings.Contains(res.Message, "is set up") || !strings.Contains(res.Message, "KServe still reports missing: Some Operator not installed") {
+		if !res.Success || res.Message != "What Models needs on the cluster is set up. KServe also reports missing: Some Operator, which this tool does not install; a cluster-admin installs it if a model needs it (the Components page shows the details)." {
 			t.Fatalf("setup: %+v", res)
 		}
-		for _, p := range prereqStatus(t, pc.c, "models").Parts {
+		st := prereqStatus(t, pc.c, "models")
+		if !st.Ready {
+			t.Fatalf("not ready: %+v", st)
+		}
+		for _, p := range st.Parts {
 			if p.ID == "dependencies" && (p.State != "manual" || !strings.Contains(p.Message, "which this tool does not install")) {
 				t.Fatalf("part = %+v", p)
 			}

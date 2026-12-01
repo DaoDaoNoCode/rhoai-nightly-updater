@@ -309,11 +309,8 @@ func RunPrerequisitesSet(c *kube.Client, items []SetItem, onStep func(types.Upda
 			}
 		}
 	}
-	if note != "" {
-		return m.Fail("ready", stillMissingText(what, note), "prerequisites", "dependency still missing")
-	}
 	slog.Info("prerequisites set up", "features", strings.Join(ids, ","), "user", kube.GetUser(c))
-	return m.Done(fmt.Sprintf("What %s %s on the cluster is set up.", what, need))
+	return m.Done(strings.TrimSpace(fmt.Sprintf("What %s %s on the cluster is set up. %s", what, need, note)))
 }
 
 // needsReadyWait: a plan has a component, a dependency condition or a

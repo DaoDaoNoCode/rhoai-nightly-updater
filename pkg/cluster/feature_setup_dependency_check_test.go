@@ -48,8 +48,9 @@ func onDependencyRead(pc *prereqCluster, step func(n int, cond map[string]any)) 
 	}
 }
 
-// prereqRunners run Models' Set up for an internal model on its own (the
-// tab) and as a set (a recipe).
+// prereqRunners run Models' Set up for a model reached through MaaS (which
+// installs Connectivity Link when KServe names it) on its own (the tab)
+// and as a set (a recipe).
 var prereqRunners = []struct {
 	name string
 	run  func(t *testing.T, pc *prereqCluster) (*types.OperationResponse, []UpdateStepEvent)
@@ -57,7 +58,7 @@ var prereqRunners = []struct {
 	{"single", func(t *testing.T, pc *prereqCluster) (*types.OperationResponse, []UpdateStepEvent) {
 		t.Helper()
 		var events []UpdateStepEvent
-		res, err := RunPrerequisites(pc.c, types.PrerequisitesRequest{Feature: "models", Exposure: serving.ExposureInternal}, func(e UpdateStepEvent) { events = append(events, e) })
+		res, err := RunPrerequisites(pc.c, types.PrerequisitesRequest{Feature: "models", Exposure: serving.ExposureMaaS}, func(e UpdateStepEvent) { events = append(events, e) })
 		if err != nil {
 			t.Fatalf("RunPrerequisites: %v", err)
 		}
@@ -65,7 +66,7 @@ var prereqRunners = []struct {
 	}},
 	{"set", func(t *testing.T, pc *prereqCluster) (*types.OperationResponse, []UpdateStepEvent) {
 		t.Helper()
-		return runPrereqSet(t, pc.c, []features.SetItem{{Feature: "models", Exposure: serving.ExposureInternal}})
+		return runPrereqSet(t, pc.c, []features.SetItem{{Feature: "models", Exposure: serving.ExposureMaaS}})
 	}},
 }
 
@@ -110,6 +111,45 @@ func TestPrerequisites_WaitsForKServesDependencyCheck(t *testing.T) {
 	}
 }
 
+// A model reached inside the cluster does not use Connectivity Link (live
+// on RHOAI 3.7.0-ea.1: Ready and answering with it removed): when KServe
+// names it, Set up installs nothing for it, does not wait for it, and ends
+// set up with a note; the tab reads ready, its part with the same note. A
+// set (a recipe without an exposure) alike.
+func TestPrerequisites_InternalModelsDoNotInstallConnectivityLink(t *testing.T) {
+	for _, items := range [][]features.SetItem{nil, {{Feature: "models", Exposure: serving.ExposureInternal}}, {{Feature: "models"}}} {
+		pc := newPrereqCluster(t)
+		pc.sim.packages["rhcl-operator"] = rhclFakePackage()
+		pc.putPackage("rhcl-operator")
+		pc.depMissing = "Red Hat Connectivity Link not installed"
+		var res *types.OperationResponse
+		var events []UpdateStepEvent
+		if items == nil {
+			res, events = runPrereqs(t, pc.c, "models")
+		} else {
+			res, events = runPrereqSet(t, pc.c, items)
+		}
+		note := "KServe reports Red Hat Connectivity Link not installed; models reached inside the cluster do not use it, and Set up for a gateway (or the MaaS tab) installs it."
+		if !res.Success || res.Message != modelsSetUp+" "+note {
+			t.Fatalf("%v: setup: %+v (%s)", items, res, finalSteps(events))
+		}
+		for _, e := range events {
+			if e.Step == "rhcl" {
+				t.Fatalf("%v: Connectivity Link step %+v", items, e)
+			}
+		}
+		st := prereqStatus(t, pc.c, "models")
+		if !st.Ready {
+			t.Fatalf("%v: not ready: %+v", items, st)
+		}
+		for _, p := range st.Parts {
+			if p.ID == "dependencies" && (p.State != "ready" || p.Message != note) {
+				t.Errorf("%v: part %+v", items, p)
+			}
+		}
+	}
+}
+
 // A dependency check that does not run within the wait fails it, closed:
 // never "set up", and no instruction to install something KServe did not
 // name.
@@ -130,7 +170,7 @@ func TestPrerequisites_KServeThatNeverChecksIsNotReady(t *testing.T) {
 
 // KServe's check names what this tool does not install on the wait's last
 // read, then turns True before the read that plans what it names: the
-// result follows the newer read.
+// result follows the newer read (no note).
 func TestPrerequisites_ResultFollowsTheLatestDependencyRead(t *testing.T) {
 	for _, tc := range prereqRunners {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,7 +202,7 @@ func TestPrerequisites_ALateDryRunRefusalKeepsWhatWasSetUp(t *testing.T) {
 	pc.f.mu.Lock()
 	pc.f.failDryRun["POST /apis/operators.coreos.com/v1/namespaces/"+serving.RHCLOperator.Namespace+"/operatorgroups"] = http.StatusForbidden
 	pc.f.mu.Unlock()
-	res, events := runPrereqs(t, pc.c, "models")
+	res, events := prereqRunners[0].run(t, pc)
 	if res.Success || !strings.Contains(res.Message, "Red Hat Connectivity Link was not installed; what was set up before stays.") || strings.Contains(res.Message, "Nothing was changed") {
 		t.Fatalf("setup: %+v (%s)", res, finalSteps(events))
 	}
