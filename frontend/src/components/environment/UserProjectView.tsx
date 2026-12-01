@@ -333,7 +333,7 @@ const StoragePart: React.FC<{ project: string; read: ProjectRead<ProjectStorageS
           </ExpandableSection>
         </StackItem>
         {!st.ready && st.message && <StackItem><Note>{st.message}</Note></StackItem>}
-        {st.networkPolicyProblem && <StackItem><Alert variant="warning" isInline isPlain component="div" title="Network policy changed"><Content component="p">{st.networkPolicyProblem}</Content></Alert></StackItem>}
+        {st.networkPolicyProblem && <StackItem><Alert variant="warning" isInline isPlain component="div" title={st.networkPolicyUnverified ? "Network policy cannot be checked" : "Network policy changed"}><Content component="p">{st.networkPolicyProblem}</Content></Alert></StackItem>}
         {(st.missing?.length ?? 0) > 0 && <StackItem><Alert variant="warning" isInline isPlain component="div" title="Objects missing"><Content component="p">Missing: {st.missing?.join(", ")}. Repair makes them again.</Content></Alert></StackItem>}
         {st.managedByTool && !st.terminating && (
           <StackItem>

@@ -61,8 +61,11 @@ type ProjectStorageStatus struct {
 	Missing []string `json:"missing,omitempty"`
 	// NetworkPolicyProblem says how its NetworkPolicy differs from what
 	// setup applies (Repair applies it again).
-	NetworkPolicyProblem string                 `json:"networkPolicyProblem,omitempty"`
-	Objects              []ProjectStorageObject `json:"objects"`
+	NetworkPolicyProblem string `json:"networkPolicyProblem,omitempty"`
+	// NetworkPolicyUnverified: NetworkPolicyProblem says the NetworkPolicy
+	// could not be read or checked, not that it differs.
+	NetworkPolicyUnverified bool                   `json:"networkPolicyUnverified,omitempty"`
+	Objects                 []ProjectStorageObject `json:"objects"`
 	// UsedBy are the pipeline servers of the project that use it (a delete
 	// is refused while there are any); UsersProblem says why they could
 	// not be read.

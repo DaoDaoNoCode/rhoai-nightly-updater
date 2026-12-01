@@ -1800,6 +1800,8 @@ export interface ProjectStorageStatus {
   message: string;
   missing?: string[] | null;
   networkPolicyProblem?: string;
+  /** networkPolicyProblem says the network policy could not be read or checked, not that it differs. */
+  networkPolicyUnverified?: boolean;
   objects: ProjectStorageObject[];
   usedBy?: string[] | null;
   usersProblem?: string;

@@ -221,7 +221,7 @@ func TestNetworkPolicyOnlyS3PortFromProjectAndApps(t *testing.T) {
 	}
 	// Drift shows in the status; Repair applies it again.
 	f.put(psPolicies+"/"+storage.ProjectS3NetworkPolicy, mergeMeta(f.get(psPolicies+"/"+storage.ProjectS3NetworkPolicy), map[string]any{"spec": map[string]any{"podSelector": map[string]any{}, "ingress": []any{map[string]any{}}}}))
-	if st := GetProjectStorageStatus(u, "proj"); !strings.Contains(st.NetworkPolicyProblem, "was changed") {
+	if st := GetProjectStorageStatus(u, "proj"); !strings.Contains(st.NetworkPolicyProblem, "was changed") || st.NetworkPolicyUnverified {
 		t.Fatalf("drift not reported: %+v", st)
 	}
 	if res := runPS(t, u, types.ProjectStorageRequest{Project: "proj", Action: "repair"}); !res.Success {

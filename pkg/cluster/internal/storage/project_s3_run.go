@@ -718,7 +718,7 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 	}
 	// The fence: as setup applies it, or what differs.
 	if st.Deployed && !st.Terminating {
-		st.NetworkPolicyProblem = projectStorageFenceProblem(c, project)
+		st.NetworkPolicyProblem, st.NetworkPolicyUnverified = projectStorageFenceProblem(c, project)
 	}
 	if users, err := projectStorageUsers(c, project); err != nil {
 		st.UsersProblem = projectReadProblem("DataSciencePipelinesApplication", err)
@@ -731,29 +731,29 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 // projectStorageFenceProblem says how NetworkPolicy nightly-s3-ingress in
 // project differs from what setup applies, "" when it does not. A policy
 // that cannot be read is not a checked fence: it says so (fail closed), so
-// the storage does not read as Ready.
-func projectStorageFenceProblem(c *kube.Client, project string) string {
+// the storage does not read as Ready, and unverified is true.
+func projectStorageFenceProblem(c *kube.Client, project string) (problem string, unverified bool) {
 	if !c.ActsAsUser() {
-		return ""
+		return "", false
 	}
 	body, found, err := c.GetOptional(projectS3Path(kindNetworkPolicy, project))
 	if err != nil {
 		if _, code := kube.HTTPStatusForError(err); code == kube.ErrorCodeForbiddenForUser {
-			return fmt.Sprintf("NetworkPolicy %s cannot be checked: your OpenShift account may not read it, so whether it limits who reaches the storage's pod is not verified.", ProjectS3NetworkPolicy)
+			return fmt.Sprintf("NetworkPolicy %s cannot be checked: your OpenShift account may not read it, so whether it limits who reaches the storage's pod is not verified.", ProjectS3NetworkPolicy), true
 		}
-		return fmt.Sprintf("NetworkPolicy %s cannot be checked (%s), so whether it limits who reaches the storage's pod is not verified. Check again later.", ProjectS3NetworkPolicy, kube.FactReadProblem(err))
+		return fmt.Sprintf("NetworkPolicy %s cannot be checked (%s), so whether it limits who reaches the storage's pod is not verified. Check again later.", ProjectS3NetworkPolicy, kube.FactReadProblem(err)), true
 	}
 	if !found {
-		return fmt.Sprintf("NetworkPolicy %s is missing, so every port of the storage's pod is reachable from the pod network. Repair applies it again.", ProjectS3NetworkPolicy)
+		return fmt.Sprintf("NetworkPolicy %s is missing, so every port of the storage's pod is reachable from the pod network. Repair applies it again.", ProjectS3NetworkPolicy), false
 	}
 	apps, err := projectAppsNamespace(c)
 	if err != nil {
-		return fmt.Sprintf("Whether NetworkPolicy %s is as set up cannot be checked: %v.", ProjectS3NetworkPolicy, err)
+		return fmt.Sprintf("Whether NetworkPolicy %s is as set up cannot be checked: %v.", ProjectS3NetworkPolicy, err), true
 	}
 	if p := projectS3PolicyProblem(body, apps); p != "" {
-		return p + " Repair applies it again."
+		return p + " Repair applies it again.", false
 	}
-	return ""
+	return "", false
 }
 
 // projectReadProblem explains a read of the user's that failed.

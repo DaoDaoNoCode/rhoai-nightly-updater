@@ -152,11 +152,11 @@ func TestProjectStorageFenceUnreadableIsNotVerified(t *testing.T) {
 	}
 	f.failAs[fakeUserToken+" GET "+psPolicies+"/"+storage.ProjectS3NetworkPolicy] = http.StatusForbidden
 	st := GetProjectStorageStatus(u, "proj")
-	if !strings.Contains(st.NetworkPolicyProblem, "not verified") || !strings.Contains(st.NetworkPolicyProblem, "your OpenShift account may not read it") {
+	if !st.NetworkPolicyUnverified || !strings.Contains(st.NetworkPolicyProblem, "not verified") || !strings.Contains(st.NetworkPolicyProblem, "your OpenShift account may not read it") {
 		t.Fatalf("an unreadable fence: %+v", st)
 	}
 	f.failAs[fakeUserToken+" GET "+psPolicies+"/"+storage.ProjectS3NetworkPolicy] = http.StatusServiceUnavailable
-	if st := GetProjectStorageStatus(u, "proj"); !strings.Contains(st.NetworkPolicyProblem, "not verified") || !strings.Contains(st.NetworkPolicyProblem, "HTTP 503") {
+	if st := GetProjectStorageStatus(u, "proj"); !st.NetworkPolicyUnverified || !strings.Contains(st.NetworkPolicyProblem, "not verified") || !strings.Contains(st.NetworkPolicyProblem, "HTTP 503") {
 		t.Fatalf("an unreadable fence: %+v", st)
 	}
 }

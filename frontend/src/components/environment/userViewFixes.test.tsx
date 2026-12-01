@@ -100,6 +100,25 @@ describe("the project's own wording", () => {
     expect(await within(s3).findByText(/RHOAI's applications namespace \(the pipelines operator checks the storage from there\); it has no address outside the cluster\./)).toBeInTheDocument();
     expect(within(s3).queryByText(/only\./)).not.toBeInTheDocument();
   });
+
+  it("a network policy that cannot be read is titled as not checked, one that differs as changed", async () => {
+    const UNREAD = "NetworkPolicy nightly-s3-ingress cannot be checked: your OpenShift account may not read it, so whether it limits who reaches the storage's pod is not verified.";
+    const CHANGED = "NetworkPolicy nightly-s3-ingress was changed: it lets in pods of every namespace. Repair applies it again.";
+    let storage = { ...contract.projectStorageUser("team-a"), ready: true, networkPolicyProblem: UNREAD, networkPolicyUnverified: true };
+    stubUserApi({ "/api/resources/project-s3": () => jsonResponse(storage) });
+    const { rerender } = render(<UserProjectView project="team-a" refreshKey={0} />);
+    const s3 = await screen.findByRole("region", { name: "S3 storage" });
+    expect(await within(s3).findByText(UNREAD)).toBeInTheDocument();
+    expect(within(s3).getByText("Network policy cannot be checked")).toBeInTheDocument();
+    expect(within(s3).queryByText("Network policy changed")).not.toBeInTheDocument();
+    expect(within(s3).getByText("Needs attention")).toBeInTheDocument();
+
+    storage = { ...storage, networkPolicyProblem: CHANGED, networkPolicyUnverified: false };
+    rerender(<UserProjectView project="team-a" refreshKey={1} />);
+    expect(await within(s3).findByText(CHANGED)).toBeInTheDocument();
+    expect(within(s3).getByText("Network policy changed")).toBeInTheDocument();
+    expect(within(s3).queryByText("Network policy cannot be checked")).not.toBeInTheDocument();
+  });
 });
 
 const CATALOG: CatalogModel[] = [
