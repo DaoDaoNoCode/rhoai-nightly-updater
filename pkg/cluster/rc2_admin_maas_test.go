@@ -252,3 +252,39 @@ func TestRHCLWarning_NamesTheUpgradeOnlyWhenOffered(t *testing.T) {
 		t.Fatalf("publish = %+v, want %q", res, row)
 	}
 }
+
+// rc.2 review: the Upgrade Connectivity Link offer also needs the catalog's
+// package with a channel of the docs' minimum or later. With automatic
+// approval and a catalog without such a channel, the tab offers no
+// upgrade, so Publish's refusals (1.4.0's authentication bypass, and a
+// second subscription on 1.4.x) do not name the action either: they give
+// the tab's own reason, from the same check.
+func TestRHCLPublishRefusal_NamesTheUpgradeOnlyWhenTheTabOffersIt(t *testing.T) {
+	const why = "A cluster-admin upgrades it: Package rhcl-operator in catalog redhat-operators has no channel with 1.5 or later, so this tool does not offer the upgrade."
+	for _, version := range []string{"1.4.0", "1.4.3"} {
+		t.Run(version, func(t *testing.T) {
+			mc := maasClusterWithModel(t)
+			sim := newFakeOLMSim(mc.f)
+			sim.installed("rhcl-operator", "kuadrant-system", "kuadrant-operator", "stable", version)
+			pkg := rhclFakePackage()
+			pkg.order = []string{"stable", "stable-1.4"}
+			delete(pkg.channels, "stable-1.5")
+			putFakePackage(mc.f, "rhcl-operator", pkg)
+			markModelReady(mc)
+			st, err := GetMaaSStatus(mc.c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p := maasPart(t, st, "rhcl"); len(p.Actions) != 0 || strings.Contains(p.Message+p.Warning, "Upgrade Connectivity Link") || !strings.Contains(p.Message+p.Warning, why) {
+				t.Fatalf("part = %+v", p)
+			}
+			if version == "1.4.3" {
+				mc.f.putJSON("/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions/premium", `{"spec":{"priority":10}}`)
+			}
+			res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"})
+			if res.Success || strings.Contains(res.Message, "Upgrade Connectivity Link") || !strings.Contains(res.Message, why) || !strings.HasSuffix(res.Message, " Nothing was changed.") {
+				t.Fatalf("publish = %+v", res)
+			}
+		})
+	}
+}

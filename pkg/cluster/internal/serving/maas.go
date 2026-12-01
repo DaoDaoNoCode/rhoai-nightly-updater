@@ -1360,10 +1360,30 @@ oc rollout restart deployment/authorino -n %[1]s`, q, kube.ShellQuote(secret), k
 // (the docs' platform setup, then their MaaS setup), what Set up would
 // change now, and this tool's models with their publication.
 func GetMaaSStatus(c *kube.Client) (*types.MaaSStatus, error) {
+	st, _, err := maasStatus(c)
+	return st, err
+}
+
+// rhclUpgradeOffered is what the Connectivity Link part decided about
+// Upgrade Connectivity Link (rhclUpgradeOffer) for the version it read:
+// checked is false when it did not decide (the operators could not be
+// read, or the version is not below the docs' minimum); noUpgrade is why
+// it does not offer it ("" when it does).
+type rhclUpgradeOffered struct {
+	checked   bool
+	version   string
+	noUpgrade string
+}
+
+// maasStatus is GetMaaSStatus, with what its Connectivity Link part
+// decided about Upgrade Connectivity Link, so that a run (Publish) names
+// that action exactly when the MaaS tab offers it, without reading the
+// catalog again.
+func maasStatus(c *kube.Client) (*types.MaaSStatus, rhclUpgradeOffered, error) {
 	st := &types.MaaSStatus{Subscription: MaaSSubscriptionName, DashboardURL: dashboardURLOrEmpty(c)}
 	rec, err := ReadMaaSRecord(c)
 	if err != nil {
-		return nil, err
+		return nil, rhclUpgradeOffered{}, err
 	}
 	dsc, dscErr := readMaaSDSC(c)
 	r := &maasStatusRun{c: c, st: st, rec: rec, prereqShared: prereqShared(c)}
@@ -1389,7 +1409,7 @@ func GetMaaSStatus(c *kube.Client) (*types.MaaSStatus, error) {
 	}
 	r.statusPlatform(dsc, dscErr)
 	r.statusModels()
-	return st, nil
+	return st, r.rhclOffer, nil
 }
 
 // maasStatusRun builds GetMaaSStatus's answer: each method reads one part
@@ -1430,9 +1450,11 @@ type maasStatusRun struct {
 	// Upgrade Connectivity Link ("" when it does, or is not below the
 	// minimum).
 	rhclNoUpgrade string
-	subs          []maasSubscriptionListed
-	subsErr       error
-	subsRead      bool
+	// rhclOffer is the same decision, for a run (maasStatus).
+	rhclOffer rhclUpgradeOffered
+	subs      []maasSubscriptionListed
+	subsErr   error
+	subsRead  bool
 }
 
 // rhclPublishBlocked is why Publish refuses every model now because of
@@ -1540,6 +1562,7 @@ func (r *maasStatusRun) statusRHCL() (rhcl, cnpg envkit.OperatorState, cnpgReadE
 			noUpgrade = why
 		}
 		r.rhclNoUpgrade = noUpgrade
+		r.rhclOffer = rhclUpgradeOffered{checked: rhclBelowMinimum(rhcl.Version), version: rhcl.Version, noUpgrade: noUpgrade}
 		switch {
 		case envkit.VersionCore(rhcl.Version) == rhclAuthBypassVersion:
 			rhclPart.State, rhclPart.Message = "problem", fmt.Sprintf("Version %s (%s). ", rhcl.Version, where)+RHCLWarning(rhcl.Version, noUpgrade)

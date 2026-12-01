@@ -814,7 +814,10 @@ install shows "deployment is out of date" until it is redeployed.
   part offered no such action (a Subscription that approves by hand, is
   managed by Argo CD, is not named as the docs name it, or a catalog whose
   channels cannot be read). They now say that a cluster-admin upgrades it,
-  and why this tool does not.
+  and why this tool does not. Publish's refusals (Connectivity Link 1.4.0,
+  and two or more subscriptions on 1.4.x) take that from the same check as
+  the tab, so they no longer name the action when the catalog has no
+  channel of 1.5 or later or its package cannot be read (rc.2).
 - **MaaS Change limit, Change who can use them and Set to the lowest
   priority no longer claim "unchanged" after a write that may have been
   applied.** When the write of this tool's subscription failed without an
