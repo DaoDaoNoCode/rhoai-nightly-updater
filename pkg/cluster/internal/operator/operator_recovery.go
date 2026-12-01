@@ -1,14 +1,18 @@
 package operator
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/argo"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
@@ -64,6 +68,11 @@ type Recovery struct {
 	// operation stopped waiting; the new state is kept instead of undone.
 	keepNewInstall bool
 	attemptCSVs    []string
+	// keptCSVs names the CSVs the operation was about to delete but found
+	// held by another object than the one it checked (deleteReviewedCSV):
+	// someone else installed that CSV, so the restore never deletes a CSV
+	// of that name either.
+	keptCSVs []string
 	// recorded is the Subscription recorded before an earlier operation,
 	// loaded only when no Subscription exists now (a crash removed it). It
 	// provides the settings for the new Subscription, but the restore never
@@ -92,42 +101,94 @@ func (r *Recovery) NoteCatalogWritten(body []byte) {
 }
 
 // restoreNightlyCatalog re-applies the catalog captured before the
-// operation, or deletes the one it created. When the operation applied a
-// catalog, it does so only while the catalog is still that object at that
-// generation (a spec change by anyone raises it; OLM's status writes do
-// not): the apply carries the resourceVersion just read and the delete its
-// UID, so a change made in between fails them instead of being undone. It
-// returns the failures.
+// operation, or deletes the one it created. It reads the catalog first and
+// changes only what the operation left:
+//   - the catalog the operation applied, still that object at that
+//     generation (a spec change by anyone raises it; OLM's status writes do
+//     not);
+//   - the catalog that existed before the operation, still in place;
+//   - no catalog, when the operation deleted the previous one: it is
+//     created again (createRestored), which fails when one appeared since.
+//
+// Any other catalog, one someone else changed or created meanwhile, is left
+// as it is and reported. The apply carries the uid and resourceVersion just
+// read and the delete the uid, so a change made in between fails them
+// instead of being undone. It returns the failures.
 func (r *Recovery) restoreNightlyCatalog(c *kube.Client) []string {
 	catalogPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName)
-	metadata := map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS}
-	uid := ""
-	if w := r.catalogWritten; w.UID != "" {
-		now, found, err := kube.ReadObjectMeta(c, catalogPath)
-		switch {
-		case err != nil:
-			return []string{"read the CatalogSource to restore it (it was left as it is): " + err.Error()}
-		case !found || now.UID != w.UID || now.Generation != w.Generation:
-			return []string{fmt.Sprintf("CatalogSource %s/%s was changed, replaced or deleted by someone else after this operation wrote it, so it was left as it is; check it (oc get catalogsource %s -n %s -o yaml)", rhoai.CatalogNS, rhoai.CatalogName, rhoai.CatalogName, rhoai.CatalogNS)}
-		}
-		metadata["resourceVersion"] = now.ResourceVersion
-		uid = now.UID
+	leftAlone := func(what string) []string {
+		return []string{fmt.Sprintf("CatalogSource %s/%s %s, so it was left as it is; check it (oc get catalogsource %s -n %s -o yaml)", rhoai.CatalogNS, rhoai.CatalogName, what, rhoai.CatalogName, rhoai.CatalogNS)}
 	}
-	if r.catalog != nil {
-		obj := map[string]any{"apiVersion": "operators.coreos.com/v1alpha1", "kind": "CatalogSource", "metadata": metadata, "spec": r.catalog["spec"]}
-		if _, _, err := c.Apply(catalogPath, obj); err != nil {
-			return []string{"CatalogSource: " + err.Error()}
-		}
-		return nil
+	now, found, err := kube.ReadObjectMeta(c, catalogPath)
+	if err != nil {
+		return []string{"read the CatalogSource to restore it (it was left as it is): " + err.Error()}
 	}
-	if uid != "" {
-		if _, err := kube.DeleteWithUID(c, catalogPath, uid); err != nil && !kube.IsK8sNotFound(err) {
+	switch w := r.catalogWritten; {
+	case w.UID != "" && (!found || now.UID != w.UID || now.Generation != w.Generation):
+		return leftAlone("was changed, replaced or deleted by someone else after this operation wrote it")
+	case w.UID == "" && found && (r.catalog == nil || now.UID != objectUID(r.catalog)):
+		// The operation deleted the catalog (or its write left no answer
+		// to tell its own by): the one there now is someone else's.
+		return leftAlone("was created by someone else after this operation removed it")
+	case found && now.Terminating():
+		return leftAlone("is still being deleted")
+	}
+	if r.catalog == nil {
+		if !found {
+			return nil
+		}
+		if _, err := kube.DeleteWithUID(c, catalogPath, now.UID); err != nil && !kube.IsK8sNotFound(err) {
 			return []string{"remove the new CatalogSource: " + err.Error()}
 		}
 		return nil
 	}
-	if _, err := c.DeleteIfExists(catalogPath); err != nil {
-		return []string{"remove the new CatalogSource: " + err.Error()}
+	metadata := map[string]any{"name": rhoai.CatalogName, "namespace": rhoai.CatalogNS}
+	obj := map[string]any{"apiVersion": "operators.coreos.com/v1alpha1", "kind": "CatalogSource", "metadata": metadata, "spec": r.catalog["spec"]}
+	if !found {
+		err := createRestored(c, rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, ""), obj)
+		switch {
+		case errors.Is(err, errReplacedMeanwhile):
+			return leftAlone("was created by someone else while the restore ran")
+		case err != nil:
+			return []string{"CatalogSource: " + err.Error()}
+		}
+		return nil
+	}
+	metadata["uid"], metadata["resourceVersion"] = now.UID, now.ResourceVersion
+	if _, _, err := c.Apply(catalogPath, obj); kube.IsK8sConflict(err) {
+		return leftAlone("was changed or deleted by someone else while the restore ran")
+	} else if err != nil {
+		return []string{"CatalogSource: " + err.Error()}
+	}
+	return nil
+}
+
+// objectUID is metadata.uid of a decoded object.
+func objectUID(obj map[string]any) string {
+	meta, _ := obj["metadata"].(map[string]any)
+	uid, _ := meta["uid"].(string)
+	return uid
+}
+
+// createRestored creates obj, which the operation deleted, again with a
+// POST to collection. The API server refuses the POST with 409 when an
+// object of that name exists by then (errReplacedMeanwhile), so a restore
+// never takes over an object someone else created meanwhile, as a
+// server-side apply would (an apply creates what is missing and updates
+// what exists). The create records this tool's field ownership as an
+// Update entry, not an Apply one; that never meets a later apply, as the
+// tool's later writes of the Subscription and the nightly catalog delete
+// the object first and create it anew.
+func createRestored(c *kube.Client, collection string, obj map[string]any) error {
+	data, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	if _, _, err := c.Do(http.MethodPost, collection, "application/json", data, url.Values{"fieldManager": {envkit.ToolFieldManager}}); err != nil {
+		if kube.IsK8sConflict(err) {
+			return errReplacedMeanwhile
+		}
+		return err
 	}
 	return nil
 }
@@ -345,11 +406,15 @@ func (r *Recovery) removeAttempt(c *kube.Client, failures []string, subReplaced 
 	return failures, stillDeleting, subReplaced
 }
 
-// reapplySubscription re-applies the previous Subscription, pinned to the
-// CSV that was installed when the operation removed it; what failed, if
-// anything.
+// reapplySubscription puts the previous Subscription back, pinned to the
+// CSV that was installed when the operation removed it. It reads the
+// Subscription right before the write and writes only where removeAttempt
+// left no other one: none (a create, which fails when one appeared since:
+// createRestored), or the one removeAttempt was to delete, still there (an
+// apply bound to its uid and resourceVersion). Any other Subscription, one
+// an administrator or an Argo CD sync created while the restore deleted the
+// attempt's CSVs, is left as it is and reported. It returns what failed.
 func (r *Recovery) reapplySubscription(c *kube.Client) []string {
-	var failures []string
 	spec := r.Subscription["spec"]
 	// A pin the restored spec sets itself (Git's) is kept.
 	if prev, _ := spec.(map[string]any); r.CSVRemoved && r.restoreStartingCSV != "" && prev != nil && prev["startingCSV"] == nil {
@@ -358,13 +423,33 @@ func (r *Recovery) reapplySubscription(c *kube.Client) []string {
 		pinned["startingCSV"] = r.restoreStartingCSV
 		spec = pinned
 	}
-	obj := map[string]any{"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription",
-		"metadata": map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS}, "spec": spec}
+	metadata := map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS}
+	obj := map[string]any{"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription", "metadata": metadata, "spec": spec}
 	argo.KeepTracking(r.Subscription, obj)
-	if _, _, err := c.Apply(rhoai.SubscriptionPath(), obj); err != nil {
-		failures = append(failures, "Subscription: "+err.Error())
+	path := rhoai.SubscriptionPath()
+	now, found, err := kube.ReadObjectMeta(c, path)
+	switch {
+	case err != nil:
+		return []string{"read the Subscription to restore it (the previous one was not put back): " + err.Error()}
+	case !found:
+		err = createRestored(c, rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, ""), obj)
+	case now.UID == "" || now.UID != r.subscriptionToDelete():
+		err = errReplacedMeanwhile
+	case now.Terminating():
+		return []string{"the Subscription this restore deleted is still being deleted, so the previous one was not put back; check it (oc get subscription " + rhoai.SubName + " -n " + rhoai.SubNS + " -o yaml)"}
+	default:
+		metadata["uid"], metadata["resourceVersion"] = now.UID, now.ResourceVersion
+		if _, _, err = c.Apply(path, obj); kube.IsK8sConflict(err) {
+			err = errReplacedMeanwhile
+		}
 	}
-	return failures
+	switch {
+	case errors.Is(err, errReplacedMeanwhile):
+		return []string{"another Subscription (an administrator's, or an Argo CD sync's) was created or changed while the restore ran, so it was left as it is and the previous one was not put back; check its channel and source (oc get subscription " + rhoai.SubName + " -n " + rhoai.SubNS + " -o yaml)"}
+	case err != nil:
+		return []string{"Subscription: " + err.Error()}
+	}
+	return nil
 }
 
 // restoreMessage is the restore step's status and message. gitManaged: Argo
@@ -478,6 +563,8 @@ func (r *Recovery) AttemptCSVsToRemove(c *kube.Client) ([]rhoaiCSV, error) {
 		}
 		preUID, existed := r.preCSVs[csv.Name]
 		switch {
+		case slices.Contains(r.keptCSVs, csv.Name):
+			return false
 		case !existed || preUID != csv.UID:
 			return true
 		default:
@@ -529,8 +616,17 @@ func (r *Recovery) AttemptCSVsToRemove(c *kube.Client) ([]rhoaiCSV, error) {
 // same name cannot be created until then). A CSV with the same
 // name but another UID is never deleted (errReplacedMeanwhile).
 func deleteCSVByUIDAndWait(c *kube.Client, csv rhoaiCSV) (gone bool, err error) {
-	path := CSVPath(csv.Name)
-	if _, err := kube.DeleteWithUID(c, path, csv.UID); err != nil {
+	if gone, err := deleteCSVByUID(c, csv); err != nil || gone {
+		return gone, err
+	}
+	return waitForCSVUIDGone(c, csv)
+}
+
+// deleteCSVByUID deletes the CSV with the given UID. gone: no CSV of that
+// name exists; errReplacedMeanwhile: one with another UID holds the name,
+// and nothing was deleted.
+func deleteCSVByUID(c *kube.Client, csv rhoaiCSV) (gone bool, err error) {
+	if _, err := kube.DeleteWithUID(c, CSVPath(csv.Name), csv.UID); err != nil {
 		switch {
 		case kube.IsK8sNotFound(err):
 			return true, nil
@@ -540,6 +636,46 @@ func deleteCSVByUIDAndWait(c *kube.Client, csv rhoaiCSV) (gone bool, err error) 
 			return false, err
 		}
 	}
+	return false, nil
+}
+
+// deleteReviewedCSV deletes the installed CSV name the operation checked,
+// guarded by the UID recorded for it before the first change (preCSVs), and
+// notes the removal. A CSV that holds the name with another UID (another
+// build installed meanwhile), or a name that had no CSV when the UIDs were
+// recorded, is not deleted: errReplacedMeanwhile, and the restore leaves
+// that CSV alone too (keptCSVs). The caller waits for the CSV to be gone
+// (waitForCSVUIDGone) unless gone.
+func (r *Recovery) deleteReviewedCSV(c *kube.Client, name string) (csv rhoaiCSV, gone bool, err error) {
+	csv = rhoaiCSV{Name: name, UID: r.preCSVs[name]}
+	if csv.UID != "" {
+		gone, err = deleteCSVByUID(c, csv)
+	} else {
+		err = errReplacedMeanwhile
+	}
+	switch {
+	case errors.Is(err, errReplacedMeanwhile):
+		r.keptCSVs = append(r.keptCSVs, name)
+		return csv, false, err
+	case err != nil:
+		return csv, false, err
+	}
+	r.NoteCSVRemoved(name)
+	return csv, gone, nil
+}
+
+// reviewedCSVChanged is the message of an operation that found the CSV it
+// checked replaced (deleteReviewedCSV).
+func reviewedCSVChanged(name string) string {
+	return fmt.Sprintf("CSV %s changed after the operation checked it: another CSV holds that name now (another build was installed meanwhile), or it was gone when the operation recorded what to restore. "+
+		"It was not deleted, and the restore leaves it in place. Check the installed operator (oc get csv -n %s %s) before running the operation again.", name, rhoai.SubNS, name)
+}
+
+// waitForCSVUIDGone waits, up to csvDeletionTimeout, until no CSV with
+// csv's UID exists. It returns false on timeout and the context error if
+// the operation is canceled.
+func waitForCSVUIDGone(c *kube.Client, csv rhoaiCSV) (bool, error) {
+	path := CSVPath(csv.Name)
 	deadline := kube.Clock().Now().Add(csvDeletionTimeout)
 	for {
 		meta, found, err := kube.ReadObjectMeta(c, path)

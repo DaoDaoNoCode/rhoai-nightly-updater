@@ -1,0 +1,261 @@
+package cluster
+
+// rc.1: the operator writes are bound to the objects the operation checked
+// (CSV deletes, the restore's Subscription and catalog writes): an object
+// someone else put in place meanwhile is left as it is and reported.
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/operator"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
+)
+
+// runOperatorOp runs Update, Install a different build (nightly) or Refresh.
+func runOperatorOp(t *testing.T, op string, c *Client) *types.OperationResponse {
+	t.Helper()
+	var r *types.OperationResponse
+	var err error
+	switch op {
+	case "update":
+		r, err = operator.UpdateStream(c, testNightlyImage, func(UpdateStepEvent) {})
+	case "reinstall":
+		r, err = Reinstall(c, "nightly", testNightlyImage, "")
+	case "refresh":
+		r, err = RefreshOperator(c)
+	default:
+		t.Fatalf("unknown operation %s", op)
+	}
+	if err != nil || r == nil {
+		t.Fatalf("%s: %+v, %v", op, r, err)
+	}
+	return r
+}
+
+// The installed CSV is deleted only while it is the one the operation
+// checked (its UID recorded before the first change). One that another
+// build replaced under the same name meanwhile is not deleted, by the
+// operation nor by its restore, and the operation says so.
+func TestOperationsDeleteOnlyTheCSVTheyChecked(t *testing.T) {
+	const name = "rhods-operator.3.6.0"
+	csvPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, name)
+	for _, op := range []string{"update", "reinstall", "refresh"} {
+		t.Run(op, func(t *testing.T) {
+			f := newFakeOLM(t).installed(name, nil)
+			replacement := ""
+			f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodDelete && r.URL.Path == csvPath && replacement == "" {
+					// Another build of the version installed just before the delete.
+					f.addCSV(name, "Succeeded")
+					replacement = f.csvs[name]["metadata"].(map[string]any)["uid"].(string)
+				}
+				return false
+			}
+			r := runOperatorOp(t, op, f.client(context.Background()))
+			if r.Success || r.ErrorCode != "conflict" || !strings.Contains(r.Message, "changed after the operation checked it") {
+				t.Fatalf("result = %+v", r)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			csv, ok := f.csvs[name]
+			if replacement == "" || !ok || csv["metadata"].(map[string]any)["uid"] != replacement {
+				t.Fatalf("the replacement CSV %q was deleted: %v", replacement, f.csvs)
+			}
+		})
+	}
+}
+
+// adminSubscription is a Subscription an administrator (or an Argo CD sync)
+// creates, on the stable catalog.
+func adminSubscription() map[string]any {
+	return map[string]any{"metadata": map[string]any{"name": rhoai.SubName, "uid": "admin-sub", "resourceVersion": "a1"},
+		"spec": map[string]any{"channel": "stable", "source": "redhat-operators", "sourceNamespace": rhoai.CatalogNS, "name": rhoai.SubName}}
+}
+
+// The restore puts the previous Subscription back only where it deleted
+// one and none is there now. A Subscription someone created after the
+// restore deleted the attempt's (while it waits for the attempt's CSVs to
+// go), or right before its write, is left as it is and reported: its
+// channel and source are not overwritten with the previous spec.
+func TestRestore_LeavesASubscriptionCreatedWhileItRan(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// when: the request just before which the administrator creates it.
+		when func(r *http.Request) bool
+	}{
+		{"during the CSV deletion", func(r *http.Request) bool {
+			return r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/rhods-operator.3.6.1")
+		}},
+		{"right before the restore's write", func(r *http.Request) bool {
+			return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/namespaces/"+rhoai.SubNS+"/subscriptions") ||
+				r.Method == http.MethodPatch && r.URL.Path == rhoai.SubscriptionPath()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"channel": "fast"})
+			c := f.client(context.Background())
+			r, err := operator.CaptureRecovery(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.SubscriptionChanged = true
+			f.mu.Lock()
+			f.addCSV("rhods-operator.3.6.1", "Failed") // the attempt's
+			f.intercept = func(f *fakeOLM, _ http.ResponseWriter, req *http.Request) bool {
+				if f.sub == nil && tc.when(req) {
+					f.sub = adminSubscription()
+				}
+				return false
+			}
+			f.mu.Unlock()
+			result := &types.OperationResponse{}
+			emit, events := eventsRecorder()
+			r.Restore(c, result, emit)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			spec, _ := f.sub["spec"].(map[string]any)
+			if f.sub == nil || f.sub["metadata"].(map[string]any)["uid"] != "admin-sub" || spec["channel"] != "stable" || spec["source"] != "redhat-operators" {
+				t.Fatalf("the administrator's Subscription was deleted or overwritten: %v", f.sub)
+			}
+			if lastStatus(events(), operator.RestoreStepName) != "failed" || !strings.Contains(result.Message, "was left as it is and the previous one was not put back") {
+				t.Fatalf("events=%v message=%q", events(), result.Message)
+			}
+		})
+	}
+}
+
+// With no Subscription in place the restore creates the previous one; a
+// create, so it can never land on someone else's.
+func TestRestore_CreatesThePreviousSubscription(t *testing.T) {
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"channel": "fast"})
+	c := f.client(context.Background())
+	r, err := operator.CaptureRecovery(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SubscriptionChanged = true
+	result := &types.OperationResponse{}
+	emit, events := eventsRecorder()
+	r.Restore(c, result, emit)
+	if lastStatus(events(), operator.RestoreStepName) != "success" {
+		t.Fatalf("events=%v message=%q", events(), result.Message)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sub == nil || f.sub["spec"].(map[string]any)["channel"] != "fast" || f.sub["metadata"].(map[string]any)["uid"] == "uid-sub-installed" {
+		t.Fatalf("the previous Subscription was not created again: %v", f.sub)
+	}
+	created := false
+	for _, req := range f.requests {
+		created = created || req.Method == http.MethodPost && strings.HasSuffix(req.Path, "/namespaces/"+rhoai.SubNS+"/subscriptions")
+	}
+	if !created {
+		t.Fatal("the Subscription was not restored with a create")
+	}
+}
+
+// The catalog an operation deleted (Install a different build) is put back
+// only when there is none: one someone created meanwhile, before the
+// restore's read or right before its write, is left as it is and
+// reported, not written over with the previous image.
+func TestRestore_LeavesACatalogCreatedAfterTheOperationDeletedIt(t *testing.T) {
+	adminCatalog := func() map[string]any {
+		return map[string]any{"metadata": map[string]any{"name": rhoai.CatalogName, "uid": "admin-catalog"}, "spec": map[string]any{"image": "quay.io/example/admin-catalog:1"}}
+	}
+	catalogs := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, "")
+	for _, tc := range []struct {
+		name   string
+		before func(f *fakeOLM)
+		when   func(r *http.Request) bool
+		want   string
+	}{
+		{"before the restore", func(f *fakeOLM) { f.catalog = adminCatalog() }, nil, "was created by someone else after this operation removed it"},
+		{"right before the restore's write", func(f *fakeOLM) { f.catalog = nil }, func(r *http.Request) bool {
+			return r.Method == http.MethodPost && r.URL.Path == catalogs || r.Method == http.MethodPatch && r.URL.Path == catalogs+"/"+rhoai.CatalogName
+		}, "was created by someone else while the restore ran"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+			c := f.client(context.Background())
+			r, err := operator.CaptureRecovery(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.NoteCatalogChanged() // the operation deleted the catalog
+			f.mu.Lock()
+			tc.before(f)
+			f.intercept = func(f *fakeOLM, _ http.ResponseWriter, req *http.Request) bool {
+				if tc.when != nil && f.catalog == nil && tc.when(req) {
+					f.catalog = adminCatalog()
+				}
+				return false
+			}
+			f.mu.Unlock()
+			result := &types.OperationResponse{}
+			emit, events := eventsRecorder()
+			r.Restore(c, result, emit)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.catalog == nil || f.catalog["metadata"].(map[string]any)["uid"] != "admin-catalog" || f.catalog["spec"].(map[string]any)["image"] != "quay.io/example/admin-catalog:1" {
+				t.Fatalf("the catalog created meanwhile was written over: %v", f.catalog)
+			}
+			if lastStatus(events(), operator.RestoreStepName) != "failed" || !strings.Contains(result.Message, tc.want) {
+				t.Fatalf("events=%v message=%q", events(), result.Message)
+			}
+		})
+	}
+	t.Run("none there: created again", func(t *testing.T) {
+		f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+		c := f.client(context.Background())
+		r, _ := operator.CaptureRecovery(c)
+		r.NoteCatalogChanged()
+		f.mu.Lock()
+		f.catalog = nil
+		f.mu.Unlock()
+		result := &types.OperationResponse{}
+		emit, events := eventsRecorder()
+		r.Restore(c, result, emit)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if lastStatus(events(), operator.RestoreStepName) != "success" || f.catalog == nil || f.catalog["spec"].(map[string]any)["image"] != "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6@sha256:old" {
+			t.Fatalf("events=%v catalog=%v", events(), f.catalog)
+		}
+	})
+}
+
+// When the restore could not delete the Subscription it was to delete, the
+// previous spec is applied to that very object: the apply carries its uid
+// and resourceVersion, so it never creates and never lands on a changed one.
+func TestRestore_AppliesToTheSubscriptionItCouldNotDelete(t *testing.T) {
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"channel": "fast"})
+	c := f.client(context.Background())
+	r, err := operator.CaptureRecovery(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SubscriptionChanged = true
+	f.mu.Lock()
+	f.failDelete[rhoai.SubscriptionPath()] = 1
+	f.mu.Unlock()
+	result := &types.OperationResponse{}
+	emit, _ := eventsRecorder()
+	r.Restore(c, result, emit)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var applied map[string]any
+	for _, req := range f.requests {
+		if req.Method == http.MethodPatch && req.Path == rhoai.SubscriptionPath() {
+			applied, _ = req.Body["metadata"].(map[string]any)
+		}
+	}
+	if applied["uid"] != "uid-sub-installed" || applied["resourceVersion"] == nil || f.sub["metadata"].(map[string]any)["uid"] != "uid-sub-installed" {
+		t.Fatalf("apply metadata %v, Subscription %v", applied, f.sub)
+	}
+	if !strings.Contains(result.Message, "delete the new Subscription") {
+		t.Fatalf("the failed delete is not reported: %q", result.Message)
+	}
+}

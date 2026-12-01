@@ -25,6 +25,11 @@ func gitOpsProfileWriteAllowed(w string) bool {
 		return true
 	case path == rhoai.SubscriptionPath() && (method == http.MethodPatch || method == http.MethodDelete):
 		return true
+	case path == rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, "") && method == http.MethodPost:
+		// The restore creates the previous Subscription again (RBAC
+		// "create", which cannot be limited by name; the admission
+		// policy checks the name and spec of a create too).
+		return true
 	}
 	return false
 }
