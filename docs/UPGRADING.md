@@ -696,11 +696,11 @@ Fix what it names (network or proxy access to `quay.io`, the credential
 helper) and run it again. 3.0.2 is the same app as 3.0.1, so the simplest
 way past this error is the `install.sh` of 3.0.2 or later.
 
-On Linux, the installers of 4.0.1 and 5.0.0-rc.2 can stop without a message
-(exit status 141, nothing changed) right after the `Resolved ... to
-...@sha256:<digest>` line, while they read the label. Check the label as
-described below, then run that installer with `ALLOW_TEMPLATE_MISMATCH=1`.
-5.0.0 fixes this.
+On Linux, the installers of 3.0.2 through 5.0.0-rc.2 can stop without a
+message (typically exit status 141; nothing is changed) right after the
+`Resolved ... to ...@sha256:<digest>` line, while they read the label.
+Check the label as described below, then run that installer with
+`ALLOW_TEMPLATE_MISMATCH=1`. 5.0.0 fixes this.
 
 To run an older installer anyway, first check the label yourself. Use the
 digest from the installer's `Resolved ... to ...@sha256:<digest>` line.

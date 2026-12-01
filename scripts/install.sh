@@ -42,19 +42,22 @@ set -euo pipefail
 
 # A failure the script does not check stops it through set -e; this ERR trap
 # then says where, instead of the script ending without a word. die, exit
-# and the failures the script checks (in if, || and &&) do not come here.
-# errtrace (-E) gives the trap to functions and command substitutions, but
-# only the main shell reports, where set -e exits: a command substitution's
-# failure reaches it through the assignment that fails. Only the line, the
-# function and the status are printed: the command's text could hold a
-# secret. "Nothing was changed" only before the first change (changing).
+# and the failures the script checks (in if, || and &&) do not come here;
+# every change to the cluster is checked, so a refusal (a webhook, a quota)
+# says what failed. errtrace (-E) gives the trap to functions and command
+# substitutions, but only the main shell reports, where set -e exits: a
+# command substitution's failure reaches it through the assignment that
+# fails. Only the line, the function and the status are printed: the
+# command's text could hold a secret. bash 3.2 (macOS) gives the function's
+# first line instead of the command's. "Nothing was changed" only before
+# the first change (changing).
 CHANGING=""
 set -E
 unexpected_exit() {
 	[ "${BASH_SUBSHELL:-0}" -eq 0 ] || return 0
 	local nothing=""
 	[ -n "$CHANGING" ] || nothing=" Nothing was changed."
-	printf 'ERROR: install.sh stopped unexpectedly at line %s (in %s, exit %s).%s Please report this with the output above.\n' \
+	printf 'ERROR: install.sh stopped at line %s (in %s, exit %s).%s See the message above; if it does not explain the failure, report this output.\n' \
 		"$2" "${FUNCNAME[1]:-main}" "$1" "$nothing" >&2
 }
 trap 'unexpected_exit "$?" "$LINENO"' ERR
@@ -213,8 +216,9 @@ refuse_external_oidc() {
 # so on an OpenShift 5 cluster that image never pulls (ImagePullBackOff, the proxy never starts).
 detect_oauth_proxy_image() {
 	[ -z "${OAUTH_PROXY_IMAGE:-}" ] || return 0
-	local ver major
-	ver=$(oc version -o json 2>/dev/null | sed -n 's/.*"openshiftVersion": *"\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | sed -n 1p || true)
+	local json ver major
+	json=$(oc version -o json 2>"$TMP/oc-err") || die "Cannot read the cluster version: $(one_line "$TMP/oc-err")"
+	ver=$(printf '%s\n' "$json" | sed -n 's/.*"openshiftVersion": *"\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | sed -n 1p)
 	[ -n "$ver" ] || die "Cannot detect the OCP version; set OAUTH_PROXY_IMAGE=registry.redhat.io/openshift<major>/ose-oauth-proxy-rhel9:v<major>.<minor>"
 	major=${ver%%.*}
 	OAUTH_PROXY_IMAGE=registry.redhat.io/openshift${major}/ose-oauth-proxy-rhel9:v$ver
@@ -553,8 +557,13 @@ image_revision() {
 			REVISION_ERROR="$why"$'\n'"oc image info: $(one_line "$TMP/oc-err")"
 			return 0
 		fi
-		label=$(printf '%s\n' "$info" | json_flat |
-			awk -F'\t' '!f && $1 ~ /(^|\/)config\/Labels\/org\.opencontainers\.image\.revision$/ {print $2; f = 1}')
+		# An answer json_flat cannot read (jq rejects it, the awk parser
+		# stops) gives no label, not one from the part read before.
+		if ! label=$(printf '%s\n' "$info" | json_flat |
+			awk -F'\t' '!f && $1 ~ /(^|\/)config\/Labels\/org\.opencontainers\.image\.revision$/ {print $2; f = 1}'); then
+			REVISION_ERROR="$why"$'\n'"oc image info: an answer that is not JSON this installer can read"
+			return 0
+		fi
 	fi
 	if [[ $label =~ ^[0-9a-f]{40}$ ]]; then REVISION=$label; fi
 }
@@ -579,9 +588,14 @@ pin_image() {
 	if [ -z "$digest" ]; then
 		why="the registry API: $(why_text)"
 		if info=$(oc image info "$IMAGE:$tag" --filter-by-os="$PLATFORM" -o json 2>"$TMP/oc-err"); then
-			digest=$(printf '%s\n' "$info" | json_flat | awk -F'\t' '$1 == "listDigest" {l = $2} $1 == "digest" {d = $2} END {print (l != "" ? l : d)}')
-			[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || digest=""
-			[ -n "$digest" ] || why+=$'\n'"oc image info: no digest in its answer"
+			# As in image_revision: nothing from an answer json_flat cannot read.
+			if ! digest=$(printf '%s\n' "$info" | json_flat | awk -F'\t' '$1 == "listDigest" {l = $2} $1 == "digest" {d = $2} END {print (l != "" ? l : d)}'); then
+				digest=""
+				why+=$'\n'"oc image info: an answer that is not JSON this installer can read"
+			else
+				[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || digest=""
+				[ -n "$digest" ] || why+=$'\n'"oc image info: no digest in its answer"
+			fi
 		else
 			why+=$'\n'"oc image info: $(one_line "$TMP/oc-err")"
 		fi
@@ -704,7 +718,8 @@ ensure_proxy_secret() {
 	fi
 	[ ${#secret} -eq 32 ] || die "Could not produce a 32-character cookie secret"
 	printf 'session_secret=%s' "$secret" >"$TMP/secret.env"
-	oc create secret generic "$PROXY_SECRET" -n "$NAMESPACE" --from-env-file="$TMP/secret.env" >/dev/null
+	oc create secret generic "$PROXY_SECRET" -n "$NAMESPACE" --from-env-file="$TMP/secret.env" >/dev/null ||
+		die "Cannot create Secret $PROXY_SECRET in $NAMESPACE (the error above). Fix the cause and re-run this command."
 	rm -f "$TMP/secret.env"
 	err "Created Secret $PROXY_SECRET. Old ReplicaSets, which still hold the cookie secret in their pod template, are removed after the rollout."
 }
@@ -733,7 +748,8 @@ ensure_client_secret() {
 	[ ${#secret} -eq 32 ] || die "Could not produce a 32-character OAuth client secret"
 	printf '%s' "$secret" >"$TMP/client-secret"
 	unset secret
-	oc create secret generic "$CLIENT_SECRET" -n "$NAMESPACE" --from-file=client-secret="$TMP/client-secret" >/dev/null
+	oc create secret generic "$CLIENT_SECRET" -n "$NAMESPACE" --from-file=client-secret="$TMP/client-secret" >/dev/null ||
+		die "Cannot create Secret $CLIENT_SECRET in $NAMESPACE (the error above). Fix the cause and re-run this command."
 	rm -f "$TMP/client-secret"
 	err "Created Secret $CLIENT_SECRET."
 }
@@ -849,7 +865,8 @@ oauth_client() {
 		die "OAuthClient $INSTANCE is not this install's ($CLIENT_FOREIGN), so it was not changed; users cannot sign in to this install until it is. See: oc get oauthclient $INSTANCE --show-labels"
 	if [ -n "$DRY" ]; then
 		oauth_client_manifest "${host:-$APP_NAME-$NAMESPACE.apps.example.com}" dry-run-placeholder |
-			oc apply --server-side --field-manager=rhoai-nightly-updater-install --force-conflicts --dry-run=server -f - >/dev/null
+			oc apply --server-side --field-manager=rhoai-nightly-updater-install --force-conflicts --dry-run=server -f - >/dev/null ||
+			die "The API server rejected OAuthClient $INSTANCE in the dry run (above); nothing was changed."
 		err "Validated OAuthClient $INSTANCE."
 		return 0
 	fi
@@ -857,7 +874,8 @@ oauth_client() {
 	secret=$(oc get secret "$CLIENT_SECRET" -n "$NAMESPACE" -o jsonpath='{.data.client-secret}' | base64 -d)
 	[ -n "$secret" ] || die "Secret $CLIENT_SECRET has no client-secret; delete it and re-run this command."
 	oauth_client_manifest "$host" "$secret" |
-		oc apply --server-side --field-manager=rhoai-nightly-updater-install --force-conflicts -f - >/dev/null
+		oc apply --server-side --field-manager=rhoai-nightly-updater-install --force-conflicts -f - >/dev/null ||
+		die "Cannot apply OAuthClient $INSTANCE (the error above); users cannot sign in to this install until it is. Fix the cause and re-run this command."
 	unset secret
 	# 4.0.0 test builds gave the client an ownerReference to the namespace,
 	# which the garbage collector did not act on (live-checked: the client
@@ -900,8 +918,9 @@ apply_template() {
 	oc process -f "$template" --param-file="$TMP/params" --ignore-unknown-parameters --local >"$TMP/objects.json"
 	rm -f "$TMP/params"
 	if [ -z "$DRY" ]; then
-		oc apply -f "$TMP/objects.json"
-		return
+		oc apply -f "$TMP/objects.json" ||
+			die "Cannot apply the template's objects (the error above); the ones listed before it were applied. Fix the cause and re-run this command."
+		return 0
 	fi
 	# Server-side dry run. Before the first install the namespace does not
 	# exist, so the server cannot validate the objects in it; every other
@@ -940,7 +959,8 @@ consolelink() {
 		'    imageURL: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI0VFMDAwMCI+PHBhdGggZD0iTTEyIDJMMyA3djEwbDkgNSA5LTVWN2wtOS01em0wIDIuMThMMTggNy4yN3Y3LjQ2TDEyIDE5LjgyIDYgMTQuNzNWNy4yN0wxMiA0LjE4eiIvPjwvc3ZnPg==' \
 		"  href: https://$host" \
 		'  location: ApplicationMenu' \
-		'  text: RHOAI Nightly Updater' | oc apply -f -
+		'  text: RHOAI Nightly Updater' | oc apply -f - ||
+		die "Cannot apply ConsoleLink $INSTANCE (the error above); the app runs at https://$host, only its entry in the console's application menu is missing. Re-run this command."
 }
 
 # Installs from before the namespace-suffixed names used a ClusterRole,
@@ -953,14 +973,17 @@ cleanup_legacy() {
 	# A dry run only validates the deletes with the server.
 	# shellcheck disable=SC2086 # DRY_FLAG is one word or nothing
 	if [ "$subject" = "$NAMESPACE/$APP_NAME" ]; then
-		oc delete clusterrolebinding "$APP_NAME" $DRY_FLAG
-		oc delete clusterrole "$APP_NAME" --ignore-not-found $DRY_FLAG
+		oc delete clusterrolebinding "$APP_NAME" $DRY_FLAG ||
+			die "Cannot delete the legacy ClusterRoleBinding $APP_NAME (the error above). Re-run this command."
+		oc delete clusterrole "$APP_NAME" --ignore-not-found $DRY_FLAG ||
+			die "Cannot delete the legacy ClusterRole $APP_NAME (the error above). Re-run this command."
 	fi
 	host=$(oc get route "$APP_NAME" -n "$NAMESPACE" -o jsonpath='{.spec.host}' 2>/dev/null || true)
 	href=$(oc get consolelink "$APP_NAME" -o jsonpath='{.spec.href}' 2>/dev/null || true)
 	# shellcheck disable=SC2086
 	if [ -n "$href" ] && { [ "$href" = "https://$host" ] || [ "$href" = "https://placeholder.apps.example.com" ]; }; then
-		oc delete consolelink "$APP_NAME" $DRY_FLAG
+		oc delete consolelink "$APP_NAME" $DRY_FLAG ||
+			die "Cannot delete the legacy ConsoleLink $APP_NAME (the error above). Re-run this command."
 	fi
 }
 
@@ -983,11 +1006,13 @@ prune_replicasets() {
 	fi
 	err "Removing old ReplicaSets (their pod templates may hold old secrets): $(printf '%s\n' "$old" | tr '\n' ' ')"
 	# shellcheck disable=SC2086 # one name per word
-	oc delete rs -n "$NAMESPACE" $old
+	oc delete rs -n "$NAMESPACE" $old ||
+		die "Cannot remove the old ReplicaSets (the error above); their pod templates may still hold old secrets. Delete them: oc delete rs -n $NAMESPACE $(printf '%s\n' "$old" | tr '\n' ' ')"
 }
 
 wait_rollout() {
-	oc rollout status "deployment/$APP_NAME" -n "$NAMESPACE" --timeout="$ROLLOUT_TIMEOUT"
+	oc rollout status "deployment/$APP_NAME" -n "$NAMESPACE" --timeout="$ROLLOUT_TIMEOUT" ||
+		die "deployment/$APP_NAME did not finish rolling out within $ROLLOUT_TIMEOUT (above); its objects are applied. See why: oc get pods -n $NAMESPACE"
 }
 
 # --- Actions --------------------------------------------------------------------
@@ -1011,7 +1036,8 @@ deploy_or_upgrade() {
 	changing
 	if [ -z "$DRY" ]; then
 		if [ "$action" = deploy ]; then
-			oc get project "$NAMESPACE" >/dev/null 2>&1 || oc new-project "$NAMESPACE" >/dev/null
+			oc get project "$NAMESPACE" >/dev/null 2>&1 || oc new-project "$NAMESPACE" >/dev/null ||
+				die "Cannot create project $NAMESPACE (the error above). Fix the cause and re-run this command."
 		else
 			err "Note: a running cluster operation delays the restart until it finishes (up to ~17 minutes)."
 		fi
@@ -1182,14 +1208,17 @@ uninstall() {
 		die "  oc delete oauthclient $INSTANCE"
 	fi
 	# shellcheck disable=SC2086
-	oc delete consolelink,clusterrolebinding,clusterrole -l "app.kubernetes.io/instance=$INSTANCE" --ignore-not-found $DRY_FLAG
+	oc delete consolelink,clusterrolebinding,clusterrole -l "app.kubernetes.io/instance=$INSTANCE" --ignore-not-found $DRY_FLAG ||
+		die "Cannot delete the ConsoleLink and cluster RBAC of $INSTANCE (the error above). Fix the cause and run uninstall again."
 	for ns in $namespaces; do
 		# shellcheck disable=SC2086
-		oc delete rolebinding,role -n "$ns" -l "app.kubernetes.io/instance=$INSTANCE" --ignore-not-found $DRY_FLAG
+		oc delete rolebinding,role -n "$ns" -l "app.kubernetes.io/instance=$INSTANCE" --ignore-not-found $DRY_FLAG ||
+			die "Cannot delete the Roles of $INSTANCE in $ns (the error above). Fix the cause and run uninstall again."
 	done
 	cleanup_legacy
 	# shellcheck disable=SC2086
-	oc delete project "$NAMESPACE" --ignore-not-found $DRY_FLAG
+	oc delete project "$NAMESPACE" --ignore-not-found $DRY_FLAG ||
+		die "Cannot delete project $NAMESPACE (the error above). Fix the cause and run uninstall again."
 	if [ -n "$DRY" ]; then err "Dry run only; nothing was changed."; else err "Removed $APP_NAME from $NAMESPACE."; fi
 	if [ -z "$REVOKED" ]; then
 		err "ERROR: the sign-ins of OAuthClient $INSTANCE could not be revoked; each stays a valid OpenShift token until it expires. Revoke them with:"

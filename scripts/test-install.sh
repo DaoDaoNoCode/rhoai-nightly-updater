@@ -26,7 +26,7 @@ pass() { PASSED=$((PASSED + 1)); }
 # install.sh's report of an unexpected stop (its ERR trap): never after a
 # success, a refusal (die, exit) or a failure it checks; the tests that
 # want it look for it themselves.
-UNEXPECTED="stopped unexpectedly"
+UNEXPECTED="install.sh stopped at line"
 expect_ok() {
 	local name=$1 out
 	shift
@@ -101,7 +101,10 @@ case "$1 $2" in
 "whoami ") echo admin ;;
 "whoami --show-server") echo https://api.example.com:6443 ;;
 "auth can-i") echo "${FAKE_ADMIN:-yes}"; [ "${FAKE_ADMIN:-yes}" = yes ] ;;
-"version -o") echo "{\"openshiftVersion\": \"${FAKE_OCP_VERSION:-4.19.3}\"}" ;;
+"version -o")
+	# FAKE_VERSION_FAIL: oc cannot read the server's version.
+	[ -z "${FAKE_VERSION_FAIL:-}" ] || { echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1; }
+	echo "{\"openshiftVersion\": \"${FAKE_OCP_VERSION:-4.19.3}\"}" ;;
 "get authentications.config.openshift.io")
 	# FAKE_AUTH_TYPE: spec.type (unset: empty, IntegratedOAuth's default);
 	# FAKE_AUTH_READ_FAIL: the read fails.
@@ -116,6 +119,12 @@ case "$1 $2" in
 	# FAKE_NO_OC_DIGEST: oc reads the labels but no digest.
 	d="$(printf 'b%.0s' $(seq 64))"
 	[ -z "${FAKE_NO_OC_DIGEST:-}" ] || d=none
+	# FAKE_OC_TRUNCATED: an answer cut off inside the label's value, which
+	# neither jq nor the awk parser reads (the awk one after the digest).
+	if [ -n "${FAKE_OC_TRUNCATED:-}" ]; then
+		printf '{\n  "digest": "sha256:%s",\n  "config": {"config": {"Labels": {\n    "org.opencontainers.image.revision": "%s\n' "$d" "$FAKE_REVISION"
+		exit 0
+	fi
 	printf '{\n  "digest": "sha256:%s",\n  "config": {"config": {"Labels": {\n    "org.opencontainers.image.revision": "%s"\n  }}}\n}\n' \
 		"$d" "$FAKE_REVISION" ;;
 "get clusterrolebinding") [ -z "${FAKE_LEGACY:-}" ] || echo "$FAKE_LEGACY" ;;
@@ -173,7 +182,13 @@ case "$1 $2" in
 "delete oauthaccesstokens")
 	[ -z "${FAKE_REVOKE_FAIL:-}" ] || { echo "error: the server doesn't have a resource type" >&2; exit 1; } ;;
 "apply -f")
+	# FAKE_OBJECTS_APPLY_FAIL: the template's objects are refused (a webhook).
+	[ "$3" = - ] || [ -z "${FAKE_OBJECTS_APPLY_FAIL:-}" ] || { echo 'Error from server (Forbidden): admission webhook "x" denied the request' >&2; exit 1; }
 	[ "$3" != - ] || cat >"$FAKE_LOG.stdin" ;;
+"new-project "*)
+	[ -z "${FAKE_NEW_PROJECT_FAIL:-}" ] || { echo "Error from server (Forbidden): projectrequests.project.openshift.io is forbidden" >&2; exit 1; } ;;
+"rollout status")
+	[ -z "${FAKE_ROLLOUT_FAIL:-}" ] || { echo "error: timed out waiting for the condition" >&2; exit 1; } ;;
 "process -f")
 	if [[ " $* " == *" --parameters "* ]]; then echo "NAME DESCRIPTION GENERATOR VALUE"; echo "IMAGE"; exit 0; fi
 	[ -z "${FAKE_PROCESS_FAIL:-}" ] || { echo "error: cannot process the template" >&2; exit 1; }
@@ -737,21 +752,42 @@ done
 # trap names the line, the function and the exit status, never the command
 # (it could hold a secret); "Nothing was changed" only before the first
 # change. Here oc process fails: in a dry run nothing was changed, in an
-# install the namespace and the Secrets were created first.
-# shellcheck disable=SC2016 # install.sh's own text
-line=$(grep -n 'oc process -f "$template" --param-file=' "$ASSET" | cut -d: -f1)
-# bash 3.2 (macOS) names the first line of the function instead.
-# shellcheck disable=SC2016
-[ "$(bash -c 'echo "${BASH_VERSINFO[0]}"')" -ge 4 ] || line=$(grep -n '^apply_template() {$' "$ASSET" | cut -d: -f1)
-REPORT="ERROR: install.sh stopped unexpectedly at line $line (in apply_template, exit 1)."
+# install the namespace and the Secrets were created first. The line is the
+# failing command's (bash 3.2 on macOS: the function's first line).
+REPORT_RE='ERROR: install\.sh stopped at line [0-9]+ \(in apply_template, exit 1\)\.'
+NEUTRAL=" See the message above; if it does not explain the failure, report this output\."
 out=$(FAKE_PROCESS_FAIL=1 run bash "$ASSET" --dry-run --namespace scratch-ns 2>&1) && fail "unexpected stop, dry run: succeeded: $out" || pass
-expect_eq "unexpected stop, dry run: one report, nothing changed" "$REPORT Nothing was changed. Please report this with the output above." \
-	"$(grep -F "$UNEXPECTED" <<<"$out" || true)"
+expect_eq "unexpected stop, dry run: one report" 1 "$(grep -c "$UNEXPECTED" <<<"$out" || true)"
+grep -qxE "$REPORT_RE Nothing was changed\.$NEUTRAL" <<<"$out" && pass || fail "unexpected stop, dry run: no report saying nothing was changed: $out"
 out=$(FAKE_PROCESS_FAIL=1 run bash "$ASSET" --namespace scratch-ns 2>&1) && fail "unexpected stop, install: succeeded: $out" || pass
-expect_eq "unexpected stop, install: one report, after changes" "$REPORT Please report this with the output above." \
-	"$(grep -F "$UNEXPECTED" <<<"$out" || true)"
+expect_eq "unexpected stop, install: one report" 1 "$(grep -c "$UNEXPECTED" <<<"$out" || true)"
+grep -qxE "$REPORT_RE$NEUTRAL" <<<"$out" && pass || fail "unexpected stop, install: no report, or one saying nothing was changed: $out"
 cookie=$(sed 's/^session_secret=//' "$LOG.secret")
 [ ${#cookie} -eq 32 ] && ! grep -qF "$cookie" <<<"$out" && pass || fail "unexpected stop, install: the cookie secret printed, or none created: $out"
+# The first change itself fails: what failed, and never "nothing was changed".
+out=$(FAKE_NEW_PROJECT_FAIL=1 run bash "$ASSET" --namespace scratch-ns 2>&1) && fail "new-project refused: succeeded: $out" || pass
+grep -qF "Cannot create project scratch-ns" <<<"$out" && ! grep -qi "nothing was changed" <<<"$out" && ! grep -qF "$UNEXPECTED" <<<"$out" &&
+	pass || fail "new-project refused: no refusal, or one saying nothing was changed: $out"
+expect_eq "new-project refused: nothing after it" "oc new-project scratch-ns" "$(grep -E '^oc (new-project|create|apply|rollout|delete)' "$LOG" || true)"
+# A cluster that refuses a change (a webhook, a quota) or a rollout that
+# does not finish: a refusal that names what failed, not an unexpected stop.
+expect_fail "the template's objects refused" "Cannot apply the template's objects" run env FAKE_OBJECTS_APPLY_FAIL=1 bash "$ASSET" --namespace scratch-ns
+expect_fail "the rollout does not finish" "did not finish rolling out within 20m" run env FAKE_ROLLOUT_FAIL=1 bash "$ASSET" --namespace scratch-ns
+# oc cannot read the cluster's version: its error, not a guess.
+expect_fail "oc version fails" "Cannot read the cluster version: error: You must be logged in to the server (Unauthorized)" \
+	run env FAKE_VERSION_FAIL=1 bash "$ASSET" --dry-run --namespace scratch-ns
+# oc's image answer that json_flat cannot read (jq rejects it, the awk
+# parser stops at it): the reason, never a digest or label from what was read
+# before the cut, with and without jq.
+for p in "$PATH" "$NOJQ"; do
+	what="unreadable oc answer$([ "$p" = "$PATH" ] || echo ', without jq')"
+	out=$(PATH=$p FAKE_REGISTRY_DOWN=1 FAKE_OC_TRUNCATED=1 run bash "$ASSET" resolve-image 2>&1) && fail "$what, digest: accepted: $out" || pass
+	grep -qF "cannot resolve quay.io/example/app:v9.8.7 to a digest" <<<"$out" && grep -qF "Tried oc image info: an answer that is not JSON this installer can read" <<<"$out" &&
+		! grep -qF "$UNEXPECTED" <<<"$out" && pass || fail "$what, digest: $out"
+	out=$(PATH=$p FAKE_GET_STATUS="403 Forbidden" FAKE_OC_TRUNCATED=1 run bash "$ASSET" resolve-image 2>&1) && fail "$what, label: accepted: $out" || pass
+	grep -qF "cannot read the revision label of quay.io/example/app@$DIGEST" <<<"$out" && grep -qF "Tried oc image info: an answer that is not JSON this installer can read" <<<"$out" &&
+		! grep -qF "$UNEXPECTED" <<<"$out" && pass || fail "$what, label: $out"
+done
 
 # --- The mutating paths (no dry run), against the fake oc ----------------------
 calls() { grep -E "^oc ($1)" "$LOG" | sed 's/ --from-env-file=.*//; s/ --from-file=.*//' || true; }
@@ -832,14 +868,8 @@ grep -q 'secret: secret-from-the-cluster' "$LOG.oauthclient" && pass || fail "up
 # A Secret without the key fails the install before anything signs in with it.
 FAKE_INSTALLED=1 FAKE_NS=1 FAKE_SECRET=1 FAKE_CLIENT_SECRET="" \
 	expect_fail "upgrade: an empty client secret stops" "has no client-secret" run bash "$ASSET" --namespace scratch-ns
-# A failure install.sh does not check, after the objects were applied: oc's
-# error and the report of where it stopped, which does not say that nothing
-# was changed.
-out=$(FAKE_INSTALLED=1 FAKE_NS=1 FAKE_SECRET=1 FAKE_SSA_FAIL=1 run bash "$ASSET" --namespace scratch-ns 2>&1) &&
-	fail "upgrade: the OAuthClient cannot be applied: succeeded: $out" || pass
-grep -qF "forbidden" <<<"$out" && pass || fail "upgrade: the OAuthClient cannot be applied: no oc error: $out"
-grep -qxE 'ERROR: install\.sh stopped unexpectedly at line [0-9]+ \(in oauth_client, exit 1\)\. Please report this with the output above\.' <<<"$out" &&
-	pass || fail "upgrade: the OAuthClient cannot be applied: no report, or one saying nothing was changed: $out"
+FAKE_INSTALLED=1 FAKE_NS=1 FAKE_SECRET=1 FAKE_SSA_FAIL=1 \
+	expect_fail "upgrade: the OAuthClient cannot be applied" "Cannot apply OAuthClient rhoai-nightly-updater-scratch-ns" run bash "$ASSET" --namespace scratch-ns
 expect_eq "upgrade: no rollout without the OAuthClient" "" "$(calls rollout)"
 # A dry run validates the OAuthClient with a placeholder secret only.
 FAKE_INSTALLED=1 FAKE_NS=1 expect_ok "upgrade dry run validates the OAuthClient" run bash "$ASSET" --dry-run --namespace scratch-ns
