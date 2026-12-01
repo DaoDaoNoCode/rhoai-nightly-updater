@@ -917,3 +917,54 @@ func TestWorkbenchSetupKeptStorageInUse(t *testing.T) {
 		}
 	})
 }
+
+// rc.1: with no workbench, the storage Set up would refuse blocks Set up in
+// status in the refusal's own words (one shared check): storage this tool
+// did not create, its storage being deleted, kept storage another
+// workbench mounts, and kept storage whose users cannot be read.
+func TestWorkbenchStatusStorageBlockerIsSetupsRefusal(t *testing.T) {
+	cases := map[string]struct {
+		change func(f *resourceFake)
+		code   string
+	}{
+		"foreign storage": {func(f *resourceFake) { f.putJSON(wbPVC, `{"metadata":{}}`) }, "not_managed"},
+		"storage being deleted": {func(f *resourceFake) {
+			f.putJSON(wbPVC, `{"metadata":{"uid":"pvc-1","deletionTimestamp":"2026-11-30T10:00:00Z","labels":{"app.kubernetes.io/managed-by":"rhoai-nightly-updater"}}}`)
+		}, "terminating"},
+		"kept storage in use":  {putStorageUser, "storage_in_use"},
+		"users cannot be read": {func(f *resourceFake) { f.fail["GET "+wbNotebooks] = http.StatusInternalServerError }, "internal"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, c := newResourceFake(t)
+			putWorkbenchCluster(t, f, true)
+			putToolWorkbench(t, f, c)
+			f.deleteObject(wbNotebook)
+			if err := writeWorkbenchRecord(c, "", "pvc-1"); err != nil {
+				t.Fatal(err)
+			}
+			tc.change(f)
+			u := userClientOf(c, fakeUserToken)
+			st, err := GetWorkbenchStatus(c, u, "proj")
+			if err != nil || len(st.Items) != 1 || st.Items[0].Storage == nil {
+				t.Fatalf("status: %+v %v", st, err)
+			}
+			why := st.Items[0].Storage.SetupBlockedReason
+			res := wbSteps(t, u, types.WorkbenchRequest{Action: "setup", Project: "proj"})
+			if res.Success || res.ErrorCode != tc.code || why == "" || !strings.HasPrefix(res.Message, why) {
+				t.Fatalf("status blocker %q; setup %+v", why, res)
+			}
+		})
+	}
+	// Kept storage nothing else uses: no blocker, and Set up reuses it.
+	f, c := newResourceFake(t)
+	putWorkbenchCluster(t, f, true)
+	putToolWorkbench(t, f, c)
+	f.deleteObject(wbNotebook)
+	if err := writeWorkbenchRecord(c, "", "pvc-1"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := GetWorkbenchStatus(c, userClientOf(c, fakeUserToken), "proj"); err != nil || len(st.Items) != 1 || st.Items[0].Storage.SetupBlockedReason != "" {
+		t.Fatalf("free kept storage: %+v %v", st, err)
+	}
+}

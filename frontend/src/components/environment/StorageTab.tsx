@@ -272,11 +272,19 @@ const StoragePart: React.FC<StorageTabProps> = ({ status, busy, baseReason, read
       {!minio?.deployed && (minio?.leftovers ?? []).length > 0 && (
         <Content component="p">A deletion that did not finish left {joinNodes((minio?.leftovers ?? []).map((l) => <code key={l}>{l}</code>))} in namespace <code>{S3_NAMESPACE}</code>{readOnly ? "." : "; Delete S3 storage removes it."}</Content>
       )}
-      {blocked && (
+      {blocked && isTerminating(minio) && (
+        <Alert variant="info" isInline component="div" title={`Namespace ${S3_NAMESPACE} is being deleted`}>
+          <Content component="p">{minio!.setupBlockedReason} The S3 storage can be set up once it is gone.</Content>
+        </Alert>
+      )}
+      {blocked && !isTerminating(minio) && minio?.managedByTool === false && (
         <Alert variant="warning" isInline component="div" title={`The S3 storage can't be set up: namespace ${S3_NAMESPACE} belongs to someone else`}>
           <Content component="p">{minio!.setupBlockedReason}</Content>
           <Content component="p">If nothing in it is used, a cluster-admin can delete it with <code>oc delete project {S3_NAMESPACE}</code>; otherwise ask its owner.</Content>
         </Alert>
+      )}
+      {blocked && !isTerminating(minio) && minio?.managedByTool !== false && (
+        <Alert variant="warning" isInline component="p" title="The S3 storage can't be set up">{minio!.setupBlockedReason}</Alert>
       )}
       {!deployed && !legacy && !blocked && (minio?.leftovers ?? []).length === 0 && !isTerminating(minio) && (
         <Content component="p">Not set up yet. Set up S3 storage creates it, with a 20 GiB volume.</Content>

@@ -2211,7 +2211,7 @@ export function projectStorage(project) {
     .map(([kind, name]) => ({ kind, name, present: deployed, owned: deployed }));
   return {
     project, name: "nightly-s3", endpoint: `http://nightly-s3.${project}.svc:8333`, bucket: "pipelines", dataVolume: "nightly-s3-data",
-    deployed, managedByTool: deployed, recorded: deployed, ready: deployed, terminating: false, message: deployed ? "Running" : "Not set up",
+    deployed, managedByTool: deployed, recorded: deployed, ready: deployed, readyForPipelineServer: deployed, terminating: false, message: deployed ? "Running" : "Not set up",
     objects, ...(deployed ? { usedBy: ["dspa"] } : {}),
   };
 }

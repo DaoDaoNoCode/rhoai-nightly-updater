@@ -1757,6 +1757,8 @@ export interface WorkbenchStorage {
   /** Other workbenches and pods that mount it: deleting it is refused while there are any. */
   usedBy?: string[];
   usedByProblem?: string;
+  /** Why Set up refuses this storage while the project has no workbench, in the refusal's words. */
+  setupBlockedReason?: string;
 }
 
 /** POST /api/resources/workbench/stream. */
@@ -1792,6 +1794,8 @@ export interface ProjectStorageStatus {
   managedByTool: boolean;
   recorded: boolean;
   ready: boolean;
+  /** A pipeline server can be set up on it now, by the pipeline setup's own check (its objects there and this tool's, the Deployment ready). */
+  readyForPipelineServer: boolean;
   terminating: boolean;
   message: string;
   missing?: string[] | null;

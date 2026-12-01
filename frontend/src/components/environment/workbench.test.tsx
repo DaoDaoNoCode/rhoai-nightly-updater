@@ -250,9 +250,22 @@ describe("Kept storage another workbench uses", () => {
     const st = notSetUp();
     st.items = [{ ...running().items![0], deployed: false, ready: false, state: undefined }];
     st.items[0].storage!.usedBy = ["workbench my-wb"];
+    st.items[0].storage!.setupBlockedReason = REASON;
     return st;
   };
   const REASON = "Storage nightly-workbench-storage is used by workbench my-wb; a new workbench could not mount it (single-node storage). Remove it from my-wb in the dashboard first.";
+  it("Set up follows the backend's storage blocker: storage this tool did not create, or whose users cannot be read", () => {
+    const blocked = (storage: Partial<NonNullable<WorkbenchState["storage"]>>): WorkbenchStatus => {
+      const st = notSetUp();
+      st.items = [{ ...running().items![0], deployed: false, ready: false, state: undefined, storage: { ...running().items![0].storage!, ...storage } }];
+      return st;
+    };
+    const FOREIGN = "Storage nightly-workbench-storage in dev already exists and was not created by this tool, so it is not used for the workbench. Delete or rename it in the dashboard, then set up again.";
+    expect(workbenchState(blocked({ managedByTool: false, setupBlockedReason: FOREIGN }), "dev", IDLE).next).toMatchObject({ kind: "set-up", reason: FOREIGN });
+    const UNREADABLE = "Cannot check what uses storage nightly-workbench-storage in dev: forbidden.";
+    expect(workbenchState(blocked({ usedByProblem: "forbidden", setupBlockedReason: UNREADABLE }), "dev", IDLE).next).toMatchObject({ reason: UNREADABLE });
+    expect(workbenchState(blocked({}), "dev", IDLE).next).toMatchObject({ reason: null });
+  });
   it("Set up is disabled with the reason, and the card does not promise reuse", async () => {
     expect(workbenchState(keptUsed(), "dev", IDLE).next).toMatchObject({ kind: "set-up", reason: REASON });
     stubApi({ "/api/resources/status": status, "/api/resources/projects": { projects: ["dev"] }, "/api/resources/workbench": keptUsed() });

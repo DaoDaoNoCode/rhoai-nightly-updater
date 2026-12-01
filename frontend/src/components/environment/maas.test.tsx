@@ -174,6 +174,20 @@ describe("MaaS run dialog", () => {
     expect(within(confirm).queryByText(/keep working/)).toBeNull();
   });
 
+  it("a blocked Set up gives its reason and never claims that Set up runs", async () => {
+    const why = "ConfigMap openshift-ingress/maas-gateway-options exists and was not created by this tool, so it is left alone. Remove it, or ask its owner, then try again.";
+    stubApi({
+      "/api/resources/status": status,
+      "/api/resources/projects": { projects: ["dev"] },
+      "/api/resources/maas": base([{ id: "gateway", title: "MaaS gateway", state: "problem", message: why }, { id: "dsc", title: "MaaS in the DataScienceCluster", state: "missing" }], {
+        platform: { deployed: false, ready: false, managedByTool: false, setupBlockedReason: why }, setupPlan: ["Set modelsAsAService to Managed"],
+      }),
+    });
+    render(<MemoryRouter initialEntries={["/test-resources?tab=maas"]}><QuickResourceCreator mutateBlocker={null} /></MemoryRouter>);
+    expect(await screen.findByRole("button", { name: "Set up MaaS" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByText("Set up runs; these parts need attention too")).toBeNull();
+  });
+
   it("after setting up the platform, says what to do with MaaS (live: it showed the Pipelines tab's next step)", async () => {
     stubApi({
       "/api/resources/status": status,

@@ -655,6 +655,7 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 	st.Recorded = recorded
 	var deploy projectS3Deployment
 	deployFound := false
+	reads := map[string]projectStorageRead{}
 	for _, kind := range ProjectS3Kinds {
 		o := types.ProjectStorageObject{Kind: kind, Name: ProjectS3ObjectName(kind)}
 		if kind == kindDeployment {
@@ -668,6 +669,7 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 				o.UID = d.Metadata.UID
 			}
 			st.Terminating = st.Terminating || d.Metadata.Terminating()
+			reads[kind] = projectStorageRead{o.Present, o.Owned, d.Metadata.Terminating()}
 		} else {
 			meta, found, err := readProjectS3Object(c, kind, project)
 			if err != nil {
@@ -678,6 +680,7 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 				o.UID = meta.UID
 			}
 			st.Terminating = st.Terminating || meta.Terminating()
+			reads[kind] = projectStorageRead{o.Present, o.Owned, meta.Terminating()}
 		}
 		if o.Present {
 			st.Deployed = true
@@ -685,6 +688,7 @@ func GetProjectStorageStatus(c *kube.Client, project string) *types.ProjectStora
 		st.Objects = append(st.Objects, o)
 	}
 	st.ManagedByTool = recorded && st.Deployed
+	st.ReadyForPipelineServer = recErr == nil && projectStorageServes(recorded, reads, deployFound && deploy.ready())
 	for _, o := range st.Objects {
 		if o.Present && !o.Owned {
 			st.ManagedByTool = false

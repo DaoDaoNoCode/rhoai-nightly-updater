@@ -45,6 +45,7 @@
   ],
   "project": "team-a",
   "ready": true,
+  "readyForPipelineServer": true,
   "recorded": true,
   "terminating": false,
   "usedBy": [

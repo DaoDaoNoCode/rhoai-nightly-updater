@@ -1675,6 +1675,10 @@ type WorkbenchStorage struct {
 	// UsedByProblem says why they could not be read.
 	UsedBy        []string `json:"usedBy,omitempty"`
 	UsedByProblem string   `json:"usedByProblem,omitempty"`
+	// SetupBlockedReason is why Set up refuses this storage while the
+	// project has no workbench, in the refusal's words; "" when it may use
+	// it or make it.
+	SetupBlockedReason string `json:"setupBlockedReason,omitempty"`
 }
 
 // WorkbenchRequest is the body of POST /api/resources/workbench/stream.

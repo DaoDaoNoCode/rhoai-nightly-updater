@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -564,5 +565,40 @@ func TestMaaSUnpublish_FinishesAHalfUndonePublication(t *testing.T) {
 	}
 	if st, _ := GetMaaSStatus(mc.c); len(st.Items) != 1 || st.Items[0].Published || st.Items[0].Message != "Not published" {
 		t.Fatalf("status after unpublish = %+v", st.Items)
+	}
+}
+
+// rc.1: with no MaaS gateway, an options ConfigMap someone else made
+// blocks Set up in status as the setup's own check refuses it: one shared
+// ownership check, the same words on the button as in the refusal.
+func TestMaaSStatus_ForeignGatewayOptionsBlockSetupAsSetupRefuses(t *testing.T) {
+	mc := newMaaSCluster(t)
+	mc.f.putJSON("/api/v1/namespaces/openshift-ingress/configmaps/maas-gateway-options", `{"metadata":{"name":"maas-gateway-options"},"data":{}}`)
+	st, err := GetMaaSStatus(mc.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG})
+	if res.Success || res.ErrorCode != "not_managed" {
+		t.Fatalf("setup: %+v", res)
+	}
+	why := st.Platform.SetupBlockedReason
+	if why == "" || !strings.Contains(why, "ConfigMap openshift-ingress/maas-gateway-options") || !strings.HasPrefix(res.Message, why) {
+		t.Fatalf("status blocker %q, setup refusal %q", why, res.Message)
+	}
+	for _, p := range st.Parts {
+		if p.ID == "gateway" && (p.State != "problem" || p.Message != why) {
+			t.Fatalf("gateway part = %+v", p)
+		}
+	}
+	for _, step := range st.SetupPlan {
+		if strings.HasPrefix(step, "Create Gateway") {
+			t.Fatalf("plan still creates the gateway: %v", st.SetupPlan)
+		}
+	}
+	// Without it, nothing blocks Set up and the plan creates the gateway.
+	mc.f.deleteObject("/api/v1/namespaces/openshift-ingress/configmaps/maas-gateway-options")
+	if st, err := GetMaaSStatus(mc.c); err != nil || st.Platform.SetupBlockedReason != "" || !slices.ContainsFunc(st.SetupPlan, func(s string) bool { return strings.HasPrefix(s, "Create Gateway") }) {
+		t.Fatalf("no options: %q %v %v", st.Platform.SetupBlockedReason, st.SetupPlan, err)
 	}
 }

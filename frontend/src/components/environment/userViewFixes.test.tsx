@@ -73,12 +73,24 @@ describe("the project's own wording", () => {
     caps.actions["project-s3.setup"] = { ...caps.actions["project-s3.setup"], allowed: false, code: "missing_permissions", reason: "Only an admin of project team-a can set up the project's S3 storage; ask one of them." };
     stubUserApi({
       "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), pipelineServers: [] }),
-      "/api/resources/project-s3": () => jsonResponse({ ...contract.projectStorageUser("team-a"), deployed: false, ready: false }),
+      "/api/resources/project-s3": () => jsonResponse({ ...contract.projectStorageUser("team-a"), deployed: false, ready: false, readyForPipelineServer: false }),
       "/api/resources/projects/capabilities": () => jsonResponse(caps),
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const pipelines = await screen.findByRole("region", { name: "Pipelines" });
     expect(await within(pipelines).findByText(/which an admin of project team-a sets up: ask one of them\./)).toBeInTheDocument();
+  });
+
+  it("Set up pipeline server follows the setup's own storage check, not the Deployment's readiness alone", async () => {
+    stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), pipelineServers: [] }),
+      // The Deployment runs, but its Service is gone: the pipeline setup refuses such storage.
+      "/api/resources/project-s3": () => jsonResponse({ ...contract.projectStorageUser("team-a"), readyForPipelineServer: false, missing: ["Service nightly-s3"] }),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const pipelines = await screen.findByRole("region", { name: "Pipelines" });
+    expect(await within(pipelines).findByText(/Once the project's S3 storage is ready, its pipeline server can be set up here\./)).toBeInTheDocument();
+    expect(within(pipelines).queryByRole("button", { name: "Set up pipeline server" })).not.toBeInTheDocument();
   });
 
   it("the S3 storage says who its network policy lets in", async () => {

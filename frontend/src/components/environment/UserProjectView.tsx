@@ -216,7 +216,7 @@ const PipelinesPart: React.FC<{ project: string; read: ProjectRead<ProjectStatus
   else if (!read.data) body = <LinesSkeleton what="the pipeline server" lines={1} />;
   else if (read.data.pipelineServersProblem) body = <PartProblem what="the pipeline server" code={read.data.pipelineServersProblemCode} message={read.data.pipelineServersProblem} onRetry={read.reload} />;
   else if (!server || (!server.deployed && !server.terminating)) {
-    body = storage?.ready && storage.managedByTool ? (
+    body = storage?.readyForPipelineServer ? (
       <Stack hasGutter>
         <StackItem><Note>No pipeline server in {project}. Set up makes one on the project&apos;s own S3 storage, with the dashboard connection nightly-s3-connection.</Note></StackItem>
         <StackItem>
@@ -851,7 +851,7 @@ const UserProjectParts: React.FC<{ project: string; refreshKey: number; actionRu
   // The parts the project has already, from the page's own reads (unknown: not there).
   const present: Record<string, boolean> = {
     // Ready and this tool's, as the pipeline server's Set up needs it; storage that is not (yet) is left to the recipe's own check.
-    "project-s3": !!storage.data?.ready && !!storage.data.managedByTool,
+    "project-s3": !!storage.data?.readyForPipelineServer,
     "project-pipeline-server": !!server?.deployed,
     workbench: !!workbenchItem?.deployed,
     playground: !!playgroundItem?.deployed,

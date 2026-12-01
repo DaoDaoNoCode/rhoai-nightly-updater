@@ -159,7 +159,7 @@ export const GatewayPart: React.FC<ModelsTabProps> = ({ status, busy, baseReason
         </ActionListItem>
       ) : undefined}>
       <Content component="p">
-        A front door for models from outside the cluster: it answers at <code>{gw?.externalUrl ?? gw?.plannedUrl ?? "https://inference.<apps domain>"}</code>, sends each call to its model, and checks the caller&apos;s OpenShift token.
+        A front door for models from outside the cluster: it answers at <code>{gw?.externalUrl ?? gw?.plannedUrl ?? "https://inference.<apps domain>"}</code>, {gw?.authPolicy === "enforced" ? "sends each call to its model, and checks the caller's OpenShift token." : "sends each call to its model and, once its AuthPolicy is enforced, checks the caller's OpenShift token."}
         {unmanaged
           ? " It was created outside this tool (for example by RHOAI's installation): models use it as it is, and this tool does not change or delete it."
           : <>

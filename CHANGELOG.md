@@ -766,6 +766,29 @@ install shows "deployment is out of date" until it is redeployed.
   registry status, and the workbench and playground checks. The playground
   status already worked this way.
 
+- **MaaS Set up is off while its gateway check would refuse.** With no MaaS
+  gateway and a `maas-gateway-options` ConfigMap in `openshift-ingress` that
+  this tool did not create, the MaaS tab planned "Create Gateway" and offered
+  Set up, which then refused. Status and Set up now use one check: the MaaS
+  gateway row and the disabled Set up button give the refusal's words, and
+  the tab no longer says "Set up runs" while Set up is off.
+- **Workbench Set up is off while its storage would be refused.** In a project
+  with no workbench, a `nightly-workbench-storage` this tool did not create,
+  one being deleted, kept storage another workbench mounts, or kept storage
+  whose users cannot be read left Set up on, and Set up refused. The status
+  now carries Set up's own storage check, and the button gives its reason.
+- **Set up pipeline server is offered only when the project's S3 storage can
+  serve one.** The button followed the storage's Deployment alone, so it stayed
+  on with the storage's Service, Secret or NetworkPolicy gone, and the setup
+  refused. The storage status now reports the pipeline setup's own check.
+- **The S3 storage tab no longer calls a namespace being deleted someone
+  else's.** While namespace `seaweedfs` is being deleted, the tab says so;
+  the advice to delete the namespace or ask its owner shows only for a
+  namespace this tool did not create.
+- **The inference gateway's description claims the token check only when it
+  is on.** It said the gateway checks the caller's OpenShift token even
+  while its AuthPolicy was missing or not enforced; it now says it does so
+  once its AuthPolicy is enforced (the Authentication row shows the state).
 - **Deploy a model and the recipe's Model step are off while a model's setup
   would refuse.** A project's capabilities checked only that KServe is
   turned on, so both looked allowed while KServe had not run its dependency
