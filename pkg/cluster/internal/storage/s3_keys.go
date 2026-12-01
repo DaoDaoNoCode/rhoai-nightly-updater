@@ -103,7 +103,10 @@ func ArgsSecured(args []string) bool {
 // a new one. An existing Deployment without both IAM flags is storage an
 // earlier version set up: Repair keeps it as it is (its stored key may be
 // in pipeline projects), and only Secure S3 storage moves it, with a new
-// key. Otherwise the stored keys are kept (S3Credentials).
+// key. Otherwise the stored keys are kept (S3Credentials), and so are the
+// IAM flags; the record that this tool secured the storage
+// (S3SecuredAnnotation) is written again only when the storage carries it
+// for these keys: flags someone added by hand do not become "secured".
 func s3SetupKeys(c *kube.Client) (keys S3Keys, secured, rotated bool, err error) {
 	body, exists, err := c.GetOptional(rhoai.NamespacedPath("apps/v1", "deployments", S3Namespace, S3Deployment))
 	if err != nil {
@@ -118,6 +121,7 @@ func s3SetupKeys(c *kube.Client) (keys S3Keys, secured, rotated bool, err error)
 			keys, err = newAdminKeys(c)
 		} else {
 			keys, err = S3Credentials(c)
+			keys.secureRecord = true
 		}
 		return keys, true, found, err
 	}
@@ -126,10 +130,14 @@ func s3SetupKeys(c *kube.Client) (keys S3Keys, secured, rotated bool, err error)
 		return S3Keys{}, false, false, fmt.Errorf("parse Deployment %s/%s: %w", S3Namespace, S3Deployment, err)
 	}
 	keys, err = S3Credentials(c)
-	return keys, deploy.Secured(), false, err
+	keys.secureRecord = deploy.Secured() && deploy.Spec.Template.Metadata.Annotations[S3SecuredAnnotation] == keyChecksum(keys)
+	return keys, deploy.iamWritesOn(), false, err
 }
 
-// storageSecured reads the storage's Deployment: false when it is missing.
+// storageSecured reads whether the storage runs with IAM writes on
+// (iamWritesOn), so SeaweedFS users of pipeline servers may exist: false
+// when the Deployment is missing. Whether this tool secured it is
+// S3DeploymentSpec.Secured.
 func storageSecured(c *kube.Client) (bool, error) {
 	body, exists, err := c.GetOptional(rhoai.NamespacedPath("apps/v1", "deployments", S3Namespace, S3Deployment))
 	if err != nil || !exists {
@@ -139,7 +147,7 @@ func storageSecured(c *kube.Client) (bool, error) {
 	if err := json.Unmarshal(body, &deploy); err != nil {
 		return false, fmt.Errorf("parse Deployment %s/%s: %w", S3Namespace, S3Deployment, err)
 	}
-	return deploy.Secured(), nil
+	return deploy.iamWritesOn(), nil
 }
 
 // deleteProjectKey removes the project's pipeline-server SeaweedFS user
@@ -199,7 +207,7 @@ func newAdminKeys(c *kube.Client) (S3Keys, error) {
 	if err != nil {
 		return S3Keys{}, fmt.Errorf("generate S3 secret key: %w", err)
 	}
-	return withAdminPassword(c, S3Keys{AccessKey: "seaweedfs-" + suffix, SecretKey: secret})
+	return withAdminPassword(c, S3Keys{AccessKey: "seaweedfs-" + suffix, SecretKey: secret, secureRecord: true})
 }
 
 // adminSeaweed builds a client authenticated with the storage admin key from the cluster Secret.
@@ -455,19 +463,22 @@ func keyServers(ep S3Endpoints, dspas []DSPA, rec PipelineRecord) (recorded []DS
 // nightly-dspa-s3) matches a live key on its IAM user in SeaweedFS (DSPA
 // annotations are ignored here). The status reads the Connection, not
 // nightly-dspa-s3: the ServiceAccount may get the Connection by name
-// already and gets no new grant for this. Unsecured storage marks every
-// recorded server on the legacy key without live lookups. Returns nil when
-// storage is foreign, absent, or pending migration.
+// already and gets no new grant for this. Storage without IAM writes marks
+// every recorded server on the legacy key without live lookups. Storage with
+// IAM writes on but no record that this tool rotated the admin key (an
+// earlier pre-release, or flags set by hand) is looked up live like secured
+// storage: IAMOn and not Secured is its own state. Returns nil when storage
+// is foreign, absent, or pending migration.
 func KeysState(c *kube.Client, state types.ResourceState, ep S3Endpoints, dspas []DSPA, rec PipelineRecord) *types.S3KeysState {
 	if !state.Deployed || !state.ManagedByTool || state.Terminating {
 		return nil
 	}
 	recorded, kept := keyServers(ep, dspas, rec)
-	ks := &types.S3KeysState{Secured: ep.Secured, KeepOldKey: kept, Users: map[string]string{}}
+	ks := &types.S3KeysState{Secured: ep.Secured, IAMOn: ep.IAMOn, KeepOldKey: kept, Users: map[string]string{}}
 	for _, d := range recorded {
 		ks.Users[d.Meta.Namespace+"/"+d.Meta.Name] = ScopedUserName(d.Meta.Namespace)
 	}
-	if !ep.Secured {
+	if !ep.IAMOn {
 		for _, d := range recorded {
 			ks.OldKey = append(ks.OldKey, d.Meta.Namespace+"/"+d.Meta.Name)
 		}
@@ -478,7 +489,7 @@ func KeysState(c *kube.Client, state types.ResourceState, ep S3Endpoints, dspas 
 		ks.SecureBlockedReason = "The S3 storage is not ready."
 		return ks
 	}
-	if !ep.Secured {
+	if !ep.IAMOn {
 		return ks
 	}
 	sw, err := adminSeaweed(c)

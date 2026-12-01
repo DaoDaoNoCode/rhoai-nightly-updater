@@ -701,7 +701,22 @@ func teardown(m *serving.Run) (*types.OperationResponse, error) {
 		m.Step(StepStorage, "success", strings.Join(seen, "; ")+".")
 	}
 
-	// 5. The record goes last: until then Clean up can continue.
+	// 5. MaaS's user IDs setting: the consent to record user IDs was given
+	// with these usage logs (MaaS Set up's Record user IDs), so it goes with
+	// them. A later usage-logs setup on this tab asks nothing about user IDs
+	// and must not record them again.
+	if _, ok := rec.Added[fieldUsageLogs]; ok || rec.Storage {
+		logs, problem := restoreCaptureUser(c, "capture-user-off-observability")
+		m.Logs = append(m.Logs, logs...)
+		if problem != "" {
+			return m.Fail(StepStorage, problem+" Clean up again to continue.", "partial_failure", "capture user restore failed")
+		}
+		if len(logs) > 0 {
+			notes = append(notes, "MaaS no longer records user IDs: its setting is as before this tool turned it on.")
+		}
+	}
+
+	// 6. The record goes last: until then Clean up can continue.
 	if err := dropRecord(c); err != nil {
 		notes = append(notes, "Could not remove this tool's annotation from the DSCInitialization: "+err.Error()+"; Clean up again removes it.")
 	}

@@ -44,6 +44,8 @@ const SecurePlan: React.FC<{ keys: S3KeysState }> = ({ keys }) => {
         <Content component="p">
           {keys.secured
             ? "Finishes giving each pipeline server this tool set up a key of its own. Takes a few seconds per pipeline server."
+            : keys.iamOn
+            ? <>Gives the S3 storage a new admin key, kept out of every project, and records that it did; each pipeline server this tool set up without a key of its own gets one (SeaweedFS user <Id>rnu-dspa-&lt;project&gt;</Id>, one per project). Per-server keys are on already; the old admin key, which a project may still hold, stops working. Takes up to 2 minutes; stored data is kept.</>
             : <>Gives the S3 storage a new admin key, kept out of every project, and each pipeline server this tool set up a key of its own (SeaweedFS user <Id>rnu-dspa-&lt;project&gt;</Id>, one per project). The old admin key, which every pipeline project holds, stops working. Takes up to 2 minutes; stored data is kept.</>}
         </Content>
       </StackItem>
@@ -55,7 +57,7 @@ const SecurePlan: React.FC<{ keys: S3KeysState }> = ({ keys }) => {
       <StackItem>
         <Content component="p">This changes the shared cluster:</Content>
         <List>
-          {!keys.secured && <ListItem>SeaweedFS restarts with a new admin key in Secret <Id>seaweedfs-s3-credentials</Id> and with per-server keys turned on, so the admin key can make a key for each pipeline server.</ListItem>}
+          {!keys.secured && <ListItem>SeaweedFS restarts with a new admin key in Secret <Id>seaweedfs-s3-credentials</Id>{keys.iamOn ? " and this tool's record that it rotated it" : " and with per-server keys turned on, so the admin key can make a key for each pipeline server"}.</ListItem>}
           {servers.map((n) => (
             <ListItem key={n}><Id>{n}</Id> gets a key of its own (SeaweedFS user <Id>{keys.users?.[n] ?? `rnu-dspa-${n.split("/")[0]}`}</Id>), checked against the storage before it goes into its Secret <Id>nightly-dspa-s3</Id> and its Connection <Id>rhoai-nightly-updater-s3</Id>.</ListItem>
           ))}

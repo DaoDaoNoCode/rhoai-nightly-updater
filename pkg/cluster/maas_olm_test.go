@@ -426,6 +426,14 @@ func TestMaaSSetup_FreshClusterDoesEveryStep(t *testing.T) {
 			t.Errorf("record lacks shared %s: %+v", k, rec.Shared)
 		}
 	}
+	// Configured is not serving: the Authorino TLS part waits until the
+	// Authorino operator mounted the certificate and the Deployment rolled
+	// out (the fake runs neither); then the platform is ready.
+	st, _ = GetMaaSStatus(mc.c)
+	if p := maasPart(t, st, "authorino-tls"); p.State != "waiting" || st.Platform.Ready {
+		t.Fatalf("Authorino TLS before its rollout: %+v (platform ready %v)", p, st.Platform.Ready)
+	}
+	mc.f.putJSON("/apis/apps/v1/namespaces/kuadrant-system/deployments/authorino", authorinoServingDeployment)
 	st, _ = GetMaaSStatus(mc.c)
 	if !st.Platform.Ready || len(st.SetupPlan) != 0 {
 		t.Fatalf("after setup: platform %+v plan %v parts %+v", st.Platform, st.SetupPlan, st.Parts)

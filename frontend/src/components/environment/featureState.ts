@@ -145,6 +145,15 @@ export function storageStatus(status: ResourcesStatus | null, busy: Busy): EnvSt
 export const LEFTOVER_KEYS = "Leftover keys";
 
 /** The label of secured storage used by pipeline servers whose old admin key no longer works (S3KeysState.keepOldKey). */
+/** The label of storage with per-server keys on but no record that this tool rotated the admin key. */
+export const ROTATION_NOT_RECORDED = "Admin key rotation not recorded";
+
+/** Per-server keys are on: a new pipeline server gets a key of its own (with or without the rotation record). */
+export const perServerKeys = (keys: ResourcesStatus["s3Keys"] | null | undefined) => !!keys?.secured || !!keys?.iamOn;
+
+/** Per-server keys are on, but nothing records that the admin key was rotated: Secure S3 storage rotates it and records it. */
+export const rotationNotRecorded = (keys: ResourcesStatus["s3Keys"] | null | undefined) => !!keys?.iamOn && !keys.secured;
+
 export const lostAccessLabel = (n: number) => (n > 1 ? `${n} servers lost access` : "1 server lost access");
 
 /**
@@ -153,10 +162,11 @@ export const lostAccessLabel = (n: number) => (n > 1 ? `${n} servers lost access
  */
 export function storageKeyWarning(status: ResourcesStatus | null): string | null {
   const keys = status?.s3Keys;
-  if (!keys?.secured || keys.needsSecuring || !status?.minio?.ready || status.legacyStorage?.stage === "migrate") return null;
+  if (!keys || !perServerKeys(keys) || keys.needsSecuring || !status?.minio?.ready || status.legacyStorage?.stage === "migrate") return null;
   // A storage that needs Repair (or has a warning) shows that, never only a key warning.
   if (status.minio.repairNeeded || status.minio.warning) return null;
   if ((keys.leftoverUsers ?? []).length > 0) return LEFTOVER_KEYS;
+  if (rotationNotRecorded(keys)) return ROTATION_NOT_RECORDED;
   const lost = (keys.keepOldKey ?? []).length;
   return lost > 0 ? lostAccessLabel(lost) : null;
 }
@@ -223,7 +233,7 @@ export function storageNotReadyReason(minio: ResourceState | undefined, legacy: 
   if (notManaged(minio)) return "Pipeline servers set up here use the S3 storage this tool sets up. Namespace seaweedfs was not created by this tool, so it is not used.";
   if (!minio?.ready) return minio?.deployed ? "Available once the S3 storage is ready." : "Available once the S3 storage is set up.";
   // Fail closed, as the backend: no new project gets the admin key.
-  if (keys && !keys.secured) return SECURE_FIRST;
+  if (keys && !perServerKeys(keys)) return SECURE_FIRST;
   return null;
 }
 
@@ -276,7 +286,7 @@ function pipelinesIn(status: ResourcesStatus | null, project: string, busy: Busy
   const problem = parts.find((p) => PROBLEM.includes(p.status));
   // Not secured, with no pipeline server here yet: Set up stays, disabled with why (Secure S3 storage first).
   const newServer = server.status === "not-set-up" && !server.unmanaged;
-  if (problem?.id === "storage" && storageNeedsSecuring(status) && status?.s3Keys?.secured === false && newServer) {
+  if (problem?.id === "storage" && storageNeedsSecuring(status) && !perServerKeys(status?.s3Keys) && newServer) {
     return { status: problem.status, label: NOT_SECURED, next: { kind: "set-up", label: `Set up the pipeline server in ${project}`, setup: [], reason: SECURE_FIRST }, project };
   }
   // Secured storage with servers still on the old key: a new pipeline server gets its own key, so Set up stays
@@ -284,7 +294,7 @@ function pipelinesIn(status: ResourcesStatus | null, project: string, busy: Busy
   // Leftover keys or servers that lost access are the storage's own warning: the project's pipelines work, and
   // a new pipeline server gets its own key.
   const warnOnly = problem?.id === "storage" && storageKeyWarning(status) !== null;
-  const secureUnfinished = warnOnly || (problem?.id === "storage" && storageNeedsSecuring(status) && status?.s3Keys?.secured === true && newServer);
+  const secureUnfinished = warnOnly || (problem?.id === "storage" && storageNeedsSecuring(status) && perServerKeys(status?.s3Keys) && newServer);
   if (problem?.id === "storage" && !secureUnfinished) return { status: problem.status, label: storageProblemLabel(status, problem.status), ...owner(problem.unmanaged), next: { kind: "show-issue", part: "storage" }, project };
   if (problem && !secureUnfinished) return { status: problem.status, label: `${envStatusText(problem.status)} in ${project}`, ...owner(problem.unmanaged), next: issueStep(status, problem.id), project };
   const moving = parts.find((p) => MOVING.includes(p.status));

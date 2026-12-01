@@ -697,6 +697,8 @@ export interface ComponentBlock {
  */
 export interface S3KeysState {
   secured: boolean;
+  /** Per-server keys are on (the IAM flags), with or without this tool's record that it rotated the admin key (secured). */
+  iamOn?: boolean;
   /** Not secured, or a recorded pipeline server still uses the old key: the storage's one label is "Not secured". */
   needsSecuring: boolean;
   /** Recorded pipeline servers (namespace/name) on a key of their own, read live. */
@@ -2073,6 +2075,7 @@ export interface MaaSUsageLogs {
   captureUserByTool?: boolean;
   captureUserPrevious?: string;
   tenantFound?: boolean;
+  captureUserError?: string;
 }
 
 /** The MaaS portal (pkg/types MaaSPortal): DataScienceCluster dashboard.maasPortal. */

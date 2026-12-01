@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -453,7 +454,19 @@ func (f *resourceFake) serve(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		if isList {
 			items := []any{}
-			for key, obj := range f.objects {
+			// In the API server's order: by key (namespace, then name).
+			keys := make([]fakeKey, 0, len(f.objects))
+			for key := range f.objects {
+				keys = append(keys, key)
+			}
+			sort.Slice(keys, func(i, j int) bool {
+				if keys[i].ns != keys[j].ns {
+					return keys[i].ns < keys[j].ns
+				}
+				return keys[i].name < keys[j].name
+			})
+			for _, key := range keys {
+				obj := f.objects[key]
 				name, byName := strings.CutPrefix(r.URL.Query().Get("fieldSelector"), "metadata.name=")
 				if key.gv == k.gv && key.plural == k.plural && (k.ns == "" || key.ns == k.ns) && matchesSelector(obj, r.URL.Query().Get("labelSelector")) && (!byName || key.name == name) {
 					if f.onGet != nil && f.listOnGet[k.plural] {
