@@ -90,8 +90,7 @@ func SetUp(m *serving.Run) (*types.OperationResponse, error) {
 		if secretFound && !serving.ToolOwned(secretMeta) {
 			return m.Fail(StepCheck, fmt.Sprintf("Secret %s/%s exists and was not created by this tool, so this tool does not change it. Nothing was changed.", v.ns, storage.UsageLogsSecret), "not_managed", "foreign secret")
 		}
-		_, after, _, dryErr := writeSecret(c, v.ns, storage.S3Keys{AccessKey: "dry-run", SecretKey: "dry-run"}, "dry-run", secretMeta, secretFound, true)
-		m.NoteMoved("Secret "+v.ns+"/"+storage.UsageLogsSecret, secretMeta, after)
+		_, _, _, dryErr := writeSecret(c, v.ns, storage.S3Keys{AccessKey: "dry-run", SecretKey: "dry-run"}, "dry-run", secretMeta, secretFound, true, m.Moved())
 		if dryErr != nil {
 			return m.Fail(StepCheck, fmt.Sprintf("The API server rejects Secret %s/%s: %v. %s", v.ns, storage.UsageLogsSecret, dryErr, m.NothingChanged()), serving.MaaSWriteCode(dryErr), "dry run failed")
 		}
@@ -153,7 +152,7 @@ func SetUp(m *serving.Run) (*types.OperationResponse, error) {
 			return m.Fail(StepStorage, fmt.Sprintf("%v. Set up again to continue.", err), "s3_keys", "usage-logs key failed")
 		}
 		if fresh || !secretFound {
-			if _, _, _, err := writeSecret(c, v.ns, keys, nm.Bucket, secretMeta, secretFound, false); err != nil {
+			if _, _, _, err := writeSecret(c, v.ns, keys, nm.Bucket, secretMeta, secretFound, false, nil); err != nil {
 				return m.Fail(StepStorage, fmt.Sprintf("Failed to write Secret %s/%s: %v. Set up again to continue.", v.ns, storage.UsageLogsSecret, err), serving.MaaSWriteCode(err), "secret write failed")
 			}
 			m.Logs = append(m.Logs, fmt.Sprintf("OK: Secret %s/%s written", v.ns, storage.UsageLogsSecret))
@@ -268,7 +267,7 @@ func defaultStorageClass(c *kube.Client) (string, error) {
 }
 
 // writeSecret creates or updates this tool's usage-logs Secret.
-func writeSecret(c *kube.Client, ns string, keys storage.S3Keys, bucket string, current kube.ObjectMeta, found, dryRun bool) (string, kube.ObjectMeta, bool, error) {
+func writeSecret(c *kube.Client, ns string, keys storage.S3Keys, bucket string, current kube.ObjectMeta, found, dryRun bool, moved *envkit.MovedRecords) (string, kube.ObjectMeta, bool, error) {
 	data := map[string]any{}
 	for k, val := range storage.UsageLogsSecretData(keys, bucket) {
 		data[k] = val
@@ -281,7 +280,7 @@ func writeSecret(c *kube.Client, ns string, keys storage.S3Keys, bucket string, 
 	}
 	path := rhoai.NamespacedPath("v1", "secrets", ns, storage.UsageLogsSecret)
 	return envkit.EnsureToolObject(c, "Secret "+ns+"/"+storage.UsageLogsSecret, path, envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", ns, "")), obj, current, found,
-		func() (kube.ObjectMeta, bool, error) { return kube.ReadObjectMeta(c, path) }, serving.ToolOwned, dryRun)
+		func() (kube.ObjectMeta, bool, error) { return kube.ReadObjectMeta(c, path) }, serving.ToolOwned, dryRun, moved)
 }
 
 // waitReady waits until the Monitoring CR reports the stack available

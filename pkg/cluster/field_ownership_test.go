@@ -119,11 +119,11 @@ func TestUpgradeToolFieldOwnership(t *testing.T) {
 		}}
 		raw, _ := json.Marshal(map[string]any{"metadata": cur})
 		f.putJSON(path, string(raw))
-		got, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
+		got, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.ResourceVersion != "8" || len(got.ManagedFields) != 3 {
+		if !wrote || got.ResourceVersion != "8" || len(got.ManagedFields) != 3 {
 			t.Fatalf("after = %+v", got)
 		}
 		apply := got.ManagedFields[0]
@@ -142,8 +142,8 @@ func TestUpgradeToolFieldOwnership(t *testing.T) {
 		}}
 		raw, _ := json.Marshal(map[string]any{"metadata": cur})
 		f.putJSON(path, string(raw))
-		got, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
-		if err != nil || len(got.ManagedFields) != 1 || got.ManagedFields[0].Operation != "Apply" || !got.OwnsFieldPath([]string{envkit.ToolFieldManager}, "f:spec", "f:ports") {
+		got, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
+		if err != nil || !wrote || len(got.ManagedFields) != 1 || got.ManagedFields[0].Operation != "Apply" || !got.OwnsFieldPath([]string{envkit.ToolFieldManager}, "f:spec", "f:ports") {
 			t.Fatalf("after = %+v, %v", got, err)
 		}
 	})
@@ -154,8 +154,8 @@ func TestUpgradeToolFieldOwnership(t *testing.T) {
 			{Manager: envkit.ToolFieldManager, Operation: "Apply", APIVersion: "v1", FieldsV1: fields("f:ports")},
 			{Manager: envkit.LegacyPostManager, Operation: "Update", APIVersion: "v1", FieldsV1: fields("f:selector")},
 		}}
-		got, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
-		if err != nil || got.ResourceVersion != "3" || len(f.requests) != 0 {
+		got, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, cur)
+		if err != nil || wrote || got.ResourceVersion != "3" || len(f.requests) != 0 {
 			t.Fatalf("after = %+v, %v, requests %v", got, err, f.requests)
 		}
 	})
@@ -169,7 +169,7 @@ func TestUpgradeToolFieldOwnership(t *testing.T) {
 		stored.ResourceVersion = "4"
 		raw, _ := json.Marshal(map[string]any{"metadata": stored})
 		f.putJSON(path, string(raw))
-		if _, err := envkit.UpgradeToolFieldOwnership(c, path, cur); !kube.IsK8sError(err, 409) {
+		if _, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, cur); wrote || !kube.IsK8sError(err, 409) {
 			t.Fatalf("err = %v, want 409", err)
 		}
 		if ensureMap(f.get(path), "metadata")["resourceVersion"] != "4" {

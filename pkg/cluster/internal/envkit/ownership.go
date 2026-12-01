@@ -113,12 +113,17 @@ type ToolObjectReader func() (kube.ObjectMeta, bool, error)
 // stops the setup before its configuration changed; a caller that then
 // says so names the upgrades it made (MovedRecords).
 //
+// moved gets desc when an upgrade of this call wrote, noted at that write:
+// a retry after a conflict, a later error, or an object found gone or
+// replaced afterwards does not undo it, and an upgrade another writer made
+// before this call's is not this call's. A nil moved notes nothing.
+//
 // current is the object as already read by the caller (found=false when it
 // was absent). createPath is the collection POST path (query allowed), path
 // the object path. It returns "created" or "updated", and the object's
 // metadata and existence as last seen, which change when the ownership was
 // upgraded: pass them to the real write after a dry run.
-func EnsureToolObject(c *kube.Client, desc, path, createPath string, obj map[string]any, current kube.ObjectMeta, found bool, read ToolObjectReader, owned func(kube.ObjectMeta) bool, dryRun bool) (string, kube.ObjectMeta, bool, error) {
+func EnsureToolObject(c *kube.Client, desc, path, createPath string, obj map[string]any, current kube.ObjectMeta, found bool, read ToolObjectReader, owned func(kube.ObjectMeta) bool, dryRun bool, moved *MovedRecords) (string, kube.ObjectMeta, bool, error) {
 	data, err := json.Marshal(obj)
 	if err != nil {
 		return "", current, found, err
@@ -150,7 +155,10 @@ func EnsureToolObject(c *kube.Client, desc, path, createPath string, obj map[str
 		if current.Terminating() {
 			return "", current, found, fmt.Errorf("%s is being deleted; wait until it is gone, then retry", desc)
 		}
-		upgraded, upErr := UpgradeToolFieldOwnership(c, path, current)
+		upgraded, wrote, upErr := UpgradeToolFieldOwnership(c, path, current)
+		if wrote {
+			moved.Add(desc)
+		}
 		if upErr != nil {
 			if !kube.IsK8sConflict(upErr) {
 				return "", current, found, fmt.Errorf("upgrade the field ownership of %s to server-side apply: %w", desc, upErr)
@@ -230,9 +238,9 @@ func afterWrite(body []byte, current kube.ObjectMeta, found, dryRun bool) (kube.
 // with the checked one, so it fails with 409 when the object changed since
 // current was read (csaupgrade.UpgradeManagedFieldsPatch does the same). It
 // writes nothing when the tool has no Update entry, and returns the
-// object's metadata after the change: a resourceVersion other than
-// current's means it wrote (OwnershipMoved).
-func UpgradeToolFieldOwnership(c *kube.Client, path string, current kube.ObjectMeta) (kube.ObjectMeta, error) {
+// object's metadata after the change and whether its own PATCH wrote (the
+// API server answered it with another resourceVersion than current's).
+func UpgradeToolFieldOwnership(c *kube.Client, path string, current kube.ObjectMeta) (kube.ObjectMeta, bool, error) {
 	ours := toolEntry
 	entries := make([]kube.ManagedFieldsEntry, len(current.ManagedFields))
 	copy(entries, current.ManagedFields)
@@ -253,7 +261,7 @@ func UpgradeToolFieldOwnership(c *kube.Client, path string, current kube.ObjectM
 			}
 		}
 		if target < 0 {
-			return current, nil // nothing to upgrade
+			return current, false, nil // nothing to upgrade
 		}
 	}
 	update := -1
@@ -266,7 +274,7 @@ func UpgradeToolFieldOwnership(c *kube.Client, path string, current kube.ObjectM
 	if update >= 0 {
 		merged, err := unionFieldsV1(entries[target].FieldsV1, entries[update].FieldsV1)
 		if err != nil {
-			return current, err
+			return current, false, err
 		}
 		entries[target].FieldsV1 = merged
 	}
@@ -277,20 +285,25 @@ func UpgradeToolFieldOwnership(c *kube.Client, path string, current kube.ObjectM
 		}
 	}
 	if len(kept) == len(current.ManagedFields) && current.ManagedFields[target].Operation == "Apply" {
-		return current, nil // already server-side only
+		return current, false, nil // already server-side only
 	}
 	patch, err := json.Marshal([]map[string]any{
 		{"op": "replace", "path": "/metadata/managedFields", "value": kept},
 		{"op": "replace", "path": "/metadata/resourceVersion", "value": current.ResourceVersion},
 	})
 	if err != nil {
-		return current, err
+		return current, false, err
 	}
 	body, _, err := c.Do(http.MethodPatch, path, "application/json-patch+json", patch, nil)
 	if err != nil {
-		return current, err
+		return current, false, err
 	}
-	return kube.ParseObjectMeta(body)
+	after, err := kube.ParseObjectMeta(body)
+	if err != nil {
+		// The PATCH succeeded, so it wrote; only its answer is unreadable.
+		return current, true, err
+	}
+	return after, after.ResourceVersion != current.ResourceVersion, nil
 }
 
 // toolEntry reports whether e is this tool's own managedFields entry of
@@ -299,36 +312,17 @@ func toolEntry(e kube.ManagedFieldsEntry, op string) bool {
 	return e.Manager == ToolFieldManager && e.Operation == op && e.Subresource == ""
 }
 
-// hasToolUpdate reports whether UpgradeToolFieldOwnership has something to
-// write for m: an Update entry of this tool.
-func hasToolUpdate(m kube.ObjectMeta) bool {
-	for _, e := range m.ManagedFields {
-		if toolEntry(e, "Update") {
-			return true
-		}
-	}
-	return false
-}
-
-// OwnershipMoved reports whether UpgradeToolFieldOwnership wrote between
-// before, the object as read, and after, its metadata as the upgrade or
-// EnsureToolObject returned it: the same object at another
-// resourceVersion, with this tool's Update entries gone. An object
-// already upgraded, or one changed only by someone else, reports false.
-func OwnershipMoved(before, after kube.ObjectMeta) bool {
-	return before.UID != "" && before.UID == after.UID && before.ResourceVersion != after.ResourceVersion && hasToolUpdate(before) && !hasToolUpdate(after)
-}
-
 // MovedRecords names the objects whose field ownership a run moved to
-// server-side apply (OwnershipMoved), in the order it moved them. The
-// preflight persists those moves, so a run that stops before its real
-// writes says it made them (Text) instead of "Nothing was changed".
+// server-side apply (UpgradeToolFieldOwnership wrote), in the order it
+// moved them. The preflight persists those moves, so a run that stops
+// before its real writes says it made them (Text) instead of "Nothing was
+// changed".
 type MovedRecords []string
 
-// Note adds desc when the upgrade wrote between before and after
-// (OwnershipMoved). A nil m notes nothing.
-func (m *MovedRecords) Note(desc string, before, after kube.ObjectMeta) {
-	if m == nil || !OwnershipMoved(before, after) || slices.Contains(*m, desc) {
+// Add notes that this run's own upgrade of desc wrote. A nil m notes
+// nothing.
+func (m *MovedRecords) Add(desc string) {
+	if m == nil || slices.Contains(*m, desc) {
 		return
 	}
 	*m = append(*m, desc)

@@ -580,8 +580,7 @@ func setupPipelineServer(c *kube.Client, project string, recreate bool, confirme
 		desc := fmt.Sprintf("DataSciencePipelinesApplication %s/%s", project, DSPAName)
 		action, meta, found, err := envkit.EnsureToolObject(c, desc, dspaPath,
 			envkit.WithToolFieldManager(rhoai.NamespacedPath(DSPAAPIGroup, "datasciencepipelinesapplications", project, ""))+"&fieldValidation=Strict",
-			dspa, dspaMeta, dspaFound, readDSPA, kube.ObjectMeta.HasToolLabel, dryRun)
-		moved.Note(desc, dspaMeta, meta)
+			dspa, dspaMeta, dspaFound, readDSPA, kube.ObjectMeta.HasToolLabel, dryRun, &moved)
 		dspaMeta, dspaFound = meta, found
 		return action, err
 	}
@@ -1090,8 +1089,7 @@ func writeProjectSecret(s *projectSecret, path, createPath string, dryRun bool, 
 	reader := func() (kube.ObjectMeta, bool, error) { return kube.ReadObjectMeta(s.c, path) }
 	desc := fmt.Sprintf("Secret %s/%s", s.project, s.name)
 	action, meta, found, err := envkit.EnsureToolObject(s.c, desc, path,
-		createPath, s.obj, s.meta, s.found, reader, kube.ObjectMeta.HasToolLabel, dryRun)
-	moved.Note(desc, s.meta, meta)
+		createPath, s.obj, s.meta, s.found, reader, kube.ObjectMeta.HasToolLabel, dryRun, moved)
 	s.meta, s.found = meta, found
 	return action, err
 }

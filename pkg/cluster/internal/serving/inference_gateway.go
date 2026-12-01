@@ -1276,8 +1276,7 @@ func applyInferenceGateway(c *kube.Client, plan *gatewayPlan, dryRun bool, logf 
 				return meta, ok, err
 			}
 		}
-		action, meta, found, err := envkit.EnsureToolObject(c, gatewayDesc(kind), path, createPath, plan.objects[kind], plan.current[kind], plan.found[kind], read, gatewayOwned, dryRun)
-		plan.moved.Note(gatewayDesc(kind), plan.current[kind], meta)
+		action, meta, found, err := envkit.EnsureToolObject(c, gatewayDesc(kind), path, createPath, plan.objects[kind], plan.current[kind], plan.found[kind], read, gatewayOwned, dryRun, &plan.moved)
 		plan.current[kind], plan.found[kind] = meta, found
 		if err != nil {
 			if errors.Is(err, errGatewayChanged) && !dryRun {

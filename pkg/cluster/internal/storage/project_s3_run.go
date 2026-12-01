@@ -295,8 +295,7 @@ func (r *projectS3Run) apply(repair bool) (*types.OperationResponse, error) {
 		reader := func() (kube.ObjectMeta, bool, error) { return readProjectS3Object(c, kind, project) }
 		desc := fmt.Sprintf("%s %s/%s", kind, project, ProjectS3ObjectName(kind))
 		action, meta, found, err := envkit.EnsureToolObject(c, desc, projectS3Path(kind, project),
-			projectS3CreatePath(kind, project), obj, o.meta, o.found, reader, owned(kind), dryRun)
-		moved.Note(desc, o.meta, meta)
+			projectS3CreatePath(kind, project), obj, o.meta, o.found, reader, owned(kind), dryRun, &moved)
 		o.meta, o.found = meta, found
 		return action, err
 	}

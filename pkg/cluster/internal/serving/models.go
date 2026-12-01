@@ -1873,11 +1873,13 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 // stale plan: the setup stops and asks for a fresh one.
 func applyRetiredModel(c *kube.Client, path, desc string, p *modelPlan, dryRun bool) (string, string) {
 	sent := p.current
-	upgraded, err := envkit.UpgradeToolFieldOwnership(c, path, sent)
+	upgraded, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, sent)
 	if err != nil {
 		return retiredWriteFailed(c, desc, p, sent, fmt.Errorf("upgrade the field ownership of %s to server-side apply: %w", desc, err), dryRun)
 	}
-	p.moved.Note(desc, sent, upgraded)
+	if wrote {
+		p.moved.Add(desc)
+	}
 	if upgraded.UID != sent.UID {
 		return retiredChanged(desc, p), "conflict"
 	}
@@ -1957,8 +1959,7 @@ func (m *modelsRun) applyModel(p *modelPlan, dryRun bool) (string, string) {
 		return obj.Metadata, found, err
 	}
 	ensure := func(obj map[string]any) (string, error) {
-		action, meta, found, err := envkit.EnsureToolObject(c, desc, path, createPath, obj, p.current, p.found, read, p.rec.Owns, dryRun)
-		p.moved.Note(desc, p.current, meta)
+		action, meta, found, err := envkit.EnsureToolObject(c, desc, path, createPath, obj, p.current, p.found, read, p.rec.Owns, dryRun, &p.moved)
 		p.current, p.found = meta, found
 		return action, err
 	}

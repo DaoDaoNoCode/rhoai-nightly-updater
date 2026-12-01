@@ -1350,8 +1350,7 @@ func setupS3Storage(c *kube.Client, keys S3Keys, log *opLog, retry s3Retry, secu
 		cur := existing[key]
 		kind := r.Kind
 		read := func() (kube.ObjectMeta, bool, error) { return readS3Object(c, kind, name) }
-		action, meta, found, err := envkit.EnsureToolObject(c, fmt.Sprintf("%s %s/%s", r.Kind, S3Namespace, name), path, createPath, r.Obj, cur.meta, cur.found, read, storageObjectOwned, dryRun)
-		moved.Note(fmt.Sprintf("%s %s/%s", r.Kind, S3Namespace, name), cur.meta, meta)
+		action, meta, found, err := envkit.EnsureToolObject(c, fmt.Sprintf("%s %s/%s", r.Kind, S3Namespace, name), path, createPath, r.Obj, cur.meta, cur.found, read, storageObjectOwned, dryRun, &moved)
 		existing[key] = current{meta, found}
 		if err != nil {
 			done := "nothing"

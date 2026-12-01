@@ -45,11 +45,9 @@ type Run struct {
 	moved envkit.MovedRecords
 }
 
-// NoteMoved records that this run's write of desc moved its field
-// ownership, when it did (envkit.MovedRecords.Note).
-func (m *Run) NoteMoved(desc string, before, after kube.ObjectMeta) {
-	m.moved.Note(desc, before, after)
-}
+// Moved is where this run's writes note the field ownership they move
+// (envkit.EnsureToolObject).
+func (m *Run) Moved() *envkit.MovedRecords { return &m.moved }
 
 // NothingChanged ends the message of a run that stopped before its real
 // writes: "Nothing was changed.", or the field ownership its dry runs moved.
@@ -347,6 +345,11 @@ func (m *Run) applyGateway(plan *maasGatewayPlan, dryRun bool) (string, string) 
 			query = url.Values{"dryRun": {"All"}}
 		}
 		if _, _, err := m.Client.Do(http.MethodPost, envkit.WithToolFieldManager(rhoai.ClusterPath("gateway.networking.k8s.io/v1", "gatewayclasses", "")), "application/json", data, query); err != nil && !kube.IsK8sConflict(err) {
+			if dryRun {
+				// The dry runs before this one may have moved field
+				// ownership (m.moved): the message says so.
+				return fmt.Sprintf("The API server rejects GatewayClass %s: %v. %s%s", maasGatewayClass, err, m.NothingChanged(), kube.TemplateHint(err)), MaaSWriteCode(err)
+			}
 			return fmt.Sprintf("Failed to create GatewayClass %s: %v.%s", maasGatewayClass, err, kube.TemplateHint(err)), MaaSWriteCode(err)
 		}
 		if !dryRun {
@@ -361,8 +364,7 @@ func (m *Run) applyGateway(plan *maasGatewayPlan, dryRun bool) (string, string) 
 		if kind == "ConfigMap" {
 			owned = ToolOwned
 		}
-		action, meta, found, err := envkit.EnsureToolObject(m.Client, maasDesc(kind, ""), maasObjectPath(kind, ""), maasCreatePath(kind, ""), plan.objects[kind], plan.current[kind], plan.found[kind], read, owned, dryRun)
-		m.NoteMoved(maasDesc(kind, ""), plan.current[kind], meta)
+		action, meta, found, err := envkit.EnsureToolObject(m.Client, maasDesc(kind, ""), maasObjectPath(kind, ""), maasCreatePath(kind, ""), plan.objects[kind], plan.current[kind], plan.found[kind], read, owned, dryRun, &m.moved)
 		plan.current[kind], plan.found[kind] = meta, found
 		if err != nil {
 			if dryRun {
@@ -857,8 +859,7 @@ func applyMaaSObject(c *kube.Client, desc, path, createPath string, obj map[stri
 		return err
 	}
 	read := func() (kube.ObjectMeta, bool, error) { return kube.ReadObjectMeta(c, path) }
-	_, after, _, err := envkit.EnsureToolObject(c, desc, path, createPath, obj, cur, found, read, ToolOwned, dryRun)
-	moved.Note(desc, cur, after)
+	_, _, _, err = envkit.EnsureToolObject(c, desc, path, createPath, obj, cur, found, read, ToolOwned, dryRun, moved)
 	return err
 }
 

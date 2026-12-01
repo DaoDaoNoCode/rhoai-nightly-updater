@@ -251,8 +251,7 @@ func setupProjectPipelineServer(c *kube.Client, project string) (*types.Operatio
 		desc := fmt.Sprintf("DataSciencePipelinesApplication %s/%s", project, DSPAName)
 		action, meta, found, err := envkit.EnsureToolObject(c, desc, dspaPath,
 			envkit.WithToolFieldManager(rhoai.NamespacedPath(DSPAAPIGroup, "datasciencepipelinesapplications", project, ""))+"&fieldValidation=Strict",
-			dspa, dspaMeta, dspaFound, readDSPA, owned, dryRun)
-		moved.Note(desc, dspaMeta, meta)
+			dspa, dspaMeta, dspaFound, readDSPA, owned, dryRun, &moved)
 		dspaMeta, dspaFound = meta, found
 		return action, err
 	}

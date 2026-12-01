@@ -1022,8 +1022,7 @@ func (p *MaaSDBPlan) dryRun(c *kube.Client, moved *envkit.MovedRecords) (string,
 // (nil: not noted).
 func ensureMaaSDBObject(c *kube.Client, kind, ns string, obj map[string]any, cur kube.ObjectMeta, found, dryRun bool, moved *envkit.MovedRecords) (kube.ObjectMeta, error) {
 	read := func() (kube.ObjectMeta, bool, error) { return kube.ReadObjectMeta(c, maasObjectPath(kind, ns)) }
-	_, written, _, err := envkit.EnsureToolObject(c, maasDesc(kind, ns), maasObjectPath(kind, ns), maasCreatePath(kind, ns), obj, cur, found, read, ToolOwned, dryRun)
-	moved.Note(maasDesc(kind, ns), cur, written)
+	_, written, _, err := envkit.EnsureToolObject(c, maasDesc(kind, ns), maasObjectPath(kind, ns), maasCreatePath(kind, ns), obj, cur, found, read, ToolOwned, dryRun, moved)
 	return written, err
 }
 
