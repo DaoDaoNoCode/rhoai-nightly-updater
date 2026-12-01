@@ -72,6 +72,26 @@ func rowOf(st *types.MaaSStatus, name string) (types.MaaSModel, bool) {
 	return types.MaaSModel{}, false
 }
 
+// A model that is not Ready and routes through the MaaS gateway with no
+// MaaSModelRef (a setup through MaaS only whose reference went away) is a
+// routing-pending row, never "not ready yet": that reason is only for a
+// model with no MaaS gateway ref, which becomes Ready without MaaS.
+func TestMaaSStatus_NotReadyModelOnTheMaaSGatewayIsRoutingPending(t *testing.T) {
+	mc := maasOnlyModel(t)
+	deleteFakeObject(mc, tMaaSRef)
+	mc.f.mu.Lock()
+	k, _ := parseFakePath(testModelPath)
+	mc.f.objects[k]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False", "reason": "RouteNotReady"}}}
+	mc.f.mu.Unlock()
+	it := maasRow(t, mc)
+	if it.ModelReady {
+		t.Fatalf("the model reads as Ready: %+v", it)
+	}
+	if !it.RoutingPending || it.Published || it.Message != routingPendingText || strings.Contains(it.SetupBlockedReason, "not ready yet") {
+		t.Fatalf("row = %+v", it)
+	}
+}
+
 func TestMaaS_ARefDeletedOutsideWhileTheModelRoutesThroughMaaS(t *testing.T) {
 	mc := maasWithModels(t, tModel, "smollm2-135m-instruct")
 	maasPhasesFollowRefs(mc)
