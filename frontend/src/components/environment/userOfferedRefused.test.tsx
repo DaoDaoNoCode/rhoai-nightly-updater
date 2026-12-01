@@ -513,6 +513,29 @@ describe("Clean up of a run whose only parts are skipped", () => {
   });
 });
 
+describe("a clean-up that skipped a part", () => {
+  it("shows the skipped step as neither done nor failed, and the run's own outcome", async () => {
+    const cleanup: RecipeRun = {
+      ...run("succeeded", [
+        { id: "mlflow-samples", title: "MLflow sample data", status: "skipped", message: "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Data MLflow kept on its own volume was deleted with it. Nothing was removed here.", typicalSeconds: 60, maxSeconds: 900 },
+        { id: "workbench", title: "Workbench", status: "success", typicalSeconds: 30, maxSeconds: 900 },
+      ]),
+      projectRecipe: { project: "team-a", projectUid: "u", steps: ["mlflow-samples", "workbench"], cleanup: true },
+      stopReason: "Removed Workbench in team-a; skipped MLflow sample data, which this clean-up did not remove (its step says why).",
+    };
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: cleanup })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText(cleanup.stopReason!)).toBeInTheDocument();
+    const skipped = document.getElementById("project-recipe-run-mlflow-samples");
+    expect(skipped).not.toHaveClass("pf-m-success");
+    expect(within(skipped!).getByText(": Skipped")).toBeInTheDocument();
+    const removed = document.getElementById("project-recipe-run-workbench");
+    expect(removed).toHaveClass("pf-m-success");
+    expect(within(removed!).getByText(": Done")).toBeInTheDocument();
+  });
+});
+
 describe("the MLflow sample data part", () => {
   it("says the samples read's reason as it is, without adding who sets MLflow up to a reason that is not about setting it up", async () => {
     stubUserApi({ "/api/resources/samples/mlflow": () => jsonResponse({ project: "team-a", available: false, reason: NOT_READY, samples: [] }) });

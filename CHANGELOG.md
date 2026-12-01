@@ -949,6 +949,15 @@ install shows "deployment is out of date" until it is redeployed.
   (MLflow sample data once MLflow was removed). New runs now say "Every
   part you chose was set up in <project>."; runs recorded before keep their
   words.
+- **A project recipe's Clean up that skipped a part says so (rc.2).** A
+  Clean up that skipped the MLflow sample data (MLflow not deployed) and
+  removed the workbench ended with "Removed what this recipe set up in
+  <project>.", and the skipped step showed the same green check as a
+  removed part. Such a Clean up now ends with, for example, "Removed
+  Workbench in <project>; skipped MLflow sample data, which this clean-up
+  did not remove (its step says why)." ("Removed nothing in <project>;
+  ..." when every step was skipped), and a skipped clean-up step shows a
+  grey Skipped instead of Done.
 - **A project recipe's S3 storage and pipeline server steps say why they
   cannot run (rc.2).** The Project S3 storage step was offered while the
   project's storage was being deleted, not this tool's, still starting or in

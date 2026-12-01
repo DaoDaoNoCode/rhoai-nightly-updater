@@ -107,6 +107,7 @@ export function usable(state: ResourceState | undefined): boolean {
  * - cancelling (blue, spinner): running, its cancel was asked for; it ends at its next safe point.
  * - done (green): finished, and set up what it should.
  * - already-set-up (green): found what it sets up already there.
+ * - skipped (grey): a clean-up step that removed nothing (its part gone already, or out of reach; its message says which).
  * - failed (red): ended with an error.
  * - stopped (orange): ended before its end, and needs the user (Resume or Clean up).
  * - interrupted (orange): the updater stopped while it ran.
@@ -114,7 +115,7 @@ export function usable(state: ResourceState | undefined): boolean {
  * - not-run (grey): never started, and will not (the run ended first).
  * - will-not-run (grey): not started, and will not (a Stop or a cancel ends the run after the running step).
  */
-export type RunStatus = "waiting" | "running" | "stopping" | "cancelling" | "done" | "already-set-up" | "failed" | "stopped" | "interrupted" | "cancelled" | "not-run" | "will-not-run";
+export type RunStatus = "waiting" | "running" | "stopping" | "cancelling" | "done" | "already-set-up" | "skipped" | "failed" | "stopped" | "interrupted" | "cancelled" | "not-run" | "will-not-run";
 
 const RUN_TEXT: Record<RunStatus, string> = {
   waiting: "Waiting",
@@ -123,6 +124,7 @@ const RUN_TEXT: Record<RunStatus, string> = {
   cancelling: "Cancelling",
   done: "Done",
   "already-set-up": "Already set up",
+  skipped: "Skipped",
   failed: "Failed",
   stopped: "Stopped",
   interrupted: "Interrupted",
@@ -138,9 +140,10 @@ export const runStatusText = (status: RunStatus) => RUN_TEXT[status];
  * run" once its run has ended (it will not run), "Will not run" while the
  * run goes on but ends after the running step (ending: a Stop or a cancel
  * was asked for), "Waiting" otherwise. A failed step whose errorCode is
- * "cancelled" (a project run's step its cancel stopped) reads "Cancelled".
+ * "cancelled" (a project run's step its cancel stopped) reads "Cancelled",
+ * and a skipped step of a clean-up (cleanup) "Skipped": it removed nothing.
  */
-export function runStepStatus(status: RecipeStepStatus, runEnded: boolean, { errorCode, ending = false }: { errorCode?: string; ending?: boolean } = {}): RunStatus {
+export function runStepStatus(status: RecipeStepStatus, runEnded: boolean, { errorCode, ending = false, cleanup = false }: { errorCode?: string; ending?: boolean; cleanup?: boolean } = {}): RunStatus {
   switch (status) {
     case "pending":
       return runEnded ? "not-run" : ending ? "will-not-run" : "waiting";
@@ -149,7 +152,7 @@ export function runStepStatus(status: RecipeStepStatus, runEnded: boolean, { err
     case "success":
       return "done";
     case "skipped":
-      return "already-set-up";
+      return cleanup ? "skipped" : "already-set-up";
     case "failed":
       return errorCode === "cancelled" ? "cancelled" : "failed";
   }
@@ -191,6 +194,7 @@ export const RunStatusLabel: React.FC<{ status: RunStatus; text?: string }> = ({
       return <StatusLabel status="warning">{words}</StatusLabel>;
     case "cancelled":
       return <StatusLabel status="neutral" icon={<BanIcon />}>{words}</StatusLabel>;
+    case "skipped":
     case "not-run":
     case "will-not-run":
       return <StatusLabel status="neutral">{words}</StatusLabel>;

@@ -529,6 +529,11 @@ func TestProjectRecipeCleanupSkipsSamplesWithoutMLflow(t *testing.T) {
 	if s := run.Steps[0]; s.Status != types.RecipeStepSkipped || s.Message != note {
 		t.Errorf("sample data step: %+v", s)
 	}
+	// The outcome says what this clean-up removed and what it skipped,
+	// never "Removed what this recipe set up" over a skipped part.
+	if want := "Removed Workbench in team-a; skipped MLflow sample data, which this clean-up did not remove (its step says why)."; run.StopReason != want {
+		t.Errorf("stop reason %q, want %q", run.StopReason, want)
+	}
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench", "mlflow-samples", "workbench"}) {
 		t.Errorf("ran %v", ran)
 	}

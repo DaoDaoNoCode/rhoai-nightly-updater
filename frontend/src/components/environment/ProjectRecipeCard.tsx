@@ -96,6 +96,7 @@ const STEP_VARIANT: Record<RunStatus, "default" | "pending" | "info" | "success"
   cancelling: "info",
   done: "success",
   "already-set-up": "success",
+  skipped: "default",
   failed: "danger",
   stopped: "warning",
   interrupted: "warning",
@@ -116,8 +117,8 @@ function ownProgress(step: RecipeRunStep, message: string | undefined): string |
  * started reads "Not run" once the run ended, "Will not run" while a Stop
  * or a cancel ends the run after the running step.
  */
-function stepView(step: RecipeRunStep, live: boolean, progress?: string, stopping = false): { status: RunStatus; variant: "default" | "pending" | "info" | "success" | "warning" | "danger"; current: boolean; description: string } {
-  const status = runStepStatus(step.status, !live, { errorCode: step.errorCode, ending: stopping });
+function stepView(step: RecipeRunStep, live: boolean, progress?: string, stopping = false, cleanup = false): { status: RunStatus; variant: "default" | "pending" | "info" | "success" | "warning" | "danger"; current: boolean; description: string } {
+  const status = runStepStatus(step.status, !live, { errorCode: step.errorCode, ending: stopping, cleanup });
   const view = (description: string) => ({ status, variant: STEP_VARIANT[status], current: status === "running", description });
   switch (status) {
     case "running":
@@ -165,7 +166,7 @@ function outcomeOf(phase: Phase, run: RecipeRun, canControl: boolean): { variant
 const RunSteps: React.FC<{ run: RecipeRun; live: boolean; stopping: boolean; progress?: ProjectRecipeStatus["progress"] }> = ({ run, live, stopping, progress }) => (
   <ProgressStepper isVertical aria-label={run.projectRecipe?.cleanup ? "Clean-up steps" : "Recipe steps"}>
     {run.steps.map((s) => {
-      const v = stepView(s, live, progress?.[s.id]?.message, stopping);
+      const v = stepView(s, live, progress?.[s.id]?.message, stopping, !!run.projectRecipe?.cleanup);
       return (
         <ProgressStep key={s.id} id={`project-recipe-run-${s.id}`} titleId={`project-recipe-run-${s.id}-title`} variant={v.variant} isCurrent={v.current}
           description={v.description} icon={v.current ? <InProgressIcon /> : v.status === "cancelled" ? <BanIcon /> : undefined}>
