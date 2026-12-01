@@ -926,6 +926,14 @@ install shows "deployment is out of date" until it is redeployed.
   available." for good. Another member's unfinished run now says
   "Whoever started it (a member of this project) or a cluster-admin can
   resume it or clean it up." instead of "Ask them".
+- **A project recipe's Resume is disabled when no step it would run can be
+  set up (rc.2).** A failed run whose only remaining step was MLflow sample
+  data, with MLflow not deployed, said "Resume cannot set up MLflow sample
+  data now. MLflow is not deployed on this cluster. A cluster-admin sets it
+  up." and still offered Resume, which could only fail again. Resume is now
+  disabled, with that line as why, when every step not yet done cannot be
+  set up now; it stays offered when at least one of them can, or while what
+  decides one is still being checked.
 - **A project recipe's S3 storage and pipeline server steps say why they
   cannot run (rc.2).** The Project S3 storage step was offered while the
   project's storage was being deleted, not this tool's, still starting or in

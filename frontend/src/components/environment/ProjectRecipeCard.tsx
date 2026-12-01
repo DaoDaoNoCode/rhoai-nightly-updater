@@ -416,12 +416,15 @@ export const ProjectRecipeCard: React.FC<{
   const canCleanup = !!run && !running && status.canControl && (status.cleanup?.length ?? 0) > 0;
   const partTitleOf = (id: string) => (!run?.projectRecipe?.cleanup ? run?.steps.find((s) => s.id === id)?.title : undefined) ?? titleOf(id);
   // A step Resume runs again (not done before) that cannot succeed now is said next to Resume; one still being checked is not.
-  const resumeBlocked = canResume ? run.steps.filter((s) => s.status !== "success" && s.status !== "skipped").flatMap((s) => {
+  const resumeSteps = canResume ? run.steps.filter((s) => s.status !== "success" && s.status !== "skipped") : [];
+  const resumeBlocked = resumeSteps.flatMap((s) => {
     const b = blocked[s.id];
     if (b && !b.checking) return [`Resume cannot set up ${s.title} now. ${b.short}`];
-    const model = s.id === "model" ? run.projectRecipe?.model : undefined;
+    const model = s.id === "model" ? run?.projectRecipe?.model : undefined;
     return model && modelBlocked[model] ? [`Resume cannot set up ${s.title} now. ${modelBlocked[model]}`] : [];
-  }) : [];
+  });
+  // When every step Resume would run cannot be set up now, it would only fail again: the note above it says why.
+  const resumeAllBlocked = resumeSteps.length > 0 && resumeBlocked.length === resumeSteps.length;
   // Resume checks every step of the run again with the user's role (pkg/api
   // projectRecipeRefusal), done ones too, and refuses the whole run for any
   // step refused now: such a step disables Resume, with why. A step whose
@@ -556,7 +559,7 @@ export const ProjectRecipeCard: React.FC<{
                       <ActionList>
                         {canResume && (
                           <ActionListItem>
-                            <Button variant="secondary" size="sm" isAriaDisabled={!!lockedWhy || !!acting || resumeRefused.length > 0} isLoading={acting === "resume"} onClick={() => void act("resume", "The run did not resume", () => resumeProjectRecipe(project, run.id))}>Resume</Button>
+                            <Button variant="secondary" size="sm" isAriaDisabled={!!lockedWhy || !!acting || resumeRefused.length > 0 || resumeAllBlocked} isLoading={acting === "resume"} onClick={() => void act("resume", "The run did not resume", () => resumeProjectRecipe(project, run.id))}>Resume</Button>
                           </ActionListItem>
                         )}
                         {canCleanup && (
