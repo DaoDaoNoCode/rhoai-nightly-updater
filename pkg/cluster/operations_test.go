@@ -896,12 +896,14 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	// No Subscription delete — keeps cluster safe if request times out.
 	// The catalog is created with a create-only POST after its delete.
 	csCollection := strings.TrimSuffix(csPath, "/"+rhoai.CatalogName)
+	// The Subscription is created with a create-only POST too.
+	subCollection := strings.TrimSuffix(subPath, "/"+rhoai.SubName)
 	var csApplied, subApplied, csvDeleted bool
 	for _, rec := range *records {
 		switch {
 		case rec.Method == "POST" && rec.Path == csCollection:
 			csApplied = true
-		case rec.Method == "PATCH" && rec.Path == subPath:
+		case rec.Method == "POST" && rec.Path == subCollection:
 			subApplied = true
 		case rec.Method == "DELETE" && rec.Path == csvDeletePath:
 			csvDeleted = true
@@ -912,7 +914,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 		t.Error("expected CatalogSource create (POST) request")
 	}
 	if !subApplied {
-		t.Error("expected Subscription apply (PATCH) request")
+		t.Error("expected Subscription create (POST) request")
 	}
 	if !csvDeleted {
 		t.Error("expected CSV delete request")
@@ -924,7 +926,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 		switch {
 		case rec.Method == "POST" && rec.Path == csCollection && csApplyIdx == 0:
 			csApplyIdx = i + 1
-		case rec.Method == "PATCH" && rec.Path == subPath && subApplyIdx == 0:
+		case rec.Method == "POST" && rec.Path == subCollection && subApplyIdx == 0:
 			subApplyIdx = i + 1
 		case rec.Method == "DELETE" && rec.Path == csvDeletePath && csvDelIdx == 0:
 			csvDelIdx = i + 1

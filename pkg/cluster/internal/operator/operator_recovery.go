@@ -69,7 +69,8 @@ type Recovery struct {
 	keepNewInstall bool
 	attemptCSVs    []string
 	// keptCSVs names the CSVs the operation was about to delete but found
-	// held by another object than the one it checked (deleteReviewedCSV):
+	// held by another object than the one it checked (deleteReviewedCSV),
+	// or found held by another one after its delete (waitForReviewedCSVGone):
 	// someone else installed that CSV, so the restore never deletes a CSV
 	// of that name either.
 	keptCSVs []string
@@ -586,8 +587,12 @@ var errReplacedMeanwhile = errors.New("replaced by another object")
 // AttemptCSVsToRemove lists the RHOAI CSVs the restore deletes, each with the
 // UID its delete is conditioned on:
 //   - a CSV that did not exist before the operation, or whose name now has
-//     another UID: the attempt created it (also after a failed first
-//     install, when the operation deleted nothing);
+//     another UID, once the operation created or applied a Subscription
+//     (AttemptSubscriptionUID): OLM installed it for that Subscription
+//     (also after a failed first install, when the operation deleted
+//     nothing). Without one, such a CSV was installed for someone else's
+//     Subscription and is kept, as is one the operation found holding the
+//     name of a CSV it deleted (keptCSVs);
 //   - a CSV the operation itself deleted that still exists with its old UID
 //     (its finalizer is still running): the restore waits for it, because
 //     OLM cannot reinstall a CSV with that name until it is gone.
@@ -605,7 +610,7 @@ func (r *Recovery) AttemptCSVsToRemove(c *kube.Client) ([]rhoaiCSV, error) {
 		case slices.Contains(r.keptCSVs, csv.Name):
 			return false
 		case !existed || preUID != csv.UID:
-			return true
+			return r.AttemptSubscriptionUID != ""
 		default:
 			return slices.Contains(r.removedCSVs, csv.Name)
 		}
@@ -650,10 +655,11 @@ func (r *Recovery) AttemptCSVsToRemove(c *kube.Client) ([]rhoaiCSV, error) {
 }
 
 // deleteCSVByUIDAndWait deletes the CSV with the given UID and waits, up to
-// csvDeletionTimeout, until no CSV with that UID exists (OLM's csv-cleanup
+// csvDeletionTimeout, until no CSV with that name exists (OLM's csv-cleanup
 // finalizer removes the webhooks and cluster RBAC first; a new CSV with the
 // same name cannot be created until then). A CSV with the same
-// name but another UID is never deleted (errReplacedMeanwhile).
+// name but another UID, found by the DELETE or while waiting, is never
+// deleted (errReplacedMeanwhile).
 func deleteCSVByUIDAndWait(c *kube.Client, csv rhoaiCSV) (gone bool, err error) {
 	if gone, err := deleteCSVByUID(c, csv); err != nil || gone {
 		return gone, err
@@ -684,7 +690,7 @@ func deleteCSVByUID(c *kube.Client, csv rhoaiCSV) (gone bool, err error) {
 // build installed meanwhile), or a name that had no CSV when the UIDs were
 // recorded, is not deleted: errReplacedMeanwhile, and the restore leaves
 // that CSV alone too (keptCSVs). The caller waits for the CSV to be gone
-// (waitForCSVUIDGone) unless gone.
+// (waitForReviewedCSVGone) unless gone.
 func (r *Recovery) deleteReviewedCSV(c *kube.Client, name string) (csv rhoaiCSV, gone bool, err error) {
 	csv = rhoaiCSV{Name: name, UID: r.preCSVs[name]}
 	if csv.UID != "" {
@@ -710,19 +716,41 @@ func reviewedCSVChanged(name string) string {
 		"It was not deleted, and the restore leaves it in place. Check the installed operator (oc get csv -n %s %s) before running the operation again.", name, rhoai.SubNS, name)
 }
 
+// waitForReviewedCSVGone waits for the CSV deleteReviewedCSV deleted to be
+// gone (waitForCSVUIDGone). A CSV that took its name meanwhile is
+// errReplacedMeanwhile, and the restore leaves it too (keptCSVs).
+func (r *Recovery) waitForReviewedCSVGone(c *kube.Client, csv rhoaiCSV) (bool, error) {
+	gone, err := waitForCSVUIDGone(c, csv)
+	if errors.Is(err, errReplacedMeanwhile) {
+		r.keptCSVs = append(r.keptCSVs, csv.Name)
+	}
+	return gone, err
+}
+
+// csvReplacedAfterDelete is the message of an operation that found another
+// CSV under the name of the one it deleted (waitForReviewedCSVGone).
+func csvReplacedAfterDelete(name string) string {
+	return fmt.Sprintf("CSV %s was deleted, but another CSV of that name appeared while the operation waited for it to be removed (another Subscription installed it meanwhile, for example an administrator's or an Argo CD sync's). "+
+		"The operation stopped, and the restore leaves that CSV in place. Check the installed operator (oc get csv -n %s %s) and the Subscription before running the operation again.", name, rhoai.SubNS, name)
+}
+
 // waitForCSVUIDGone waits, up to csvDeletionTimeout, until no CSV with
-// csv's UID exists. It returns false on timeout and the context error if
-// the operation is canceled.
+// csv's name exists. A CSV with another UID under that name is
+// errReplacedMeanwhile: the deleted one is gone, but someone else's holds
+// the name. It returns false on timeout and the context error if the
+// operation is canceled.
 func waitForCSVUIDGone(c *kube.Client, csv rhoaiCSV) (bool, error) {
 	path := CSVPath(csv.Name)
 	deadline := kube.Clock().Now().Add(csvDeletionTimeout)
 	for {
 		meta, found, err := kube.ReadObjectMeta(c, path)
-		if err != nil {
+		switch {
+		case err != nil:
 			return false, err
-		}
-		if !found || meta.UID != csv.UID {
+		case !found:
 			return true, nil
+		case meta.UID != csv.UID:
+			return false, errReplacedMeanwhile
 		}
 		if kube.Clock().Now().After(deadline) {
 			return false, nil

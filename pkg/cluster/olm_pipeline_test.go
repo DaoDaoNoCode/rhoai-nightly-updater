@@ -148,7 +148,7 @@ func TestUpdateStream_OrderAndSingleSubscriptionApply(t *testing.T) {
 			idx[w] = i + 1
 		}
 	}
-	order := []string{"DELETE " + subPath, "DELETE " + csPath, "POST " + rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, ""), "DELETE " + operator.CSVPath("rhods-operator.3.6.0"), "PATCH " + subPath}
+	order := []string{"DELETE " + subPath, "DELETE " + csPath, "POST " + rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, ""), "DELETE " + operator.CSVPath("rhods-operator.3.6.0"), "POST " + rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, "")}
 	for i := 1; i < len(order); i++ {
 		if idx[order[i-1]] == 0 || idx[order[i]] == 0 || idx[order[i-1]] > idx[order[i]] {
 			t.Fatalf("expected %q before %q; writes: %v", order[i-1], order[i], f.writes())
@@ -575,8 +575,9 @@ func TestAdminAckReported(t *testing.T) {
 // with ErrOperationLockLost; requestHooks put that at a defined point of the
 // Subscription apply, so each case takes its own path in every run.
 func TestLostLockSkipsTheRestore(t *testing.T) {
+	// Update creates its Subscription with a POST.
 	isSubscriptionApply := func(r *http.Request) bool {
-		return r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/subscriptions/"+rhoai.SubName)
+		return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/namespaces/"+rhoai.SubNS+"/subscriptions")
 	}
 	for _, tc := range []struct {
 		name string
@@ -839,10 +840,16 @@ func TestRestore_KeepsAPreExistingCSV(t *testing.T) {
 	if lastStatus(events(), operator.RestoreStepName) != "success" || f.sub == nil {
 		t.Fatalf("restore: %v sub=%v", events(), f.sub)
 	}
-	// A CSV with the same name but a new UID was created by the attempt.
+	// A CSV with the same name but a new UID is someone else's while the
+	// attempt has created no Subscription, and the attempt's once it has.
 	f.csvs["rhods-operator.3.6.0"]["metadata"].(map[string]any)["uid"] = "recreated"
 	f.mu.Unlock()
 	csvs, err := r.AttemptCSVsToRemove(c)
+	if err != nil || len(csvs) != 0 {
+		t.Fatalf("attempt CSVs without the attempt's Subscription = %v, %v", csvs, err)
+	}
+	r.AttemptSubscriptionUID = "uid-sub-attempt"
+	csvs, err = r.AttemptCSVsToRemove(c)
 	f.mu.Lock()
 	if err != nil || fmt.Sprint(csvs) != "[{rhods-operator.3.6.0 recreated}]" {
 		t.Fatalf("attempt CSVs = %v, %v", csvs, err)
@@ -860,6 +867,7 @@ func TestRestore_CSVDeletionTimeoutIsIncomplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.SubscriptionChanged, r.CSVRemoved = true, true
+	r.AttemptSubscriptionUID = "uid-sub-installed" // the attempt's Subscription installed the new CSV
 	f.mu.Lock()
 	delete(f.csvs, "rhods-operator.3.6.0")
 	f.addCSV("rhods-operator.3.6.1", "Failed")
@@ -889,6 +897,7 @@ func TestRestore_ReapplyRunsAfterTheDeletionBudget(t *testing.T) {
 	c := f.client(context.Background())
 	r, _ := operator.CaptureRecovery(c)
 	r.SubscriptionChanged, r.CSVRemoved = true, true
+	r.AttemptSubscriptionUID = "uid-sub-installed" // the attempt's Subscription installed the new CSV
 	r.NoteCatalogChanged()
 	f.mu.Lock()
 	delete(f.csvs, "rhods-operator.3.6.0")

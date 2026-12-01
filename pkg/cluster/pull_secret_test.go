@@ -217,8 +217,9 @@ func pullSecretServer(t *testing.T, existing string) (*Client, func() []map[stri
 // keeps it: a GET answers it with its uid and resourceVersion; a POST
 // creates it (409 when it exists); a server-side apply that carries
 // metadata.uid never creates (409 when the Secret is gone), is refused with
-// 422 when the uid is another object's (immutable) and with 409 when
-// metadata.resourceVersion is not the current one. afterRead, when set,
+// 409 when metadata.resourceVersion is not the current one (checked first,
+// so also for a Secret replaced under the name) and with 422 when only the
+// uid is another object's (immutable). afterRead, when set,
 // runs after each GET: another writer acting between the tool's read and
 // its write.
 type fakePullSecret struct {
@@ -257,15 +258,17 @@ func (f *fakePullSecret) stamp(created bool) {
 	meta["resourceVersion"] = fmt.Sprint(f.rv)
 }
 
-// setAuths is another writer saving the Secret with these logins.
+// setAuths is another writer saving the Secret with these logins: a new
+// Secret (a new uid) when none exists.
 func (f *fakePullSecret) setAuths(auths map[string]any) {
 	var obj map[string]any
 	_ = json.Unmarshal([]byte(pullSecretBody(f.t, auths)), &obj)
-	if f.obj != nil {
+	created := f.obj == nil
+	if !created {
 		obj["metadata"] = f.obj["metadata"]
 	}
 	f.obj = obj
-	f.stamp(false)
+	f.stamp(created)
 }
 
 func (f *fakePullSecret) stored() map[string]any {
@@ -323,11 +326,16 @@ func (f *fakePullSecret) serve(w http.ResponseWriter, r *http.Request) {
 		case r.Method == http.MethodPatch && f.obj == nil && uid != "":
 			status(http.StatusConflict, "Conflict", "Precondition failed: UID in precondition does not match")
 			return
+		case r.Method == http.MethodPatch && f.obj != nil && rv != "" && rv != cur["resourceVersion"]:
+			// The API server compares the resourceVersion before it
+			// validates the update (apiserver registry/generic/registry/
+			// store.go, Store.Update: the OptimisticLockErrorMsg conflict
+			// comes before rest.BeforeUpdate), so a replacement, whose
+			// resourceVersion is always newer, is a 409 too.
+			status(http.StatusConflict, "Conflict", "the object has been modified; please apply your changes to the latest version and try again")
+			return
 		case r.Method == http.MethodPatch && f.obj != nil && uid != "" && uid != cur["uid"]:
 			status(http.StatusUnprocessableEntity, "Invalid", "metadata.uid: Invalid value: field is immutable")
-			return
-		case r.Method == http.MethodPatch && f.obj != nil && rv != "" && rv != cur["resourceVersion"]:
-			status(http.StatusConflict, "Conflict", "the object has been modified; please apply your changes to the latest version and try again")
 			return
 		}
 		f.writes = append(f.writes, body)
@@ -468,7 +476,7 @@ func TestCreatePullSecret_WritesOnlyOverTheSecretItRead(t *testing.T) {
 				tc.meanwhile(f)
 			}
 			res, err := CreatePullSecret(f.client(), "bmV3OnBhc3M=")
-			if err != nil || res.Success {
+			if err != nil || res.Success || res.ErrorCode != "conflict" {
 				t.Fatalf("got %+v, %v", res, err)
 			}
 			if len(f.accepted()) != 0 {
