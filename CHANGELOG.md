@@ -730,6 +730,13 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Deploy a model and the recipe's Model step are off while a model's setup
+  would refuse.** A project's capabilities checked only that KServe is
+  turned on, so both looked allowed while KServe had not run its dependency
+  check yet, or named cert-manager, and the setup then refused. They now use
+  the setup's own check and give its reason, in the same words; a model
+  reached inside the cluster still deploys when KServe names only
+  Connectivity Link or an operator this tool does not install.
 - **Deploy a model and the recipe's Model step give the real reason they are
   off.** When the whole action was refused (a prerequisite missing, a cluster
   operation running, the project being deleted), they said that what you may
@@ -755,14 +762,14 @@ install shows "deployment is out of date" until it is redeployed.
 - **Models prerequisites follow KServe's dependency check.** On RHOAI 3.7
   KServe's dependency check names Red Hat Connectivity Link for every
   LLMInferenceService, inside the cluster too, and **Set up what Models
-  needs** then said it was set up without a word about it. Set up now reads
-  the check again once KServe runs and installs what it names that the
-  chosen way of reaching a model uses: cert-manager always, Connectivity
-  Link for a gateway or MaaS. A model reached inside the cluster does not
-  use Connectivity Link (live on 3.7: it is Ready and answers without it),
-  so Set up and the tab say KServe reports it not installed, as a note.
-  What the check names that this tool does not install is a note for a
-  cluster-admin too. Set up waits until KServe has run the check (and
+  needs** then said it was set up without a word about it. Set up now
+  installs up front what the check can name that the chosen way of reaching
+  a model uses, and waits until KServe sees it: cert-manager always,
+  Connectivity Link for a gateway or MaaS. A model reached inside the
+  cluster does not use Connectivity Link (live on 3.7: it is Ready and
+  answers without it), so Set up and the tab say KServe reports it not
+  installed, as a note. What the check names that this tool does not
+  install is a note for a cluster-admin too. Set up waits until KServe has run the check (and
   fails, without naming anything to install, when it does not run in
   time). A model setup while KServe is still starting says so ("try again
   in a few minutes") instead of naming missing dependencies.
