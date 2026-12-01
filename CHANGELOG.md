@@ -730,6 +730,13 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Clean up usage logs no longer says "Nothing was changed." when its
+  first write may have been applied.** The DSCInitialization patch that
+  removes the monitoring fields (and marks them put back) said nothing
+  changed for any failure, also a timeout or a 5xx after which the
+  operator may already be deleting the stack. It now says so only when the
+  API server refused the patch; otherwise it says the outcome is not known
+  and that Clean up again checks and continues.
 - **The user IDs and MaaS portal settings no longer say "Nothing was
   changed." inside a larger outcome.** Record user IDs, the MaaS portal,
   and putting either back run at the end of MaaS Set up, Clean up MaaS and

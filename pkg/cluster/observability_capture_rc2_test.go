@@ -38,3 +38,33 @@ func TestObservability_CleanUpUserIDsFailureDoesNotSayNothingChanged(t *testing.
 		})
 	}
 }
+
+// rc.2 B4: Clean up's first write (the DSCInitialization fields and the
+// record's Restored) says "Nothing was changed." only for a refusal; a
+// patch that got no answer may have been applied, and Clean up again
+// checks and continues.
+func TestObservability_CleanUpSettingsPatchOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		nothing bool
+	}{
+		{"refused", http.StatusUnprocessableEntity, true},
+		{"ambiguous", http.StatusServiceUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oc := newObsCluster(t, true)
+			if res, _ := obsRun(t, oc.c, "setup"); !res.Success {
+				t.Fatalf("setup: %+v", res)
+			}
+			oc.f.fail[http.MethodPatch+" "+obsDSCI] = tc.status
+			res, _ := obsRun(t, oc.c, "teardown")
+			if res.Success || strings.Contains(res.Message, "Nothing was changed.") != tc.nothing {
+				t.Fatalf("teardown: %+v", res)
+			}
+			if !tc.nothing && !strings.Contains(res.Message, "Clean up again checks and continues") {
+				t.Fatalf("teardown: %+v", res)
+			}
+		})
+	}
+}
