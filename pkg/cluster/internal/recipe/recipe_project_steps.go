@@ -944,9 +944,10 @@ func RetiredModelProblem(c *kube.Client, spec types.ProjectRecipe) string {
 }
 
 // retiredRunProblem: a recorded run would set up retired model name in
-// project, where this tool has no model of it.
+// project, where this tool has no model of it. Earlier attempts of the
+// run may have done steps; this resume started none.
 func retiredRunProblem(name, project string) string {
-	return fmt.Sprintf("%s Project %s has no model of it from this tool, so this run cannot finish; nothing has run. Clean up the run, or run the recipe again with another model.", serving.RetiredModelRefusal(name), project)
+	return fmt.Sprintf("%s Project %s has no model of it from this tool, so this run cannot finish; this resume started no steps. Clean up the run, or run the recipe again with another model.", serving.RetiredModelRefusal(name), project)
 }
 
 func projectModelUID(c *kube.Client, project, name string) (string, error) {

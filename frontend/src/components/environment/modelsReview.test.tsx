@@ -41,6 +41,21 @@ describe("Models review fixes", () => {
     expect(screen.getByText(/which is reached through MaaS only, so it is unpublished first/)).toBeInTheDocument();
   });
 
+  it("deleting a retired model warns that Set up cannot bring it back", () => {
+    const retired: CatalogModel = { ...qwen, name: "qwen3-1-7b", displayName: "Qwen3 1.7B (CPU, tool calling)", default: false, retired: true };
+    const st = { pipelineServers: [], inferenceGateway: gw, models: { catalog: [qwen, retired], items: [model({ name: "qwen3-1-7b", displayName: retired.displayName })] } } as unknown as ResourcesStatus;
+    const spec = modelsConfirm({ kind: "teardown-model", project: "dev", model: "qwen3-1-7b" }, st)!;
+    render(<>{spec.summary}</>);
+    expect(screen.queryByText(/Set up brings it back/)).not.toBeInTheDocument();
+    expect(screen.getByText(/was retired from this tool's catalog, so Set up cannot bring it back once it is deleted/)).toBeInTheDocument();
+  });
+
+  it("deleting a current model says Set up brings it back", () => {
+    const spec = modelsConfirm({ kind: "teardown-model", project: "dev", model: "qwen35-0-8b" }, status(gw))!;
+    render(<>{spec.summary}</>);
+    expect(screen.getByText(/Set up brings it back \(it is downloaded again\)\./)).toBeInTheDocument();
+  });
+
   it("deleting any other model says nothing about MaaS", () => {
     const spec = modelsConfirm({ kind: "teardown-model", project: "dev", model: "qwen35-0-8b" }, status(gw))!;
     render(<>{spec.summary}{spec.changes.map((c, i) => <div key={i}>{c}</div>)}</>);

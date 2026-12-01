@@ -310,6 +310,11 @@ func TestRecipePlan_ResumeOfARetiredModelIsCheckedFirst(t *testing.T) {
 	if !strings.Contains(problemText(plan), "Project recipe-dev has no model of it from this tool, so this run cannot finish") {
 		t.Fatalf("problems %s", problemText(plan))
 	}
+	// Earlier attempts of the run may have done steps: only this resume
+	// is said to have started none.
+	if strings.Contains(problemText(plan), "nothing has run") || !strings.Contains(problemText(plan), "this resume started no steps") {
+		t.Fatalf("problems %s", problemText(plan))
+	}
 	path := "/apis/serving.kserve.io/v1alpha2/namespaces/recipe-dev/llminferenceservices/qwen25-05b-instruct"
 	f.putJSON(path, `{"metadata":{"name":"qwen25-05b-instruct","namespace":"recipe-dev","uid":"m-uid"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
 	recordModelFixture(f, path)
@@ -327,7 +332,8 @@ func TestRecipePlan_ResumeOfARetiredModelIsCheckedFirst(t *testing.T) {
 	// A model of it being deleted cannot carry the run: refused up front.
 	f.putJSON(path, `{"metadata":{"name":"qwen25-05b-instruct","namespace":"recipe-dev","uid":"m-uid","deletionTimestamp":"2026-11-30T00:00:00Z"}}`)
 	plan, _ = recipe.Plan(c, r, nil)
-	if !strings.Contains(problemText(plan), "Its model in recipe-dev is being deleted, so this run cannot finish") {
+	if !strings.Contains(problemText(plan), "Its model in recipe-dev is being deleted, so this run cannot finish") ||
+		strings.Contains(problemText(plan), "nothing has run") || !strings.Contains(problemText(plan), "this resume started no steps") {
 		t.Fatalf("terminating: problems %s", problemText(plan))
 	}
 	if RecipeRetiredModel(r) != "Qwen2.5 0.5B Instruct (CPU)" {
@@ -341,7 +347,8 @@ func TestRecipePlan_ResumeOfARetiredModelIsCheckedFirst(t *testing.T) {
 func TestProjectRecipe_ResumeOfARetiredModelIsCheckedFirst(t *testing.T) {
 	f, c := projectFake(t)
 	spec := types.ProjectRecipe{Project: "recipe-dev", Steps: []string{recipe.StepModel}, Model: "qwen3-1-7b"}
-	if got := ProjectRecipeRetiredModelProblem(c, spec); !strings.Contains(got, "has no model of it from this tool") {
+	if got := ProjectRecipeRetiredModelProblem(c, spec); !strings.Contains(got, "has no model of it from this tool") ||
+		strings.Contains(got, "nothing has run") || !strings.Contains(got, "this resume started no steps") {
 		t.Fatalf("problem %q", got)
 	}
 	if got := ProjectRecipeRetiredModelProblem(c, types.ProjectRecipe{Project: "recipe-dev", Steps: []string{recipe.StepModel}, Model: "qwen3-1-7b", Cleanup: true}); got != "" {

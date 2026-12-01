@@ -1076,6 +1076,11 @@ func playgroundItem(project string, srv *GenAIServer, requested bool) types.Play
 	case "Failed":
 		s.TerminalError = true
 		s.Message = "The playground's server failed to start (phase Failed). The events of project " + project + " and its playground pods say why; delete it and set it up again."
+		if !requested {
+			// Not this tool's: the tab offers no Delete and the delete
+			// endpoint refuses it, so the dashboard is where it is redone.
+			s.Message = "The playground's server failed to start (phase Failed). The events of project " + project + " and its playground pods say why. This tool did not set it up, so it does not delete it: delete the playground in the dashboard's Gen AI studio and create it again there."
+		}
 	case "Terminating":
 		s.Terminating = true
 		s.Message = "Terminating"

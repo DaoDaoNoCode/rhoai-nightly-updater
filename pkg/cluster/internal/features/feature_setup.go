@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -230,13 +231,12 @@ func dscComponentManager(key string) string {
 // With a resourceVersion, the API server refuses the patch (409) when the
 // DataScienceCluster changed since it was read. It returns the object the
 // API server answered with.
-func patchDSCComponent(c *kube.Client, key, state, resourceVersion string, dryRun bool) error {
+func patchDSCComponent(c *kube.Client, key, state, resourceVersion string, dryRun bool) (map[string]any, error) {
 	path, err := rhoai.DataScienceClusterPath(c)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = patchDSCComponentAt(c, path, key, state, resourceVersion, dryRun)
-	return err
+	return patchDSCComponentAt(c, path, key, state, resourceVersion, dryRun)
 }
 
 // patchDSCComponentAt is patchDSCComponent with the DataScienceCluster's
@@ -810,7 +810,7 @@ func RunPrerequisites(c *kube.Client, req types.PrerequisitesRequest, onStep fun
 		if !cp.turnOn {
 			continue
 		}
-		if err := patchDSCComponent(c, cp.key, cp.fc.OnState(), "", true); err != nil {
+		if _, err := patchDSCComponent(c, cp.key, cp.fc.OnState(), "", true); err != nil {
 			return m.Fail("prerequisites", fmt.Sprintf("The API server rejects setting %s to %s in the DataScienceCluster: %v. Nothing was changed.%s", cp.key, cp.fc.OnState(), err, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dry run failed")
 		}
 	}
@@ -828,21 +828,28 @@ func RunPrerequisites(c *kube.Client, req types.PrerequisitesRequest, onStep fun
 	// first (fs.operatorsFirst: RHOAI's kueue needs its operator to be
 	// there, as the docs install it first).
 	components := func() (*types.OperationResponse, error) {
-		return turnOnComponents(m, p.components, p.dscName, func() (*types.OperationResponse, error) {
+		// One enablement ID per component, kept when a conflict records it again.
+		ids := map[string]string{}
+		return turnOnComponents(m, p.components, p.dscName, func(prev map[string]string, drop []string) error {
 			rec := p.rec
+			rec.Components = maps.Clone(rec.Components)
 			if rec.Components == nil {
 				rec.Components = map[string]prereqComponent{}
 			}
-			for _, cp := range p.components {
-				if cp.turnOn {
-					rec.Components[cp.key] = prereqComponent{Previous: cp.state, Feature: fs.id, ID: newEnablementID()}
+			for key, was := range prev {
+				if ids[key] == "" {
+					ids[key] = newEnablementID()
 				}
+				rec.Components[key] = prereqComponent{Previous: was, Feature: fs.id, ID: ids[key]}
+			}
+			for _, key := range drop {
+				delete(rec.Components, key)
 			}
 			if err := writePrereqRecord(c, rec); err != nil {
-				return m.Fail("dsc", err.Error()+" The DataScienceCluster was not changed.", kube.ErrorCodeFromK8sErr(err), "record write failed")
+				return err
 			}
 			p.rec = rec
-			return nil, nil
+			return nil
 		})
 	}
 	operators := func() (*types.OperationResponse, error) {
@@ -901,12 +908,18 @@ func componentKeys(cps []componentPlan) []string {
 
 // turnOnComponents sets the components of cps that are off to their on
 // state, one patch each under the component's own field manager (step
-// "dsc"). record, called once before the first patch, records them.
-func turnOnComponents(m *serving.Run, cps []componentPlan, dscName string, record func() (*types.OperationResponse, error)) (*types.OperationResponse, error) {
+// "dsc"). The patches are bound (resourceVersion) to a read of the
+// DataScienceCluster right before them, which gives each component's value
+// before; a change in between (409) is read again, at most three reads.
+// record, called after each read before its patches, records those values
+// (prev, by key) and forgets the components found on since the check
+// (drop), which are not patched.
+func turnOnComponents(m *serving.Run, cps []componentPlan, dscName string, record func(prev map[string]string, drop []string) error) (*types.OperationResponse, error) {
 	var on []string
+	var pending []componentPlan
 	for _, cp := range cps {
 		if cp.turnOn {
-			on = append(on, cp.key)
+			on, pending = append(on, cp.key), append(pending, cp)
 		}
 	}
 	if len(on) == 0 {
@@ -914,19 +927,70 @@ func turnOnComponents(m *serving.Run, cps []componentPlan, dscName string, recor
 		return nil, nil
 	}
 	m.Step("dsc", "running", fmt.Sprintf("Setting %s to %s in DataScienceCluster %s (Clean up can turn %s back)", kube.JoinTitles(on), onStateOf(cps), dscName, kube.Verb(len(on), "it", "them")))
-	if r, err := record(); r != nil || err != nil {
-		return r, err
-	}
-	for _, cp := range cps {
-		if !cp.turnOn {
-			continue
+	var done, already []string
+	// What a stop has changed in the DataScienceCluster.
+	changed := func() string {
+		if len(done) == 0 {
+			return " The DataScienceCluster was not changed."
 		}
-		if err := patchDSCComponent(m.Client, cp.key, cp.fc.OnState(), "", false); err != nil {
-			return m.Fail("dsc", fmt.Sprintf("Failed to set %s to %s: %v.%s", cp.key, cp.fc.OnState(), err, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dsc patch failed")
-		}
-		m.Logs = append(m.Logs, fmt.Sprintf("OK: %s %s (was %s)", cp.key, cp.fc.OnState(), kube.FirstNonEmpty(cp.state, "not set")))
+		return " Already set to " + onStateOf(cps) + ": " + kube.JoinTitles(done) + "."
 	}
-	m.Step("dsc", "success", fmt.Sprintf("%s %s %s; RHOAI's operator deploys %s.", kube.JoinTitles(on), kube.Verb(len(on), "is", "are"), onStateOf(cps), kube.Verb(len(on), "it", "them")))
+	readFailed := func(err error) (*types.OperationResponse, error) {
+		return m.Fail("dsc", fmt.Sprintf("Cannot read DataScienceCluster %s to set %s: %v.%s%s", dscName, kube.JoinTitles(componentKeys(pending)), err, changed(), kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err), "dsc read failed")
+	}
+	for attempt := 1; len(pending) > 0; attempt++ {
+		read, err := rhoai.ReadFirstDSC(m.Client)
+		if err != nil {
+			return readFailed(err)
+		}
+		meta, _ := read.Object["metadata"].(map[string]any)
+		rv, _ := meta["resourceVersion"].(string)
+		prev := map[string]string{}
+		var todo []componentPlan
+		var drop []string
+		for _, cp := range pending {
+			state, _ := envkit.ComponentManagement(read.Object, cp.key)
+			if state == cp.fc.OnState() {
+				drop, already = append(drop, cp.key), append(already, cp.key)
+				m.Logs = append(m.Logs, fmt.Sprintf("%s is %s already: someone set it since the check, so this tool did not change it", cp.key, state))
+				continue
+			}
+			prev[cp.key] = state
+			todo = append(todo, cp)
+		}
+		if err := record(prev, drop); err != nil {
+			return m.Fail("dsc", err.Error()+changed(), kube.ErrorCodeFromK8sErr(err), "record write failed")
+		}
+		pending = nil
+		for i, cp := range todo {
+			answer, err := patchDSCComponent(m.Client, cp.key, cp.fc.OnState(), rv, false)
+			if kube.IsK8sConflict(err) && attempt < 3 {
+				m.Logs = append(m.Logs, "The DataScienceCluster changed since it was read; reading it again.")
+				pending = todo[i:]
+				break
+			}
+			if err != nil {
+				msg := fmt.Sprintf("Failed to set %s to %s: %v.%s%s", cp.key, cp.fc.OnState(), err, changed(), kube.TemplateHint(err))
+				if kube.IsK8sConflict(err) {
+					msg = fmt.Sprintf("The DataScienceCluster kept changing while %s was set to %s (someone else is editing it), so it was not set.%s Set up again later.", cp.key, cp.fc.OnState(), changed())
+				}
+				return m.Fail("dsc", msg, serving.MaaSWriteCode(err), "dsc patch failed")
+			}
+			if am, _ := answer["metadata"].(map[string]any); am != nil {
+				rv, _ = am["resourceVersion"].(string)
+			}
+			done = append(done, cp.key)
+			m.Logs = append(m.Logs, fmt.Sprintf("OK: %s %s (was %s)", cp.key, cp.fc.OnState(), kube.FirstNonEmpty(prev[cp.key], "not set")))
+		}
+	}
+	var said []string
+	if len(done) > 0 {
+		said = append(said, fmt.Sprintf("%s %s %s; RHOAI's operator deploys %s.", kube.JoinTitles(done), kube.Verb(len(done), "is", "are"), onStateOf(cps), kube.Verb(len(done), "it", "them")))
+	}
+	if len(already) > 0 {
+		said = append(said, fmt.Sprintf("%s %s %s already: someone set %s since the check, so this tool did not change %s.", kube.JoinTitles(already), kube.Verb(len(already), "was", "were"), onStateOf(cps), kube.Verb(len(already), "it", "them"), kube.Verb(len(already), "it", "them")))
+	}
+	m.Step("dsc", "success", strings.Join(said, " "))
 	return nil, nil
 }
 

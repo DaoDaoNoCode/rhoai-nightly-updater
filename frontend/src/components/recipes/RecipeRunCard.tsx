@@ -47,6 +47,9 @@ function useNow(active: boolean): number {
 /** The sign-in codes a run stops with before a step (pkg/api sessionProblem). */
 const SIGN_IN_CODES = new Set(["sign_in_again", "session_expired"]);
 
+/** A refused Resume started no step; the run's earlier attempts may have done some, which stay. */
+const RESUME_PROBLEMS_TITLE = "The run did not resume: this resume started no steps, and what earlier attempts set up stays. Fix this, then resume it.";
+
 /** What the run is now, for its label and its alert. */
 export type RunPhase = "running" | "stopping" | "interrupted" | "succeeded" | "failed" | "stopped" | "sign-in";
 
@@ -424,7 +427,7 @@ export const RecipeRunCard: React.FC<{
         onConfirm={() => void resume()}
         onCancel={() => setResumeOpen(false)}
       >
-        {resumeError && (refusalOf(resumeError).problems.length > 0 ? <RecipeProblems problems={refusalOf(resumeError).problems} /> : (
+        {resumeError && (refusalOf(resumeError).problems.length > 0 ? <RecipeProblems problems={refusalOf(resumeError).problems} title={RESUME_PROBLEMS_TITLE} /> : (
           <Alert variant={resumeError.errorCode === "cluster_busy" ? "warning" : "danger"} isInline component="p"
             title={resumeError.errorCode === "cluster_busy" ? "Another operation is changing this cluster" : "The run did not resume"}>
             {resumeError.message}

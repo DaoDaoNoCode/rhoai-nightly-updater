@@ -1226,33 +1226,47 @@ func RunModels(c *kube.Client, req types.ModelsRequest, onStep func(types.Update
 	if problem := ValidateModelsRequest(req); problem != "" {
 		return m.fail("check", problem, "validation", "invalid request")
 	}
-	// Projects of MaaS publications that are gone leave the MaaS gateway
-	// (maas_prune.go).
-	m.logs = append(m.logs, ReleaseGoneMaaSProjects(c)...)
-	switch req.Action {
-	case "teardown":
-		return m.teardown(req)
-	case "check":
-		return m.check(req)
-	case "disallow":
-		return m.disallow(req.Project)
-	}
 	var res *types.OperationResponse
 	var err error
-	if req.Action == "allow" {
+	switch req.Action {
+	case "teardown":
+		// Its check that the model is not published reads the MaaS record,
+		// which the drop of gone publications corrects (a MaaSModelRef
+		// deleted outside the tool): the drop runs first, and the result
+		// names what it changed.
+		logs, note := dropGoneFirst(c)
+		m.logs = append(m.logs, logs...)
+		res, err = m.teardown(req)
+		if err == nil && res != nil && note != "" {
+			res.Message = strings.TrimSpace(res.Message + " " + note)
+		}
+		return res, err
+	case "check":
+		// Changes nothing, so it drops nothing either.
+		return m.check(req)
+	case "disallow":
+		res, err = m.disallow(req.Project)
+	case "allow":
 		res, err = m.allow(req.Project)
-	} else {
+	default:
 		res, err = m.setup(req)
 	}
-	// After a change that succeeded (the teardown does it itself): projects
-	// this tool added to the gateway's list that were deleted since go off
-	// it. Never before or after a refusal, which says nothing was changed.
-	if err == nil && res != nil && res.Success {
+	if err != nil || res == nil || !res.Success {
+		return res, err
+	}
+	// After a change that succeeded, never before or after a refusal,
+	// which says nothing was changed: projects this tool added to the
+	// gateway's list that were deleted since go off it (disallow does it
+	// itself), and MaaS publications that are gone are
+	// dropped (maas_prune.go). After, not before: the action read and
+	// wrote the MaaS record it checked, so the drop reads it fresh.
+	if req.Action == "allow" || req.Action == "setup" {
 		if note := releaseGoneGatewayProjects(c); note != "" {
 			res.Message = strings.TrimSpace(res.Message + note)
 		}
 	}
-	return res, err
+	res.Logs = append(res.Logs, ReleaseGoneMaaSProjects(c)...)
+	return res, nil
 }
 
 // check is "Check again": the "Can it be called?" check of the tool's

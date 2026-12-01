@@ -190,9 +190,21 @@ func RunMaaSAnnotated(c *kube.Client, req types.MaaSRequest, annotations map[str
 		m.Target = "the priority of this tool's MaaS subscription"
 		return m.setSubscriptionPriority()
 	}
-	// Projects of publications that are gone leave the MaaS gateway first
-	// (maas_prune.go).
-	m.Logs = append(m.Logs, ReleaseGoneMaaSProjects(c)...)
+	res, err := m.dispatch(req, entry.Name)
+	if err != nil || res == nil || !res.Success {
+		return res, err
+	}
+	// After the requested action succeeded, never before or after a
+	// refusal, which says nothing was changed: publications that are gone
+	// are dropped (maas_prune.go). After, not before: the action read the
+	// MaaS record in its checks and wrote it back whole, so the drop reads
+	// it fresh.
+	res.Logs = append(res.Logs, ReleaseGoneMaaSProjects(c)...)
+	return res, nil
+}
+
+// dispatch runs the requested MaaS action (RunMaaSAnnotated).
+func (m *Run) dispatch(req types.MaaSRequest, name string) (*types.OperationResponse, error) {
 	switch req.Action {
 	case "setup":
 		return m.setup(req.Database)
@@ -214,11 +226,11 @@ func RunMaaSAnnotated(c *kube.Client, req types.MaaSRequest, annotations map[str
 		m.Target = "the old tier policies"
 		return m.removeTierPolicies()
 	case "publish":
-		return m.publish(req.Project, entry.Name, req.Access, req.Limit)
+		return m.publish(req.Project, name, req.Access, req.Limit)
 	case "change-limit":
-		return m.changeLimit(req.Project, entry.Name, req.Limit)
+		return m.changeLimit(req.Project, name, req.Limit)
 	case "restore-routing":
-		return m.restoreRouting(req.Project, entry.Name, true)
+		return m.restoreRouting(req.Project, name, true)
 	case "change-access":
 		m.Target = "who can use the published MaaS models"
 		return m.changeAccess(req.Access)
@@ -226,7 +238,7 @@ func RunMaaSAnnotated(c *kube.Client, req types.MaaSRequest, annotations map[str
 		m.Target = "the MaaS database"
 		return m.changeDatabase(req.Database)
 	}
-	return m.unpublish(req.Project, entry.Name, true)
+	return m.unpublish(req.Project, name, true)
 }
 
 // TeardownMaaSPlatform removes the MaaS platform this tool set up (Clean up
