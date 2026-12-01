@@ -224,3 +224,31 @@ func TestMaaSSubscriptionChanges_SayWhatAFailedWriteLeft(t *testing.T) {
 		}
 	}
 }
+
+// rc.2 M1: while the Connectivity Link part offers no Upgrade Connectivity
+// Link (here its Subscription approves by hand), neither its warning nor
+// Publish's refusal names that action: a cluster-admin upgrades it, and
+// they say why.
+func TestRHCLWarning_NamesTheUpgradeOnlyWhenOffered(t *testing.T) {
+	const why = "A cluster-admin upgrades it: Subscription kuadrant-system/kuadrant-operator approves InstallPlans by hand (Manual)"
+	mc := maasClusterWithModel(t)
+	newFakeOLMSim(mc.f).installed("rhcl-operator", "kuadrant-system", "kuadrant-operator", "stable", "1.4.3")
+	ensureMap(mc.f.get("/apis/operators.coreos.com/v1alpha1/namespaces/kuadrant-system/subscriptions/kuadrant-operator"), "spec")["installPlanApproval"] = "Manual"
+	markModelReady(mc)
+	st, err := GetMaaSStatus(mc.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := maasPart(t, st, "rhcl")
+	if len(p.Actions) != 0 || strings.Contains(p.Warning, "Upgrade Connectivity Link") || !strings.Contains(p.Warning, why) {
+		t.Fatalf("part = %+v", p)
+	}
+	mc.f.putJSON("/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions/premium", `{"spec":{"priority":10}}`)
+	row := maasRow(t, mc).SetupBlockedReason
+	if strings.Contains(row, "Upgrade Connectivity Link") || !strings.Contains(row, why) {
+		t.Fatalf("row reason = %q", row)
+	}
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); res.Success || res.Message != row+" Nothing was changed." {
+		t.Fatalf("publish = %+v, want %q", res, row)
+	}
+}

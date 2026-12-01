@@ -660,8 +660,9 @@ func maasTeardownRefusal(rec MaaSRecord, dsc maasDSC, owned int) (why, note, cod
 // rhclSeveralSubscriptionsReason is why Publish refuses below the docs'
 // Connectivity Link minimum while others' subscriptions exist (others),
 // in the run and on the MaaS rows (maasStatusRun.rhclPublishBlocked).
-func rhclSeveralSubscriptionsReason(others []maasSubscriptionListed, version string) string {
-	return fmt.Sprintf("MaaS already has other subscriptions (%s), and with this tool's a signed-in user would have two or more. On Connectivity Link %s such a caller can hang (the MaaS docs ask for %s or later), so this tool does not publish until it is upgraded: Upgrade Connectivity Link on the MaaS tab does it.", strings.Join(maasSubscriptionNames(others), ", "), version, rhclDocsMinimum)
+// noUpgrade is why Upgrade Connectivity Link is not offered (RHCLWarning).
+func rhclSeveralSubscriptionsReason(others []maasSubscriptionListed, version, noUpgrade string) string {
+	return fmt.Sprintf("MaaS already has other subscriptions (%s), and with this tool's a signed-in user would have two or more. On Connectivity Link %s such a caller can hang (the MaaS docs ask for %s or later), so this tool does not publish until it is upgraded: %s", strings.Join(maasSubscriptionNames(others), ", "), version, rhclDocsMinimum, rhclUpgradeWho(noUpgrade, "Upgrade Connectivity Link on the MaaS tab does it."))
 }
 
 // maasOthersReason is why Clean up MaaS refuses while others use MaaS
@@ -1122,7 +1123,7 @@ func (m *Run) publishCheckPlatform(pl *maasPublish, limitReq *types.MaaSLimit) (
 		return m.Fail("check", fmt.Sprintf("Cannot read the installed operators, so this tool cannot check Connectivity Link's version; nothing was changed: %v.", err), kube.ErrorCodeFromK8sErr(err), "csv read failed")
 	}
 	if envkit.VersionCore(rhcl.Version) == rhclAuthBypassVersion {
-		return m.Fail("check", RHCLWarning(rhcl.Version)+" Nothing was changed.", "prerequisites", "rhcl auth bypass")
+		return m.Fail("check", RHCLWarning(rhcl.Version, rhclUpgradeRefusal(rhcl))+" Nothing was changed.", "prerequisites", "rhcl auth bypass")
 	}
 	// Below the docs' minimum, a caller in two or more subscriptions can
 	// hang: only then do the other subscriptions matter here.
@@ -1132,7 +1133,7 @@ func (m *Run) publishCheckPlatform(pl *maasPublish, limitReq *types.MaaSLimit) (
 			return m.Fail("check", fmt.Sprintf("Cannot list the MaaSSubscriptions, so this tool cannot tell whether a signed-in user would have two or more on Connectivity Link %s; nothing was changed: %v.", rhcl.Version, err), kube.ErrorCodeFromK8sErr(err), "subscription list failed")
 		}
 		if len(others) > 0 {
-			return m.Fail("check", rhclSeveralSubscriptionsReason(others, rhcl.Version)+" Nothing was changed.", "prerequisites", "rhcl too old for several subscriptions")
+			return m.Fail("check", rhclSeveralSubscriptionsReason(others, rhcl.Version, rhclUpgradeRefusal(rhcl))+" Nothing was changed.", "prerequisites", "rhcl too old for several subscriptions")
 		}
 	}
 	infra, err := MaaSInfraNamespace(c)

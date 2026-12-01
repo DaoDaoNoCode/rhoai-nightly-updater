@@ -730,6 +730,13 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The Connectivity Link warning names Upgrade Connectivity Link only when
+  the tab offers it.** Below the MaaS docs' minimum, the warning (and
+  Publish's refusal) said "Upgrade Connectivity Link does it" also when the
+  part offered no such action (a Subscription that approves by hand, is
+  managed by Argo CD, is not named as the docs name it, or a catalog whose
+  channels cannot be read). They now say that a cluster-admin upgrades it,
+  and why this tool does not.
 - **MaaS Change limit, Change who can use them and Set to the lowest
   priority no longer claim "unchanged" after a write that may have been
   applied.** When the write of this tool's subscription failed without an

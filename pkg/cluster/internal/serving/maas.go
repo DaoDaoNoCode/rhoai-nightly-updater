@@ -679,15 +679,26 @@ func rhclBelowMinimum(version string) bool {
 // "RHOAI 3.6 — use RHCL v1.5"; 1.4.x can hang callers,
 // Kuadrant/wasm-shim#425), and 1.4.0 bypasses gateway authentication
 // (rhclAuthBypassVersion). Upgrade Connectivity Link (upgradeRHCL) finds
-// OLM's path in the catalog and takes it.
-func RHCLWarning(version string) string {
+// OLM's path in the catalog and takes it; noUpgrade is why the MaaS tab
+// does not offer it ("" when it does: rhclUpgradeOffer's why), and the
+// warning then says that a cluster-admin upgrades it, and why.
+func RHCLWarning(version, noUpgrade string) string {
 	switch {
 	case !rhclBelowMinimum(version):
 		return ""
 	case envkit.VersionCore(version) == rhclAuthBypassVersion:
-		return fmt.Sprintf("Red Hat Connectivity Link %s silently lets requests past the gateway's authentication (the MaaS docs' prerequisites: \"RHCL v1.4.0 contains a Wasm shim bug that silently bypasses gateway authentication\"). This tool publishes nothing until it is upgraded: Upgrade Connectivity Link does it.", version)
+		return fmt.Sprintf("Red Hat Connectivity Link %s silently lets requests past the gateway's authentication (the MaaS docs' prerequisites: \"RHCL v1.4.0 contains a Wasm shim bug that silently bypasses gateway authentication\"). This tool publishes nothing until it is upgraded: %s", version, rhclUpgradeWho(noUpgrade, "Upgrade Connectivity Link does it."))
 	}
-	return fmt.Sprintf("Red Hat Connectivity Link %s is installed; the MaaS docs ask for %s or later: on 1.4.x a caller with two or more subscriptions can hang. MaaS works for a single subscription meanwhile. Upgrade Connectivity Link takes the upgrade path OLM offers, one channel at a time, and sets up Authorino TLS again afterwards.", version, rhclDocsMinimum)
+	return fmt.Sprintf("Red Hat Connectivity Link %s is installed; the MaaS docs ask for %s or later: on 1.4.x a caller with two or more subscriptions can hang. MaaS works for a single subscription meanwhile. %s", version, rhclDocsMinimum, rhclUpgradeWho(noUpgrade, "Upgrade Connectivity Link takes the upgrade path OLM offers, one channel at a time, and sets up Authorino TLS again afterwards."))
+}
+
+// rhclUpgradeWho says who upgrades Connectivity Link: offered, the
+// action's words; else a cluster-admin, and why this tool does not.
+func rhclUpgradeWho(noUpgrade, offered string) string {
+	if noUpgrade == "" {
+		return offered
+	}
+	return "A cluster-admin upgrades it: " + noUpgrade
 }
 
 // maasObjectPath is the path of a platform object this tool reads or
@@ -1415,9 +1426,13 @@ type maasStatusRun struct {
 	// subs are others' MaaSSubscriptions, listed at most once (subsRead)
 	// while it is below the docs' minimum.
 	rhclVersion string
-	subs        []maasSubscriptionListed
-	subsErr     error
-	subsRead    bool
+	// rhclNoUpgrade is why the Connectivity Link part does not offer
+	// Upgrade Connectivity Link ("" when it does, or is not below the
+	// minimum).
+	rhclNoUpgrade string
+	subs          []maasSubscriptionListed
+	subsErr       error
+	subsRead      bool
 }
 
 // rhclPublishBlocked is why Publish refuses every model now because of
@@ -1435,7 +1450,7 @@ func (r *maasStatusRun) rhclPublishBlocked() string {
 	if r.subsErr != nil || len(r.subs) == 0 {
 		return ""
 	}
-	return rhclSeveralSubscriptionsReason(r.subs, r.rhclVersion)
+	return rhclSeveralSubscriptionsReason(r.subs, r.rhclVersion, r.rhclNoUpgrade)
 }
 
 // foreignObjects is ForeignMaaSObjects, listed once for this read.
@@ -1513,21 +1528,26 @@ func (r *maasStatusRun) statusRHCL() (rhcl, cnpg envkit.OperatorState, cnpgReadE
 		if rhcl.Sub != nil {
 			where = fmt.Sprintf("Subscription %s/%s, channel %s", rhcl.Sub.Metadata.Namespace, rhcl.Sub.Metadata.Name, kube.FirstNonEmpty(rhcl.Sub.Spec.Channel, "not set"))
 		}
-		switch {
-		case envkit.VersionCore(rhcl.Version) == rhclAuthBypassVersion:
-			rhclPart.State, rhclPart.Message = "problem", fmt.Sprintf("Version %s (%s). ", rhcl.Version, where)+RHCLWarning(rhcl.Version)
-		case rhcl.Phase != "Succeeded":
-			rhclPart.State, rhclPart.Message = "waiting", fmt.Sprintf("Version %s is being installed (%s; CSV %s)", rhcl.Version, where, kube.FirstNonEmpty(rhcl.Phase, "pending"))
-		default:
-			rhclPart.State, rhclPart.Message = "ready", fmt.Sprintf("Version %s runs (%s)", rhcl.Version, where)
-			rhclPart.Warning = RHCLWarning(rhcl.Version)
-		}
+		// What the warnings say of the upgrade follows whether the part
+		// offers it.
+		noUpgrade := ""
 		if rhclBelowMinimum(rhcl.Version) {
-			action, cmds := rhclUpgradeOffer(c, rhcl)
+			action, cmds, why := rhclUpgradeOffer(c, rhcl)
 			if action != nil {
 				rhclPart.Actions = append(rhclPart.Actions, *action)
 			}
 			rhclPart.Commands = cmds
+			noUpgrade = why
+		}
+		r.rhclNoUpgrade = noUpgrade
+		switch {
+		case envkit.VersionCore(rhcl.Version) == rhclAuthBypassVersion:
+			rhclPart.State, rhclPart.Message = "problem", fmt.Sprintf("Version %s (%s). ", rhcl.Version, where)+RHCLWarning(rhcl.Version, noUpgrade)
+		case rhcl.Phase != "Succeeded":
+			rhclPart.State, rhclPart.Message = "waiting", fmt.Sprintf("Version %s is being installed (%s; CSV %s)", rhcl.Version, where, kube.FirstNonEmpty(rhcl.Phase, "pending"))
+		default:
+			rhclPart.State, rhclPart.Message = "ready", fmt.Sprintf("Version %s runs (%s)", rhcl.Version, where)
+			rhclPart.Warning = RHCLWarning(rhcl.Version, noUpgrade)
 		}
 		if action, note, cmd := rhclDenyOffer(rhcl); note != "" {
 			if action != nil {
