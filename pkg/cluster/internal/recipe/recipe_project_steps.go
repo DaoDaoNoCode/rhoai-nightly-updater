@@ -1127,13 +1127,27 @@ func unreadableSamples(st *types.MLflowSamplesStatus, ids []string) string {
 	return fmt.Sprintf("Cannot read %s in MLflow now, so whether the run's samples are still there cannot be told. Nothing was removed; Clean up again tries again.", strings.Join(names, ", "))
 }
 
+// samplesUnreachableNote is a Clean up's sample data step skipped while
+// MLflow is not deployed, and samplesUnreachableReason its preview's why.
+// MLflow's own volume is owned by its CR and garbage-collected with it.
+const (
+	samplesUnreachableNote   = "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Data MLflow kept on its own volume was deleted with it. Nothing was removed here."
+	samplesUnreachableReason = "cannot be reached while MLflow is not deployed; skipped"
+)
+
 // checkRemoveSamples: none of the samples the run added is left as it
 // added it → done (with why any are left unchanged). Otherwise not done,
 // its reason saying what is left unchanged.
 func checkRemoveSamples(project string, ids []string, identities map[string]string) checkFunc {
 	return func(c *kube.Client, _ *State) (Check, error) {
 		st, err := projectSamples(c, project)
-		if err != nil || !st.Available {
+		switch {
+		case err == nil && !st.Available && st.NotDeployed:
+			// No MLflow on the cluster (its CR read answered NotFound): the
+			// samples cannot be reached, so the step is skipped, saying so,
+			// and Clean up goes on. Every other reason stops it (Run).
+			return Check{Done: true, Reason: samplesUnreachableReason, Note: samplesUnreachableNote}, nil
+		case err != nil || !st.Available:
 			return Check{}, err
 		}
 		if msg := unreadableSamples(st, ids); msg != "" {

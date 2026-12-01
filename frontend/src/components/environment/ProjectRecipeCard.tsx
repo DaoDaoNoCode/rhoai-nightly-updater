@@ -61,6 +61,8 @@ export interface StepBlock {
   checking?: boolean;
   /** Reads it again, for a read that failed (Try again, as the part below offers). */
   retry?: () => void;
+  /** Clean up skips the part's removal in this state (it cannot be reached; MLflow is not deployed) instead of stopping at it. */
+  cleanupSkips?: boolean;
 }
 
 /** What the last run is now, for its label and its outcome. */
@@ -435,7 +437,7 @@ export const ProjectRecipeCard: React.FC<{
   }) : [];
   // Clean up removes MLflow sample data first (the steps in reverse): while it cannot, the clean-up would stop there and remove nothing.
   const samplesBlock = blocked["mlflow-samples"];
-  const cleanupBlocked = canCleanup && (status.cleanup ?? []).includes("mlflow-samples") && samplesBlock && !samplesBlock.checking
+  const cleanupBlocked = canCleanup && (status.cleanup ?? []).includes("mlflow-samples") && samplesBlock && !samplesBlock.checking && !samplesBlock.cleanupSkips
     ? `Clean up cannot remove ${partTitleOf("mlflow-samples")} now. ${samplesBlock.short} Clean up starts with it, so it would remove nothing.`
     : null;
   const phase = run ? phaseOf(status, run) : null;

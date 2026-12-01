@@ -650,7 +650,7 @@ function recipePlaygroundBlocked(read: ProjectRead<PlaygroundStatus>, project: s
 function recipeSamplesBlocked(read: ProjectRead<MLflowSamplesStatus>, project: string): StepBlock | null {
   const samples = read.data;
   if (!samples || samples.project !== project) return unreadBlock(read, { short: "Checking whether MLflow is available." }, "whether MLflow is available");
-  return samples.available ? null : { short: samples.reason || "MLflow is not available." };
+  return samples.available ? null : { short: samples.reason || "MLflow is not available.", ...(samples.notDeployed ? { cleanupSkips: true } : {}) };
 }
 
 const PlaygroundPart: React.FC<{ project: string; read: ProjectRead<PlaygroundStatus>; busy: boolean; start: StartAction; recipe?: PartRecipe | null }> = ({ project, read, busy, start, recipe }) => {

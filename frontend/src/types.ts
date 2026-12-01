@@ -657,6 +657,8 @@ export interface SampleStatus {
 
 /** GET /api/resources/samples/mlflow?project=. */
 export interface MLflowSamplesStatus {
+  /** MLflow is not deployed on the cluster (its CR read answered NotFound), not merely unavailable: a project recipe's Clean up skips the run's sample data then. */
+  notDeployed?: boolean;
   project: string;
   /** False while MLflow is not deployed, not ready or has no address; reason says which. */
   available: boolean;

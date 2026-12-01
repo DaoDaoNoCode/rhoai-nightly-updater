@@ -704,7 +704,7 @@ async function maasStream(req, res) {
 function mlflowSamplesOf(project) {
   const m = world.resources.mlflow;
   // A user who is not a cluster-admin gets the reason in their words (pkg/cluster/internal/mlflow UserSampleReason).
-  if (!m?.deployed) return { project, available: false, reason: world.role === "user" ? "MLflow is not deployed on this cluster. A cluster-admin sets it up." : "MLflow is not deployed. Set it up first.", samples: [] };
+  if (!m?.deployed) return { project, available: false, notDeployed: true, reason: world.role === "user" ? "MLflow is not deployed on this cluster. A cluster-admin sets it up." : "MLflow is not deployed. Set it up first.", samples: [] };
   if (!m.ready) return { project, available: false, reason: "MLflow is not ready.", samples: [] };
   return world.samples.mlflow[project] ?? F.mlflowSamples(project);
 }

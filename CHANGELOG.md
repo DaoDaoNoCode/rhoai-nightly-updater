@@ -730,6 +730,19 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A project recipe's Clean up finishes while MLflow is not deployed
+  (rc.2).** A run that added MLflow sample data could not be cleaned up once
+  MLflow was removed from the cluster: Clean up starts with the sample data,
+  stopped there and removed nothing, by anyone. When MLflow is not deployed
+  (its CR read succeeded and found none), Clean up now skips the sample data
+  with "MLflow is not deployed on this cluster, so this run's sample data
+  cannot be reached and was not checked. Data MLflow kept on its own volume
+  was deleted with it. Nothing was removed here.", writes the same line to
+  the activity log, and removes the other parts; its preview lists the
+  sample data as "cannot be reached while MLflow is not deployed; skipped".
+  MLflow that is not ready, being deleted, without an address, or that
+  cannot be read still stops Clean up before anything is removed, and Clean
+  up stays disabled then.
 - **A project recipe's Resume and Clean up are offered only when they can
   run, and MLflow's reasons are worded for the user (rc.2).** Resume was
   offered while the user could no longer run a step of the run (Resume
