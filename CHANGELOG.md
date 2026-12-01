@@ -730,6 +730,13 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The model registry tab no longer offers Set up while the cluster does
+  not serve the ModelRegistry API.** Right after the component is enabled,
+  the API can be missing for a while; the status read took the 404 for "no
+  registry" and offered Set up, which then refused. The read now checks the
+  API group's discovery document when it finds no registry and, when the
+  API is not served, gives Set up's own reason, which disables Set up. A
+  discovery read that fails gives no reason.
 - **Old-storage messages name the action the page has.** Messages of the
   old storage's removal said "Run Remove old storage again", but the
   Storage tab's action is Delete old storage; they now say so.
