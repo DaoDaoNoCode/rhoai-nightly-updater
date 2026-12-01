@@ -730,6 +730,13 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Recreate with the standard name waits for the S3 storage, as Set up
+  does.** A pipeline server with the earlier name (`nightly-dspa`) offered
+  Recreate with the standard name while the S3 storage was not ready, the
+  data of an earlier version still waited for Migrate storage, or the
+  storage was not secured; the run refused each time before deleting
+  anything. The link is now disabled in those states, and the alert says
+  why with the same words as Set up.
 - **Migrate storage is not offered while the old storage's server does not
   run.** With the earlier version's SeaweedFS or MinIO in namespace `minio`
   stopped (or gone), the S3 storage tab offered Migrate storage, which then

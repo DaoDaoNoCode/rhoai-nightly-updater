@@ -45,6 +45,7 @@ import {
   pipelineServerIn,
   pipelineServerStatus,
   pipelineServerUnmanaged,
+  storageNotReadyReason,
 } from "./featureState";
 
 export { READ_ONLY_SETUP } from "./FeatureLayout";
@@ -180,6 +181,9 @@ const PipelineServerPart: React.FC<PipelinesTabProps> = ({ status, project, busy
   const old = !!server && (legacy?.usedBy ?? []).includes(`${server.namespace}/${server.name}`);
   const storageReady = !!status.minio?.ready || (old && !!legacy?.ready);
   const managed = !!server && server.managedByTool !== false;
+  // Recreate sets up the new server on the S3 storage: it refuses, before deleting anything, while that storage
+  // is not ready or not secured, as Set up does.
+  const recreateReason = baseReason ?? storageNotReadyReason(status.minio, legacy, busy.migrating, status.s3Keys);
   const menu: PartMenuItem[] = managed && !readOnly && !isTerminating(server)
     ? [{ key: "delete", label: "Delete pipeline server", onClick: () => setPending({ kind: "teardown-pipeline-server", project, name: server!.name, ...(server!.unrecorded ? { unrecorded: true, uid: server!.uid } : {}), ...connectionWorkbenchesOf(server!) }), disabledReason: baseReason ?? server!.teardownBlockedReason ?? null, isDanger: true }]
     : [];
@@ -194,12 +198,12 @@ const PipelineServerPart: React.FC<PipelinesTabProps> = ({ status, project, busy
           : <Content component="p">Not set up in {project} yet. Set up creates one that keeps its artifacts in the S3 storage.</Content>}
       {server && managed && server.nonStandardName && !isTerminating(server) && (
         <Alert variant="warning" isInline component="div" title="Workbench pipelines don't work with this pipeline server"
-          actionLinks={!readOnly ? <AlertActionLink onClick={() => setPending({ kind: "recreate-pipeline-server", project, name: server.name ?? PREVIOUS_DSPA_NAME, ...(server.unrecorded ? { unrecorded: true, uid: server.uid } : {}), ...connectionWorkbenchesOf(server) })} isDisabled={!!baseReason}>Recreate with the standard name</AlertActionLink> : undefined}>
+          actionLinks={!readOnly ? <AlertActionLink onClick={() => setPending({ kind: "recreate-pipeline-server", project, name: server.name ?? PREVIOUS_DSPA_NAME, ...(server.unrecorded ? { unrecorded: true, uid: server.uid } : {}), ...connectionWorkbenchesOf(server) })} isDisabled={!!recreateReason}>Recreate with the standard name</AlertActionLink> : undefined}>
           <Content component="p">
             An earlier version of this tool named it <code>{server.name ?? PREVIOUS_DSPA_NAME}</code>. Workbenches find their pipeline server only under the name <code>{DSPA_NAME}</code>, so Elyra pipelines from a workbench in {project} can&apos;t use it. The dashboard&apos;s pipelines pages and the KFP SDK work as they are.
           </Content>
           <Content component="p">
-            {readOnly ? "A cluster-admin can recreate it with the standard name." : <>Recreate with the standard name deletes it, with its run history, and creates <code>{DSPA_NAME}</code> in its place.{baseReason ? ` Not available now: ${baseReason}` : ""}</>}
+            {readOnly ? "A cluster-admin can recreate it with the standard name." : <>Recreate with the standard name deletes it, with its run history, and creates <code>{DSPA_NAME}</code> in its place.{recreateReason ? ` Not available now: ${recreateReason}` : ""}</>}
           </Content>
         </Alert>
       )}

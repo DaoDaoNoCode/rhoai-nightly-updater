@@ -63,3 +63,36 @@ describe("A1/B6: Migrate storage while the old storage's server does not run", (
     expect(within(banner).getByText(/keep working on the old storage meanwhile/)).toBeInTheDocument();
   });
 });
+
+describe("A2: Recreate with the standard name needs the S3 storage that Set up needs", () => {
+  const old: ResourceState = { ...dspa, name: "nightly-dspa", nonStandardName: true };
+  const readyMinio: ResourceState = { deployed: true, ready: true, managedByTool: true, namespace: "seaweedfs", message: "Running" };
+  const recreateIn = async () => {
+    const alert = (await screen.findByText(/Workbench pipelines don.t work with this pipeline server/)).closest(".pf-v6-c-alert") as HTMLElement;
+    return { alert, link: within(alert).getByRole("button", { name: "Recreate with the standard name" }) };
+  };
+
+  it("while the data of an earlier version waits for Migrate storage", async () => {
+    stubApi({ "/api/resources/status": statusOf({ minio: { ...none, namespace: "seaweedfs", migrationPending: true }, legacyStorage: { ...legacy, usedBy: ["dev/nightly-dspa"] }, pipelineServers: [old] }), "/api/resources/projects": { projects: ["dev"] } });
+    renderAt("/test-resources?tab=pipelines&project=dev");
+    const { alert, link } = await recreateIn();
+    expect(link).toBeDisabled();
+    expect(alert).toHaveTextContent("Not available now: Available once Migrate storage has moved the data of an earlier version to the new storage.");
+  });
+
+  it("while the S3 storage is not secured", async () => {
+    stubApi({ "/api/resources/status": statusOf({ minio: readyMinio, s3Keys: { secured: false, iamOn: false, needsSecuring: true }, pipelineServers: [old] }), "/api/resources/projects": { projects: ["dev"] } });
+    renderAt("/test-resources?tab=pipelines&project=dev");
+    const { alert, link } = await recreateIn();
+    expect(link).toBeDisabled();
+    expect(alert).toHaveTextContent("Not available now: Secure the S3 storage first (S3 storage tab)");
+  });
+
+  it("on ready, secured storage it is offered", async () => {
+    stubApi({ "/api/resources/status": statusOf({ minio: readyMinio, s3Keys: { secured: true, iamOn: true, needsSecuring: false }, pipelineServers: [old] }), "/api/resources/projects": { projects: ["dev"] } });
+    renderAt("/test-resources?tab=pipelines&project=dev");
+    const { alert, link } = await recreateIn();
+    expect(link).toBeEnabled();
+    expect(alert).not.toHaveTextContent("Not available now");
+  });
+});
