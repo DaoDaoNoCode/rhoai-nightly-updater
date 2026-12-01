@@ -588,13 +588,16 @@ func updateDeleteCSV(c *kube.Client, currentCSV types.CSVInfo, recovery *Recover
 		*logs = append(*logs, fmt.Sprintf("OK: InstallPlan %s deleted", ipName))
 	}
 	if currentCSV.Name != "" {
-		if _, err := c.DeleteIfExists(CSVPath(currentCSV.Name)); err != nil {
+		csv, gone, err := recovery.deleteReviewedCSV(c, currentCSV.Name)
+		switch {
+		case errors.Is(err, errReplacedMeanwhile):
+			return fail(reviewedCSVChanged(currentCSV.Name), "conflict")
+		case err != nil:
 			return fail("Cannot delete current CSV: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
-		}
-		recovery.NoteCSVRemoved(currentCSV.Name)
-		gone, err := waitForCSVGone(c, currentCSV.Name)
-		if err != nil {
-			return &types.OperationResponse{Success: false, Message: "Operation stopped while waiting for the current CSV to be deleted", Logs: *logs}, err
+		case !gone:
+			if gone, err = waitForCSVUIDGone(c, csv); err != nil {
+				return &types.OperationResponse{Success: false, Message: "Operation stopped while waiting for the current CSV to be deleted", Logs: *logs}, err
+			}
 		}
 		if gone {
 			*logs = append(*logs, "OK: CSV "+currentCSV.Name+" deleted")
@@ -1260,13 +1263,16 @@ func reinstallRemoveOperator(c *kube.Client, csv types.CSVInfo, recovery *Recove
 	// --- Step 5: delete_csv ---
 	emit(types.UpdateStepEvent{Step: "delete_csv", Status: "running", Message: "Removing current CSV"})
 	if csv.Name != "" {
-		if _, err := c.DeleteIfExists(CSVPath(csv.Name)); err != nil {
+		deleted, gone, err := recovery.deleteReviewedCSV(c, csv.Name)
+		switch {
+		case errors.Is(err, errReplacedMeanwhile):
+			return fail(reviewedCSVChanged(csv.Name), "conflict")
+		case err != nil:
 			return fail("Cannot delete current CSV: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
-		}
-		recovery.NoteCSVRemoved(csv.Name)
-		gone, err := waitForCSVGone(c, csv.Name)
-		if err != nil {
-			return &types.OperationResponse{Success: false, Message: "Operation stopped while waiting for the current CSV to be deleted", Logs: *logs}, err
+		case !gone:
+			if gone, err = waitForCSVUIDGone(c, deleted); err != nil {
+				return &types.OperationResponse{Success: false, Message: "Operation stopped while waiting for the current CSV to be deleted", Logs: *logs}, err
+			}
 		}
 		if gone {
 			*logs = append(*logs, "OK: CSV "+csv.Name+" deleted")
@@ -1761,22 +1767,32 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 	emit(types.UpdateStepEvent{Step: "delete_subscription", Status: "success", Message: "Subscription deleted"})
 
 	// --- Step 5: delete_csv ---
+	var deletedCSV rhoaiCSV
+	var deletedGone bool
 	if csv.Name == "" {
 		emit(types.UpdateStepEvent{Step: "delete_csv", Status: "skipped", Message: "No current CSV"})
 	} else {
 		emit(types.UpdateStepEvent{Step: "delete_csv", Status: "running", Message: "Deleting CSV to trigger a fresh install"})
 		logs = append(logs, fmt.Sprintf("Deleting CSV %s", csv.Name))
-		if _, csvDelErr := c.DeleteIfExists(CSVPath(csv.Name)); csvDelErr != nil {
+		deleted, gone, csvDelErr := recovery.deleteReviewedCSV(c, csv.Name)
+		switch {
+		case errors.Is(csvDelErr, errReplacedMeanwhile):
+			return fail(reviewedCSVChanged(csv.Name), "conflict")
+		case csvDelErr != nil:
 			return fail(fmt.Sprintf("Failed to delete CSV %s: %v", csv.Name, csvDelErr), kube.ErrorCodeFromK8sErr(csvDelErr))
 		}
-		recovery.NoteCSVRemoved(csv.Name)
+		deletedCSV, deletedGone = deleted, gone
 		emit(types.UpdateStepEvent{Step: "delete_csv", Status: "success", Message: fmt.Sprintf("CSV %s deleted", csv.Name)})
 	}
 
 	// --- Step 6: wait_cleanup ---
 	emit(types.UpdateStepEvent{Step: "wait_cleanup", Status: "running", Message: "Waiting for the CSV to be removed"})
 	if csv.Name != "" {
-		gone, err := waitForCSVGone(c, csv.Name)
+		gone := deletedGone
+		var err error
+		if !gone {
+			gone, err = waitForCSVUIDGone(c, deletedCSV)
+		}
 		if err != nil {
 			return &types.OperationResponse{Success: false, Message: "Operation cancelled while waiting for the CSV to be removed.", Logs: logs}, err
 		}
@@ -1932,6 +1948,24 @@ func CreatePullSecret(c *kube.Client, auth string) (*types.OperationResponse, er
 			ErrorCode: kube.ErrorCodeFromK8sErr(getErr),
 		}, nil
 	}
+	// The update below is bound to the Secret just read. Its uid: an apply
+	// that carries one never creates, so a Secret deleted meanwhile is not
+	// made again from this copy. Its resourceVersion: a change made
+	// meanwhile (another registry's login) fails the write with 409 instead
+	// of being written over by the config merged from this read.
+	var existingMeta kube.ObjectMeta
+	if secretExists {
+		meta, metaErr := kube.ParseObjectMeta(existingBody)
+		if metaErr != nil || meta.UID == "" || meta.ResourceVersion == "" {
+			return &types.OperationResponse{
+				Success:   false,
+				Message:   "Could not read the uid and resourceVersion of the existing pull secret kube-system/additional-pull-secret, so it was not changed",
+				Logs:      logs,
+				ErrorCode: "validation",
+			}, nil
+		}
+		existingMeta = meta
+	}
 
 	dockerConfig := map[string]any{}
 	if secretExists {
@@ -2004,7 +2038,18 @@ func CreatePullSecret(c *kube.Client, auth string) (*types.OperationResponse, er
 
 	if secretExists {
 		logs = append(logs, "Secret already exists, updating")
+		meta := secret["metadata"].(map[string]any)
+		meta["uid"], meta["resourceVersion"] = existingMeta.UID, existingMeta.ResourceVersion
 		_, _, err = c.Apply(secretPath, secret)
+		if kube.IsK8sConflict(err) {
+			return &types.OperationResponse{
+				Success: false,
+				Message: "The pull secret kube-system/additional-pull-secret was changed or deleted after it was read, so it was not written: nothing was changed. " +
+					"Try again to add the credential to its current contents (" + redact(err) + ")",
+				Logs:      logs,
+				ErrorCode: "conflict",
+			}, nil
+		}
 		if err != nil {
 			return &types.OperationResponse{
 				Success:   false,

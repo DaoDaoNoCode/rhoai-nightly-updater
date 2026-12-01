@@ -64,9 +64,9 @@ func TestCustomReinstallPinsOldBuildAndSelectsOlderChannel(t *testing.T) {
 				case r.URL.Path == csPath:
 					io.WriteString(w, `{"spec":{"image":"`+image+`"},"status":{"connectionState":{"lastObservedState":"READY"}}}`)
 				case strings.Contains(r.URL.Path, "/clusterserviceversions/"):
-					io.WriteString(w, `{"metadata":{"name":"rhods-operator.3.6.0"},"spec":{"version":"3.6.0"},"status":{"phase":"Succeeded"}}`)
+					io.WriteString(w, `{"metadata":{"name":"rhods-operator.3.6.0","uid":"uid-csv-3.6.0"},"spec":{"version":"3.6.0"},"status":{"phase":"Succeeded"}}`)
 				case strings.HasSuffix(r.URL.Path, "/clusterserviceversions"):
-					io.WriteString(w, csvListMock("3.6.0").body)
+					io.WriteString(w, `{"items":[{"metadata":{"name":"rhods-operator.3.6.0","uid":"uid-csv-3.6.0"},"spec":{"displayName":"Red Hat OpenShift AI","version":"3.6.0"},"status":{"phase":"Succeeded"}}]}`)
 				case strings.HasSuffix(r.URL.Path, "/packagemanifests"):
 					io.WriteString(w, `{"items":[{"metadata":{"name":"rhods-operator"},"status":{"packageName":"rhods-operator","catalogSource":"`+strings.TrimPrefix(r.URL.Query().Get("labelSelector"), "catalog=")+`","catalogSourceNamespace":"`+rhoai.CatalogNS+`","channels":[{"name":"stable-3.6","currentCSV":"rhods-operator.v3.6.0"},{"name":"stable-3.3","currentCSV":"rhods-operator.v3.3.0"},{"name":"beta","currentCSV":"rhods-operator.v3.3.0-ea.1"}]}}]}`)
 				default:

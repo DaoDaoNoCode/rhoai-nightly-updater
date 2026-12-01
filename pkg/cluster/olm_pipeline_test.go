@@ -950,6 +950,35 @@ func TestManualApproval_OnlyTheConfirmedCSV(t *testing.T) {
 	}
 }
 
+// The approval is bound to the InstallPlan the tool checked: a plan that
+// OLM recreated under the same name for another CSV between the check and
+// the approval is read and checked again, never approved unchecked.
+func TestManualApproval_BoundToThePlanItChecked(t *testing.T) {
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"installPlanApproval": "Manual"})
+	ipPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, "install-new")
+	f.onSubscribe = func(f *fakeOLM, _ map[string]any) {
+		f.installPlans["install-new"] = map[string]any{"spec": map[string]any{"approved": false, "clusterServiceVersionNames": []any{"rhods-operator.3.6.0"}}, "status": map[string]any{"phase": "RequiresApproval"}}
+		f.sub["status"] = map[string]any{"currentCSV": "rhods-operator.3.6.0", "installPlanRef": map[string]any{"name": "install-new"}}
+	}
+	f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPatch && r.URL.Path == ipPath && installPlanRV(f.installPlans["install-new"]) == "1" {
+			// Recreated for another CSV just before the approval arrives.
+			f.installPlans["install-new"] = map[string]any{"metadata": map[string]any{"resourceVersion": "7"},
+				"spec": map[string]any{"approved": false, "clusterServiceVersionNames": []any{"rhods-operator.3.7.0"}}, "status": map[string]any{"phase": "RequiresApproval"}}
+		}
+		return false
+	}
+	r, _ := operator.UpdateStream(f.client(context.Background()), testNightlyImage, func(UpdateStepEvent) {})
+	if r == nil || r.Success || r.ErrorCode != "approval_required" || !strings.Contains(r.Message, "rhods-operator.3.7.0") {
+		t.Fatalf("result = %+v", r)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ip := f.installPlans["install-new"]; ip != nil && ip["spec"].(map[string]any)["approved"] == true {
+		t.Fatalf("approved an InstallPlan whose CSVs were not checked: %v", ip)
+	}
+}
+
 // R5-F3: with Automatic approval, Refresh would install the channel head;
 // when that is not the installed CSV, it refuses before changing anything.
 func TestRefresh_RefusesWhenTheChannelHeadMoved(t *testing.T) {

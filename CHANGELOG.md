@@ -730,6 +730,37 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The automatic restore no longer writes over a Subscription or catalog
+  someone else created while it ran.** After a failed Update or Install a
+  different build, the restore re-applied the previous Subscription with a
+  forced server-side apply that matched any object of the name: one an
+  administrator or an Argo CD sync recreated while the restore waited for the
+  attempt's CSVs to go got the previous channel, source and startingCSV, and
+  the message said "restored". The restore now reads the Subscription right
+  before its write: with none there it creates the previous one (a create the
+  API server refuses when one appeared since), the one it could not delete
+  gets an apply bound to its uid and resourceVersion, and any other is left as
+  it is and reported. The nightly CatalogSource that Install a different build
+  deleted is put back the same way, and one created meanwhile is left alone
+  and reported instead of getting the previous image.
+- **Saving the pull secret no longer drops a change made at the same time.**
+  Saving it read `kube-system/additional-pull-secret`, merged the quay.io/rhoai
+  login and force-applied the whole config, so a registry login
+  another writer changed in between was lost, and a Secret deleted in between
+  was created again. The write now carries the uid and resourceVersion it
+  read: a change made meanwhile fails it with a conflict that says so, and
+  nothing is written.
+- **Update, Install a different build and Refresh delete only the CSV they
+  checked.** The installed CSV was deleted by name, so another build of the
+  same version installed meanwhile (same CSV name) was deleted unchecked. The
+  delete is now bound to the CSV's UID recorded before the first change; a
+  replacement is left in place, by the operation and by its restore, and the
+  operation stops and says so.
+- **Manual InstallPlan approval is bound to the plan that was checked.** The
+  approval now carries the plan's resourceVersion, so a plan OLM recreated
+  under the same name (for another CSV) between the check and the approval is
+  read and checked again instead of being approved.
+
 - **Deploy a model and the recipe's Model step are off while a model's setup
   would refuse.** A project's capabilities checked only that KServe is
   turned on, so both looked allowed while KServe had not run its dependency

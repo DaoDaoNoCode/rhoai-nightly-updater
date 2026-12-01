@@ -21,7 +21,7 @@ import (
 )
 
 // succeededCSV is the CSV the simulated OLM reports after installing.
-const succeededCSV = `{"metadata":{"name":"rhods-operator.v3.5.0"},"spec":{"displayName":"Red Hat OpenShift AI","version":"3.5.0"},"status":{"phase":"Succeeded"}}`
+const succeededCSV = `{"metadata":{"name":"rhods-operator.v3.5.0","uid":"uid-csv-3.5.0"},"spec":{"displayName":"Red Hat OpenShift AI","version":"3.5.0"},"status":{"phase":"Succeeded"}}`
 
 type mockResponse struct {
 	body       string
@@ -712,6 +712,7 @@ func TestCreatePullSecret_AcceptsValidAuth(t *testing.T) {
 	secretData := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
+		"metadata":   map[string]any{"name": "additional-pull-secret", "namespace": "kube-system", "uid": "uid-pull-secret", "resourceVersion": "1"},
 		"data": map[string]any{
 			".dockerconfigjson": dockerConfigB64,
 		},
@@ -798,7 +799,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -991,7 +992,7 @@ func TestReinstall_StableCSVSucceeded(t *testing.T) {
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -1041,7 +1042,7 @@ func TestReinstall_NightlyCatalogAndChannel(t *testing.T) {
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -1158,7 +1159,7 @@ func buildRefreshMocks() (map[string]mockResponse, map[string]string) {
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -1280,7 +1281,7 @@ func TestRefreshOperator_RetriesSubscriptionCreation(t *testing.T) {
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
@@ -1424,6 +1425,7 @@ func TestRefreshOperator_ContextCancellation(t *testing.T) {
 	defer cancel()
 	var mu sync.Mutex
 	var recs []requestRecord
+	csvGone := false
 	catalogState := &appliedCatalog{}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if dashboardOperatorAbsent(w, r) {
@@ -1432,8 +1434,24 @@ func TestRefreshOperator_ContextCancellation(t *testing.T) {
 		mu.Lock()
 		recs = append(recs, requestRecord{Method: r.Method, Path: r.URL.Path})
 		mu.Unlock()
+		mu.Lock()
 		if r.Method == "DELETE" && r.URL.Path == paths["csvDelete"] {
+			csvGone = true
 			cancel()
+		}
+		gone := csvGone
+		mu.Unlock()
+		// The deleted CSV is gone, whether or not its DELETE's answer
+		// arrives before the cancellation.
+		if gone && r.Method == "GET" && (r.URL.Path == paths["csvDelete"] || r.URL.Path == paths["csvList"]) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == paths["csvList"] {
+				w.Write([]byte(`{"items":[]}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"kind":"Status","status":"Failure","reason":"NotFound","code":404}`))
+			return
 		}
 		if catalogState.serve(w, r) {
 			return
@@ -1566,7 +1584,7 @@ func buildUpdateStreamMocks(testImage string) (map[string]mockResponse, map[stri
 	csvResponse := map[string]any{
 		"items": []any{
 			map[string]any{
-				"metadata": map[string]any{"name": "rhods-operator.v3.5.0"},
+				"metadata": map[string]any{"name": "rhods-operator.v3.5.0", "uid": "uid-csv-3.5.0"},
 				"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": "3.5.0"},
 				"status":   map[string]any{"phase": "Succeeded"},
 			},
