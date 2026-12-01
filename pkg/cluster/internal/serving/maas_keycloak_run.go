@@ -726,20 +726,35 @@ func keycloakConnectTenant(m *Run, rec *KeycloakRecord, issuer, next string) *ty
 	return nil
 }
 
+// keycloakDeleteOutcome is what keycloakDelete did with a recorded object.
+type keycloakDeleteOutcome int
+
+const (
+	// keycloakDeleted: this run deleted it.
+	keycloakDeleted keycloakDeleteOutcome = iota
+	// keycloakAlreadyGone: it was not there (or nothing was recorded).
+	keycloakAlreadyGone
+	// keycloakReplaced: another object of that name is there now; kept.
+	keycloakReplaced
+)
+
 // keycloakDelete deletes the object at path when it still has the recorded
-// UID: gone (deleted or not there) or kept (it is another object now).
-func keycloakDelete(c *kube.Client, path, uid string) (gone bool, err error) {
+// UID: deleted, already gone (not there), or kept (it is another object
+// now).
+func keycloakDelete(c *kube.Client, path, uid string) (keycloakDeleteOutcome, error) {
 	if uid == "" {
-		return true, nil
+		return keycloakAlreadyGone, nil
 	}
-	_, err = kube.DeleteWithUID(c, path, uid)
+	_, err := kube.DeleteWithUID(c, path, uid)
 	switch {
-	case err == nil, kube.IsK8sNotFound(err):
-		return true, nil
+	case err == nil:
+		return keycloakDeleted, nil
+	case kube.IsK8sNotFound(err):
+		return keycloakAlreadyGone, nil
 	case kube.IsK8sConflict(err):
-		return false, nil
+		return keycloakReplaced, nil
 	}
-	return false, err
+	return keycloakReplaced, err
 }
 
 // keycloakTenantRefersTo says whether ten's spec.oidc names the client
@@ -1024,20 +1039,25 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		kept = append(kept, "Secret "+rec.TenantNamespace+"/"+keycloakTenantSecret+", which the tenant's spec.oidc still names")
 		m.Step("keycloak-tenant-secret", "skipped", "Kept: the tenant's spec.oidc still names it")
 	default:
-		gone, err := keycloakDelete(c, rhoai.NamespacedPath("v1", "secrets", rec.TenantNamespace, keycloakTenantSecret), rec.TenantSecretUID)
-		if err != nil {
-			return m.Fail("keycloak-tenant-secret", "Cannot delete Secret "+rec.TenantNamespace+"/"+keycloakTenantSecret+": "+err.Error()+". "+next, keycloakCode(err), "tenant secret delete failed")
-		}
-		if !gone {
-			kept = append(kept, "Secret "+rec.TenantNamespace+"/"+keycloakTenantSecret+" (another object of that name now)")
-		}
 		desc := "Secret " + rec.TenantNamespace + "/" + keycloakTenantSecret
+		out, err := keycloakDelete(c, rhoai.NamespacedPath("v1", "secrets", rec.TenantNamespace, keycloakTenantSecret), rec.TenantSecretUID)
+		if err != nil {
+			return m.Fail("keycloak-tenant-secret", "Cannot delete "+desc+": "+err.Error()+". "+next, keycloakCode(err), "tenant secret delete failed")
+		}
+		done := "Deleted " + desc
+		switch out {
+		case keycloakReplaced:
+			kept = append(kept, desc+" (another object of that name now)")
+			done = "Kept " + desc + ": another object of that name is there now"
+		case keycloakAlreadyGone:
+			done = desc + " was already gone"
+		}
 		// The namespace, the UID and the evidence go together.
 		rec.TenantSecretUID, rec.TenantNamespace = "", ""
 		if err := writeKeycloakRecord(c, rec); err != nil {
 			return m.Fail("keycloak-tenant-secret", err.Error(), keycloakCode(err), "record write failed")
 		}
-		m.Step("keycloak-tenant-secret", "success", "Deleted "+desc)
+		m.Step("keycloak-tenant-secret", "success", done)
 	}
 	if res, stop := keycloakStopped(m, "keycloak-server", next); stop {
 		return res, nil
@@ -1050,25 +1070,30 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		return m.Fail("keycloak-server", err.Error()+". "+next, keycloakCode(err), "keycloak api read failed")
 	}
 	// deleted: what this step removed (its recorded object, not one of the
-	// same name made since), for the summaries.
-	var deleted []string
+	// same name made since), for the summaries; alreadyGone: what it
+	// recorded but found gone.
+	var deleted, alreadyGone []string
 	if api != "" {
-		gone, err := keycloakDelete(c, rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, keycloakImportCR), rec.RealmImportUID)
+		out, err := keycloakDelete(c, rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloakrealmimports", KeycloakNamespace, keycloakImportCR), rec.RealmImportUID)
 		if err != nil {
 			return m.Fail("keycloak-server", "Cannot delete KeycloakRealmImport "+keycloakImportCR+": "+err.Error()+". "+next, keycloakCode(err), "import delete failed")
 		}
-		if !gone {
+		switch {
+		case out == keycloakReplaced:
 			kept = append(kept, "KeycloakRealmImport "+KeycloakNamespace+"/"+keycloakImportCR+" (another object of that name now)")
-		} else if rec.RealmImportUID != "" {
+		case rec.RealmImportUID == "":
+		case out == keycloakAlreadyGone:
+			alreadyGone = append(alreadyGone, "KeycloakRealmImport "+keycloakImportCR)
+		default:
 			deleted = append(deleted, "KeycloakRealmImport "+keycloakImportCR)
 		}
 		rec.RealmImportUID = ""
 		if rec.KeycloakUID != "" {
-			gone, err := keycloakDelete(c, rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloaks", KeycloakNamespace, keycloakCRName), rec.KeycloakUID)
+			out, err := keycloakDelete(c, rhoai.NamespacedPath(keycloakGroup+"/"+api, "keycloaks", KeycloakNamespace, keycloakCRName), rec.KeycloakUID)
 			if err != nil {
 				return m.Fail("keycloak-server", "Cannot delete Keycloak "+keycloakCRName+": "+err.Error()+". "+next, keycloakCode(err), "keycloak delete failed")
 			}
-			if gone {
+			if out != keycloakReplaced {
 				uid := rec.KeycloakUID
 				ok, err := keycloakWait(c, keycloakGoneTimeout, func(cc *kube.Client) (bool, error) {
 					k, found, err := readKeycloakCR(cc, api)
@@ -1077,7 +1102,11 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 				if err != nil || !ok {
 					return m.Fail("keycloak-server", fmt.Sprintf("Keycloak %s is still being deleted after %s%s; its database stays until it is gone. %s", keycloakCRName, keycloakGoneTimeout, errSuffixText(err), next), "timeout", "keycloak gone wait")
 				}
-				deleted = append(deleted, "Keycloak "+keycloakCRName)
+				if out == keycloakDeleted {
+					deleted = append(deleted, "Keycloak "+keycloakCRName)
+				} else {
+					alreadyGone = append(alreadyGone, "Keycloak "+keycloakCRName)
+				}
 			} else {
 				kept = append(kept, "Keycloak "+KeycloakNamespace+"/"+keycloakCRName+" (another object of that name now)")
 			}
@@ -1088,22 +1117,26 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		return m.Fail("keycloak-server", err.Error(), keycloakCode(err), "record write failed")
 	}
 	for _, o := range []struct {
-		desc, path string
-		uid        *string
+		name, note, path string
+		uid              *string
 	}{
-		{"StatefulSet " + keycloakDBName + " (its volume goes with it)", rhoai.NamespacedPath("apps/v1", "statefulsets", KeycloakNamespace, keycloakDBName), &rec.DBUID},
-		{"Service " + keycloakDBName, rhoai.NamespacedPath("v1", "services", KeycloakNamespace, keycloakDBName), &rec.DBServiceUID},
-		{"Secret " + keycloakDBSecret, rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, keycloakDBSecret), &rec.DBSecretUID},
-		{"Secret " + keycloakRealmSecret, rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, keycloakRealmSecret), &rec.RealmSecretUID},
+		{"StatefulSet " + keycloakDBName, " (its volume goes with it)", rhoai.NamespacedPath("apps/v1", "statefulsets", KeycloakNamespace, keycloakDBName), &rec.DBUID},
+		{"Service " + keycloakDBName, "", rhoai.NamespacedPath("v1", "services", KeycloakNamespace, keycloakDBName), &rec.DBServiceUID},
+		{"Secret " + keycloakDBSecret, "", rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, keycloakDBSecret), &rec.DBSecretUID},
+		{"Secret " + keycloakRealmSecret, "", rhoai.NamespacedPath("v1", "secrets", KeycloakNamespace, keycloakRealmSecret), &rec.RealmSecretUID},
 	} {
-		gone, err := keycloakDelete(c, o.path, *o.uid)
+		out, err := keycloakDelete(c, o.path, *o.uid)
 		if err != nil {
-			return m.Fail("keycloak-server", "Cannot delete "+o.desc+": "+err.Error()+". "+next, keycloakCode(err), "delete failed")
+			return m.Fail("keycloak-server", "Cannot delete "+o.name+": "+err.Error()+". "+next, keycloakCode(err), "delete failed")
 		}
-		if !gone {
-			kept = append(kept, o.desc+" in "+KeycloakNamespace+" (another object of that name now)")
-		} else if *o.uid != "" {
-			deleted = append(deleted, o.desc)
+		switch {
+		case out == keycloakReplaced:
+			kept = append(kept, o.name+" in "+KeycloakNamespace+" (another object of that name now)")
+		case *o.uid == "":
+		case out == keycloakAlreadyGone:
+			alreadyGone = append(alreadyGone, o.name)
+		default:
+			deleted = append(deleted, o.name+o.note)
 		}
 		*o.uid = ""
 		if err := writeKeycloakRecord(c, rec); err != nil {
@@ -1119,9 +1152,16 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 	if err := writeKeycloakRecord(c, rec); err != nil {
 		return m.Fail("keycloak-server", err.Error(), keycloakCode(err), "record write failed")
 	}
-	removed := "Nothing of Keycloak was left to delete"
+	var removedParts []string
 	if len(deleted) > 0 {
-		removed = "Deleted " + strings.Join(deleted, ", ")
+		removedParts = append(removedParts, "Deleted "+strings.Join(deleted, ", "))
+	}
+	if len(alreadyGone) > 0 {
+		removedParts = append(removedParts, "Already gone: "+strings.Join(alreadyGone, ", "))
+	}
+	removed := "Nothing of Keycloak was left to delete"
+	if len(removedParts) > 0 {
+		removed = strings.Join(removedParts, ". ")
 	}
 	m.Step("keycloak-server", "success", removed)
 	left := "Kept: namespace " + KeycloakNamespace + " with the RHBK operator (like this tool's other prerequisite operators), and the Keycloak CRDs with OLM's ClusterRoles, which OLM always leaves."
@@ -1155,6 +1195,9 @@ func keycloakTeardown(m *Run, req types.KeycloakRequest) (*types.OperationRespon
 		}
 		if len(deleted) > 0 {
 			msg += " Deleted: " + strings.Join(deleted, ", ") + "."
+		}
+		if len(alreadyGone) > 0 {
+			msg += " Already gone: " + strings.Join(alreadyGone, ", ") + "."
 		}
 		msg += " " + left
 		res, _ := m.Fail("keycloak-keys", msg, "keys_unverified", "keys not verified")

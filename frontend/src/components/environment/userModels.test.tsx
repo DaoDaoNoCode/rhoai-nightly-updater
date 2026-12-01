@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 
 import { UserProjectView } from "./UserProjectView";
 import { CLUSTER_ADMIN_MODELS } from "./DeployProjectModel";
+import { CAPABILITY_UNKNOWN } from "./projectActions";
 import { projectStatus, stubUserApi } from "../../test/userFixtures";
 import { jsonResponse } from "../../test/apiStub";
 import { contract } from "../../test/contract";
@@ -13,6 +14,9 @@ import type { CatalogModel, ModelExposures, PlaygroundStatus, ProjectCapabilitie
 // model reached only inside the cluster, without token authentication;
 // Delete of the tool's model. Through the inference gateway or with token
 // authentication a model is a cluster-admin's (the Models tab).
+
+/** A refusal of every model setup in the project (a prerequisite), which the backend sends without per-model answers. */
+const WHOLE_REFUSAL = "Model serving (KServe) is not turned on in this cluster; a cluster-admin turns it on.";
 
 const CATALOG: CatalogModel[] = [
   { name: "smollm2-135m-instruct", displayName: "SmolLM2 135M Instruct (CPU)", uri: "hf://x", cpu: "2", memoryRequest: "4Gi", memory: "5Gi", type: "chat", useCase: "Chat (smoke test)", description: "", args: "", downloadSize: "270 MB" },
@@ -212,6 +216,35 @@ describe("a user's models", () => {
     // The retired model's own row action answers for that model.
     const q25 = (await within(models).findByText("Qwen2.5 0.5B Instruct (CPU)")).closest("tr") as HTMLElement;
     await waitFor(() => expect(within(q25).getByRole("button", { name: "Set up again" })).not.toHaveAttribute("aria-disabled", "true"));
+  });
+
+  it("Deploy a model gives the backend's reason when the whole action is refused without per-model answers", async () => {
+    const caps = contract.capabilitiesUser("team-a");
+    caps.actions["models.setup"] = { ...caps.actions["models.setup"], allowed: false, reason: WHOLE_REFUSAL, code: "prerequisites", targets: undefined };
+    stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: CATALOG }),
+      "/api/resources/projects/capabilities": () => jsonResponse(caps),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const models = await screen.findByRole("region", { name: "Models" });
+    const deploy = await within(models).findByRole("button", { name: "Deploy a model" });
+    expect(await within(models).findByText(WHOLE_REFUSAL)).toBeInTheDocument();
+    expect(deploy).toHaveAttribute("aria-disabled", "true");
+    expect(within(models).queryByText(CAPABILITY_UNKNOWN)).toBeNull();
+  });
+
+  it("keeps Deploy a model off when the action is allowed but no offered model has an answer", async () => {
+    const caps = contract.capabilitiesUser("team-a");
+    caps.actions["models.setup"] = { ...caps.actions["models.setup"], allowed: true, targets: undefined };
+    stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), modelCatalog: CATALOG }),
+      "/api/resources/projects/capabilities": () => jsonResponse(caps),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const models = await screen.findByRole("region", { name: "Models" });
+    const deploy = await within(models).findByRole("button", { name: "Deploy a model" });
+    expect(await within(models).findByText(CAPABILITY_UNKNOWN)).toBeInTheDocument();
+    expect(deploy).toHaveAttribute("aria-disabled", "true");
   });
 
   it("enables each model's Delete by its own answer", async () => {

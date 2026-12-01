@@ -235,8 +235,9 @@ func sampleParts(a *mlflow.SampleAPI, modelID string) (entity, entity, error) {
 // registerSample ensures the registry's sample (findSample), its version and artifact exist
 // (creating each only if absent) and reactivates archived models or versions: a sample of
 // before 5.0.0 is completed or restored, never joined by a second one. say receives a message
-// after each registry call.
-func registerSample(c *kube.Client, address string, say func(string)) error {
+// after each registry call. It returns the name of the model it handled: the current sample's,
+// or the one of before 5.0.0.
+func registerSample(c *kube.Client, address string, say func(string)) (string, error) {
 	a := api(c, address)
 	owner := kube.GetUser(c)
 	if owner == "unknown" {
@@ -245,28 +246,28 @@ func registerSample(c *kube.Client, address string, say func(string)) error {
 	entry, m, found, _, err := findSample(a)
 	name := entry.Name
 	if err != nil {
-		return fmt.Errorf("look up model %s: %w", name, err)
+		return name, fmt.Errorf("look up model %s: %w", name, err)
 	}
 	if !found {
 		if err := send(a, http.MethodPost, "/registered_models", nil, registeredModelBody(owner, entry), &m); err != nil {
-			return fmt.Errorf("register model %s: %w", name, err)
+			return name, fmt.Errorf("register model %s: %w", name, err)
 		}
 		say(fmt.Sprintf("Registered model %s.", name))
 	} else if m.State != "LIVE" {
 		if err := send(a, http.MethodPatch, "/registered_models/"+url.PathEscape(m.ID), nil, map[string]any{"state": "LIVE"}, &m); err != nil {
-			return fmt.Errorf("restore model %s: %w", name, err)
+			return name, fmt.Errorf("restore model %s: %w", name, err)
 		}
 		say(fmt.Sprintf("Model %s was archived; it is live again.", name))
 	} else {
 		say(fmt.Sprintf("Model %s is registered already.", name))
 	}
 	if m.ID == "" {
-		return fmt.Errorf("the registry answered without the id of model %s", name)
+		return name, fmt.Errorf("the registry answered without the id of model %s", name)
 	}
 
 	var versions entityList
 	if err := send(a, http.MethodGet, "/registered_models/"+url.PathEscape(m.ID)+"/versions", url.Values{"name": {sampleVersion}}, nil, &versions); err != nil && !isNotFound(err) {
-		return fmt.Errorf("look up version %s of %s: %w", sampleVersion, name, err)
+		return name, fmt.Errorf("look up version %s of %s: %w", sampleVersion, name, err)
 	}
 	var v entity
 	for _, it := range versions.Items {
@@ -277,41 +278,41 @@ func registerSample(c *kube.Client, address string, say func(string)) error {
 	switch {
 	case v.ID == "":
 		if err := send(a, http.MethodPost, "/registered_models/"+url.PathEscape(m.ID)+"/versions", nil, versionBody(owner, m.ID), &v); err != nil {
-			return fmt.Errorf("register version %s of %s: %w", sampleVersion, name, err)
+			return name, fmt.Errorf("register version %s of %s: %w", sampleVersion, name, err)
 		}
 		say(fmt.Sprintf("Registered version %s.", sampleVersion))
 	case v.State != "LIVE":
 		if err := send(a, http.MethodPatch, "/model_versions/"+url.PathEscape(v.ID), nil, map[string]any{"state": "LIVE"}, &v); err != nil {
-			return fmt.Errorf("restore version %s of %s: %w", sampleVersion, name, err)
+			return name, fmt.Errorf("restore version %s of %s: %w", sampleVersion, name, err)
 		}
 		say(fmt.Sprintf("Version %s was archived; it is live again.", sampleVersion))
 	}
 	if v.ID == "" {
-		return fmt.Errorf("the registry answered without the id of version %s", sampleVersion)
+		return name, fmt.Errorf("the registry answered without the id of version %s", sampleVersion)
 	}
 
 	var artifacts entityList
 	if err := send(a, http.MethodGet, "/model_versions/"+url.PathEscape(v.ID)+"/artifacts", nil, nil, &artifacts); err != nil {
-		return fmt.Errorf("read the artifacts of version %s: %w", sampleVersion, err)
+		return name, fmt.Errorf("read the artifacts of version %s: %w", sampleVersion, err)
 	}
 	for _, it := range artifacts.Items {
 		if it.Name != sampleVersion {
 			continue
 		}
 		if it.State == "" || it.State == "LIVE" {
-			return nil
+			return name, nil
 		}
 		// PATCH model_artifacts/{id} (ModelArtifactUpdate); the type names
 		// which kind of artifact the update is for.
 		if err := send(a, http.MethodPatch, "/model_artifacts/"+url.PathEscape(it.ID), nil, map[string]any{"artifactType": "model-artifact", "state": "LIVE"}, nil); err != nil {
-			return fmt.Errorf("restore the model artifact of version %s: %w", sampleVersion, err)
+			return name, fmt.Errorf("restore the model artifact of version %s: %w", sampleVersion, err)
 		}
 		say("Its model artifact was not live; it is live again.")
-		return nil
+		return name, nil
 	}
 	if err := send(a, http.MethodPost, "/model_versions/"+url.PathEscape(v.ID)+"/artifacts", nil, artifactBody(entry), nil); err != nil {
-		return fmt.Errorf("register the model artifact of version %s: %w", sampleVersion, err)
+		return name, fmt.Errorf("register the model artifact of version %s: %w", sampleVersion, err)
 	}
 	say(fmt.Sprintf("Registered its model artifact (%s).", entry.URI))
-	return nil
+	return name, nil
 }

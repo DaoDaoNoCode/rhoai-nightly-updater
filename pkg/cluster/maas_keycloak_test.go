@@ -727,6 +727,39 @@ func TestKeycloakCleanupDeletesOnlyByRecordedUID(t *testing.T) {
 	}
 }
 
+// An object Set up recorded that is already gone when Clean up runs is
+// said to be already gone, not deleted.
+func TestKeycloakCleanupSaysWhatWasAlreadyGone(t *testing.T) {
+	k := newKCCluster(t)
+	k.setUp(t)
+	k.f.deleteObject(kcDBSvc)
+	k.f.deleteObject(kcTenantSec)
+	res, events := k.run(t, "teardown")
+	if res.ErrorCode != "keys_unverified" || !strings.Contains(res.Message, " Already gone: Service keycloak-db.") {
+		t.Fatalf("teardown: %+v", res)
+	}
+	_, deletedText, _ := strings.Cut(res.Message, " Deleted: ")
+	deletedText, _, _ = strings.Cut(deletedText, ".")
+	if !strings.Contains(deletedText, "StatefulSet keycloak-db") || strings.Contains(deletedText, "Service keycloak-db") {
+		t.Fatalf("deleted summary %q in %s", deletedText, res.Message)
+	}
+	var step, tenantSecret string
+	for _, e := range events {
+		if e.Step == "keycloak-server" && e.Status == "success" {
+			step = e.Message
+		}
+		if e.Step == "keycloak-tenant-secret" && e.Status == "success" {
+			tenantSecret = e.Message
+		}
+	}
+	if !strings.HasSuffix(tenantSecret, "/rhoai-nightly-updater-keycloak-client was already gone") {
+		t.Fatalf("keycloak-tenant-secret step %q", tenantSecret)
+	}
+	if !strings.Contains(step, "Already gone: Service keycloak-db") || strings.Contains(strings.SplitN(step, "Already gone", 2)[0], "Service keycloak-db") {
+		t.Fatalf("keycloak-server step %q", step)
+	}
+}
+
 // Check answers decoded claims next to MaaS's requirements and the models
 // call's status; the token, the passwords and the client secret are not in
 // its answer.

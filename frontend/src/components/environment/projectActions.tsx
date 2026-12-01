@@ -99,6 +99,9 @@ function capabilityOf(value: CapabilitiesValue | null, project: string, action: 
     const choices = target.among.flatMap((n) => (all[n] ? [all[n]] : []));
     if (choices.some((t) => t.allowed)) return { allowed: true, reason: null };
     if (choices[0]) return { allowed: false, reason: choices[0].reason || CAPABILITY_UNKNOWN, code: choices[0].code };
+    // The action refused as a whole (a prerequisite, a running operation, the project being deleted) comes without per-target
+    // answers: its own reason says why. An allowed action without an answer for any choice still refuses (fail closed).
+    if (!cap.allowed) return { allowed: false, reason: cap.reason || CAPABILITY_UNKNOWN, code: cap.code };
     return { allowed: false, reason: target.among.length === 0 ? NO_CHOICE : CAPABILITY_UNKNOWN };
   }
   if (cap.targets && target !== undefined) {
