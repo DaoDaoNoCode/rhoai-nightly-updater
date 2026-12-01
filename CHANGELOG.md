@@ -736,6 +736,12 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Set up again shows the publish step of a model reached through MaaS
+  only.** Set up again (and Use the released image) publishes such a model
+  again when its publication is missing, but the progress dialog listed
+  only the steps of a model reached another way, so the publish step never
+  showed. The dialog now takes how the model is reached from its status and
+  shows the step once the operation runs it.
 - **Delete on the Models tab says when it unpublished the model first.**
   Deleting a model reached through MaaS only unpublishes it first, in the
   same operation, but the final message spoke only of the delete. It now

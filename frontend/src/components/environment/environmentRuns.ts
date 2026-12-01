@@ -177,7 +177,7 @@ export function environmentActions(ctx: EnvironmentActionsContext) {
       setModelsOp(null);
       void fetchResources();
     };
-    follow(spec?.runTitle ?? spec?.title ?? p.kind, modelsSteps(p), (onStep, onDone, onDetach) => streamModels(modelsRequest(op, p),
+    follow(spec?.runTitle ?? spec?.title ?? p.kind, modelsSteps(p, resStatus), (onStep, onDone, onDetach) => streamModels(modelsRequest(op, p),
       onStep, (success, error, apiError) => { end(); onDone(success, error, apiError); }, (reason) => { end(); onDetach(reason); }), op.action === "teardown" || op.action === "disallow" ? "delete" : op.action === "check" ? "change" : "setup");
   };
 
