@@ -146,6 +146,10 @@ func keycloakIsLegacyName(name string) bool {
 	return false
 }
 
+// keycloakLegacyRealmReason is why Set up refuses a realm an earlier build
+// imported (keycloakLegacyRealm), in the run and in the status.
+const keycloakLegacyRealmReason = "The realm was imported by an earlier build of this tool, whose test users are named rnu-kc-<kind> (a name an OpenShift user can also have). Clean up, then set up again."
+
 // keycloakLegacyRealm: the recorded realm was imported by an earlier build,
 // so its test users have the legacy names, or a Clean up of such a realm
 // still has their keys to verify. A record without UserScheme was written

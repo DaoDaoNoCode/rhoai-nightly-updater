@@ -730,6 +730,11 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Finish setting up the test sign-in is not offered for a realm an
+  earlier build imported.** Such a realm (test users named
+  `rnu-kc-<kind>`) is refused by Set up, which asks for a Clean up first,
+  but the MaaS tab still offered to finish setting it up. The status now
+  gives the same reason and the action is disabled with it.
 - **The test sign-in is not offered while MaaS has no access policy.** Right
   after MaaS Set up, with no model published, the MaaS tab offered Set up
   the test sign-in, which then refused ("publish a model through MaaS

@@ -648,6 +648,8 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 
 	switch {
 	case st.SetupBlockedReason != "":
+	case keycloakLegacyRealm(rec):
+		st.SetupBlockedReason = keycloakLegacyRealmReason
 	case !st.TenantReady:
 		st.SetupBlockedReason = "MaaS's tenant is not Ready: " + kube.FirstNonEmpty(st.TenantMessage, "not reported")
 	case st.ForeignOIDC != "":

@@ -1,9 +1,12 @@
 package cluster
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 )
 
 const kcNoAccessPolicyWords = "MaaS adds a sign-in to its gateway only once it has an access policy: publish a model through MaaS first (Models as a Service tab), then Set up again."
@@ -25,4 +28,26 @@ func TestKeycloakStatus_NoAccessPolicyBlocksSetUp(t *testing.T) {
 		t.Fatalf("unreadable: %+v %v", st, err)
 	}
 	k.assertOnlyTheUsersToken(t)
+}
+
+// rc.2 A5: a realm an earlier build imported (no user scheme recorded) is
+// refused by Set up; the status gives the same reason, so "Finish setting
+// up the test sign-in" is not offered as if it could go on.
+func TestKeycloakStatus_LegacyRealmBlocksSetUp(t *testing.T) {
+	const words = "The realm was imported by an earlier build of this tool, whose test users are named rnu-kc-<kind> (a name an OpenShift user can also have). Clean up, then set up again."
+	k := newKCCluster(t)
+	k.setUp(t)
+	rec := k.record(t)
+	rec.UserScheme = ""
+	data, _ := json.Marshal(rec)
+	if err := serving.WriteKeycloakRecordForTest(k.u, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := GetKeycloakStatus(k.u)
+	if err != nil || st.SetupBlockedReason != words {
+		t.Fatalf("status reason = %q %v", st.SetupBlockedReason, err)
+	}
+	if res, _ := k.run(t, "setup"); res.Success || res.ErrorCode != "conflict" || res.Message != words+" Nothing was changed." {
+		t.Fatalf("set up = %+v, want the same refusal", res)
+	}
 }

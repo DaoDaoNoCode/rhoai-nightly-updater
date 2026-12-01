@@ -276,7 +276,7 @@ func keycloakSetup(m *Run) (*types.OperationResponse, error) {
 		return m.Fail("keycloak-check", err.Error()+" Nothing was changed.", keycloakCode(err), "record read failed")
 	}
 	if keycloakLegacyRealm(rec) {
-		return m.Fail("keycloak-check", "The realm was imported by an earlier build of this tool, whose test users are named rnu-kc-<kind> (a name an OpenShift user can also have). Clean up, then set up again. Nothing was changed.", "conflict", "legacy realm")
+		return m.Fail("keycloak-check", keycloakLegacyRealmReason+" Nothing was changed.", "conflict", "legacy realm")
 	}
 	rec.UserScheme = keycloakUserPrefix
 	if ok, msg := ten.ready(); !ok {
