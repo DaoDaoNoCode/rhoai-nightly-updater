@@ -1375,7 +1375,7 @@ func GetMaaSStatus(c *kube.Client) (*types.MaaSStatus, error) {
 	if r.denyNote != "" && len(st.SetupPlan) > 0 {
 		r.plan(r.denyNote)
 	}
-	r.statusPlatform(dsc)
+	r.statusPlatform(dsc, dscErr)
 	r.statusModels()
 	return st, nil
 }
@@ -1405,6 +1405,20 @@ type maasStatusRun struct {
 	// terminating are the projects read for the rows, and whether each is
 	// being deleted.
 	terminating map[string]bool
+	// others is ForeignMaaSObjects, listed at most once per read
+	// (othersRead) for Change database and Clean up MaaS.
+	others     []string
+	othersErr  error
+	othersRead bool
+}
+
+// foreignObjects is ForeignMaaSObjects, listed once for this read.
+func (r *maasStatusRun) foreignObjects() ([]string, error) {
+	if !r.othersRead {
+		r.others, r.othersErr = ForeignMaaSObjects(r.c)
+		r.othersRead = true
+	}
+	return r.others, r.othersErr
 }
 
 // goneOf is the gone publication of name in project, if it is gone.
@@ -1577,7 +1591,7 @@ func (r *maasStatusRun) statusDatabase(cnpg envkit.OperatorState, cnpgReadErr er
 			State: "unknown", Message: kube.SentenceStart(r.infraErr.Error())})
 		return
 	}
-	dbs := maasDatabaseStatus(c, rec, infra, cnpg, cnpgReadErr)
+	dbs := maasDatabaseStatus(c, rec, infra, cnpg, cnpgReadErr, r.foreignObjects)
 	for _, p := range dbs.parts {
 		part(p)
 	}
@@ -1835,7 +1849,7 @@ func (r *maasStatusRun) statusDSC(dsc maasDSC, dscErr error) {
 }
 
 // statusPlatform sums the parts up for the platform as a whole.
-func (r *maasStatusRun) statusPlatform(dsc maasDSC) {
+func (r *maasStatusRun) statusPlatform(dsc maasDSC, dscErr error) {
 	rec, infra, st := r.rec, r.infra, r.st
 	// The platform as a whole. The shared pieces (Connectivity Link, its
 	// Kuadrant CR and Authorino TLS, CloudNativePG) do not make the
@@ -1880,7 +1894,45 @@ func (r *maasStatusRun) statusPlatform(dsc maasDSC) {
 	}
 	if !p.ManagedByTool {
 		p.TeardownBlockedReason = "No part of the MaaS platform was set up by this tool, so there is nothing for it to remove."
+	} else if dscErr == nil && dsc.read.Object != nil {
+		p.TeardownBlockedReason = r.teardownBlocked(dsc)
 	}
+}
+
+// teardownBlocked is why Clean up MaaS refuses now, by the teardown's own
+// rules (maasTeardownRefusal, then others' MaaS objects), or "" when it
+// would run or when that cannot be told: a read that fails gives no reason
+// (the teardown reads again and says what it could not read). The
+// platform's objects are read only when a rule needs them (MaaS on while
+// the record says this tool did not turn it on, or a record that names
+// nothing), as the teardown reads them.
+func (r *maasStatusRun) teardownBlocked(dsc maasDSC) string {
+	rec := r.rec
+	owned := -1
+	if (!rec.DSCChanged && dsc.maas == "Managed") || maasRecordEmpty(rec) {
+		infra := rec.DBNamespace
+		if infra == "" {
+			if r.infraErr != nil {
+				return ""
+			}
+			infra = r.infra
+		}
+		_, n, _, err := maasTeardownObjects(r.c, rec, infra)
+		if err != nil {
+			return ""
+		}
+		owned = n
+	}
+	if owned == 0 && maasRecordEmpty(rec) {
+		return ""
+	}
+	if why, note, _, _ := maasTeardownRefusal(rec, dsc, owned); why != "" {
+		return why + note
+	}
+	if others, err := r.foreignObjects(); err == nil && len(others) > 0 {
+		return maasOthersReason(others)
+	}
+	return ""
 }
 
 // statusModels lists this tool's models with their publication, and the

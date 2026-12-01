@@ -730,6 +730,14 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Clean up MaaS is not offered while it would refuse.** The MaaS tab
+  offered Clean up MaaS while others used the platform (their model
+  references, subscriptions or access policies), while someone else had
+  turned MaaS on, or while modelsAsAService was set by someone else since
+  setup; the clean-up then refused with "Nothing was deleted.". The MaaS
+  status now applies the clean-up's own checks and Clean up MaaS is
+  disabled with its reason. A check that cannot be read gives no reason;
+  the clean-up checks again.
 - **The test sign-in is not offered while its namespace is being deleted.**
   Set up soon after a Clean up that deleted namespace
   `rhoai-nightly-updater-keycloak` was offered and then refused. The status

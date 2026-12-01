@@ -3,7 +3,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QuickResourceCreator } from "../QuickResourceCreator";
 import { stubApi } from "../../test/apiStub";
-import type { LegacyStorageState, ResourceState, ResourcesStatus } from "../../types";
+import type { LegacyStorageState, MaaSStatus, ResourceState, ResourcesStatus } from "../../types";
 
 // rc.2: actions the server refuses in the state the page shows are not offered; the reason is the server's.
 
@@ -94,5 +94,28 @@ describe("A2: Recreate with the standard name needs the S3 storage that Set up n
     const { alert, link } = await recreateIn();
     expect(link).toBeEnabled();
     expect(alert).not.toHaveTextContent("Not available now");
+  });
+});
+
+describe("A6: Clean up MaaS while the server refuses it", () => {
+  const maas = (platform: MaaSStatus["platform"]): MaaSStatus => ({
+    platform, parts: [{ id: "dsc", title: "MaaS in the DataScienceCluster", state: "ready" }], subscription: "rhoai-nightly-updater-subscription",
+  });
+  const renderMaaS = (m: MaaSStatus) => {
+    stubApi({ "/api/resources/status": statusOf({ dashboardUrl: "https://rh-ai.apps.example.com" }), "/api/resources/projects": { projects: ["dev"] }, "/api/resources/maas": m });
+    renderAt("/test-resources?tab=maas");
+  };
+
+  it("others use the platform: Clean up MaaS is disabled with the server's reason", async () => {
+    const why = "Others use this MaaS platform: MaaSSubscription models-as-a-service/team-sub. Removing it would break them. They unpublish and remove theirs first.";
+    renderMaaS(maas({ deployed: true, ready: true, managedByTool: true, teardownBlockedReason: why }));
+    const button = await screen.findByRole("button", { name: "Clean up MaaS" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription(why);
+  });
+
+  it("nothing in the way: Clean up MaaS is offered", async () => {
+    renderMaaS(maas({ deployed: true, ready: true, managedByTool: true }));
+    expect(await screen.findByRole("button", { name: "Clean up MaaS" })).not.toHaveAttribute("aria-disabled", "true");
   });
 });

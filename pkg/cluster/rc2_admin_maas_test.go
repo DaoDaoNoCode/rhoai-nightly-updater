@@ -1,7 +1,12 @@
 package cluster
 
 import (
+	"encoding/json"
+	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
 // rc.2 A3: a model published on the MaaS tab carries the reason Delete model
@@ -21,5 +26,67 @@ func TestModelItems_MaaSOnlyModelCanBeDeleted(t *testing.T) {
 	items := toolModelItems(t, mc)
 	if len(items) != 1 || !items[0].MaaSOnlySetup || items[0].TeardownBlockedReason != "" {
 		t.Fatalf("models status = %+v", items)
+	}
+}
+
+// maasSetUpCluster is a cluster where this tool set up MaaS (CloudNativePG).
+func maasSetUpCluster(t *testing.T) *modelsCluster {
+	t.Helper()
+	mc := newMaaSCluster(t)
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG}); !res.Success {
+		t.Fatalf("setup: %+v", res)
+	}
+	return mc
+}
+
+func maasTeardownReason(t *testing.T, mc *modelsCluster) string {
+	t.Helper()
+	st, err := GetMaaSStatus(mc.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Platform.TeardownBlockedReason
+}
+
+// rc.2 A6: while others use the MaaS platform, the status gives the reason
+// Clean up MaaS refuses with, so it is not offered.
+func TestMaaSStatus_CleanUpBlockedWhileOthersUseMaaS(t *testing.T) {
+	mc := maasSetUpCluster(t)
+	if got := maasTeardownReason(t, mc); got != "" {
+		t.Fatalf("before: %q", got)
+	}
+	mc.f.putJSON("/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions/team-sub", `{"spec":{}}`)
+	want := "Others use this MaaS platform: MaaSSubscription models-as-a-service/team-sub. Removing it would break them. They unpublish and remove theirs first."
+	if got := maasTeardownReason(t, mc); got != want {
+		t.Fatalf("reason = %q, want %q", got, want)
+	}
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "teardown"}); res.Success || res.ErrorCode != "in_use" || res.Message != want+" Nothing was deleted." {
+		t.Fatalf("teardown = %+v, want the same refusal", res)
+	}
+	// A list that fails is no reason: the teardown lists them again.
+	mc.f.fail["GET /apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions"] = http.StatusInternalServerError
+	if got := maasTeardownReason(t, mc); got != "" {
+		t.Fatalf("unreadable: %q", got)
+	}
+}
+
+// rc.2 A6: modelsAsAService set by someone else after setup blocks Clean up
+// MaaS in the status, in the teardown's words.
+func TestMaaSStatus_CleanUpBlockedWhileTheDSCValueIsSomeoneElses(t *testing.T) {
+	mc := maasSetUpCluster(t)
+	mc.f.mu.Lock()
+	k, _ := parseFakePath(tMaaSDSC)
+	meta := ensureMap(mc.f.objects[k], "metadata")
+	meta["managedFields"] = []any{map[string]any{"manager": "kubectl-edit", "operation": "Update",
+		"fieldsV1": map[string]any{"f:spec": map[string]any{"f:components": map[string]any{"f:aigateway": map[string]any{"f:modelsAsAService": map[string]any{"f:managementState": map[string]any{}}}}}}}}
+	mc.f.mu.Unlock()
+	got := maasTeardownReason(t, mc)
+	if !strings.HasPrefix(got, "aigateway.modelsAsAService in DataScienceCluster default-dsc was set after this tool's setup") {
+		t.Fatalf("reason = %q", got)
+	}
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "teardown"})
+	if res.Success || res.Message != got+" Nothing was deleted." {
+		raw, _ := json.Marshal(res)
+		t.Fatalf("teardown = %s, want the same refusal", raw)
 	}
 }
