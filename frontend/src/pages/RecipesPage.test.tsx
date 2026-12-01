@@ -423,6 +423,28 @@ describe("Recipes page", () => {
     expect(screen.getByRole("dialog", { name: "Resume recipe dev?" })).toHaveTextContent("This run sets up Qwen2.5 0.5B Instruct (CPU), which is retired from the catalog: Resume finishes only where this tool already has that model");
   });
 
+  it("rc.2 R1: Resume of a retired model says what the server's check says, and is off with its refusal", async () => {
+    const advice = "Model: this run sets up qwen25-05b-instruct, which is retired from the catalog. Its model in dev stays as it was set up, and is set up again there if needed.";
+    const ok = runStatus({ state: "failed", finishedAt: new Date().toISOString(), steps: steps(5, "failed", "The model did not start.") }, { retiredModel: "Qwen2.5 0.5B Instruct (CPU)", retiredModelAdvice: advice });
+    stubApi({ ...editorReads, "GET /api/recipes/run": () => jsonResponse(ok) });
+    const { unmount } = renderPage(<RecipesPage />, "/recipes");
+    await settleApps();
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    const dialog = screen.getByRole("dialog", { name: "Resume recipe dev?" });
+    expect(dialog).toHaveTextContent(advice);
+    expect(dialog).not.toHaveTextContent("Resume finishes only where");
+    unmount();
+    const problem = "Project dev has no model of it from this tool, so this run cannot finish; this resume started no steps.";
+    const refused = runStatus({ state: "failed", finishedAt: new Date().toISOString(), steps: steps(5, "failed", "The model did not start.") }, { retiredModel: "Qwen2.5 0.5B Instruct (CPU)", retiredModelProblem: problem });
+    stubApi({ ...editorReads, "GET /api/recipes/run": () => jsonResponse(refused) });
+    renderPage(<RecipesPage />, "/recipes");
+    await settleApps();
+    await settle();
+    expect(screen.getByRole("button", { name: "Resume" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText(problem)).toBeInTheDocument();
+  });
+
   it("a refused Resume says this resume started no steps, not that nothing has run", async () => {
     const status = runStatus({ state: "failed", finishedAt: new Date().toISOString(), steps: steps(5, "failed", "The model did not start.") }, { retiredModel: "Qwen2.5 0.5B Instruct (CPU)" });
     stubApi({

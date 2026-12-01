@@ -34,6 +34,11 @@ func RecipeRetiredModel(r types.EnvironmentRecipe) string {
 	return recipe.RetiredModel(r)
 }
 
+// RecipeRetiredModelResume is recipe.RetiredModelResume.
+func RecipeRetiredModelResume(c *Client, run types.RecipeRun) (advice, problem string) {
+	return recipe.RetiredModelResume(c, run)
+}
+
 // ValidateRecordedRecipe is recipe.ValidateRecorded.
 func ValidateRecordedRecipe(source []byte) (types.EnvironmentRecipe, []types.RecipeProblem) {
 	return recipe.ValidateRecorded(source)

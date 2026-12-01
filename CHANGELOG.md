@@ -730,6 +730,13 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Recipes: Resume of a run with a retired model says what will happen.**
+  The Resume dialog hedged that Resume finishes "only where this tool
+  already has that model", although the server knows. The run's status now
+  carries Resume's own check of that model: when Resume would refuse,
+  Resume is disabled with that reason (Clean up stays available); otherwise
+  the dialog says what Resume does with the model. When the model cannot be
+  read, the dialog keeps the general note.
 - **The model registry tab no longer offers Set up while the cluster does
   not serve the ModelRegistry API.** Right after the component is enabled,
   the API can be missing for a while; the status read took the 404 for "no

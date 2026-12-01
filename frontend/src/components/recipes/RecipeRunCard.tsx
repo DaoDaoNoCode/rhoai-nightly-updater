@@ -100,6 +100,8 @@ export const RecipeRunCard: React.FC<{
   onClusterBusy: (res: { errorCode?: string }) => void;
   onCleanup: (() => void) | null;
 }> = ({ status, run, blocker, permissionReason, onChanged, onClusterBusy, onCleanup }) => {
+  // Resume's own refusal of the run's retired model, from the run's status, keeps Resume (not Clean up) off with its reason.
+  const resumeBlocker = blocker ?? status.retiredModelProblem ?? null;
   const navigate = useNavigate();
   const phase = runPhase(status, run);
   const live = phase === "running" || phase === "stopping";
@@ -198,7 +200,7 @@ export const RecipeRunCard: React.FC<{
     ? `Updater pod ${status.pod || "(unknown)"} runs it; only that pod can stop it, and it does when it shuts down.`
     : permissionReason;
   const resumeButton = next && (
-    <TooltipButton variant="primary" onClick={() => { setResumeError(null); setReresolve(false); setResumeOpen(true); }} disabledReason={blocker}>
+    <TooltipButton variant="primary" onClick={() => { setResumeError(null); setReresolve(false); setResumeOpen(true); }} disabledReason={resumeBlocker}>
       Resume
     </TooltipButton>
   );
@@ -354,9 +356,9 @@ export const RecipeRunCard: React.FC<{
             </StackItem>
           )}
           {/* Why the buttons are off, visible and not only on hover. */}
-          {(live ? stopReason : (resumeButton || onCleanup) ? blocker : null) && (
+          {(live ? stopReason : resumeButton ? resumeBlocker : onCleanup ? blocker : null) && (
             <StackItem>
-              <HelperText><HelperTextItem>{live ? stopReason : blocker}</HelperTextItem></HelperText>
+              <HelperText><HelperTextItem>{live ? stopReason : resumeButton ? resumeBlocker : blocker}</HelperTextItem></HelperText>
             </StackItem>
           )}
           {doneFirst > 1 ? (
@@ -414,7 +416,7 @@ export const RecipeRunCard: React.FC<{
                 up stays and is not done again.
               </Content>
             </StackItem>
-            {status.retiredModel && <StackItem><Content component="p">This run sets up {status.retiredModel}, which is retired from the catalog: Resume finishes only where this tool already has that model in the run&apos;s project, and leaves it as it was set up.</Content></StackItem>}
+            {status.retiredModel && <StackItem><Content component="p">{status.retiredModelAdvice ?? <>This run sets up {status.retiredModel}, which is retired from the catalog: Resume finishes only where this tool already has that model in the run&apos;s project, and leaves it as it was set up.</>}</Content></StackItem>}
             <StackItem><Content component="p">Teammates cannot change this cluster until the run ends.</Content></StackItem>
           </Stack>
         }
