@@ -103,10 +103,7 @@ func TestMaaSStatus_PublishBlockedWithoutTheUsageFlag(t *testing.T) {
 			}
 		}
 	})
-	mc.f.mu.Lock()
-	k, _ := parseFakePath(testModelPath)
-	mc.f.objects[k]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
-	mc.f.mu.Unlock()
+	markModelReady(mc)
 	st, err := GetMaaSStatus(mc.c)
 	if err != nil {
 		t.Fatal(err)
@@ -126,5 +123,53 @@ func TestMaaSStatus_PublishBlockedWithoutTheUsageFlag(t *testing.T) {
 	}
 	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); res.Success || res.ErrorCode != "conflict" || !strings.Contains(res.Message, "spec.template.containers[main].env") {
 		t.Fatalf("publish = %+v, want the spec refusal", res)
+	}
+}
+
+// markModelReady gives the test model a Ready condition (the fake's model
+// has none of its own).
+func markModelReady(mc *modelsCluster) {
+	mc.f.mu.Lock()
+	defer mc.f.mu.Unlock()
+	k, _ := parseFakePath(testModelPath)
+	mc.f.objects[k]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+}
+
+// maasRow is the MaaS row of qwen35-0-8b in proj.
+func maasRow(t *testing.T, mc *modelsCluster) types.MaaSModel {
+	t.Helper()
+	st, err := GetMaaSStatus(mc.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range st.Items {
+		if i.Namespace == "proj" && i.Name == "qwen35-0-8b" {
+			return i
+		}
+	}
+	t.Fatalf("no row: %+v", st.Items)
+	return types.MaaSModel{}
+}
+
+// rc.2 P2: on Connectivity Link 1.4.x (not 1.4.0) with others'
+// subscriptions, Publish refuses every model; the rows say so first.
+func TestMaaSStatus_PublishBlockedOnOldRHCLWithOtherSubscriptions(t *testing.T) {
+	mc := maasClusterWithModel(t)
+	newFakeOLMSim(mc.f).installed("rhcl-operator", "kuadrant-system", "kuadrant-operator", "stable", "1.4.3")
+	markModelReady(mc)
+	if got := maasRow(t, mc).SetupBlockedReason; got != "" {
+		t.Fatalf("alone: %q", got)
+	}
+	mc.f.putJSON("/apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions/premium", `{"spec":{"priority":10}}`)
+	want := "MaaS already has other subscriptions (premium), and with this tool's a signed-in user would have two or more. On Connectivity Link 1.4.3 such a caller can hang (the MaaS docs ask for 1.5 or later), so this tool does not publish until it is upgraded: Upgrade Connectivity Link on the MaaS tab does it."
+	if got := maasRow(t, mc).SetupBlockedReason; got != want {
+		t.Fatalf("reason = %q\nwant %q", got, want)
+	}
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "publish", Project: "proj", Model: "qwen35-0-8b"}); res.Success || res.Message != want+" Nothing was changed." {
+		t.Fatalf("publish = %+v, want the same refusal", res)
+	}
+	mc.f.fail["GET /apis/maas.opendatahub.io/v1alpha1/namespaces/models-as-a-service/maassubscriptions"] = http.StatusInternalServerError
+	if got := maasRow(t, mc).SetupBlockedReason; got != "" {
+		t.Fatalf("a failed list gave a reason: %q", got)
 	}
 }

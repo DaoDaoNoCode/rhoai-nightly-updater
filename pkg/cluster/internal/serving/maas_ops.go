@@ -657,6 +657,13 @@ func maasTeardownRefusal(rec MaaSRecord, dsc maasDSC, owned int) (why, note, cod
 	return "", "", "", ""
 }
 
+// rhclSeveralSubscriptionsReason is why Publish refuses below the docs'
+// Connectivity Link minimum while others' subscriptions exist (others),
+// in the run and on the MaaS rows (maasStatusRun.rhclPublishBlocked).
+func rhclSeveralSubscriptionsReason(others []maasSubscriptionListed, version string) string {
+	return fmt.Sprintf("MaaS already has other subscriptions (%s), and with this tool's a signed-in user would have two or more. On Connectivity Link %s such a caller can hang (the MaaS docs ask for %s or later), so this tool does not publish until it is upgraded: Upgrade Connectivity Link on the MaaS tab does it.", strings.Join(maasSubscriptionNames(others), ", "), version, rhclDocsMinimum)
+}
+
 // maasOthersReason is why Clean up MaaS refuses while others use MaaS
 // (ForeignMaaSObjects names their objects).
 func maasOthersReason(others []string) string {
@@ -1125,7 +1132,7 @@ func (m *Run) publishCheckPlatform(pl *maasPublish, limitReq *types.MaaSLimit) (
 			return m.Fail("check", fmt.Sprintf("Cannot list the MaaSSubscriptions, so this tool cannot tell whether a signed-in user would have two or more on Connectivity Link %s; nothing was changed: %v.", rhcl.Version, err), kube.ErrorCodeFromK8sErr(err), "subscription list failed")
 		}
 		if len(others) > 0 {
-			return m.Fail("check", fmt.Sprintf("MaaS already has other subscriptions (%s), and with this tool's a signed-in user would have two or more. On Connectivity Link %s such a caller can hang (the MaaS docs ask for %s or later), so this tool does not publish until it is upgraded: Upgrade Connectivity Link on the MaaS tab does it. Nothing was changed.", strings.Join(maasSubscriptionNames(others), ", "), rhcl.Version, rhclDocsMinimum), "prerequisites", "rhcl too old for several subscriptions")
+			return m.Fail("check", rhclSeveralSubscriptionsReason(others, rhcl.Version)+" Nothing was changed.", "prerequisites", "rhcl too old for several subscriptions")
 		}
 	}
 	infra, err := MaaSInfraNamespace(c)

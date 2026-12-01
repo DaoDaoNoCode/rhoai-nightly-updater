@@ -730,6 +730,11 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Publish is not offered on Connectivity Link 1.4.x while others'
+  subscriptions exist.** Below the MaaS docs' minimum (1.5), Publish
+  refuses while MaaS has other subscriptions (a caller in two or more can
+  hang), but the rows still offered it. Unpublished rows now carry the
+  same reason, and Publish is disabled with it.
 - **Publish is not offered for a model without the usage flag.** A chat
   model set up by an earlier version (its vLLM runs without
   `--enable-force-include-usage`) had a MaaS row that warned "Publish

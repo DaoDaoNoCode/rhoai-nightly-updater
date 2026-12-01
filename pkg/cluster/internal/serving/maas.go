@@ -1366,6 +1366,7 @@ func GetMaaSStatus(c *kube.Client) (*types.MaaSStatus, error) {
 		st.URL = u
 	}
 	rhcl, cnpg, cnpgReadErr, kVersion, kvErr := r.statusRHCL()
+	r.rhclVersion = rhcl.Version
 	kq := r.statusKuadrant(rhcl)
 	r.statusDatabase(cnpg, cnpgReadErr)
 	r.statusGateway()
@@ -1410,6 +1411,31 @@ type maasStatusRun struct {
 	others     []string
 	othersErr  error
 	othersRead bool
+	// rhclVersion is Connectivity Link's installed version ("" unknown);
+	// subs are others' MaaSSubscriptions, listed at most once (subsRead)
+	// while it is below the docs' minimum.
+	rhclVersion string
+	subs        []maasSubscriptionListed
+	subsErr     error
+	subsRead    bool
+}
+
+// rhclPublishBlocked is why Publish refuses every model now because of
+// Connectivity Link's version and others' subscriptions (the run's
+// check), or "" when it does not or that cannot be told (a list that
+// fails: Publish lists them again).
+func (r *maasStatusRun) rhclPublishBlocked() string {
+	if !rhclBelowMinimum(r.rhclVersion) {
+		return ""
+	}
+	if !r.subsRead {
+		r.subs, r.subsErr = maasOtherSubscriptions(r.c)
+		r.subsRead = true
+	}
+	if r.subsErr != nil || len(r.subs) == 0 {
+		return ""
+	}
+	return rhclSeveralSubscriptionsReason(r.subs, r.rhclVersion)
 }
 
 // foreignObjects is ForeignMaaSObjects, listed once for this read.
@@ -2090,6 +2116,8 @@ func (r *maasStatusRun) modelRow(m LLMISvcObject, entry CatalogModel, v maasMode
 		}
 		if !p.Ready {
 			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, maasNotReadyRowReason(st))
+		} else if why := r.rhclPublishBlocked(); why != "" {
+			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, why)
 		} else if !item.ModelReady {
 			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, "The model is not ready yet.")
 		}
