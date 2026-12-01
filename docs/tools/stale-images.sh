@@ -72,6 +72,8 @@ for img in $images; do
 	[ -n "$commits" ] || continue
 	stale=$((stale + 1))
 	n=$(printf '%s\n' "$commits" | wc -l | tr -d ' ')
+	# head -n 1 is safe only because this script does not set pipefail: with
+	# it, head's early exit could kill printf with SIGPIPE and fail the line.
 	report="$report$(printf '  %s: %s commit(s) since it was captured, newest:\n    %s' "$img" "$n" "$(printf '%s\n' "$commits" | head -n 1)")
 "
 done

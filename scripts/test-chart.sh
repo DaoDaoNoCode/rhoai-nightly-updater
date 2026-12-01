@@ -39,8 +39,8 @@ cmp -s "$SRC/deploy/rbac-gitops.yaml" "$CHART/files/rbac-gitops.yaml" && pass ||
 # (dated or not; scripts/release.sh check enforces it at the tag), or a
 # pre-release of it (X.Y.Z-alpha.N, -beta.N, -rc.N) from that pre-release's
 # commit until the next one or the release.
-chart_field() { sed -n "s/^$1: *\"\{0,1\}\([^\"]*\)\"\{0,1\} *$/\1/p" "$CHART/Chart.yaml" | head -1; }
-top=$(sed -n 's/^## \[\([0-9][0-9.]*\)\].*/\1/p' "$SRC/CHANGELOG.md" | head -1)
+chart_field() { sed -n "s/^$1: *\"\{0,1\}\([^\"]*\)\"\{0,1\} *$/\1/p" "$CHART/Chart.yaml" | sed -n 1p; }
+top=$(sed -n 's/^## \[\([0-9][0-9.]*\)\].*/\1/p' "$SRC/CHANGELOG.md" | sed -n 1p)
 chart_version=$(chart_field version)
 [[ $chart_version =~ ^${top//./\\.}(-(alpha|beta|rc)\.[1-9][0-9]*)?$ ]] && pass ||
 	fail "Chart.yaml version is '$chart_version', not the top CHANGELOG section $top or a pre-release of it ($top-rc.1)"
@@ -204,20 +204,20 @@ helm template rnu "$CHART" --namespace rhoai-nightly-updater "${BASE[@]}" --show
 grep -qF '${' "$WORK/objects.yaml" && fail "required values only: a placeholder is left: $(grep -F '${' "$WORK/objects.yaml")" || pass
 grep -qx "        image: $IMAGE" "$OUT" && pass || fail "required values only: the app image is not IMAGE"
 grep -qx "        image: $PROXY" "$OUT" && pass || fail "required values only: the oauth-proxy image is not OAUTH_PROXY_IMAGE"
-grep -A1 -x '        - name: INSTALL_METHOD' "$OUT" | grep -qx '          value: gitops' && pass || fail "required values only: INSTALL_METHOD is not gitops"
-grep -A1 -x '        - name: IMAGE_REPOSITORY' "$OUT" | grep -qx "          value: $(default_of IMAGE_REPOSITORY)" && pass || fail "required values only: IMAGE_REPOSITORY is not the Template's default"
+grep -qx '          value: gitops' <<<"$(grep -A1 -x '        - name: INSTALL_METHOD' "$OUT")" && pass || fail "required values only: INSTALL_METHOD is not gitops"
+grep -qx "          value: $(default_of IMAGE_REPOSITORY)" <<<"$(grep -A1 -x '        - name: IMAGE_REPOSITORY' "$OUT")" && pass || fail "required values only: IMAGE_REPOSITORY is not the Template's default"
 # Every image of the render is pinned by digest, the hooks' included.
 expect_eq "every image by digest" "" "$(grep -E '^ *image: ' "$OUT" | grep -vE '@sha256:[0-9a-f]{64}"?$' || true)"
 
 # --- Profiles -------------------------------------------------------------------
 
 # doc NAME: the rendered document of that kind/name from $OUT.
-doc() { awk -v want="$1" '/^---/ { if (keep) exit; buf = ""; next } { buf = buf $0 "\n" } /^kind: / { k = $2 } /^  name: / && k "/" $2 == want { keep = 1 } END { if (keep) printf "%s", buf }' "$OUT"; }
+doc() { awk -v want="$1" '/^---/ { if (keep) exit; buf = ""; next } { buf = buf $0 "\n" } /^kind: / { k = $2 } /^  name: / && k "/" $2 == want { keep = 1 } END { if (keep) printf "%s", buf }' "$OUT"; } # safe-early-reader: reads the file $OUT, not a pipe
 # The default, profile gitops: PROFILE=gitops, the gitops RBAC (reads only
 # cluster-wide, no Secret writes), the admission policy before the
 # Deployment, bound to the app's ServiceAccount.
 expect_render "profile gitops (default)" --namespace ns1 "${BASE[@]}"
-grep -A1 -x '        - name: PROFILE' "$OUT" | grep -qx '          value: gitops' && pass || fail "profile gitops: PROFILE is not gitops"
+grep -qx '          value: gitops' <<<"$(grep -A1 -x '        - name: PROFILE' "$OUT")" && pass || fail "profile gitops: PROFILE is not gitops"
 expect_eq "profile gitops: the objects" "$(expected_objects ns1 rhoai-nightly-updater)" "$(objects)"
 cluster_role=$(doc ClusterRole/rhoai-nightly-updater-ns1)
 [ -n "$cluster_role" ] && pass || fail "profile gitops: no ClusterRole"
@@ -233,20 +233,20 @@ policy_text=$(tr '\n' ' ' <<<"$policy" | tr -s ' ')
 grep -qF "request.namespace == 'redhat-ods-operator'" <<<"$policy_text" && grep -qF "object.spec.sourceNamespace == 'openshift-marketplace'" <<<"$policy_text" && pass ||
 	fail "profile gitops: the namespaces were not substituted into the policy"
 binding=$(doc ValidatingAdmissionPolicyBinding/rhoai-nightly-updater-ns1-gitops)
-grep -qx '  policyName: rhoai-nightly-updater-ns1-gitops' <<<"$binding" && grep -A1 -x '  validationActions:' <<<"$binding" | grep -qx '  - Deny' && pass ||
+grep -qx '  policyName: rhoai-nightly-updater-ns1-gitops' <<<"$binding" && grep -qx '  - Deny' <<<"$(grep -A1 -x '  validationActions:' <<<"$binding")" && pass ||
 	fail "profile gitops: the binding: $binding"
 grep -qF 'argocd.argoproj.io/sync-wave: "-1"' <<<"$binding" && pass || fail "profile gitops: the binding is not in wave -1"
 
 # The app checks the policy by the name the policy has, and the
 # Subscription env allowlist reaches both the app and the policy.
-grep -A1 -x '        - name: GITOPS_ADMISSION_POLICY' "$OUT" | grep -qx '          value: rhoai-nightly-updater-ns1-gitops' && pass || fail "profile gitops: GITOPS_ADMISSION_POLICY is not the policy's name"
-grep -A1 -x '        - name: SUBSCRIPTION_ENV_ALLOWLIST' "$OUT" | grep -qx '          value: DISABLE_DSC_CONFIG' && pass || fail "profile gitops: the default allowlist is not DISABLE_DSC_CONFIG"
+grep -qx '          value: rhoai-nightly-updater-ns1-gitops' <<<"$(grep -A1 -x '        - name: GITOPS_ADMISSION_POLICY' "$OUT")" && pass || fail "profile gitops: GITOPS_ADMISSION_POLICY is not the policy's name"
+grep -qx '          value: DISABLE_DSC_CONFIG' <<<"$(grep -A1 -x '        - name: SUBSCRIPTION_ENV_ALLOWLIST' "$OUT")" && pass || fail "profile gitops: the default allowlist is not DISABLE_DSC_CONFIG"
 # (toYaml single-quotes the expression and doubles its own quotes.)
 grep -qF "'''DISABLE_DSC_CONFIG''.split('','')'" <<<"$policy_text" && pass || fail "profile gitops: the policy does not read the allowlist: $policy_text"
 grep -qF "request.resource.resource != 'catalogsources'" <<<"$policy_text" && pass || fail "profile gitops: the policy does not deny CatalogSource writes"
 expect_eq "profile gitops: no CatalogSource write verb anywhere" "" "$(grep -B1 -A4 -E '^ *- catalogsources$' "$OUT" | grep -E '^ *- (create|patch|update|delete)$' || true)"
 expect_render "profile gitops: two allowed variables" --namespace ns1 "${BASE[@]}" --set 'gitops.subscriptionEnvAllowlist={DISABLE_DSC_CONFIG,FOO_BAR}'
-grep -A1 -x '        - name: SUBSCRIPTION_ENV_ALLOWLIST' "$OUT" | grep -qx '          value: DISABLE_DSC_CONFIG,FOO_BAR' && pass || fail "profile gitops: the allowlist is not joined with commas"
+grep -qx '          value: DISABLE_DSC_CONFIG,FOO_BAR' <<<"$(grep -A1 -x '        - name: SUBSCRIPTION_ENV_ALLOWLIST' "$OUT")" && pass || fail "profile gitops: the allowlist is not joined with commas"
 expect_render_fail "an allowlist entry that is not a name (schema)" "subscriptionEnvAllowlist" --namespace ns1 "${BASE[@]}" --set "gitops.subscriptionEnvAllowlist={A','B}"
 expect_render_fail "an allowlist entry that is not a name (template)" "is not an environment variable name" --skip-schema-validation --namespace ns1 "${BASE[@]}" --set "gitops.subscriptionEnvAllowlist={x'y}"
 expect_render_fail "parameters.SUBSCRIPTION_ENV_ALLOWLIST (template)" "parameters.SUBSCRIPTION_ENV_ALLOWLIST is set by the chart" --skip-schema-validation --namespace ns1 "${BASE[@]}" --set parameters.SUBSCRIPTION_ENV_ALLOWLIST=X
@@ -277,7 +277,7 @@ grep -qF -- '- --openshift-service-account=upd' "$OUT" && pass || fail "profile 
 # admission policy.
 expect_render "profile full" --namespace ns1 "${BASE[@]}" --set profile=full
 expect_eq "profile full: the objects" "$(expected_objects ns1 rhoai-nightly-updater 1 1 full)" "$(objects)"
-grep -A1 -x '        - name: PROFILE' "$OUT" | grep -qx '          value: full' && pass || fail "profile full: PROFILE is not full"
+grep -qx '          value: full' <<<"$(grep -A1 -x '        - name: PROFILE' "$OUT")" && pass || fail "profile full: PROFILE is not full"
 grep -q 'ValidatingAdmissionPolicy' "$OUT" && fail "profile full: an admission policy is rendered" || pass
 grep -qE '^ *- secrets$' <<<"$(doc ClusterRole/rhoai-nightly-updater-ns1)" && pass || fail "profile full: not the Template's ClusterRole"
 # The full profile renders the Template's objects exactly as before.
@@ -435,7 +435,7 @@ sed -i.bak -e "s/^version: .*/version: $CORE-alpha.1/" -e "s/^appVersion: .*/app
 rm "$PRECHART/Chart.yaml.bak"
 PRE_IMAGE="quay.io/example/app:v$CORE-alpha.1@$DIGEST"
 if helm lint --strict "$PRECHART" --namespace ns1 "${P[@]}" --set "parameters.IMAGE=$PRE_IMAGE" >"$WORK/lint" 2>&1; then pass; else fail "helm lint, pre-release chart: $(cat "$WORK/lint")"; fi
-helm show chart "$PRECHART" | grep -qx "version: $CORE-alpha.1" && pass || fail "helm show chart: $(helm show chart "$PRECHART")"
+grep -qx "version: $CORE-alpha.1" <<<"$(helm show chart "$PRECHART")" && pass || fail "helm show chart: $(helm show chart "$PRECHART")"
 prerender() { helm template rnu "$PRECHART" "$@" >"$OUT" 2>&1; }
 prerender --namespace ns1 "${P[@]}" --set "parameters.IMAGE=$PRE_IMAGE" && pass || fail "pre-release chart, its own image: $(cat "$OUT")"
 for other in "v$CORE-alpha.2" "v$CORE-alpha.10" "v$CORE-beta.1" "v$CORE"; do
@@ -491,8 +491,8 @@ fi
 # --- The hooks ------------------------------------------------------------------
 
 expect_render "session Secret hook" --namespace ns1 "${BASE[@]}" --show-only templates/session-secret.yaml
-grep -c 'argocd.argoproj.io/hook: "Sync"' "$OUT" | grep -qx 4 && pass || fail "session Secret: not four Sync hooks"
-grep -B1 -A1 'argocd.argoproj.io/hook: "Sync"' "$OUT" | grep -c 'sync-wave: "-2"' | grep -qx 3 && pass || fail "session Secret: the RBAC is not wave -2"
+expect_eq "session Secret: four Sync hooks" 4 "$(grep -c 'argocd.argoproj.io/hook: "Sync"' "$OUT" || true)"
+expect_eq "session Secret: the RBAC is wave -2" 3 "$(grep -B1 -A1 'argocd.argoproj.io/hook: "Sync"' "$OUT" | grep -c 'sync-wave: "-2"' || true)"
 grep -qF 'argocd.argoproj.io/sync-wave: "-1"' "$OUT" && pass || fail "session Secret: the Job is not wave -1"
 expect_eq "session Secret: delete policy" 4 "$(grep -c 'hook-delete-policy: BeforeHookCreation,HookSucceeded' "$OUT")"
 grep -qF 'resourceNames: ["rhoai-nightly-updater-proxy"]' "$OUT" && pass || fail "session Secret: the Role is not limited to the Secret's name"
@@ -533,19 +533,19 @@ expect_eq "OAuthClient: six PostSync hooks" 6 "$(grep -c 'argocd.argoproj.io/hoo
 expect_eq "OAuthClient: delete policy, kept after a failure" 5 "$(grep -c 'hook-delete-policy: BeforeHookCreation,HookSucceeded$' "$OUT")"
 expect_eq "OAuthClient: delete policy, deleted after a failure" 5 "$(grep -c 'hook-delete-policy: BeforeHookCreation,HookSucceeded,HookFailed$' "$OUT")"
 for d in ServiceAccount/'"upd-oauthclient"' Role/'"upd-oauthclient"' RoleBinding/'"upd-oauthclient"' ClusterRole/'"upd-ns1-oauthclient"' ClusterRoleBinding/'"upd-ns1-oauthclient"'; do
-	doc "$d" | grep -qx '    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded,HookFailed' && pass || fail "OAuthClient: $d is not deleted after a failed sync"
+	grep -qx '    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded,HookFailed' <<<"$(doc "$d")" && pass || fail "OAuthClient: $d is not deleted after a failed sync"
 done
-doc Job/'"upd-oauthclient"' | grep -qx '    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded' && pass || fail "OAuthClient: the PostSync Job's delete policy"
+grep -qx '    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded' <<<"$(doc Job/'"upd-oauthclient"')" && pass || fail "OAuthClient: the PostSync Job's delete policy"
 grep -qF 'resourceNames: ["upd-oauth-client"]' "$OUT" && pass || fail "OAuthClient: the Roles are not limited to the Secret's name"
 grep -qF 'resourceNames: ["upd-ns1"]' "$OUT" && pass || fail "OAuthClient: the ClusterRole is not limited to the client's name"
 grep -qF 'resourceNames: ["upd"]' "$OUT" && pass || fail "OAuthClient: the Role is not limited to the Route's name"
 oauth_role=$(doc ClusterRole/'"upd-ns1-oauthclient"')
-[ -n "$oauth_role" ] || oauth_role=$(awk '/^---/ { if (keep) exit; buf = ""; next } { buf = buf $0 "\n" } /name: "upd-ns1-oauthclient"/ { keep = 1 } END { if (keep) printf "%s", buf }' "$OUT")
+[ -n "$oauth_role" ] || oauth_role=$(awk '/^---/ { if (keep) exit; buf = ""; next } { buf = buf $0 "\n" } /name: "upd-ns1-oauthclient"/ { keep = 1 } END { if (keep) printf "%s", buf }' "$OUT") # safe-early-reader: reads the file $OUT, not a pipe
 grep -qF 'resources: ["oauthclients"]' <<<"$oauth_role" && pass || fail "OAuthClient: no ClusterRole on oauthclients: $oauth_role"
 expect_eq "OAuthClient: the hook's verbs (OAuthClients only)" '["get", "patch"] ["create"]' \
 	"$(grep -oE 'verbs: \[[^]]*\]' <<<"$oauth_role" | sed 's/^verbs: //' | tr '\n' ' ' | sed 's/ $//')"
 grep -qF 'resources: ["namespaces"]' <<<"$oauth_role" && fail "OAuthClient: the hook may read namespaces (no ownerReference needs it)" || pass
-grep -E '^ *(resources|verbs): ' "$OUT" | grep -qE 'oauthaccesstokens|"delete"|impersonate|escalate|bind' && fail "OAuthClient: a hook gets more than it needs" || pass
+grep -qE 'oauthaccesstokens|"delete"|impersonate|escalate|bind' <<<"$(grep -E '^ *(resources|verbs): ' "$OUT")" && fail "OAuthClient: a hook gets more than it needs" || pass
 grep -qF 'app.kubernetes.io/instance: "upd-ns1"' <<<"$oauth_role" && pass || fail "OAuthClient: the ClusterRole lacks install.sh's instance label"
 grep -qF -- '--from-file=client-secret=' "$OUT" && pass || fail "OAuthClient: the Secret's key is not client-secret"
 grep -qF 'medium: Memory' "$OUT" && pass || fail "OAuthClient: the generated value is not kept in memory"
@@ -567,7 +567,7 @@ grep -qF -- '- --client-id=upd-ns1' "$OUT" && grep -qF -- '- --client-secret-fil
 # session Secret's memory volume (/secret) becomes a directory of the test.
 hook_script() {
 	helm template rnu "$CHART" --namespace ns1 "${BASE[@]}" --show-only "templates/$1" 2>&1 |
-		awk '/^            - \|$/ { f = 1; next } f && /^          [a-z]/ { exit } f' | sed -e 's/^              //' -e "s|/secret/|$WORK/secretvol/|g"
+		awk '!d && /^            - \|$/ { f = 1; next } f && /^          [a-z]/ { f = 0; d = 1 } f' | sed -e 's/^              //' -e "s|/secret/|$WORK/secretvol/|g"
 }
 SESSION_SH="$WORK/session-secret.sh"
 LINK_SH="$WORK/consolelink.sh"
@@ -678,7 +678,7 @@ grep -qF 'consolelinks is forbidden' "$HOOKOUT" && pass || fail "ConsoleLink, ap
 # fake oc: the Secret's value comes back base64-encoded as oc prints it.
 oauth_script() {
 	helm template rnu "$CHART" --namespace ns1 "${BASE[@]}" --set profile=full --show-only templates/oauth-client.yaml 2>&1 |
-		awk -v want="$1" '/^            - \|$/ { n++; f = (n == want); next } f && /^          [a-z]/ { exit } f' |
+		awk -v want="$1" '/^            - \|$/ { n++; f = (n == want); next } f && /^          [a-z]/ { f = 0 } f' |
 		sed -e 's/^              //' -e "s|/secret/|$WORK/secretvol/|g"
 }
 OSECRET_SH="$WORK/oauth-secret.sh"
@@ -833,13 +833,13 @@ expect_eq "OAuthClient removal: no sync-wave" "" "$(grep 'sync-wave' "$OUT" || t
 # whose policy matches the hooks' health); the Job stays for its log.
 for d in ServiceAccount/'"upd-oauthclient-removal"' Role/'"upd-oauthclient-removal"' RoleBinding/'"upd-oauthclient-removal"' \
 	ClusterRole/'"upd-ns1-oauthclient-removal"' ClusterRoleBinding/'"upd-ns1-oauthclient-removal"'; do
-	doc "$d" | grep -qx '    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded,HookFailed' && pass || fail "OAuthClient removal: $d is not deleted after a failed run"
+	grep -qx '    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded,HookFailed' <<<"$(doc "$d")" && pass || fail "OAuthClient removal: $d is not deleted after a failed run"
 done
-doc Job/'"upd-oauthclient-removal"' | grep -qx '    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded' && pass || fail "OAuthClient removal: the Job's delete policy"
+grep -qx '    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded' <<<"$(doc Job/'"upd-oauthclient-removal"')" && pass || fail "OAuthClient removal: the Job's delete policy"
 # Whether the app still runs (a non-cascading deletion): get on its Route only.
 expect_eq "OAuthClient removal: the Role's rules" "$(printf '%s\n' 'resources: ["routes"]' 'resourceNames: ["upd"]' 'verbs: ["get"]')" \
 	"$(doc Role/'"upd-oauthclient-removal"' | grep -E '^ *(resources|resourceNames|verbs): ' | sed 's/^ *//; s/^- //')"
-removal_role=$(awk '/^---/ { if (keep) exit; buf = ""; next } { buf = buf $0 "\n" } /name: "upd-ns1-oauthclient-removal"/ && /^  name/ { keep = 1 } END { if (keep) printf "%s", buf }' "$OUT")
+removal_role=$(awk '/^---/ { if (keep) exit; buf = ""; next } { buf = buf $0 "\n" } /name: "upd-ns1-oauthclient-removal"/ && /^  name/ { keep = 1 } END { if (keep) printf "%s", buf }' "$OUT") # safe-early-reader: reads the file $OUT, not a pipe
 expect_eq "OAuthClient removal: the rules" "$(printf '%s\n' 'resources: ["oauthclients"]' 'resourceNames: ["upd-ns1"]' 'verbs: ["get", "delete"]' \
 	'resources: ["oauthaccesstokens"]' 'verbs: ["list", "delete"]')" "$(grep -E '^ *(resources|resourceNames|verbs): ' <<<"$removal_role" | sed 's/^ *//; s/^- //')"
 for off in "--set profile=gitops" "--set profile=full --set gitops.oauthClient.enabled=false"; do
@@ -860,8 +860,15 @@ else
 fi
 REMOVAL_SH="$WORK/oauthclient-removal.sh"
 helm template rnu "$CHART" --namespace ns1 "${BASE[@]}" --set profile=full --show-only templates/oauth-client-removal.yaml 2>&1 |
-	awk '/^            - \|$/ { f = 1; next } f && /^          [a-z]/ { exit } f' | sed -e 's/^              //' >"$REMOVAL_SH"
+	awk '!d && /^            - \|$/ { f = 1; next } f && /^          [a-z]/ { f = 0; d = 1 } f' | sed -e 's/^              //' >"$REMOVAL_SH"
 bash -n "$REMOVAL_SH" && grep -q 'oc delete oauthaccesstokens' "$REMOVAL_SH" && pass || fail "OAuthClient removal: script not extracted"
+# The hook scripts run under pipefail: their pipeline readers read to the
+# end (scripts/check-pipe-readers.sh, as scripts/test-install.sh checks the
+# scripts).
+for f in "$SESSION_SH" "$LINK_SH" "$OSECRET_SH" "$OCLIENT_SH" "$REMOVAL_SH"; do
+	expect_eq "hook script ${f##*/}: every pipeline reader reads its input to the end" "" \
+		"$(bash "$SRC/scripts/check-pipe-readers.sh" "$f" 2>&1 || true)"
+done
 deletes() { grep '^oc delete' "$HOOKLOG" || true; }
 # Argo CD runs the hook on every deletion of the Application, also without
 # its resources (appcontroller.go finalizeApplicationDeletion). The Route

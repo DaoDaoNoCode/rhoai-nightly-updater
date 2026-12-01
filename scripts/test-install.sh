@@ -23,20 +23,32 @@ fail() {
 	FAILED=$((FAILED + 1))
 }
 pass() { PASSED=$((PASSED + 1)); }
+# install.sh's report of an unexpected stop (its ERR trap): never after a
+# success, a refusal (die, exit) or a failure it checks; the tests that
+# want it look for it themselves.
+UNEXPECTED="install.sh stopped at line"
 expect_ok() {
 	local name=$1 out
 	shift
-	if out=$("$@" 2>&1); then pass; else fail "$name: expected success, got: $out"; fi
+	if ! out=$("$@" 2>&1); then
+		fail "$name: expected success, got: $out"
+	elif grep -qF "$UNEXPECTED" <<<"$out"; then
+		fail "$name: reports an unexpected stop: $out"
+	else
+		pass
+	fi
 }
 expect_fail() {
 	local name=$1 text=$2 out
 	shift 2
 	if out=$("$@" 2>&1); then
 		fail "$name: expected failure, got success: $out"
-	elif grep -qF -- "$text" <<<"$out"; then
-		pass
-	else
+	elif ! grep -qF -- "$text" <<<"$out"; then
 		fail "$name: expected '$text' in: $out"
+	elif grep -qF "$UNEXPECTED" <<<"$out"; then
+		fail "$name: a refusal reported as an unexpected stop: $out"
+	else
+		pass
 	fi
 }
 expect_eq() { if [ "$2" = "$3" ]; then pass; else fail "$1: want '$2', got '$3'"; fi; }
@@ -89,7 +101,10 @@ case "$1 $2" in
 "whoami ") echo admin ;;
 "whoami --show-server") echo https://api.example.com:6443 ;;
 "auth can-i") echo "${FAKE_ADMIN:-yes}"; [ "${FAKE_ADMIN:-yes}" = yes ] ;;
-"version -o") echo "{\"openshiftVersion\": \"${FAKE_OCP_VERSION:-4.19.3}\"}" ;;
+"version -o")
+	# FAKE_VERSION_FAIL: oc cannot read the server's version.
+	[ -z "${FAKE_VERSION_FAIL:-}" ] || { echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1; }
+	echo "{\"openshiftVersion\": \"${FAKE_OCP_VERSION:-4.19.3}\"}" ;;
 "get authentications.config.openshift.io")
 	# FAKE_AUTH_TYPE: spec.type (unset: empty, IntegratedOAuth's default);
 	# FAKE_AUTH_READ_FAIL: the read fails.
@@ -104,6 +119,12 @@ case "$1 $2" in
 	# FAKE_NO_OC_DIGEST: oc reads the labels but no digest.
 	d="$(printf 'b%.0s' $(seq 64))"
 	[ -z "${FAKE_NO_OC_DIGEST:-}" ] || d=none
+	# FAKE_OC_TRUNCATED: an answer cut off inside the label's value, which
+	# neither jq nor the awk parser reads (the awk one after the digest).
+	if [ -n "${FAKE_OC_TRUNCATED:-}" ]; then
+		printf '{\n  "digest": "sha256:%s",\n  "config": {"config": {"Labels": {\n    "org.opencontainers.image.revision": "%s\n' "$d" "$FAKE_REVISION"
+		exit 0
+	fi
 	printf '{\n  "digest": "sha256:%s",\n  "config": {"config": {"Labels": {\n    "org.opencontainers.image.revision": "%s"\n  }}}\n}\n' \
 		"$d" "$FAKE_REVISION" ;;
 "get clusterrolebinding") [ -z "${FAKE_LEGACY:-}" ] || echo "$FAKE_LEGACY" ;;
@@ -161,7 +182,13 @@ case "$1 $2" in
 "delete oauthaccesstokens")
 	[ -z "${FAKE_REVOKE_FAIL:-}" ] || { echo "error: the server doesn't have a resource type" >&2; exit 1; } ;;
 "apply -f")
+	# FAKE_OBJECTS_APPLY_FAIL: the template's objects are refused (a webhook).
+	[ "$3" = - ] || [ -z "${FAKE_OBJECTS_APPLY_FAIL:-}" ] || { echo 'Error from server (Forbidden): admission webhook "x" denied the request' >&2; exit 1; }
 	[ "$3" != - ] || cat >"$FAKE_LOG.stdin" ;;
+"new-project "*)
+	[ -z "${FAKE_NEW_PROJECT_FAIL:-}" ] || { echo "Error from server (Forbidden): projectrequests.project.openshift.io is forbidden" >&2; exit 1; } ;;
+"rollout status")
+	[ -z "${FAKE_ROLLOUT_FAIL:-}" ] || { echo "error: timed out waiting for the condition" >&2; exit 1; } ;;
 "process -f")
 	if [[ " $* " == *" --parameters "* ]]; then echo "NAME DESCRIPTION GENERATOR VALUE"; echo "IMAGE"; exit 0; fi
 	[ -z "${FAKE_PROCESS_FAIL:-}" ] || { echo "error: cannot process the template" >&2; exit 1; }
@@ -674,6 +701,94 @@ for f in config index oc; do
 	fi
 done
 
+# --- Pipeline readers that stop early -------------------------------------------
+# 5.0.0-rc.2 on Fedora 45 (bash 5.3, jq 1.8.2) printed "Resolved ..." and
+# stopped without a word: awk read the revision label and exited, jq still
+# had output to write and died of SIGPIPE, and pipefail made the pipeline
+# fail (the registry API "failed", then set -e ended the script in the oc
+# fallback). This jq answers as install.sh's awk parser does, then writes
+# over 1 MiB more, more than a pipe holds: a reader that stops at the label
+# kills it every time, on any system.
+mkdir "$WORK/bigjq"
+{
+	echo '#!/usr/bin/env bash'
+	cat "$WORK/json-flat.sh"
+	echo 'json_flat_awk'
+	printf '%s\n' "awk 'BEGIN { for (i = 0; i < 16384; i++) printf \"padding/%d\\t%064d\\n\", i, 0 }'"
+} >"$WORK/bigjq/jq"
+chmod +x "$WORK/bigjq/jq"
+BIGJQ="$WORK/bigjq:$PATH"
+if printf '{"a": 1}\n' | "$WORK/bigjq/jq" -r . | awk '{exit}'; then # sigpipe-probe: it must kill the writer
+	fail "the large-output jq survives a reader that stops early (the tests below prove nothing)"
+else
+	pass
+fi
+# The label from the registry API (its config blob), from oc (the registry
+# refuses the manifest), and the digest and the label from oc (the registry
+# is down).
+out=$(PATH=$BIGJQ run bash "$ASSET" resolve-image 2>&1) || fail "large jq output, registry API: $out"
+grep -qxF "$OK_LINE" <<<"$out" && pass || fail "large jq output, registry API: no OK line: $out"
+expect_eq "large jq output, registry API: oc not asked" "" "$(oc_info)"
+out=$(PATH=$BIGJQ FAKE_GET_STATUS="403 Forbidden" run bash "$ASSET" resolve-image 2>&1) || fail "large jq output, label from oc: $out"
+grep -qxF "$OK_LINE" <<<"$out" && pass || fail "large jq output, label from oc: no OK line: $out"
+grep -q "^oc image info quay.io/example/app@$DIGEST" "$LOG" && pass || fail "large jq output, label from oc: oc not asked"
+expect_eq "large jq output, digest and label from oc" "quay.io/example/app@sha256:$(printf 'b%.0s' $(seq 64))" \
+	"$(PATH=$BIGJQ FAKE_REGISTRY_DOWN=1 run bash "$ASSET" resolve-image 2>/dev/null)"
+# The same class in the source: scripts/check-pipe-readers.sh (its
+# self-test first) over every script under scripts/ and docs/tools/ that
+# sets pipefail, and dev.sh; scripts/test-chart.sh runs it over the chart's
+# hook scripts.
+out=$(bash "$SRC/scripts/check-pipe-readers.sh" --self-test 2>&1) && pass || fail "check-pipe-readers.sh --self-test: $out"
+pipefail_scripts=$(cd "$SRC" && grep -lE '^set -[a-zA-Z]*o pipefail' scripts/*.sh docs/tools/*.sh dev.sh)
+grep -qx scripts/install.sh <<<"$pipefail_scripts" && grep -qx dev.sh <<<"$pipefail_scripts" && pass ||
+	fail "the source check does not find pipefail in scripts/install.sh and dev.sh: $pipefail_scripts"
+for f in $pipefail_scripts; do
+	expect_eq "$f: every pipeline reader reads its input to the end" "" \
+		"$(cd "$SRC" && bash scripts/check-pipe-readers.sh "$f" 2>&1 || true)"
+done
+
+# --- An unexpected stop says where it happened ----------------------------------
+# A failure install.sh does not check ends it through set -e, and its ERR
+# trap names the line, the function and the exit status, never the command
+# (it could hold a secret); "Nothing was changed" only before the first
+# change. Here oc process fails: in a dry run nothing was changed, in an
+# install the namespace and the Secrets were created first. The line is the
+# failing command's (bash 3.2 on macOS: the function's first line).
+REPORT_RE='ERROR: install\.sh stopped at line [0-9]+ \(in apply_template, exit 1\)\.'
+NEUTRAL=" See the message above; if it does not explain the failure, report this output\."
+out=$(FAKE_PROCESS_FAIL=1 run bash "$ASSET" --dry-run --namespace scratch-ns 2>&1) && fail "unexpected stop, dry run: succeeded: $out" || pass
+expect_eq "unexpected stop, dry run: one report" 1 "$(grep -c "$UNEXPECTED" <<<"$out" || true)"
+grep -qxE "$REPORT_RE Nothing was changed\.$NEUTRAL" <<<"$out" && pass || fail "unexpected stop, dry run: no report saying nothing was changed: $out"
+out=$(FAKE_PROCESS_FAIL=1 run bash "$ASSET" --namespace scratch-ns 2>&1) && fail "unexpected stop, install: succeeded: $out" || pass
+expect_eq "unexpected stop, install: one report" 1 "$(grep -c "$UNEXPECTED" <<<"$out" || true)"
+grep -qxE "$REPORT_RE$NEUTRAL" <<<"$out" && pass || fail "unexpected stop, install: no report, or one saying nothing was changed: $out"
+cookie=$(sed 's/^session_secret=//' "$LOG.secret")
+[ ${#cookie} -eq 32 ] && ! grep -qF "$cookie" <<<"$out" && pass || fail "unexpected stop, install: the cookie secret printed, or none created: $out"
+# The first change itself fails: what failed, and never "nothing was changed".
+out=$(FAKE_NEW_PROJECT_FAIL=1 run bash "$ASSET" --namespace scratch-ns 2>&1) && fail "new-project refused: succeeded: $out" || pass
+grep -qF "Cannot create project scratch-ns" <<<"$out" && ! grep -qi "nothing was changed" <<<"$out" && ! grep -qF "$UNEXPECTED" <<<"$out" &&
+	pass || fail "new-project refused: no refusal, or one saying nothing was changed: $out"
+expect_eq "new-project refused: nothing after it" "oc new-project scratch-ns" "$(grep -E '^oc (new-project|create|apply|rollout|delete)' "$LOG" || true)"
+# A cluster that refuses a change (a webhook, a quota) or a rollout that
+# does not finish: a refusal that names what failed, not an unexpected stop.
+expect_fail "the template's objects refused" "Cannot apply the template's objects" run env FAKE_OBJECTS_APPLY_FAIL=1 bash "$ASSET" --namespace scratch-ns
+expect_fail "the rollout does not finish" "did not finish rolling out within 20m" run env FAKE_ROLLOUT_FAIL=1 bash "$ASSET" --namespace scratch-ns
+# oc cannot read the cluster's version: its error, not a guess.
+expect_fail "oc version fails" "Cannot read the cluster version: error: You must be logged in to the server (Unauthorized)" \
+	run env FAKE_VERSION_FAIL=1 bash "$ASSET" --dry-run --namespace scratch-ns
+# oc's image answer that json_flat cannot read (jq rejects it, the awk
+# parser stops at it): the reason, never a digest or label from what was read
+# before the cut, with and without jq.
+for p in "$PATH" "$NOJQ"; do
+	what="unreadable oc answer$([ "$p" = "$PATH" ] || echo ', without jq')"
+	out=$(PATH=$p FAKE_REGISTRY_DOWN=1 FAKE_OC_TRUNCATED=1 run bash "$ASSET" resolve-image 2>&1) && fail "$what, digest: accepted: $out" || pass
+	grep -qF "cannot resolve quay.io/example/app:v9.8.7 to a digest" <<<"$out" && grep -qF "Tried oc image info: an answer that is not JSON this installer can read" <<<"$out" &&
+		! grep -qF "$UNEXPECTED" <<<"$out" && pass || fail "$what, digest: $out"
+	out=$(PATH=$p FAKE_GET_STATUS="403 Forbidden" FAKE_OC_TRUNCATED=1 run bash "$ASSET" resolve-image 2>&1) && fail "$what, label: accepted: $out" || pass
+	grep -qF "cannot read the revision label of quay.io/example/app@$DIGEST" <<<"$out" && grep -qF "Tried oc image info: an answer that is not JSON this installer can read" <<<"$out" &&
+		! grep -qF "$UNEXPECTED" <<<"$out" && pass || fail "$what, label: $out"
+done
+
 # --- The mutating paths (no dry run), against the fake oc ----------------------
 calls() { grep -E "^oc ($1)" "$LOG" | sed 's/ --from-env-file=.*//; s/ --from-file=.*//' || true; }
 
@@ -754,7 +869,7 @@ grep -q 'secret: secret-from-the-cluster' "$LOG.oauthclient" && pass || fail "up
 FAKE_INSTALLED=1 FAKE_NS=1 FAKE_SECRET=1 FAKE_CLIENT_SECRET="" \
 	expect_fail "upgrade: an empty client secret stops" "has no client-secret" run bash "$ASSET" --namespace scratch-ns
 FAKE_INSTALLED=1 FAKE_NS=1 FAKE_SECRET=1 FAKE_SSA_FAIL=1 \
-	expect_fail "upgrade: the OAuthClient cannot be applied" "forbidden" run bash "$ASSET" --namespace scratch-ns
+	expect_fail "upgrade: the OAuthClient cannot be applied" "Cannot apply OAuthClient rhoai-nightly-updater-scratch-ns" run bash "$ASSET" --namespace scratch-ns
 expect_eq "upgrade: no rollout without the OAuthClient" "" "$(calls rollout)"
 # A dry run validates the OAuthClient with a placeholder secret only.
 FAKE_INSTALLED=1 FAKE_NS=1 expect_ok "upgrade dry run validates the OAuthClient" run bash "$ASSET" --dry-run --namespace scratch-ns

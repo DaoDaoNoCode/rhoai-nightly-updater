@@ -736,6 +736,29 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **install.sh stopped without a message on Linux** (seen on Fedora 45 with
+  jq 1.8) right after resolving the image: it printed "Resolved ... to
+  ...@sha256:..." and ended, changing nothing, typically with exit status
+  141 (where SIGPIPE is ignored, jq fails with a write error instead).
+  Reading the image's revision label, awk stopped at the label while jq
+  still had output to write; jq died of SIGPIPE, and the installer's
+  pipefail counted that as a failure. The registry's API seemed to give no
+  answer, and the same in the `oc image info` fallback ended the script. On
+  macOS the timing hid it. Every pipeline in install.sh, smoke-test.sh and
+  the chart's hook scripts now reads its input to the end;
+  scripts/check-pipe-readers.sh finds a reader that stops early in every
+  script that sets pipefail, and a test makes jq outlast such a reader
+  every time. An answer of `oc image info` that the installer cannot read
+  as JSON is now a reason it names, and a failed `oc version` says why. A
+  change the cluster refuses (a webhook, a quota) or a rollout that does
+  not finish now says what failed; any other failure the installer does
+  not check ends with one line that names the line, the function and the
+  exit status (on macOS's bash 3.2, the function's first line), and says
+  "Nothing was changed" while that is true. The installers of 3.0.2
+  through 5.0.0-rc.2 still stop on such machines; to get past it, check
+  the image's revision label yourself as the
+  [UPGRADING.md FAQ](docs/UPGRADING.md#7-faq) describes, then run them with
+  `ALLOW_TEMPLATE_MISMATCH=1`.
 - **The Update page's checklist no longer shows a running install as a
   failure.** After Install this build on a fresh cluster, "Before you
   update" showed a red "Your update is still running. Wait for it to

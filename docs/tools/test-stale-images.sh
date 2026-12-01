@@ -39,14 +39,15 @@ commit() { git add -A && git commit -q -m "$1"; }
 receipt() {
 	printf '# receipts\na.png %s\nb.png %s\n' "$1" "$1" >docs/tools/images.checked
 }
-# expect STATUS OUTPUT-PATTERN DESCRIPTION [ARGS...]: runs the check.
+# expect STATUS OUTPUT-TEXT DESCRIPTION [ARGS...]: runs the check; the output
+# must contain OUTPUT-TEXT, literal text, not a regex.
 expect() {
 	want=$1 pattern=$2 what=$3
 	shift 3
 	status=0
 	out=$(sh docs/tools/stale-images.sh "$@" 2>&1) || status=$?
 	[ "$status" = "$want" ] || fail "$what: exit $status, want $want: $out"
-	printf '%s\n' "$out" | grep -q -- "$pattern" || fail "$what: output lacks '$pattern': $out"
+	case $out in *"$pattern"*) ;; *) fail "$what: output lacks '$pattern': $out" ;; esac
 }
 
 commit "sources and images"
@@ -78,7 +79,7 @@ receipt "$A"
 commit "C: images and receipts captured at A"
 expect 1 "a.png: 1 commit" "a source change between capture and receipt"
 out=$(sh docs/tools/stale-images.sh 2>&1 || true)
-printf '%s\n' "$out" | grep -q "b.png" && fail "b.png flagged by a change to a.tsx only: $out"
+case $out in *b.png*) fail "b.png flagged by a change to a.tsx only: $out" ;; esac
 expect 1 "is a final release" "stale, final release" --release v1.0.0
 expect 0 "is a pre-release" "stale, pre-release" --release v1.0.0-alpha.1
 expect 2 "is not a release" "invalid version" --release 1.0
@@ -104,7 +105,7 @@ commit "receipts before the merge"
 git merge -q --no-edit feature
 expect 1 "b.png: 1 commit" "a change merged after the capture"
 out=$(sh docs/tools/stale-images.sh 2>&1 || true)
-printf '%s\n' "$out" | grep -q "a.png" && fail "a.png flagged by the merged change to b.tsx: $out"
+case $out in *a.png*) fail "a.png flagged by the merged change to b.tsx: $out" ;; esac
 
 # A shared source makes every image stale.
 receipt "$(git rev-parse HEAD)"
