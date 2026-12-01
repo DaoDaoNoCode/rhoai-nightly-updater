@@ -1373,8 +1373,14 @@ func (m *modelsRun) teardown(req types.ModelsRequest) (*types.OperationResponse,
 	var done []string
 	if req.Project != "" {
 		entry, _ := CatalogEntry(req.Model)
-		if res, err := m.unpublishMaaSOnly(req.Project, entry.Name); res != nil || err != nil {
-			return res, err
+		unpublished, r, err := m.unpublishMaaSOnly(req.Project, entry.Name)
+		if r != nil || err != nil {
+			return r, err
+		}
+		if unpublished {
+			// The final message says what the operation changed: the
+			// unpublish too, also when the delete fails after it.
+			done = append(done, fmt.Sprintf("%s in %s was unpublished from MaaS first.", entry.Name, req.Project))
 		}
 		m.step("model", "running", fmt.Sprintf("Deleting %s in %s", entry.Name, req.Project))
 		res, _ := TeardownModels(m.c, req.Project, entry.Name)
@@ -1383,7 +1389,7 @@ func (m *modelsRun) teardown(req types.ModelsRequest) (*types.OperationResponse,
 			if m.emit != nil {
 				m.emit(types.UpdateStepEvent{Step: "model", Status: "failed", Message: res.Message, ErrorCode: res.ErrorCode})
 			}
-			return &types.OperationResponse{Success: false, Message: res.Message, Logs: m.logs, ErrorCode: res.ErrorCode}, nil
+			return &types.OperationResponse{Success: false, Message: strings.Join(append(done, res.Message), " "), Logs: m.logs, ErrorCode: res.ErrorCode}, nil
 		}
 		m.step("model", "success", res.Message)
 		done = append(done, res.Message)
@@ -1414,28 +1420,30 @@ func (m *modelsRun) teardown(req types.ModelsRequest) (*types.OperationResponse,
 // own unpublish, in the same operation. Any other published model is left
 // to TeardownModels, which refuses it. Fail closed: a check or an
 // unpublish that does not succeed stops the teardown before the model is
-// deleted.
-func (m *modelsRun) unpublishMaaSOnly(project, name string) (*types.OperationResponse, error) {
+// deleted. unpublished: the unpublish ran and succeeded.
+func (m *modelsRun) unpublishMaaSOnly(project, name string) (bool, *types.OperationResponse, error) {
 	only, err := maasOnlySetup(m.c, project, name)
 	if err != nil {
-		return m.fail("unpublish", fmt.Sprintf("Cannot check whether %s in %s is published to MaaS; nothing was deleted: %v.", name, project, err), kube.ErrorCodeFromK8sErr(err), "maas check failed")
+		r, err := m.fail("unpublish", fmt.Sprintf("Cannot check whether %s in %s is published to MaaS; nothing was deleted: %v.", name, project, err), kube.ErrorCodeFromK8sErr(err), "maas check failed")
+		return false, r, err
 	}
 	if !only {
-		return nil, nil
+		return false, nil, nil
 	}
 	m.step("unpublish", "running", "The model is reached through MaaS only, so it is unpublished first")
 	pub := &Run{Client: m.c, Activity: "unpublish-maas", Target: fmt.Sprintf("model %s in %s", name, project)}
 	pub.Emit = m.innerSteps("unpublish")
 	res, err := pub.unpublish(project, name, true)
 	if err != nil {
-		return nil, err
+		return false, nil, err
 	}
 	m.logs = append(m.logs, res.Logs...)
 	if !res.Success {
-		return m.fail("unpublish", res.Message+" The model was not deleted.", kube.FirstNonEmpty(res.ErrorCode, "partial_failure"), "unpublish failed")
+		r, err := m.fail("unpublish", res.Message+" The model was not deleted.", kube.FirstNonEmpty(res.ErrorCode, "partial_failure"), "unpublish failed")
+		return false, r, err
 	}
 	m.step("unpublish", "success", res.Message)
-	return nil, nil
+	return true, nil, nil
 }
 
 // modelPlan is what a model setup will write, decided before any write.

@@ -316,6 +316,45 @@ func TestModelsTeardown_MaaSOnlyModelIsUnpublishedThenDeleted(t *testing.T) {
 	}
 }
 
+// The final message of a Delete that unpublished the model first says so;
+// a Delete that did not unpublish anything does not mention MaaS.
+func TestModelsTeardown_FinalMessageSaysUnpublishedOnlyWhenItRan(t *testing.T) {
+	mc := maasOnlyModel(t)
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
+	if !res.Success {
+		t.Fatalf("teardown: %+v\n%s", res, finalSteps(events))
+	}
+	if want := "qwen35-0-8b in proj was unpublished from MaaS first. Model qwen35-0-8b deleted from proj;"; !strings.HasPrefix(res.Message, want) {
+		t.Fatalf("message = %q, want it to start with %q", res.Message, want)
+	}
+
+	plain := newModelsCluster(t)
+	if res, _ := runModels(t, plain.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"}); !res.Success {
+		t.Fatalf("setup: %+v", res)
+	}
+	res, events = runModels(t, plain.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
+	if !res.Success || strings.Contains(res.Message, "MaaS") || !strings.HasPrefix(res.Message, "Model qwen35-0-8b deleted from proj;") {
+		t.Fatalf("teardown of a model not reached through MaaS: %+v", res)
+	}
+	if got := finalSteps(events); got != "model=success" {
+		t.Fatalf("steps = %s", got)
+	}
+}
+
+// A model step that fails after the unpublish ran still says the model was
+// unpublished: that part of the operation changed the cluster.
+func TestModelsTeardown_FailedDeleteAfterUnpublishSaysItWasUnpublished(t *testing.T) {
+	mc := maasOnlyModel(t)
+	mc.f.fail["DELETE "+testModelPath] = http.StatusInternalServerError
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
+	if res.Success || !strings.HasPrefix(res.Message, "qwen35-0-8b in proj was unpublished from MaaS first. ") {
+		t.Fatalf("teardown = %+v\n%s", res, finalSteps(events))
+	}
+	if got := finalSteps(events); got != "unpublish=success model=failed" {
+		t.Fatalf("steps = %s", got)
+	}
+}
+
 // Fail closed: when whether the model is published cannot be read, the
 // teardown stops before it changes or deletes anything.
 func TestModelsTeardown_MaaSCheckThatFailsDeletesNothing(t *testing.T) {

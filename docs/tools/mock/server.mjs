@@ -347,6 +347,7 @@ async function modelsStream(req, res) {
       F.setMaaSPublished(world.resources, project, model, false);
       world.maas = { ...world.maas, items: (world.maas.items ?? []).map((i) => (i.namespace === project && i.name === model ? F.maasModel(false, { name: model }) : i)) };
       send({ step: "unpublish", status: "success", message: `${model} in '${project}' is unpublished from MaaS.` });
+      done.push(`${model} in ${project} was unpublished from MaaS first.`);
     }
     if (project) {
       send({ step: "model", status: "running", message: `Deleting ${model} in ${project}` });
