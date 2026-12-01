@@ -137,6 +137,15 @@ describe("a project recipe", () => {
     expect(within(other).queryByText(/started by/)).toBeNull();
   });
 
+  it("tells a run that succeeded as what the run did, not as what the project has now", async () => {
+    const done = recordedRun("succeeded", { stopReason: "", steps: [{ id: "workbench", title: "Workbench", status: "success", typicalSeconds: 30, maxSeconds: 900 }] });
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: done })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText("Every part you chose was set up.")).toBeInTheDocument();
+    expect(within(region).queryByText(/is set up/)).toBeNull();
+  });
+
   it("resumes a stopped run and cleans up what it created, after a confirmation", async () => {
     const api = stubUserApi({
       "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: recordedRun("stopped", { stopReason: "Stopped after Project S3 storage, as asked. Resume continues with Workbench." }), cleanup: ["project-s3"] })),
@@ -161,7 +170,8 @@ describe("a project recipe", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]).toEqual([
       { project: "team-a", runId: "0123456789abcdef", preview: true },
-      { project: "team-a", runId: "0123456789abcdef" },
+      // What the preview removes, so the server removes nothing else.
+      { project: "team-a", runId: "0123456789abcdef", confirmRemove: ["project-s3"] },
     ]));
   });
 
@@ -333,7 +343,7 @@ describe("a project recipe", () => {
     await waitFor(() => expect(confirm).not.toBeDisabled());
     fireEvent.click(confirm);
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]?.[1]).toEqual(
-      { project: "team-a", runId: "0123456789abcdef", confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
+      { project: "team-a", runId: "0123456789abcdef", confirmRemove: ["project-pipeline-server"], confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
   });
 
   it("disables the playground step, with why, when no chat model of the project can be used by the playground (MaaS ones do not count)", async () => {
@@ -378,7 +388,7 @@ describe("a project recipe", () => {
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /Take the dashboard connection off my-wb/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Clean up" }));
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]?.[1]).toEqual(
-      { project: "team-a", runId: "0123456789abcdef", confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
+      { project: "team-a", runId: "0123456789abcdef", confirmRemove: ["project-pipeline-server", "project-s3"], confirmWorkbenches: { "my-wb": "11111111-2222-3333-4444-555555555555" } }));
   });
 
   it("reads a run cancelled during a step as cancelled: its step, its outcome, and the steps after it not run", async () => {
@@ -472,8 +482,9 @@ describe("a project recipe", () => {
   });
 });
 
-/** The samples read while MLflow is not deployed, as pkg/cluster/internal/mlflow SampleTarget answers it. */
-const mlflowNotDeployed = () => jsonResponse({ project: "team-a", available: false, reason: "MLflow is not deployed. Set it up first.", samples: [] });
+/** The samples read while MLflow is not deployed, as pkg/cluster/internal/mlflow answers it to a user (UserSampleReason). */
+const NOT_DEPLOYED = "MLflow is not deployed on this cluster. A cluster-admin sets it up.";
+const mlflowNotDeployed = () => jsonResponse({ project: "team-a", available: false, reason: NOT_DEPLOYED, samples: [] });
 
 describe("the MLflow sample data step while MLflow is not available", () => {
   it("is disabled with the samples read's reason and who sets MLflow up", async () => {
@@ -485,12 +496,12 @@ describe("the MLflow sample data step while MLflow is not available", () => {
     const region = await card();
     const samples = await within(region).findByRole("checkbox", { name: "MLflow sample data" });
     // The reason shows only once the user's role allows the step: the block, not RBAC, disables it.
-    expect(await within(region).findByText("MLflow is not deployed. Set it up first. A cluster-admin sets this up.")).toBeInTheDocument();
+    expect(await within(region).findByText(NOT_DEPLOYED)).toBeInTheDocument();
     expect(samples).toBeDisabled();
     expect(within(region).queryByText("Example data in the project's MLflow workspace.", { exact: false })).toBeNull();
   });
 
-  it("waits, without a claim, while the samples are not read yet or their read failed", async () => {
+  it("waits, without a claim, while the samples are not read yet, and shows the read's error with Try again when it failed", async () => {
     stubUserApi({
       "/api/resources/projects/capabilities": capabilities,
       "/api/resources/samples/mlflow": () => new Promise<Response>(() => {}),
@@ -508,7 +519,10 @@ describe("the MLflow sample data step while MLflow is not available", () => {
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     region = await card();
-    expect(await within(region).findByText("Checking whether MLflow is available.")).toBeInTheDocument();
+    expect(await within(region).findByText(/Cannot check whether MLflow is available: The API server did not answer\./)).toBeInTheDocument();
+    expect(within(region).queryByText("Checking whether MLflow is available.")).toBeNull();
+    expect(within(region).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(within(region).getByRole("checkbox", { name: "MLflow sample data" })).toBeDisabled();
     expect(within(region).queryByText(/MLflow is not/)).toBeNull();
   });
 
@@ -521,11 +535,11 @@ describe("the MLflow sample data step while MLflow is not available", () => {
     expect(within(region).getByText(/Example data in the project's MLflow workspace\./)).toBeInTheDocument();
   });
 
-  it("says next to Resume that a failed run's MLflow step cannot be set up now", async () => {
+  it("disables Resume, with why, when every step it would run cannot be set up now", async () => {
     const failed = recordedRun("failed", {
       projectRecipe: { project: "team-a", projectUid: "u", steps: ["mlflow-samples"] },
-      steps: [{ id: "mlflow-samples", title: "MLflow sample data", status: "failed", errorCode: "prerequisites", message: "MLflow is not deployed. Set it up first.", typicalSeconds: 60, maxSeconds: 900 }],
-      stopReason: "Step 1 of 1 (MLflow sample data) failed: MLflow is not deployed. Set it up first. Nothing was changed; Resume tries again.",
+      steps: [{ id: "mlflow-samples", title: "MLflow sample data", status: "failed", errorCode: "prerequisites", message: `${NOT_DEPLOYED} Nothing was changed.`, typicalSeconds: 60, maxSeconds: 900 }],
+      stopReason: `Step 1 of 1 (MLflow sample data) failed: ${NOT_DEPLOYED} Nothing was changed.`,
     });
     stubUserApi({
       "/api/resources/projects/capabilities": capabilities,
@@ -534,8 +548,26 @@ describe("the MLflow sample data step while MLflow is not available", () => {
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const region = await card();
-    expect(await within(region).findByText("Resume cannot set up MLflow sample data now. MLflow is not deployed. Set it up first. A cluster-admin sets this up.")).toBeInTheDocument();
-    expect(within(region).getByRole("button", { name: "Resume" })).toBeInTheDocument();
+    expect(await within(region).findByText(`Resume cannot set up MLflow sample data now. ${NOT_DEPLOYED}`)).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Resume" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("keeps Resume offered, saying which step cannot be set up, while another step it would run can", async () => {
+    const failed = recordedRun("failed", {
+      projectRecipe: { project: "team-a", projectUid: "u", steps: ["mlflow-samples", "workbench"] },
+      steps: [{ id: "mlflow-samples", title: "MLflow sample data", status: "failed", errorCode: "prerequisites", message: `${NOT_DEPLOYED} Nothing was changed.`, typicalSeconds: 60, maxSeconds: 900 },
+        { id: "workbench", title: "Workbench", status: "pending", typicalSeconds: 30, maxSeconds: 900 }],
+      stopReason: `Step 1 of 2 (MLflow sample data) failed: ${NOT_DEPLOYED} Nothing was changed.`,
+    });
+    stubUserApi({
+      "/api/resources/projects/capabilities": capabilities,
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: failed })),
+      "/api/resources/samples/mlflow": mlflowNotDeployed,
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText(`Resume cannot set up MLflow sample data now. ${NOT_DEPLOYED}`)).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Resume" })).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("says nothing next to Resume while the samples are not read yet, or when the MLflow step was done", async () => {
@@ -553,6 +585,7 @@ describe("the MLflow sample data step while MLflow is not available", () => {
     expect(await within(region).findByRole("button", { name: "Resume" })).toBeInTheDocument();
     expect(await within(region).findByText("Checking whether MLflow is available.")).toBeInTheDocument();
     expect(within(region).queryByText(/Resume cannot set up/)).toBeNull();
+    expect(within(region).getByRole("button", { name: "Resume" })).not.toHaveAttribute("aria-disabled", "true");
     unmount();
 
     const done = recordedRun("failed", {
@@ -567,8 +600,8 @@ describe("the MLflow sample data step while MLflow is not available", () => {
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     region = await card();
-    expect(await within(region).findByText("MLflow is not deployed. Set it up first. A cluster-admin sets this up.")).toBeInTheDocument();
-    expect(within(region).getByRole("button", { name: "Resume" })).toBeInTheDocument();
+    expect(await within(region).findByText(NOT_DEPLOYED)).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Resume" })).not.toHaveAttribute("aria-disabled", "true");
     expect(within(region).queryByText(/Resume cannot set up/)).toBeNull();
   });
 });

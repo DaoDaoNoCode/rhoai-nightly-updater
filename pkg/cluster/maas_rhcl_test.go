@@ -23,7 +23,7 @@ func TestRHCLWarning(t *testing.T) {
 		{version: "1.4.0", want: []string{"bypasses gateway authentication", "publishes nothing", "Upgrade Connectivity Link"}},
 		{version: "1.4.4", want: []string{"1.4.4", "Upgrade Connectivity Link"}},
 	} {
-		got := serving.RHCLWarning(tc.version)
+		got := serving.RHCLWarning(tc.version, "")
 		if tc.want == nil {
 			if got != "" {
 				t.Errorf("rhclWarning(%q) = %q, want none", tc.version, got)

@@ -1,6 +1,7 @@
 package recipe
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -386,6 +387,29 @@ func TestProjectRecipe_UnownedAndRemadeParts(t *testing.T) {
 	}
 }
 
+// Storage that is set up but not ready says whether it is still starting
+// or needs a repair, and who repairs it (rc.2): the reader is on the
+// Environment page already.
+func TestProjectRecipe_StorageNotReadySaysWhy(t *testing.T) {
+	installProjectSeams(t)
+	c := testClient()
+	for _, tc := range []struct {
+		st   types.ProjectStorageStatus
+		want string
+	}{
+		{types.ProjectStorageStatus{Deployed: true, ManagedByTool: true}, "The S3 storage of p is still starting. Resume once it is ready. Nothing was changed."},
+		{types.ProjectStorageStatus{Deployed: true, ManagedByTool: true, Missing: []string{"Service nightly-s3"}}, "The S3 storage of p needs a repair (Repair under S3 storage), which an admin of p runs. Resume once it is repaired. Nothing was changed."},
+		{types.ProjectStorageStatus{Deployed: true, ManagedByTool: true, NetworkPolicyProblem: "changed"}, "The S3 storage of p needs a repair (Repair under S3 storage), which an admin of p runs. Resume once it is repaired. Nothing was changed."},
+	} {
+		st := tc.st
+		projectStorageStatus = func(*kube.Client, string) *types.ProjectStorageStatus { return &st }
+		chk, err := checkProjectS3("p")(c, &State{})
+		if err != nil || chk.Blocked != tc.want {
+			t.Errorf("%+v: got %+v %v", tc.st, chk, err)
+		}
+	}
+}
+
 // A setup records the part it made as soon as its action ran, whatever
 // its outcome: a model whose readiness wait failed, samples of which only
 // the first was added before a cancel.
@@ -538,6 +562,79 @@ func TestProjectRecipe_CleanupSampleReadErrorIsNotGone(t *testing.T) {
 	res, err := step.Run(c, &State{}, func(types.UpdateStepEvent) {})
 	if err != nil || res.Success || res.ErrorCode != "unknown" || len(f.requests) != 0 {
 		t.Fatalf("removal %+v %v; requests %v", res, err, f.requests)
+	}
+}
+
+// MLflow not available: an Add stops without "Resume tries again" (the
+// card says what Resume can do), a Clean up names Clean up again, which it
+// offers instead of Resume (rc.2).
+func TestProjectRecipe_SamplesWithoutMLflowSayWhatGoesOn(t *testing.T) {
+	installProjectSeams(t)
+	c := testClient()
+	sampleStates = func(*kube.Client, string) (*types.MLflowSamplesStatus, error) {
+		return &types.MLflowSamplesStatus{Reason: "MLflow is not ready.", Samples: []types.SampleStatus{}}, nil
+	}
+	add := projectStepOf(t, ProjectSteps(types.ProjectRecipe{Project: "p", Steps: []string{StepMLflowSamples}}), StepMLflowSamples)
+	res, err := add.Run(c, &State{}, func(types.UpdateStepEvent) {})
+	if err != nil || res.Success || res.Message != "MLflow is not ready. Nothing was changed." {
+		t.Errorf("add: %+v %v", res, err)
+	}
+	spec := types.ProjectRecipe{Project: "p", Steps: []string{StepMLflowSamples}, Cleanup: true, Samples: []string{"training"},
+		SampleIdentities: map[string]string{"training": "experiment=7,model=1700000000000"}}
+	remove := projectStepOf(t, ProjectSteps(spec), StepMLflowSamples)
+	res, err = remove.Run(c, &State{}, func(types.UpdateStepEvent) {})
+	if err != nil || res.Success || res.Message != "MLflow is not ready. Nothing was removed; Clean up again once MLflow is available." {
+		t.Errorf("remove: %+v %v", res, err)
+	}
+}
+
+// MLflow not deployed (its CR read answered NotFound, rc.2): the Clean
+// up's sample data check is done with a note that says the data cannot be
+// reached and was not checked, never that it was removed or is gone, and
+// nothing is removed. Every other reason MLflow cannot be used (not ready,
+// being deleted, a failed read) still stops the step, removing nothing.
+func TestProjectRecipe_CleanupSkipsSamplesOnlyWhenMLflowIsNotDeployed(t *testing.T) {
+	f := installProjectSeams(t)
+	c := testClient()
+	spec := types.ProjectRecipe{Project: "p", Steps: []string{StepMLflowSamples}, Cleanup: true, Samples: []string{"training"},
+		SampleIdentities: map[string]string{"training": "experiment=7,model=1700000000000"}}
+	step := projectStepOf(t, ProjectSteps(spec), StepMLflowSamples)
+	sampleStates = func(*kube.Client, string) (*types.MLflowSamplesStatus, error) {
+		return &types.MLflowSamplesStatus{Reason: "MLflow is not deployed on this cluster. A cluster-admin sets it up.", NotDeployed: true, Samples: []types.SampleStatus{}}, nil
+	}
+	chk, err := step.Check(c, &State{})
+	want := "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Nothing was removed here."
+	if err != nil || !chk.Done || chk.Blocked != "" || chk.Note != want || chk.Reason != "cannot be reached while MLflow is not deployed; skipped" {
+		t.Fatalf("not deployed: %+v %v", chk, err)
+	}
+	for _, tc := range []struct {
+		name string
+		st   *types.MLflowSamplesStatus
+		err  error
+	}{
+		{"not ready", &types.MLflowSamplesStatus{Reason: "MLflow is not ready.", Samples: []types.SampleStatus{}}, nil},
+		{"being deleted", &types.MLflowSamplesStatus{Reason: "MLflow is being deleted.", Samples: []types.SampleStatus{}}, nil},
+		{"no address", &types.MLflowSamplesStatus{Reason: "This MLflow reports no https address in its CR (status.url).", Samples: []types.SampleStatus{}}, nil},
+		{"read error", nil, errors.New("read the MLflow CR: 503")},
+	} {
+		sampleStates = func(*kube.Client, string) (*types.MLflowSamplesStatus, error) { return tc.st, tc.err }
+		chk, err := step.Check(c, &State{})
+		if chk.Done || chk.Note != "" {
+			t.Errorf("%s: check %+v %v", tc.name, chk, err)
+		}
+		if tc.err != nil {
+			if err == nil {
+				t.Errorf("%s: no error", tc.name)
+			}
+			continue
+		}
+		res, err := step.Run(c, &State{}, func(types.UpdateStepEvent) {})
+		if err != nil || res.Success {
+			t.Errorf("%s: run %+v %v", tc.name, res, err)
+		}
+	}
+	if len(f.requests) != 0 {
+		t.Errorf("removed: %v", f.requests)
 	}
 }
 

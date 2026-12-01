@@ -32,7 +32,7 @@ import { LoadFailed } from "./Loading";
 import type { Busy, FeatureState } from "./featureState";
 import {
   KUEUE_CLUSTER_QUEUE, KUEUE_DEFAULT_IMAGE, KUEUE_DEFAULT_PROJECT, KUEUE_FLAVOR, KUEUE_LABEL, KUEUE_LOCAL_QUEUE, KUEUE_PROFILE,
-  kueueDashboardHref, kueueInfrastructureHref, kueueSetUp, kueueSetupPending, queuesStatus, sampleStatus,
+  kueueDashboardHref, kueueInfrastructureHref, kueueSamplesBlocked, kueueSamplesChosen, kueueSetUp, kueueSetupPending, queuesStatus, sampleStatus,
 } from "./kueueState";
 
 /** Documentation URL for RHOAI "Managing OpenShift AI" — the Kueue workload-management chapter. */
@@ -342,7 +342,9 @@ const listText = (items: string[]) => (items.length < 2 ? items.join("") : `${it
 export function kueueConfirm(pending: Pending, k: KueueStatus | null, setPending: (p: Pending) => void, others: string[] = []): ConfirmSpec | null {
   switch (pending.kind) {
     case "setup-kueue": {
-      const p = pending;
+      // The samples as sent: none while ray is known to be off (samplesBlocked says why).
+      const samplesBlocked = kueueSamplesBlocked(k);
+      const p = { ...pending, ...kueueSamplesChosen(pending, k) };
       const exists = kueueSetUp(k);
       const imageProblem = (p.rayCluster || p.rayJob) && !/^[a-zA-Z0-9][a-zA-Z0-9._/:@+-]*$/.test(p.rayImage);
       const labelled = !!k?.label?.present && k.project === p.project;
@@ -352,7 +354,7 @@ export function kueueConfirm(pending: Pending, k: KueueStatus | null, setPending
         confirmDisabled: imageProblem || (exists && !p.rayCluster && !p.rayJob),
         summary: <Content component="p">{exists
           ? <>Adds the ticked samples to project {p.project}, sent to LocalQueue {KUEUE_LOCAL_QUEUE}.</>
-          : <>Queues with {k?.quota ?? "a CPU and memory quota"} for project {p.project}, as the RHOAI docs set them up, and the samples you tick.</>}</Content>,
+          : <>Queues with {k?.quota ?? "a CPU and memory quota"} for project {p.project}, as the RHOAI docs set them up{samplesBlocked ? "" : ", and the samples you tick"}.</>}</Content>,
         choice: (
           <Stack hasGutter>
             {others.length > 0 && (
@@ -362,12 +364,19 @@ export function kueueConfirm(pending: Pending, k: KueueStatus | null, setPending
                 </Alert>
               </StackItem>
             )}
+            {samplesBlocked && (
+              <StackItem>
+                <HelperText id="kueue-samples-blocked"><HelperTextItem variant="warning">{samplesBlocked}</HelperTextItem></HelperText>
+              </StackItem>
+            )}
             <StackItem>
               <Checkbox id="kueue-raycluster" label="RayCluster sample" isChecked={p.rayCluster} onChange={(_e, v) => setPending({ ...p, rayCluster: v })}
+                isDisabled={!!samplesBlocked} aria-describedby={samplesBlocked ? "kueue-samples-blocked" : undefined}
                 description="Shows on the dashboard's Workload metrics page (Observe & monitor), with usage metrics." />
             </StackItem>
             <StackItem>
               <Checkbox id="kueue-rayjob" label="RayJob sample" isChecked={p.rayJob} onChange={(_e, v) => setPending({ ...p, rayJob: v })}
+                isDisabled={!!samplesBlocked} aria-describedby={samplesBlocked ? "kueue-samples-blocked" : undefined}
                 description="Shows on Observe & monitor, Infrastructure, Workloads; it completes after five minutes." />
             </StackItem>
             {(p.rayCluster || p.rayJob) && (

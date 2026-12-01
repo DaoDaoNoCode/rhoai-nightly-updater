@@ -355,7 +355,8 @@ export const DashboardDevPage: React.FC = () => {
     ? `Latest main needs the dashboard module's operator (RHOAI 3.5 or later); this cluster has none${dashState.noOperatorReason ? ` (${dashState.noOperatorReason})` : ""}.`
     : null;
   const chosen = mainReason ? "pr" : target;
-  const deployReason = mutateReason(true);
+  // The server's own refusal on the operator's state (stale or paused session, opt-out outside the tool), as Deploy words it.
+  const deployReason = mutateReason(true) ?? override?.deployBlockedReason ?? null;
   const revertReason = blocker ?? (running ? "Another Dashboard Dev action is running." : null);
   const prError = !validPR && (prNumber !== "" || prChecked) ? (prNumber === "" ? "Enter a pull request number." : "Enter a positive whole number.") : null;
   const chooseTarget = (t: "pr" | "main") => {

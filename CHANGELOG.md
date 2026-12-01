@@ -730,6 +730,316 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A hard reset keeps its record when its delete gets no answer.** The
+  delete of the DataScienceCluster cleared the record behind Finish the hard
+  reset on any error, so a delete the API server applied but whose answer
+  was lost (a broken connection, a timeout, a 5xx) left the
+  DataScienceCluster gone with nothing to finish. Only a refusal of the
+  delete (a 4xx but 408) now clears the record at once. Otherwise the delete
+  asks the API server to give up after 30 seconds, and the reset reads the
+  DataScienceCluster for 1 minute 30 seconds after it was sent: gone or being
+  deleted, the reset goes on and waits for it. Still there and not being
+  deleted after that, the reset stops and keeps its record, since the API
+  server (a 504 says it may still be processing the request) may still apply
+  the delete: the result says when it was read last and that this cannot be
+  ruled out, and the Components page offers Dismiss while the
+  DataScienceCluster stays and Finish the hard reset once it is gone.
+  Unreadable, or the reset stopped, the record stays too and the result says
+  the outcome is unknown and what to check. The Components page's card of a
+  record whose DataScienceCluster is still there no longer says the reset
+  "changed nothing".
+- **Distributed workloads Set up leaves the Ray samples out while ray is
+  off.** With the DataScienceCluster's ray component off, Set up offered the
+  RayCluster sample ticked and the server then refused the whole setup. The
+  sample checkboxes are now unticked and disabled, with the reason, and Set
+  up sends no sample. While whether ray is on cannot be read, they stay as
+  they are and the server decides.
+- **Recipes: Resume of a run with a retired model says what will happen.**
+  The Resume dialog hedged that Resume finishes "only where this tool
+  already has that model", although the server knows. The run's status now
+  carries Resume's own check of that model: when Resume would refuse,
+  Resume is disabled with that reason (Clean up stays available); otherwise
+  the dialog says what Resume does with the model. When the model cannot be
+  read, the dialog keeps the general note.
+- **The model registry tab no longer offers Set up while the cluster does
+  not serve the ModelRegistry API.** Right after the component is enabled,
+  the API can be missing for a while; the status read took the 404 for "no
+  registry" and offered Set up, which then refused. The read now checks the
+  API group's discovery document when it finds no registry and, when the
+  API is not served, gives Set up's own reason, which disables Set up. A
+  discovery read that fails gives no reason.
+- **Old-storage messages name the action the page has.** Messages of the
+  old storage's removal said "Run Remove old storage again", but the
+  Storage tab's action is Delete old storage; they now say so.
+- **Dashboard Dev no longer offers a Deploy the server refuses.** While the
+  session panel showed a state Deploy refuses (RHOAI updated during the
+  session, the operator at 0 replicas from an older version's pause, an
+  opt-out made outside Dashboard Dev, a session that cannot be read),
+  Deploy and the "Deploy ... again" link stayed enabled and the deploy then
+  failed. The state read now carries Deploy's own refusal, the same rule
+  Deploy checks, and both controls are disabled with that reason; Revert to
+  default stays available. An installed release that cannot be read is not
+  shown as a reason (Deploy still checks it).
+- **Clean up usage logs no longer says "Nothing was changed." when its
+  first write may have been applied.** The DSCInitialization patch that
+  removes the monitoring fields (and marks them put back) said nothing
+  changed for any failure, also a timeout or a 5xx after which the
+  operator may already be deleting the stack. It now says so only when the
+  API server refused the patch; otherwise it says the outcome is not known
+  and that Clean up again checks and continues.
+- **The user IDs and MaaS portal settings no longer say "Nothing was
+  changed." inside a larger outcome.** Record user IDs, the MaaS portal,
+  and putting either back run at the end of MaaS Set up, Clean up MaaS and
+  Clean up usage logs, after those changed things; a failure there still
+  ended with "Nothing was changed.". It now speaks of that setting only:
+  not changed when the API server refused the write, and "may or may not
+  have been changed; the MaaS tab shows it" when the write got no answer.
+- **Dashboard Dev Revert to default and Deploy no longer say nothing changed
+  after they changed something.** Revert restores the workload opt-outs of
+  this tool's old PR flow and scales a paused operator back up before it
+  returns the operator to the Platform; Deploy restores those opt-outs
+  before it opts the operator out. When the next step failed, both still
+  said "Nothing was changed" (or "No changes were made."). They now name
+  what they changed before the failure, and when the operator patch got no
+  answer they say its outcome is not known instead.
+- **Remove leftover keys no longer says "Nothing was changed." after it
+  removed access keys.** It removes a user's access keys before the user;
+  when deleting the user then failed, the message still said nothing was
+  changed. It now says the keys are removed (or may be, when SeaweedFS did
+  not answer), and says "Nothing was changed." only when no delete was sent
+  or the first one was refused. Secure S3 storage reports the same.
+- **The Connectivity Link warning names Upgrade Connectivity Link only when
+  the tab offers it.** Below the MaaS docs' minimum, the warning (and
+  Publish's refusal) said "Upgrade Connectivity Link does it" also when the
+  part offered no such action (a Subscription that approves by hand, is
+  managed by Argo CD, is not named as the docs name it, or a catalog whose
+  channels cannot be read). They now say that a cluster-admin upgrades it,
+  and why this tool does not. Publish's refusals (Connectivity Link 1.4.0,
+  and two or more subscriptions on 1.4.x) take that from the same check as
+  the tab, so they no longer name the action when the catalog has no
+  channel of 1.5 or later or its package cannot be read (rc.2).
+- **MaaS Change limit, Change who can use them and Set to the lowest
+  priority no longer claim "unchanged" after a write that may have been
+  applied.** When the write of this tool's subscription failed without an
+  answer that proves it was refused (a timeout, a 5xx, a lost connection),
+  the outcome said the limit or priority was unchanged, or "Nothing was
+  changed.". It now says the outcome is unknown, that the MaaS tab shows
+  the current value once it reads it again, and (for the limit and the
+  priority) that running it again is safe. A refusal by the API server
+  still says nothing changed.
+- **A run whose field-ownership move got no answer no longer says "Nothing
+  was changed".** Before its dry runs, a run moves this tool's own
+  field-ownership record of an object it created to server-side apply, a
+  real write. When that write failed with a timeout, a 5xx or a lost
+  answer, the run still ended "Nothing was changed.", although the record
+  may have moved. It now says that this tool changed no configuration and
+  that whether it moved that record is unknown, naming the object. A
+  refusal of the move still says nothing changed. This covers every run
+  that checks its objects this way: MaaS (Set up, publish, Change who can
+  use them, the limit, Change database), models and the inference gateway,
+  S3 storage, pipeline servers and usage logs.
+- **MaaS Change who can use them finishes when it is run again.** When it
+  wrote the subscription and then failed to write the access policy
+  (MaaSAuthPolicy rhoai-nightly-updater-access), it said "run it again to
+  finish", but a rerun compared only the subscription's audience, stopped
+  at "already", and the access policy kept its old subjects. A rerun now
+  compares both objects with the chosen audience and writes both. The
+  failure says who the subscription is for now, and whether the access
+  policy was not changed or its outcome is unknown.
+- **Publish is not offered on Connectivity Link 1.4.x while others'
+  subscriptions exist.** Below the MaaS docs' minimum (1.5), Publish
+  refuses while MaaS has other subscriptions (a caller in two or more can
+  hang), but the rows still offered it. Unpublished rows now carry the
+  same reason, and Publish is disabled with it.
+- **Publish is not offered for a model without the usage flag.** A chat
+  model set up by an earlier version (its vLLM runs without
+  `--enable-force-include-usage`) had a MaaS row that warned "Publish
+  refuses it until then" next to an enabled Publish, which then refused.
+  Publish is now disabled with that reason: set the model up again on the
+  Models tab first.
+- **Clean up MaaS is not offered while it would refuse.** The MaaS tab
+  offered Clean up MaaS while others used the platform (their model
+  references, subscriptions or access policies), while someone else had
+  turned MaaS on, or while modelsAsAService was set by someone else since
+  setup; the clean-up then refused with "Nothing was deleted.". The MaaS
+  status now applies the clean-up's own checks and Clean up MaaS is
+  disabled with its reason. A check that cannot be read gives no reason;
+  the clean-up checks again.
+- **The test sign-in is not offered while its namespace is being deleted.**
+  Set up soon after a Clean up that deleted namespace
+  `rhoai-nightly-updater-keycloak` was offered and then refused. The status
+  now shows the operator part as waiting with the same reason, and Set up
+  is disabled with it.
+- **Finish setting up the test sign-in is not offered for a realm an
+  earlier build imported.** Such a realm (test users named
+  `rnu-kc-<kind>`) is refused by Set up, which asks for a Clean up first,
+  but the MaaS tab still offered to finish setting it up. The status now
+  gives the same reason and the action is disabled with it.
+- **The test sign-in is not offered while MaaS has no access policy.** Right
+  after MaaS Set up, with no model published, the MaaS tab offered Set up
+  the test sign-in, which then refused ("publish a model through MaaS
+  first"). The test sign-in's status now counts MaaS's access policies, as
+  Set up does, with the signed-in admin's own token, and Set up is disabled
+  with the same reason. A count that cannot be read gives no reason; Set up
+  checks again.
+- **Delete model is not offered for a model published on the MaaS tab.**
+  The Models tab offered Delete model for a model published to Models as a
+  Service from the MaaS tab, and the delete then refused ("Unpublish it on
+  the MaaS tab first; nothing was deleted."). The status now gives that
+  reason for such a model and the menu item is disabled with it. A model set
+  up through MaaS only keeps Delete model, which unpublishes it first.
+- **Recreate with the standard name waits for the S3 storage, as Set up
+  does.** A pipeline server with the earlier name (`nightly-dspa`) offered
+  Recreate with the standard name while the S3 storage was not ready, the
+  data of an earlier version still waited for Migrate storage, or the
+  storage was not secured; the run refused each time before deleting
+  anything. The link is now disabled in those states, and the alert says
+  why with the same words as Set up.
+- **Migrate storage is not offered while the old storage's server does not
+  run.** With the earlier version's SeaweedFS or MinIO in namespace `minio`
+  stopped (or gone), the S3 storage tab offered Migrate storage, which then
+  refused at once, and its banner said the pipeline servers kept working on
+  the old storage. The status now gives the run's own reason (one rule for
+  both), Migrate storage is disabled with it, and the banner says that
+  pipeline servers on the old storage cannot reach their artifacts while its
+  server is not running.
+- **A project recipe's Clean up finishes while MLflow is not deployed
+  (rc.2).** A run that added MLflow sample data could not be cleaned up once
+  MLflow was removed from the cluster: Clean up starts with the sample data,
+  stopped there and removed nothing, by anyone. When MLflow is not deployed
+  (its CR read succeeded and found none), Clean up now skips the sample data
+  with "MLflow is not deployed on this cluster, so this run's sample data
+  cannot be reached and was not checked. Nothing was removed here.", writes
+  the same line to the activity log, and removes the other parts (it does
+  not say what became of MLflow's own data, which it does not read; an
+  earlier rc.2 build said it was deleted with MLflow); its preview lists the
+  sample data as "cannot be reached while MLflow is not deployed; skipped".
+  MLflow that is not ready, being deleted, without an address, or that
+  cannot be read still stops Clean up before anything is removed, and Clean
+  up stays disabled then.
+- **A project recipe's Resume and Clean up are offered only when they can
+  run, and MLflow's reasons are worded for the user (rc.2).** Resume was
+  offered while the user could no longer run a step of the run (Resume
+  checks every step again, done ones too, and refused the whole run); it is
+  now disabled with the steps refused and why. Clean up was offered while
+  MLflow could not take the removal of the run's sample data, which Clean up
+  removes first, so it removed nothing; it is now disabled with why. A
+  failed or stopped run no longer says "Resume tries again" for MLflow
+  sample data (the card says next to Resume whether it can), and a Clean up
+  says "Clean up again once MLflow is available" instead of Resume. A user
+  who is not a cluster-admin now reads "MLflow is not deployed on this
+  cluster. A cluster-admin sets it up." instead of "Set it up first. A
+  cluster-admin sets this up.", no added "A cluster-admin sets this up." for
+  MLflow that is not ready or being deleted, and no "MLflow link above" that
+  their page does not show. A failed MLflow read on the recipe's step shows
+  its error with Try again instead of "Checking whether MLflow is
+  available." for good. Another member's unfinished run now says
+  "Whoever started it (a member of this project) or a cluster-admin can
+  resume it or clean it up." instead of "Ask them".
+- **A project recipe's Resume is disabled when no step it would run can be
+  set up (rc.2).** A failed run whose only remaining step was MLflow sample
+  data, with MLflow not deployed, said "Resume cannot set up MLflow sample
+  data now. MLflow is not deployed on this cluster. A cluster-admin sets it
+  up." and still offered Resume, which could only fail again. Resume is now
+  disabled, with that line as why, when every step not yet done cannot be
+  set up now; it stays offered when at least one of them can, or while what
+  decides one is still being checked.
+- **A project recipe's Clean up can close a run whose parts are all
+  skipped (rc.2).** A run that set up only MLflow sample data, with MLflow
+  removed since, offered Clean up, but its dialog showed "This removes
+  from <project>:" over an empty list and kept its Clean up disabled, so the
+  run could never be cleaned up. When nothing is left to remove and every
+  part is skipped, the dialog now says "Nothing can be removed from
+  <project> right now: each part below is gone or cannot be reached. Clean
+  up checks them again when it runs: if one can be removed by then, it stops
+  and asks you to review Clean up again; otherwise it skips them and
+  finishes, so it is no longer offered for this run." and its Clean up runs.
+- **A project recipe's Clean up removes only what its dialog listed
+  (rc.2).** The dialog lists what Clean up removes and what it leaves
+  unchanged, but the Clean up then removed whatever it found: a part shown
+  as skipped or unchanged that became removable before or while it ran
+  (MLflow back, with the run's sample data) was removed although the user
+  was told it stays. The dialog now sends what it listed (`confirmRemove`;
+  an empty list when nothing is removed). Clean up checks again under the
+  project's lock and refuses with 409, nothing changed, when another part
+  would now be removed ("What Clean up would remove in <project> changed
+  since you reviewed it. Open Clean up again to review it. Nothing was
+  changed."), and a step outside the list that becomes removable while the
+  Clean up runs stops before it removes anything ("This part became
+  removable after you reviewed Clean up, so this run stopped before
+  removing it. Open Clean up again to review it."). A request without
+  `confirmRemove` (an earlier client) is handled as before.
+- **A project recipe's finished run tells what the run did (rc.2).** A run
+  that succeeded said "Every part you chose is set up in <project>.", which
+  read as the project's state now and stayed so after a part was removed
+  (MLflow sample data once MLflow was removed). New runs now say "Every
+  part you chose was set up in <project>."; runs recorded before keep their
+  words.
+- **A project recipe's Clean up that skipped a part says so (rc.2).** A
+  Clean up that skipped the MLflow sample data (MLflow not deployed) and
+  removed the workbench ended with "Removed what this recipe set up in
+  <project>.", and the skipped step showed the same green check as a
+  removed part. Such a Clean up now ends with, for example, "Removed
+  Workbench in <project>; skipped MLflow sample data, which this clean-up
+  did not remove (its step says why)." ("Removed nothing in <project>;
+  ..." when every step was skipped), and a skipped clean-up step shows a
+  grey Skipped instead of Done.
+- **A project recipe's S3 storage and pipeline server steps say why they
+  cannot run (rc.2).** The Project S3 storage step was offered while the
+  project's storage was being deleted, not this tool's, still starting or in
+  need of a repair, and the run then stopped at it; it is now disabled with
+  why (a repair names Repair under S3 storage, or the project's admins for an
+  editor). The pipeline server step read "Already set up" for a pipeline
+  server this tool did not set up or one on the cluster's shared storage,
+  which its setup refuses; it now says so. A failed read shows its error
+  with Try again. A run stopped at storage that is not ready now says
+  whether it is still starting or needs a repair, and who runs it, instead
+  of "Repair it on the Environment page". The Pipelines part no longer says
+  a pipeline server can be set up on storage this tool did not create or on
+  storage being deleted.
+- **A project's playground is offered only while the cluster can make one
+  (rc.2).** For a user who is not a cluster-admin, Set up playground and a
+  project recipe's Playground step were offered while the playground's
+  operator was not ready or the dashboard's Gen AI studio was missing or not
+  running, which the setup refuses at once; both are now disabled with the
+  admin tab's reason (an unknown state is not a reason). When the project's
+  models could not be read, the Playground part said the project "needs a
+  ready chat model" and the recipe step "Needs a chat model the playground
+  can reach"; both now show the read's problem with Try again and claim
+  nothing. A playground this tool did not set up reads "not changed" in the
+  recipe instead of "Already set up". The setup's refusal for a project
+  without a chat model no longer sends a project user to the Models tab:
+  "Add one in the RHOAI dashboard, or ask a cluster-admin to expose one
+  through the inference gateway."
+- **A project's models are offered only as their project actions accept them
+  (rc.2).** For a user who is not a cluster-admin, Delete was offered for a
+  model published to Models as a Service (the delete refuses it); it is now
+  disabled with "A cluster-admin unpublishes it first." The Deploy a model
+  dialog, and a project recipe's Model choice, offered a model already in
+  the project in a shape their setup refuses (not this tool's, being
+  deleted, published to Models as a Service, reached through a gateway, or
+  with token authentication on): Deploy is now disabled with the setup's
+  reason, and the recipe's choice is disabled with it; the dialog opens on
+  the first model the user may deploy that the setup accepts, as the
+  recipe's choice does, not on a refused catalog default. The delete's
+  confirmation names the token Secret and ServiceAccount when this tool made
+  them, instead of "its token objects if it has them", and "Deploy a small
+  CPU model of this tool's catalog here" is said only while Deploy a model is
+  offered to the user.
+- **A project's workbench is offered only as its setup and delete accept it
+  (rc.2).** On the Environment page of a user who is not a cluster-admin,
+  Set up workbench was offered while Set up would refuse the project's
+  storage (not this tool's, being deleted, or mounted by another workbench or
+  pod), Delete storage while another workbench or pod mounted the kept
+  storage, and the workbench Delete let its "Also delete its storage" box be
+  ticked for storage in use or not this tool's, which refused the whole
+  Delete. Each is now disabled with the check's own reason, said once under
+  the part, and the box is offered only for this tool's storage. The
+  project recipe's Workbench step is disabled with the same reason (or the
+  plan's problem), says a workbench this tool did not create or one being
+  deleted is not changed rather than "Already set up", waits without a claim
+  while the workbench is read, and shows the read's error with Try again
+  when it fails.
 - **A project recipe no longer offers MLflow sample data while MLflow is not
   available.** On the Environment page, Run a recipe in this project offered
   the MLflow sample data step while MLflow was not deployed (or not ready),

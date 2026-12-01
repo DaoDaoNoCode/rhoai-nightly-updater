@@ -46,9 +46,13 @@ export function resumeProjectRecipe(project: string, runId: string): Promise<Rec
   return request('/api/recipes/project/resume', { method: 'POST', body: JSON.stringify({ project, runId }) });
 }
 
-/** Removes what the project's recorded run created, each part with its own removal; confirmWorkbenches as the pipeline server's Delete. */
-export function cleanupProjectRecipe(project: string, runId: string, confirmWorkbenches?: Record<string, string>): Promise<RecipeRunAccepted> {
-  return request('/api/recipes/project/cleanup', { method: 'POST', body: JSON.stringify(confirmWorkbenches ? { project, runId, confirmWorkbenches } : { project, runId }) });
+/**
+ * Removes what the project's recorded run created, each part with its own removal. confirmRemove is what the user
+ * reviewed as removed (the preview's remove, [] for none): the server removes no other part. confirmWorkbenches as
+ * the pipeline server's Delete.
+ */
+export function cleanupProjectRecipe(project: string, runId: string, confirmRemove: string[], confirmWorkbenches?: Record<string, string>): Promise<RecipeRunAccepted> {
+  return request('/api/recipes/project/cleanup', { method: 'POST', body: JSON.stringify(confirmWorkbenches ? { project, runId, confirmRemove, confirmWorkbenches } : { project, runId, confirmRemove }) });
 }
 
 /** What Clean up would remove and leave unchanged now; changes nothing. */

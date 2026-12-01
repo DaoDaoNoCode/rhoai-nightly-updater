@@ -217,14 +217,15 @@ describe("Environment for a user who is not a cluster-admin", () => {
     stubUserApi({
       "/api/resources/status": { ...projectStatus(), pipelineServers: [], models: [], inferenceServices: [] },
       "/api/resources/playground": { items: [] },
-      "/api/resources/samples/mlflow": { project: "dev-project", available: false, reason: "MLflow is not set up on this cluster.", samples: [] },
+      "/api/resources/samples/mlflow": { project: "dev-project", available: false, reason: "MLflow is not deployed on this cluster. A cluster-admin sets it up.", samples: [] },
     });
     render();
     await settleApps();
     expect(await within(await screen.findByRole("region", { name: "Pipelines" })).findByText("No pipeline server in dev-project. Set up makes one on the project's own S3 storage, with the dashboard connection nightly-s3-connection.")).toBeInTheDocument();
-    expect(within(part("Models")).getByText("No models in dev-project. Deploy a small CPU model of this tool's catalog here, or add one in the RHOAI dashboard.")).toBeInTheDocument();
+    // The contract's status has no catalog, so no Deploy a model: the text does not offer one (rc.2 C12).
+    expect(within(part("Models")).getByText("No models in dev-project. Add one in the RHOAI dashboard, or ask a cluster-admin to set one up here.")).toBeInTheDocument();
     expect(await within(part("Playground")).findByText("No playground in dev-project. It needs a ready chat model in the project; add one in the RHOAI dashboard.")).toBeInTheDocument();
-    expect(await within(part("MLflow sample data")).findByText("MLflow is not set up on this cluster. A cluster-admin sets this up.")).toBeInTheDocument();
+    expect(await within(part("MLflow sample data")).findByText("MLflow is not deployed on this cluster. A cluster-admin sets it up.")).toBeInTheDocument();
     await settleApps();
   });
 

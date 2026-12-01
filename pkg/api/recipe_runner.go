@@ -479,6 +479,10 @@ type recipeExec struct {
 	// written is the run as its last record write that went through wrote
 	// it (nil before one); only the loop's goroutine uses it.
 	written *types.RecipeRun
+	// reviewed, for a project Clean up sent with confirmRemove, are the
+	// steps the user reviewed as removed: any other step that would
+	// remove something stops before it does. nil: no such check.
+	reviewed map[string]bool
 }
 
 // runner is the run's runner: rr, or this process's environment recipe
@@ -999,7 +1003,37 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 			return recipeEnd{types.RecipeRunFailed, fmt.Sprintf("Step %d of %d (%s) could not start: a step it comes after never ended.", i+1, n, x.steps[i].Title), "internal"}
 		}
 	}
-	return recipeEnd{state: types.RecipeRunSucceeded, reason: kubeFirst(x.doneMessage, fmt.Sprintf("Every step of recipe %s is set up.", x.state.Recipe.Metadata.Name))}
+	return recipeEnd{state: types.RecipeRunSucceeded, reason: x.doneReason(l)}
+}
+
+// doneReason is what a run that succeeded says: doneMessage, except for a
+// project Clean up that skipped a step (its part gone already, or out of
+// reach), which says what it removed and what it skipped instead.
+func (x *recipeExec) doneReason(l *recipeLoop) string {
+	if x.cleanup() {
+		// The parts by their own titles, as the card names them (a
+		// removal step's title is "Remove the ...").
+		titles := map[string]string{}
+		for _, c := range cluster.ProjectRecipeStepCatalog() {
+			titles[c.ID] = c.Title
+		}
+		var removed, skipped []string
+		for i, s := range x.steps {
+			title := kubeFirst(titles[s.ID], s.Title)
+			if l.status[i] == types.RecipeStepSkipped {
+				skipped = append(skipped, title)
+			} else {
+				removed = append(removed, title)
+			}
+		}
+		if len(skipped) > 0 {
+			if len(removed) == 0 {
+				return fmt.Sprintf("Removed nothing in %s; skipped %s (its step says why).", x.project.project, andList(skipped))
+			}
+			return fmt.Sprintf("Removed %s in %s; skipped %s, which this clean-up did not remove (its step says why).", andList(removed), x.project.project, andList(skipped))
+		}
+	}
+	return kubeFirst(x.doneMessage, fmt.Sprintf("Every step of recipe %s is set up.", x.state.Recipe.Metadata.Name))
 }
 
 // cleanup: the run is a project recipe's Clean up.
@@ -1105,7 +1139,7 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 		}
 		if refusal != nil {
 			if chk, err := step.Check(c, st); err == nil && chk.Done && chk.Blocked == "" {
-				return types.RecipeStepSkipped, kubeFirst(step.SkipNote, "Already set up: ") + chk.Reason, "", nil
+				return types.RecipeStepSkipped, x.skipped(step, chk), "", nil
 			}
 			return types.RecipeStepPending, "", "", refusal
 		}
@@ -1125,7 +1159,9 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 	case chk.Blocked != "":
 		return types.RecipeStepFailed, chk.Blocked, "prerequisites", nil
 	case chk.Done:
-		return types.RecipeStepSkipped, kubeFirst(step.SkipNote, "Already set up: ") + chk.Reason, "", nil
+		return types.RecipeStepSkipped, x.skipped(step, chk), "", nil
+	case x.reviewed != nil && !x.reviewed[step.ID]:
+		return types.RecipeStepFailed, "This part became removable after you reviewed Clean up, so this run stopped before removing it. Open Clean up again to review it.", "conflict", nil
 	}
 	res, err := step.Run(c, st, emit)
 	switch {
@@ -1139,6 +1175,17 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 		return types.RecipeStepFailed, res.Message, res.ErrorCode, nil
 	}
 	return types.RecipeStepSuccess, res.Message, "", nil
+}
+
+// skipped is the message of a step its check found done: its skip note
+// and why, or the check's own note, which the activity log says too (a
+// part skipped without being checked is worth a line of its own).
+func (x *recipeExec) skipped(step cluster.RecipeStep, chk cluster.RecipeCheck) string {
+	if chk.Note == "" {
+		return kubeFirst(step.SkipNote, "Already set up: ") + chk.Reason
+	}
+	x.activity(kubeFirst(x.kind, "recipe"), "skipped "+step.Title+": "+chk.Note, true)
+	return chk.Note
 }
 
 // stepStopped is the message of a step its context stopped.
@@ -1408,6 +1455,9 @@ func recipeRunStatus(c, u *cluster.Client) types.RecipeRunStatus {
 	}
 	st.RetiredModel = cluster.RecipeRetiredModel(st.Run.Recipe)
 	created := map[string]bool{}
+	if !st.Running && st.RetiredModel != "" && c != nil {
+		st.RetiredModelAdvice, st.RetiredModelProblem = cluster.RecipeRetiredModelResume(c, *st.Run)
+	}
 	if !st.Running {
 		created, st.Cleanup = recipeOwnership(c, u, st.Run)
 		st.CleanupKueueSetting = created[cluster.RecipeCreatedKueueSetting]

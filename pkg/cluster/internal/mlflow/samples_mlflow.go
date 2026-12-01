@@ -92,8 +92,33 @@ func mlflowCRReady(cr mlflowCR) bool {
 	return false
 }
 
-// mlflowNoStatusURLReason: the CR reports no https address in status.url.
-const mlflowNoStatusURLReason = "This MLflow reports no https address in its CR (status.url), which sample data needs: it is not supported on this MLflow release. The MLflow link above may still work."
+// mlflowNoStatusURLUserReason: the CR reports no https address in
+// status.url, as a user who is not a cluster-admin is told it (their page
+// shows no MLflow link); mlflowNoStatusURLReason adds the MLflow tab's link.
+const (
+	mlflowNoStatusURLUserReason = "This MLflow reports no https address in its CR (status.url), which sample data needs: it is not supported on this MLflow release."
+	mlflowNoStatusURLReason     = mlflowNoStatusURLUserReason + " The MLflow link above may still work."
+)
+
+// mlflowNotDeployedReason: no MLflow CR. A cluster-admin sets MLflow up on
+// the MLflow tab; mlflowNotDeployedUserReason says so to anyone else.
+const (
+	mlflowNotDeployedReason     = "MLflow is not deployed. Set it up first."
+	mlflowNotDeployedUserReason = "MLflow is not deployed on this cluster. A cluster-admin sets it up."
+)
+
+// UserSampleReason is reason (why MLflow cannot take sample data now) as a
+// user who is not a cluster-admin is told it: what they cannot do (set
+// MLflow up) is who does it, and no MLflow link their page does not show.
+func UserSampleReason(reason string) string {
+	switch reason {
+	case mlflowNotDeployedReason:
+		return mlflowNotDeployedUserReason
+	case mlflowNoStatusURLReason:
+		return mlflowNoStatusURLUserReason
+	}
+	return reason
+}
 
 // SampleTarget returns MLflow for project, or why the samples are
 // unavailable. The address is the CR's status.url, the address the operator
@@ -107,16 +132,30 @@ func SampleTarget(c *kube.Client, project string) (*Target, string, error) {
 // scoped) is a cluster fact, read with the facts client (c.Facts(), the
 // ServiceAccount's): a project user's own token may not read it.
 func mlflowSampleTargetAs(c *kube.Client, project, token string) (*Target, string, error) {
+	t, why, err := sampleTarget(c, project, token)
+	return t, why.reason, err
+}
+
+// sampleUnavailable is why MLflow cannot take sample data now: its reason,
+// and notDeployed when the MLflow CR read succeeded and answered NotFound
+// (no MLflow on the cluster), never inferred from the reason's words.
+type sampleUnavailable struct {
+	reason      string
+	notDeployed bool
+}
+
+// sampleTarget is mlflowSampleTargetAs, with why MLflow is unavailable.
+func sampleTarget(c *kube.Client, project, token string) (*Target, sampleUnavailable, error) {
 	cr, err := ReadCR(c.Facts())
 	switch {
 	case kube.IsK8sNotFound(err):
-		return nil, "MLflow is not deployed. Set it up first.", nil
+		return nil, sampleUnavailable{reason: mlflowNotDeployedReason, notDeployed: true}, nil
 	case err != nil:
-		return nil, "", fmt.Errorf("read the MLflow CR: %w", err)
+		return nil, sampleUnavailable{}, fmt.Errorf("read the MLflow CR: %w", err)
 	case cr.Metadata.Terminating():
-		return nil, "MLflow is being deleted.", nil
+		return nil, sampleUnavailable{reason: "MLflow is being deleted."}, nil
 	case !mlflowCRReady(cr):
-		return nil, "MLflow is not ready.", nil
+		return nil, sampleUnavailable{reason: "MLflow is not ready."}, nil
 	}
 	// The samples call MLflow only at status.url, never at the Route the
 	// tab falls back to for its link (getMLflowStatus): releases before the
@@ -125,7 +164,7 @@ func mlflowSampleTargetAs(c *kube.Client, project, token string) (*Target, strin
 	// reason as is.
 	base := UIURL(cr.Status.URL, "")
 	if base == "" {
-		return nil, mlflowNoStatusURLReason, nil
+		return nil, sampleUnavailable{reason: mlflowNoStatusURLReason}, nil
 	}
 	return &Target{
 		api: &SampleAPI{
@@ -133,7 +172,7 @@ func mlflowSampleTargetAs(c *kube.Client, project, token string) (*Target, strin
 			headers: map[string]string{WorkspaceHeader: project},
 		},
 		UI: base, Project: project, c: c, cr: cr, Dashboard: httpsBase(dashdev.CachedURL(c)),
-	}, "", nil
+	}, sampleUnavailable{}, nil
 }
 
 // --- MLflow REST shapes (mlflow/protos/service.proto, model_registry.proto) ---
@@ -249,13 +288,13 @@ func SamplesStatus(sa, u *kube.Client, project string) (*types.MLflowSamplesStat
 	if cached, ok := mlflowSamplesCache.Get(key); ok {
 		return &cached, nil
 	}
-	t, reason, err := mlflowSampleTargetAs(sa, project, u.BearerToken())
+	t, why, err := sampleTarget(sa, project, u.BearerToken())
 	if err != nil {
 		return nil, err
 	}
 	st := types.MLflowSamplesStatus{Project: project, Samples: []types.SampleStatus{}}
 	if t == nil {
-		st.Reason = reason
+		st.Reason, st.NotDeployed = why.reason, why.notDeployed
 	} else {
 		st.Available, st.MLflowURL = true, t.UI
 		st.Samples = make([]types.SampleStatus, len(SampleIDs))
@@ -393,6 +432,9 @@ func RunSamples(c *kube.Client, req types.MLflowSamplesRequest, onStep func(type
 		return fail("check", fmt.Sprintf("Cannot read MLflow's CR (%s).", kube.FactReadProblem(err)), kube.ErrorCodeFromK8sErr(err))
 	}
 	if t == nil {
+		if c.ProjectUser() {
+			reason = UserSampleReason(reason)
+		}
 		return fail("check", reason, "prerequisites")
 	}
 	emit(types.UpdateStepEvent{Step: "check", Status: "success", Message: "MLflow is ready at " + t.UI})

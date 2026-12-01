@@ -1208,6 +1208,10 @@ type DashboardOverride struct {
 	// operator keeps the images and env from before the update.
 	Stale        bool     `json:"stale"`
 	StaleReasons []string `json:"staleReasons,omitempty"`
+	// DeployBlockedReason is why Deploy refuses on the operator's state
+	// (Revert to default first), "" when it does not or the installed
+	// release is unknown (Deploy then checks it itself).
+	DeployBlockedReason string `json:"deployBlockedReason,omitempty"`
 	// Warnings are user-facing explanations of the risks above.
 	Warnings   []string                     `json:"warnings,omitempty"`
 	Components []DashboardOverrideComponent `json:"components,omitempty"`
@@ -2411,6 +2415,10 @@ type LegacyStorageState struct {
 	// storage writes the new storage's keys into their project only when
 	// the user confirms the project (MigrateStorageRequest.ConfirmProjects).
 	Unrecorded []string `json:"unrecorded,omitempty"`
+	// MigrateBlockedReason explains why Migrate storage cannot copy from
+	// the old storage now (its server is not running, or none is left), in
+	// stage "migrate"; Migrate storage refuses on the same rule.
+	MigrateBlockedReason string `json:"migrateBlockedReason,omitempty"`
 	// RemoveBlockedReason explains why the old storage cannot be removed
 	// yet (a pipeline server still uses it).
 	RemoveBlockedReason string `json:"removeBlockedReason,omitempty"`
@@ -2750,10 +2758,15 @@ type MLflowSamplesStatus struct {
 	Project string `json:"project"`
 	// Available is false while MLflow is not deployed or not ready, or has
 	// no URL; Reason says which, and Samples is empty.
-	Available bool           `json:"available"`
-	Reason    string         `json:"reason,omitempty"`
-	MLflowURL string         `json:"mlflowURL,omitempty"`
-	Samples   []SampleStatus `json:"samples"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+	// NotDeployed: MLflow is not deployed on the cluster (its CR read
+	// succeeded and answered NotFound), not merely unavailable. A project
+	// recipe's Clean up skips the run's sample data then (it cannot be
+	// reached); every other reason stops it.
+	NotDeployed bool           `json:"notDeployed,omitempty"`
+	MLflowURL   string         `json:"mlflowURL,omitempty"`
+	Samples     []SampleStatus `json:"samples"`
 }
 
 // PipelineSampleSpec is GET /api/resources/samples/pipeline/spec: the

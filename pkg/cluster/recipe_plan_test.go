@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -338,6 +339,36 @@ func TestRecipePlan_ResumeOfARetiredModelIsCheckedFirst(t *testing.T) {
 	}
 	if RecipeRetiredModel(r) != "Qwen2.5 0.5B Instruct (CPU)" {
 		t.Fatalf("retired model %q", RecipeRetiredModel(r))
+	}
+}
+
+// rc.2 R1: the run's status says what Resume's own check says of its
+// retired model (RecipeRetiredModelResume): the problem it refuses with,
+// or the advice line; nothing when the model cannot be read.
+func TestRecipeRetiredModelResume_IsResumesOwnCheck(t *testing.T) {
+	f, c := projectFake(t)
+	installedRHOAI(f)
+	f.putJSON(tRecipeNS, `{"metadata":{"labels":{"opendatahub.io/dashboard":"true"}}}`)
+	r, problems := recipe.ValidateRecorded([]byte(tRecipeBase + `{"rhoai":{"build":"latest","ifInstalled":"keep"},"dataScienceCluster":{"create":true},"project":{"mode":"existing","name":"recipe-dev"},"features":{"models":{"enabled":true}}}}`))
+	if len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	run := types.RecipeRun{Recipe: r}
+	advice, problem := RecipeRetiredModelResume(c, run)
+	if advice != "" || !strings.Contains(problem, "Project recipe-dev has no model of it from this tool, so this run cannot finish") {
+		t.Fatalf("no model: advice %q problem %q", advice, problem)
+	}
+	path := "/apis/serving.kserve.io/v1alpha2/namespaces/recipe-dev/llminferenceservices/qwen25-05b-instruct"
+	f.fail[http.MethodGet+" "+path] = http.StatusServiceUnavailable
+	if advice, problem := RecipeRetiredModelResume(c, run); advice != "" || problem != "" {
+		t.Fatalf("unreadable: advice %q problem %q", advice, problem)
+	}
+	delete(f.fail, http.MethodGet+" "+path)
+	f.putJSON(path, `{"metadata":{"name":"qwen25-05b-instruct","namespace":"recipe-dev","uid":"m-uid"}}`)
+	recordModelFixture(f, path)
+	advice, problem = RecipeRetiredModelResume(c, run)
+	if problem != "" || !strings.Contains(advice, "this run sets up qwen25-05b-instruct, which is retired from the catalog") {
+		t.Fatalf("tool's model: advice %q problem %q", advice, problem)
 	}
 }
 

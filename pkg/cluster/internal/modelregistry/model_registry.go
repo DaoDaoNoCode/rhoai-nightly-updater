@@ -308,6 +308,35 @@ func ReadRegistryMeta(sa, u *kube.Client) (kube.ObjectMeta, bool, error) {
 	return o.Metadata, found, err
 }
 
+// apiNotServedReason is why Set up refuses on a cluster that does not
+// serve the ModelRegistry API at APIVersion: discovered false when the
+// group itself is not served (RHOAI's operator has not installed it yet).
+// The status (apiNotServed) and Set up's check say the same.
+func apiNotServedReason(discovered bool, component string) string {
+	if discovered {
+		return fmt.Sprintf("This cluster does not serve the ModelRegistry API at %s, which the dashboard lists registries with, so a registry made here would not show there.", APIVersion)
+	}
+	return fmt.Sprintf("This cluster does not serve the ModelRegistry API (%s): RHOAI's operator has not installed it yet. Wait until component %s is ready, then set up again.", Group, component)
+}
+
+// apiNotServed reads the API group's discovery document (readable by every
+// authenticated user) and returns apiNotServedReason when it proves the API
+// is not served: the group answers 404, or does not list Version. "" when
+// it is served, or the read failed (not known, so no reason).
+func apiNotServed(u *kube.Client, component string) string {
+	body, _, err := u.Get("/apis/" + Group)
+	switch {
+	case kube.IsK8sNotFound(err):
+		return apiNotServedReason(false, component)
+	case err != nil:
+		return ""
+	}
+	if versions := rhoai.ParseGroupVersions(body); len(versions) > 0 && !slices.Contains(versions, Version) {
+		return apiNotServedReason(true, component)
+	}
+	return ""
+}
+
 // userReadCR and userReadService are the status's reads, made with the
 // signed-in user's own token only: they refuse another client
 // (authz.ErrNotUserClient), so the ServiceAccount is granted nothing for
@@ -418,15 +447,16 @@ func Status(u *kube.Client, dsc rhoai.DSCRead, dashboardURL string) (*types.Mode
 	switch {
 	case kube.IsK8sError(err, 401):
 		return nil, err
-	case err != nil && kube.IsK8sNotFound(err):
-		// CRD or API unavailable: the component is not active.
-		st.State = "absent"
-		return st, nil
 	case err != nil:
 		st.State, st.Message = "unknown", fmt.Sprintf("Cannot read ModelRegistry %s/%s: %v", p.namespace, Name, err)
 		return st, nil
 	case !found:
+		// A 404 is also what a cluster that does not serve the API
+		// answers: Set up refuses then, so say why (apiNotServed).
 		st.State = "absent"
+		if p.block == nil {
+			st.Message = apiNotServed(u, p.component)
+		}
 		return st, nil
 	}
 	rec, err := ReadRecord(u)

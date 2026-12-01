@@ -684,6 +684,22 @@ func TestPlayground_SetupNeedsAChatModel(t *testing.T) {
 	}
 }
 
+// A user who is not a cluster-admin has no Models tab: the same refusal
+// says what they can do instead (rc.2), and names no MaaS model, which
+// their Set up does not offer.
+func TestPlayground_SetupNeedsAChatModelForAProjectUser(t *testing.T) {
+	e := newPlaygroundEnv(t)
+	e.g.models["proj"] = `{"data":[{"model_name":"granite-embedding","status":"Running","usecase":"embedding","capabilities":["embedding"]}]}`
+	uc := e.userPlaygroundClient("sha256~user-own-token")
+	uc.SetProjectUser("uid-proj")
+	res, err := RunPlayground(uc, setup(), func(UpdateStepEvent) {})
+	want := "Project proj has no ready chat model for the playground to use. Add one in the RHOAI dashboard, or ask a cluster-admin to expose one through the inference gateway."
+	if err != nil || res.Success || res.ErrorCode != "no_model" || !strings.Contains(res.Message, want) ||
+		strings.Contains(res.Message, "Models tab") || strings.Contains(res.Message, "Models as a Service") || len(e.g.installs) != 0 {
+		t.Fatalf("got %+v, %v", res, err)
+	}
+}
+
 // A playground this tool did not request is used as it is: setup and
 // delete refuse, and nothing is sent to change it.
 func TestPlayground_LeavesAPlaygroundItDidNotRequest(t *testing.T) {

@@ -369,6 +369,11 @@ type Check struct {
 	Blocked string
 	// Reason describes cluster state when Done is true.
 	Reason string
+	// Note, with Done, is the skipped step's whole message in place of its
+	// skip note and Reason (a part that cannot be reached and was not
+	// checked is not "nothing to remove"); the run's activity log says it
+	// too. Reason stays the short why (a Clean up's preview).
+	Note string
 	// Fix points the operator at where to unblock the step.
 	Fix *types.RecipeFix
 }

@@ -158,6 +158,20 @@ func IsDryRun(method string, u *url.URL, body []byte) bool {
 	return u.Query().Get("dryRun") == "All"
 }
 
+// WriteRefused reports whether a write to one object (create, update or
+// patch) that failed with err is known not to have been applied: this
+// updater did not send it (UnsentRequestError), or the API server answered
+// with a status that refuses a request before storage
+// (refusedBeforeApplied, as Changes counts it). A 5xx, a timeout or a lost
+// connection may have been applied: false. RefusedBy names who refused it.
+func WriteRefused(err error) bool {
+	if _, ok := errors.AsType[*UnsentRequestError](err); ok {
+		return true
+	}
+	ke, ok := errors.AsType[*K8sError](err)
+	return ok && refusedBeforeApplied(http.MethodPatch, "", ke.Status)
+}
+
 // refusedBeforeApplied reports whether a write the API server answered
 // with status changed nothing. Only the answers of a refusal before
 // storage count: 400 (undecodable), 401 and 403 (authentication,

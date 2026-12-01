@@ -47,7 +47,7 @@ func LegacyS3Host() string {
 // legacyStorageObjects are the objects earlier versions created in
 // namespace minio, in the order teardown deletes them: the Deployments
 // first, so their pods release the PVCs (whose kubernetes.io/pvc-protection
-// finalizer waits for that). Remove old storage, which must stay resumable
+// finalizer waits for that). Delete old storage, which must stay resumable
 // after the copy, uses its own order (legacyRemovalPhases).
 var legacyStorageObjects = []struct{ kind, name string }{
 	{"Deployment", S3Deployment},
@@ -483,8 +483,10 @@ func LegacyState(l *Legacy, dspas []DSPA, rec PipelineRecord, newReady, copied b
 		}
 	}
 	state.Stage = "migrate"
+	state.MigrateBlockedReason = MigrateBlocked(l)
 	if newReady && copied && movedReady && len(state.Repoint) == 0 {
 		state.Stage = "remove"
+		state.MigrateBlockedReason = ""
 		state.RemoveBlockedReason = S3TeardownBlocker(dspas, l.Address)
 	}
 	state.NamespaceDeletable, state.NamespaceKeptReason = LegacyNamespaceDeletable(l.nsMeta)

@@ -806,6 +806,14 @@ func ModelItems(c *kube.Client, models []LLMISvcObject, visible map[string]bool,
 			if !maasErr {
 				refs, ok := maas.RouteBefore(m.Metadata.Namespace, m.Metadata.Name, m.Metadata.UID, modelGatewayRefsOf(m))
 				s.MaaSOnlySetup = ok && refs.NoRoute
+				// Delete model refuses a model published on the MaaS tab
+				// (TeardownModels); one set up through MaaS only is
+				// unpublished by the teardown itself. Only a publication the
+				// record lists and the model's routing shows is certain
+				// here; any other case is left to the teardown's own check.
+				if s.MaaSPublished && !s.MaaSOnlySetup && maas.IsPublished(m.Metadata.Namespace, m.Metadata.Name) {
+					s.TeardownBlockedReason = maasPublishedDeleteReason(m.Metadata.Namespace, m.Metadata.Name)
+				}
 			}
 		}
 		out = append(out, s)
@@ -1585,7 +1593,7 @@ func (m *modelsRun) setupCheck(req types.ModelsRequest, s *modelsSetup) (*types.
 		// What the gateway's dry runs moved, the model's messages name too.
 		for _, plan := range []*gatewayPlan{gw, allow} {
 			if plan != nil {
-				mp.moved = append(mp.moved, plan.moved...)
+				mp.moved.Merge(plan.moved)
 			}
 		}
 		if msg, code := m.applyModel(mp, true); msg != "" {
@@ -1895,11 +1903,9 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 func applyRetiredModel(c *kube.Client, path, desc string, p *modelPlan, dryRun bool) (string, string) {
 	sent := p.current
 	upgraded, wrote, err := envkit.UpgradeToolFieldOwnership(c, path, sent)
+	p.moved.NoteUpgrade(desc, wrote, err)
 	if err != nil {
 		return retiredWriteFailed(c, desc, p, sent, fmt.Errorf("upgrade the field ownership of %s to server-side apply: %w", desc, err), dryRun)
-	}
-	if wrote {
-		p.moved.Add(desc)
 	}
 	if upgraded.UID != sent.UID {
 		return retiredChanged(desc, p), "conflict"
@@ -2060,6 +2066,12 @@ func (m *modelsRun) applyToken(p *modelPlan) (string, string) {
 	return "", ""
 }
 
+// maasPublishedDeleteReason is why Delete model refuses name in project:
+// it is published on the MaaS tab, which unpublishes it.
+func maasPublishedDeleteReason(project, name string) string {
+	return fmt.Sprintf("%s in %s is published to Models as a Service. Unpublish it on the MaaS tab first.", name, project)
+}
+
 // TeardownModels deletes the catalog models named (every catalog model
 // when none is) that this tool created in project, and waits (bounded)
 // until KServe's finalizer has removed them, so the gateway they used can
@@ -2102,7 +2114,7 @@ func TeardownModels(c *kube.Client, project string, names ...string) (*types.Ope
 					continue
 				}
 			}
-			return fail(fmt.Sprintf("%s in %s is published to Models as a Service. Unpublish it on the MaaS tab first; nothing was deleted.", entry.Name, project), "in_use", "published to maas")
+			return fail(strings.TrimSuffix(maasPublishedDeleteReason(project, entry.Name), ".")+"; nothing was deleted.", "in_use", "published to maas")
 		}
 	}
 	rec, err := ReadModelsRecord(c)

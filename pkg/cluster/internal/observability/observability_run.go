@@ -624,6 +624,11 @@ func teardown(m *serving.Run) (*types.OperationResponse, error) {
 		if err != nil {
 			code := serving.MaaSWriteCode(err)
 			msg := fmt.Sprintf("Failed to change DSCInitialization %s: %v. Nothing was changed.%s", d.Meta.Name, err, kube.TemplateHint(err))
+			if !kube.WriteRefused(err) {
+				// It may have been applied: the fields gone and the record
+				// Restored, so RHOAI's operator deletes the stack.
+				msg = fmt.Sprintf("Failed to change DSCInitialization %s: %v. Whether its monitoring fields were put back is not known. Clean up again checks and continues.%s", d.Meta.Name, err, kube.TemplateHint(err))
+			}
 			if kube.IsK8sConflict(err) {
 				msg = fmt.Sprintf("DSCInitialization %s changed while Clean up read it; nothing was changed. Clean up again.", d.Meta.Name)
 			}

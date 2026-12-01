@@ -657,6 +657,8 @@ export interface SampleStatus {
 
 /** GET /api/resources/samples/mlflow?project=. */
 export interface MLflowSamplesStatus {
+  /** MLflow is not deployed on the cluster (its CR read answered NotFound), not merely unavailable: a project recipe's Clean up skips the run's sample data then. */
+  notDeployed?: boolean;
   project: string;
   /** False while MLflow is not deployed, not ready or has no address; reason says which. */
   available: boolean;
@@ -761,6 +763,8 @@ export interface LegacyStorageState {
    * project's editor): Migrate storage moves one only when the user confirms its project (confirmProjects).
    */
   unrecorded?: string[] | null;
+  /** Why Migrate storage cannot copy from the old storage now (its server is not running, or none is left); the run refuses on the same rule. */
+  migrateBlockedReason?: string;
   /** Why the old storage cannot be removed yet. */
   removeBlockedReason?: string;
   /** True when namespace minio carries this tool's label and the tool wrote it: removing the old storage offers to delete it. */
@@ -1171,6 +1175,8 @@ export interface DashboardOverride {
   /** RHOAI changed during the session. */
   stale: boolean;
   staleReasons?: string[] | null;
+  /** Why Deploy refuses on the operator's state (Revert to default first); absent when it does not or the release is unknown. */
+  deployBlockedReason?: string;
   warnings?: string[] | null;
   components?: DashboardOverrideComponent[] | null;
   lastAction?: DashboardDevAction;
@@ -2513,6 +2519,9 @@ export interface RecipeRunStatus {
   cleanupKueueSetting?: boolean;
   /** The model the run sets up when the catalog retired it since the run started (Resume says so). */
   retiredModel?: string;
+  /** What Resume does with that model, or why Resume refuses it, by Resume's own check (absent when the model could not be read). */
+  retiredModelAdvice?: string;
+  retiredModelProblem?: string;
   /** The projects recipes created (this run's and earlier ones') that the cluster has now, once no run runs. */
   projects?: RecipeOwnedProject[];
   /** Why those could not be read (none is offered then). */

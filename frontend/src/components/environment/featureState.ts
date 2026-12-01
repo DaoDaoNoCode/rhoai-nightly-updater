@@ -729,14 +729,24 @@ export function playgroundHref(dashboardUrl: string | undefined, project: string
   return dashboardUrl?.startsWith("https://") ? `${dashboardUrl.replace(/\/$/, "")}/gen-ai-studio/playground/${encodeURIComponent(project)}` : undefined;
 }
 
-/** Why no playground can be set up now (cluster or API), or null. Unknown is not a reason. */
-export function playgroundClusterReason(pg: PlaygroundStatus | null): string | null {
-  if (!pg) return "The playground's state is still loading.";
+/**
+ * Why the cluster lets no playground be set up now (its component off, Gen
+ * AI studio missing or not running, its operator not ready), as the setup's
+ * own check refuses (pkg/cluster/internal/features checkPlayground), or
+ * null. Unknown is not a reason; a user's read has no operator message.
+ */
+export function playgroundClusterBlock(pg: PlaygroundStatus): string | null {
   if (pg.blocked) return pg.blocked.reason;
   if (pg.genAiUi === "missing") return "The dashboard's Gen AI studio is not deployed on this cluster. A cluster-admin turns it on in the dashboard's settings.";
   if (pg.genAiUi === "unavailable") return "The dashboard's Gen AI studio is not running yet. Wait until it is.";
   if (pg.operatorReady === "False") return `The playground's operator is not ready${pg.operatorMessage ? `: ${pg.operatorMessage}` : ""}.`;
-  return pg.apiProblem ?? null;
+  return null;
+}
+
+/** Why no playground can be set up now (cluster or API), or null. Unknown is not a reason. */
+export function playgroundClusterReason(pg: PlaygroundStatus | null): string | null {
+  if (!pg) return "The playground's state is still loading.";
+  return playgroundClusterBlock(pg) ?? pg.apiProblem ?? null;
 }
 
 function playgroundInProject(status: ResourcesStatus | null, pg: PlaygroundStatus | null, project: string, busy: Busy): FeatureState {

@@ -798,8 +798,11 @@ func checkProjectS3(project string) checkFunc {
 			return blockedAt(fmt.Sprintf("Project %s has S3 storage objects this tool did not record; the recipe does not change them. Nothing was changed.", project)), nil
 		case st.Deployed && st.Ready:
 			return Check{Done: true, Reason: fmt.Sprintf("The S3 storage of %s is ready.", project)}, nil
+		case st.Deployed && len(st.Missing) == 0 && st.NetworkPolicyProblem == "":
+			// Nothing to repair: it is still starting.
+			return blockedAt(fmt.Sprintf("The S3 storage of %s is still starting. Resume once it is ready. Nothing was changed.", project)), nil
 		case st.Deployed:
-			return blockedAt(fmt.Sprintf("The S3 storage of %s is set up but not ready. Repair it on the Environment page, then Resume. Nothing was changed.", project)), nil
+			return blockedAt(fmt.Sprintf("The S3 storage of %s needs a repair (Repair under S3 storage), which an admin of %s runs. Resume once it is repaired. Nothing was changed.", project, project)), nil
 		}
 		return Check{}, nil
 	}
@@ -1009,7 +1012,8 @@ func runAddSamples(project string) runFunc {
 			return fail(fmt.Sprintf("Cannot read the MLflow samples in %s (%s). Nothing was changed.", project, kube.FactReadProblem(err)), kube.ErrorCodeOr(err, "prerequisites"))
 		}
 		if !st.Available {
-			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed; Resume tries again.", "prerequisites")
+			// Not "Resume tries again": the card says next to Resume whether it can.
+			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed.", "prerequisites")
 		}
 		ids, repairs, unknown := addableSamples(st)
 		res := &types.OperationResponse{Success: true, Message: samplesInMessage(project, repairs)}
@@ -1123,13 +1127,28 @@ func unreadableSamples(st *types.MLflowSamplesStatus, ids []string) string {
 	return fmt.Sprintf("Cannot read %s in MLflow now, so whether the run's samples are still there cannot be told. Nothing was removed; Clean up again tries again.", strings.Join(names, ", "))
 }
 
+// samplesUnreachableNote is a Clean up's sample data step skipped while
+// MLflow is not deployed, and samplesUnreachableReason its preview's why.
+// What became of MLflow's data (its volume may be retained, or its garbage
+// collection still pending) is not read, so neither says.
+const (
+	samplesUnreachableNote   = "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Nothing was removed here."
+	samplesUnreachableReason = "cannot be reached while MLflow is not deployed; skipped"
+)
+
 // checkRemoveSamples: none of the samples the run added is left as it
 // added it → done (with why any are left unchanged). Otherwise not done,
 // its reason saying what is left unchanged.
 func checkRemoveSamples(project string, ids []string, identities map[string]string) checkFunc {
 	return func(c *kube.Client, _ *State) (Check, error) {
 		st, err := projectSamples(c, project)
-		if err != nil || !st.Available {
+		switch {
+		case err == nil && !st.Available && st.NotDeployed:
+			// No MLflow on the cluster (its CR read answered NotFound): the
+			// samples cannot be reached, so the step is skipped, saying so,
+			// and Clean up goes on. Every other reason stops it (Run).
+			return Check{Done: true, Reason: samplesUnreachableReason, Note: samplesUnreachableNote}, nil
+		case err != nil || !st.Available:
 			return Check{}, err
 		}
 		if msg := unreadableSamples(st, ids); msg != "" {
@@ -1156,7 +1175,8 @@ func runRemoveSamples(project string, ids []string, identities map[string]string
 			return fail(fmt.Sprintf("Cannot read the MLflow samples in %s (%s). Nothing was changed.", project, kube.FactReadProblem(err)), kube.ErrorCodeOr(err, "prerequisites"))
 		}
 		if !st.Available {
-			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was changed; Resume tries again.", "prerequisites")
+			// A Clean up offers Clean up again, never Resume.
+			return fail(kube.FirstNonEmpty(st.Reason, "MLflow is not ready.")+" Nothing was removed; Clean up again once MLflow is available.", "prerequisites")
 		}
 		if msg := unreadableSamples(st, ids); msg != "" {
 			return fail(msg, "unknown")

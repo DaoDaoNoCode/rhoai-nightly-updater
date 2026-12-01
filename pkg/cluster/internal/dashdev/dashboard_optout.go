@@ -234,8 +234,11 @@ func annotateOperatorRetrying(c *kube.Client, operator *Deployment, annotations 
 			}
 		}
 		err := annotateOperator(c, current, annotations)
-		if err == nil || !kube.IsK8sConflict(err) || attempt >= 4 {
-			return err
+		if err == nil {
+			return nil
+		}
+		if !kube.IsK8sConflict(err) || attempt >= 4 {
+			return &operatorPatchError{err}
 		}
 		next, rerr := readDashboardOperatorAt(c, operator.Metadata.Namespace, operator.Metadata.Name)
 		if rerr != nil {
@@ -246,6 +249,46 @@ func annotateOperatorRetrying(c *kube.Client, operator *Deployment, annotations 
 		}
 		current = next
 	}
+}
+
+// operatorPatchError is an error of annotateOperatorRetrying's patch itself;
+// its other errors (check, read, a replaced operator) come before a write.
+type operatorPatchError struct{ err error }
+
+func (e *operatorPatchError) Error() string { return e.err.Error() }
+func (e *operatorPatchError) Unwrap() error { return e.err }
+
+// mayHaveApplied reports whether annotateOperatorRetrying's err may come
+// with its patch applied: a patch that failed without a refusal before
+// storage (kube.WriteRefused). Its checks, reads and refused patches
+// applied nothing.
+func mayHaveApplied(err error) bool {
+	pe, ok := errors.AsType[*operatorPatchError](err)
+	return ok && !kube.WriteRefused(pe.err)
+}
+
+// changedBefore names what a Dashboard Dev run changed before the step that
+// failed: the workloads whose opendatahub.io/managed annotation of this
+// tool's legacy PR flow it restored (restored: restoreWorkloadManagedAnnotations'
+// done, "<name>: <what>") and, when scaledUp, the operator it scaled back
+// up. "" when it changed neither.
+func changedBefore(operator string, restored []string, scaledUp bool) string {
+	var parts []string
+	if scaledUp {
+		parts = append(parts, "scaled "+operator+" back up")
+	}
+	if len(restored) > 0 {
+		names := make([]string, 0, len(restored))
+		for _, r := range restored {
+			name, _, _ := strings.Cut(r, ": ")
+			names = append(names, name)
+		}
+		parts = append(parts, ManagedAnnotation+" on "+strings.Join(names, ", ")+" restored as this tool's PR flow had found it")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Changed before that: " + strings.Join(parts, "; ") + "."
 }
 
 // operatorChange is what Deploy sets on the operator: env values by name
@@ -537,6 +580,42 @@ func pausedText(ns, name string) string {
 	return fmt.Sprintf("Deployment %s is paused (spec.paused), so its pods do not roll out to the release; resume it with %s, then retry", name, kube.ShellCommand("oc", "rollout", "resume", "deployment/"+name, "-n", ns))
 }
 
+// deployRefusal is why Deploy refuses on the operator's own state, ""
+// when it does not: one rule for Deploy's preflight and the status
+// (DashboardOverride.DeployBlockedReason), so the page does not offer a
+// Deploy that is refused. release is the installed RHOAI release; ""
+// (unknown) skips the check that the session's release is still the
+// installed one, which Deploy then makes itself (fail closed).
+func deployRefusal(operator *Deployment, release string) string {
+	opName := operator.Metadata.Name
+	if dashboardOperatorReplicas(operator) == 0 {
+		return opName + " is scaled to 0 replicas (the pause of earlier versions of this tool (up to 5.0.0-alpha.3), or a change outside the tool). Click Revert to default to scale it back up, then deploy again."
+	}
+	session, err := SessionOf(operator)
+	if err != nil {
+		return err.Error() + ". Click Revert to default to return the operator to the Platform, then deploy again."
+	}
+	if session != nil && session.legacyPause() {
+		return "The Dashboard Dev session on " + opName + " was started by an older version that paused the operator. Click Revert to default, then deploy again."
+	}
+	if session == nil {
+		switch owner := controllerOwner(operator); {
+		case optedOut(operator) || owner == nil:
+			return opName + " is already opted out of Platform management outside Dashboard Dev (opendatahub.io/managed: \"false\", or no owner). Click Revert to default to return it to the Platform, then deploy again."
+		case !owner.isPlatform():
+			return opName + " is controlled by " + owner.String() + " (" + owner.APIVersion + "), not by a Platform, so the tool cannot tell how it is restored."
+		}
+		return ""
+	}
+	if session.ReleaseVersion == "" {
+		return "The session does not record the RHOAI release it started on, so an update since cannot be ruled out. Click Revert to default, then deploy again."
+	}
+	if reasons := dashboardStaleReasons(session, release); len(reasons) > 0 {
+		return kube.SentenceStart(strings.Join(reasons, "; ")) + " since the session started. Click Revert to default to apply the new release, then deploy again."
+	}
+	return ""
+}
+
 // DeployMain deploys the latest main build of the given flavor ("" means
 // the RHOAI build) with the installed operator.
 func DeployMain(c *kube.Client, flavor string) (*types.OperationResponse, error) {
@@ -587,27 +666,15 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	}
 	opName := operator.Metadata.Name
 	logs = append(logs, fmt.Sprintf("Dashboard operator: Deployment %s (%s)", operator.Ref(), target.Operator.Via))
-	if dashboardOperatorReplicas(operator) == 0 {
-		return fail(opName+" is scaled to 0 replicas (the pause of earlier versions of this tool (up to 5.0.0-alpha.3), or a change outside the tool). Click Revert to default to scale it back up, then deploy again. No changes were made.", "prerequisites")
+	if why := deployRefusal(operator, ""); why != "" {
+		return fail(why+" No changes were made.", "prerequisites")
 	}
-	session, err := SessionOf(operator)
-	if err != nil {
-		return fail(err.Error()+". Click Revert to default to return the operator to the Platform, then deploy again.", "prerequisites")
-	}
-	if session != nil && session.legacyPause() {
-		return fail("The Dashboard Dev session on "+opName+" was started by an older version that paused the operator. Click Revert to default, then deploy again. No changes were made.", "prerequisites")
-	}
+	session, _ := SessionOf(operator) // an unreadable session is refused above
 	newSession := session == nil
 	var owner *dashboardDevOwner
 	if newSession {
 		// The owner is recorded before the opt-out makes the Platform drop it.
 		owner = controllerOwner(operator)
-		switch {
-		case optedOut(operator) || owner == nil:
-			return fail(opName+" is already opted out of Platform management outside Dashboard Dev (opendatahub.io/managed: \"false\", or no owner). Click Revert to default to return it to the Platform, then deploy again. No changes were made.", "prerequisites")
-		case !owner.isPlatform():
-			return fail(opName+" is controlled by "+owner.String()+" ("+owner.APIVersion+"), not by a Platform, so the tool cannot tell how it is restored. No changes were made.", "prerequisites")
-		}
 	} else {
 		owner = session.Owner
 		// The opted-out operator kept the old release's env through the
@@ -617,11 +684,8 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 		if err != nil {
 			return fail("Cannot tell whether RHOAI was updated since the session started: "+err.Error()+". Click Revert to default, then deploy again. No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
 		}
-		if session.ReleaseVersion == "" {
-			return fail("The session does not record the RHOAI release it started on, so an update since cannot be ruled out. Click Revert to default, then deploy again. No changes were made.", "prerequisites")
-		}
-		if reasons := dashboardStaleReasons(session, release); len(reasons) > 0 {
-			return fail(kube.SentenceStart(strings.Join(reasons, "; "))+" since the session started. Click Revert to default to apply the new release, then deploy again. No changes were made.", "prerequisites")
+		if why := deployRefusal(operator, release); why != "" {
+			return fail(why+" No changes were made.", "prerequisites")
 		}
 	}
 	platforms, _, err := listPlatforms(c)
@@ -820,7 +884,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	// restores it too.
 	restored, _, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, operator, false)
 	if len(failures) > 0 {
-		return fail("Cannot restore the opendatahub.io/managed value that this tool's PR flow set on "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+".", "prerequisites")
+		return fail(strings.TrimSuffix("Cannot restore the opendatahub.io/managed value that this tool's PR flow set on "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+". "+changedBefore(opName, restored, false), " "), "prerequisites")
 	}
 	logs = append(logs, restored...)
 	for _, name := range optedOutNote {
@@ -836,7 +900,20 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 		return nil
 	}
 	if err := annotateOperatorRetrying(c, operator, map[string]any{ManagedAnnotation: "false", SessionAnnotation: string(raw), dashboardDevLastActionAnnotation: string(action)}, unchanged); err != nil {
-		return fail("Could not opt "+opName+" out of Platform management: "+err.Error()+". No changes were made.", kube.ErrorCodeFromK8sErr(err))
+		message := "Could not opt " + opName + " out of Platform management: " + err.Error() + "."
+		before := changedBefore(opName, restored, false)
+		switch {
+		case mayHaveApplied(err):
+			message += " Whether " + opName + " was opted out is not known: the page shows its state. Deploy again to finish, or Revert to default."
+			if before != "" {
+				message += " " + before
+			}
+		case before != "":
+			message += " " + before + " " + opName + " is unchanged."
+		default:
+			message += " No changes were made."
+		}
+		return fail(message, kube.ErrorCodeFromK8sErr(err))
 	}
 	if newSession {
 		logs = append(logs, fmt.Sprintf("%s: set %s: \"false\" and saved the session (owner %s, uid %s).", opName, ManagedAnnotation, owner, owner.UID))

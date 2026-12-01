@@ -503,7 +503,7 @@ func readLegacyKeys(c *kube.Client) (S3Keys, error) {
 func Migrate(c *kube.Client, opts MigrateOptions, onStep func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
 	m := &migrateRun{c: c, emit: onStep, op: "Migrate storage", kept: "no pipeline server was moved and the old storage is kept"}
 	if opts.RemoveOldStorage {
-		m.op, m.kept = "Remove old storage", "nothing was deleted"
+		m.op, m.kept = "Delete old storage", "nothing was deleted"
 	}
 	m.step("check", "running", fmt.Sprintf("Checking the storage in namespace %s", LegacyNamespace))
 	legacy, err := ReadLegacy(c)
@@ -531,15 +531,40 @@ func Migrate(c *kube.Client, opts MigrateOptions, onStep func(types.UpdateStepEv
 	return m.migrate(legacy, dspas, opts.ConfirmProjects)
 }
 
+// legacySourceProblem says why the old storage's objects cannot be copied
+// ("" when its server runs), and the Deployment to start again ("" when no
+// server is left). Migrate storage refuses on it (sourceReady), and the
+// status gives it as why Migrate storage is not available
+// (MigrateBlockedReason): one rule for both.
+func legacySourceProblem(legacy *Legacy) (why, deployment string) {
+	switch {
+	case legacy.Server == "":
+		return fmt.Sprintf("No server runs in namespace %s any more, so its objects cannot be copied.", LegacyNamespace), ""
+	case !legacy.Ready:
+		return fmt.Sprintf("%s in namespace %s is not running, so its objects cannot be copied.", legacy.Server, LegacyNamespace), map[string]string{"SeaweedFS": S3Deployment, "MinIO": legacyMinIODeployment}[legacy.Server]
+	}
+	return "", ""
+}
+
+// MigrateBlocked is why Migrate storage cannot copy from the old storage
+// now, as the status says it ("" when it can).
+func MigrateBlocked(legacy *Legacy) string {
+	why, deployment := legacySourceProblem(legacy)
+	if why == "" || deployment == "" {
+		return why
+	}
+	return fmt.Sprintf("%s Start it again (Deployment %s), then use Migrate storage.", why, deployment)
+}
+
 // sourceReady checks that the old storage's server can be copied from and
 // reads its keys.
 func (m *migrateRun) sourceReady(legacy *Legacy, step string) (S3Keys, *types.OperationResponse) {
-	switch {
-	case legacy.Server == "":
-		resp, _ := m.fail(step, fmt.Sprintf("No server runs in namespace %s any more, so its objects cannot be copied. Nothing was changed, and a retry gives the same result while no server runs there.", LegacyNamespace), "prerequisites", "no server")
+	switch why, deployment := legacySourceProblem(legacy); {
+	case why != "" && deployment == "":
+		resp, _ := m.fail(step, why+" Nothing was changed, and a retry gives the same result while no server runs there.", "prerequisites", "no server")
 		return S3Keys{}, resp
-	case !legacy.Ready:
-		resp, _ := m.fail(step, fmt.Sprintf("%s in namespace %s is not running, so its objects cannot be copied. Nothing was changed. Start it again (Deployment %s), then retry.", legacy.Server, LegacyNamespace, map[string]string{"SeaweedFS": S3Deployment, "MinIO": legacyMinIODeployment}[legacy.Server]), "prerequisites", "server not ready")
+	case why != "":
+		resp, _ := m.fail(step, fmt.Sprintf("%s Nothing was changed. Start it again (Deployment %s), then retry.", why, deployment), "prerequisites", "server not ready")
 		return S3Keys{}, resp
 	}
 	keys, err := readLegacyKeys(m.c)
@@ -1364,7 +1389,7 @@ func readLegacyNamespace(c *kube.Client) (kube.ObjectMeta, bool, error) {
 	return kube.ReadObjectMeta(c, "/api/v1/namespaces/"+LegacyNamespace)
 }
 
-// legacyRemovalPhases is the order Remove old storage deletes the objects
+// legacyRemovalPhases is the order Delete old storage deletes the objects
 // earlier versions created in namespace minio (the same set as
 // legacyStorageObjects). The server's Deployments go only after everything
 // that can fail on its own, so a run that stops before them leaves a server
@@ -1517,7 +1542,7 @@ func (m *migrateRun) removeOldStorage(legacy *Legacy, dspas []DSPA, deleteNamesp
 		if len(d.deleted) > 0 {
 			code = "partial_failure"
 		}
-		return m.fail("remove", fmt.Sprintf("Some objects of the old storage could not be deleted: %s.%s Run Remove old storage again to continue.%s", strings.Join(d.failed, "; "), stage, kube.TemplateHint(d.forbidden)), code, "delete failed")
+		return m.fail("remove", fmt.Sprintf("Some objects of the old storage could not be deleted: %s.%s Run Delete old storage again to continue.%s", strings.Join(d.failed, "; "), stage, kube.TemplateHint(d.forbidden)), code, "delete failed")
 	}
 	// deleteAll deletes objects in order and stops at the first failure, so
 	// the state a run leaves is one legacyRemovalPhases describes.
@@ -1551,10 +1576,10 @@ func (m *migrateRun) removeOldStorage(legacy *Legacy, dspas []DSPA, deleteNamesp
 	if len(d.pvcUIDs) > 0 {
 		remaining, err := WaitPVCsGone(c, d.pvcUIDs)
 		if err != nil {
-			return m.fail("remove", fmt.Sprintf("The old storage's server was deleted, but whether its PVCs are gone cannot be checked: %v. Run Remove old storage again to continue.%s", err, kube.TemplateHint(err)), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "in_progress"), "PVC wait failed")
+			return m.fail("remove", fmt.Sprintf("The old storage's server was deleted, but whether its PVCs are gone cannot be checked: %v. Run Delete old storage again to continue.%s", err, kube.TemplateHint(err)), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "in_progress"), "PVC wait failed")
 		}
 		if len(remaining) > 0 {
-			return m.fail("remove", fmt.Sprintf("The old storage's server was deleted, but PVC %s %s still terminating after %s. Run Remove old storage again to continue.", strings.Join(remaining, ", "), kube.Verb(len(remaining), "is", "are"), s3DeleteTimeout), "in_progress", "PVCs terminating")
+			return m.fail("remove", fmt.Sprintf("The old storage's server was deleted, but PVC %s %s still terminating after %s. Run Delete old storage again to continue.", strings.Join(remaining, ", "), kube.Verb(len(remaining), "is", "are"), s3DeleteTimeout), "in_progress", "PVCs terminating")
 		}
 	}
 	deleteAll(legacyRemovalPhases.afterServer)
@@ -1596,13 +1621,13 @@ func SourceGoneMessage(legacy *Legacy, why string, pending []string) string {
 	// path is left then.
 	if legacy.Server != "" && !legacy.Ready && !legacy.anyPVCTerminating() {
 		deployment := map[string]string{"SeaweedFS": S3Deployment, "MinIO": legacyMinIODeployment}[legacy.Server]
-		return msg + fmt.Sprintf(" Start the server again (Deployment %s), then run Remove old storage again.", deployment)
+		return msg + fmt.Sprintf(" Start the server again (Deployment %s), then run Delete old storage again.", deployment)
 	}
 	cmds := make([]string, 0, len(pending))
 	for _, p := range pending {
 		cmds = append(cmds, fmt.Sprintf("`oc delete pvc %s -n %s`", p, LegacyNamespace))
 	}
-	return msg + fmt.Sprintf(" A retry gives the same result. If you have checked that namespace %s holds everything you need, delete the %s yourself (%s), then run Remove old storage again to remove the rest.",
+	return msg + fmt.Sprintf(" A retry gives the same result. If you have checked that namespace %s holds everything you need, delete the %s yourself (%s), then run Delete old storage again to remove the rest.",
 		S3Namespace, kube.Verb(len(pending), "volume", "volumes"), strings.Join(cmds, ", "))
 }
 

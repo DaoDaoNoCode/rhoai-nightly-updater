@@ -18,13 +18,16 @@ func SampleStates(c *kube.Client, project string) (*types.MLflowSamplesStatus, e
 	if u == nil {
 		return nil, errors.New("there is no signed-in user's client to ask MLflow with")
 	}
-	t, reason, err := mlflowSampleTargetAs(c, project, u.BearerToken())
+	t, why, err := sampleTarget(c, project, u.BearerToken())
 	if err != nil {
 		return nil, err
 	}
 	st := &types.MLflowSamplesStatus{Project: project, Samples: []types.SampleStatus{}}
 	if t == nil {
-		st.Reason = reason
+		st.Reason, st.NotDeployed = why.reason, why.notDeployed
+		if c.ProjectUser() {
+			st.Reason = UserSampleReason(why.reason)
+		}
 		return st, nil
 	}
 	st.Available, st.MLflowURL = true, t.UI
