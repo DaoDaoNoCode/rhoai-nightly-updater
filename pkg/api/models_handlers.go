@@ -108,7 +108,7 @@ var HandleModelExposures = withAuth(func(c *cluster.Client, w http.ResponseWrite
 	}
 	read := getModelExposures
 	if !admin {
-		u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r))
+		u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), false)
 		if !userProjectCheck(w, u, project, "Nothing was read.") {
 			return
 		}

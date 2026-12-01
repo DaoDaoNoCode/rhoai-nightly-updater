@@ -279,7 +279,7 @@ func (p *projectScope) gate(ctx context.Context, step cluster.RecipeStep) (bool,
 	if err != nil {
 		return false, halt("Cannot verify your permissions. Nothing was changed; Resume once the API server answers.", "authorization_unavailable")
 	}
-	u := projectCheckClient(ctx, p.token, p.user, p.serviceAccountToken())
+	u := projectCheckClient(ctx, p.token, p.user, p.serviceAccountToken(), admin)
 	if !admin {
 		ok, err := isUserProject(u, p.project)
 		switch {
@@ -365,7 +365,7 @@ func projectRecipeCheck(w http.ResponseWriter, r *http.Request, username, projec
 		writeAuthError(w, err, "Cannot verify your permissions. Nothing was changed.")
 		return nil, false
 	}
-	u := projectCheckClient(r.Context(), userToken, username, saToken)
+	u := projectCheckClient(r.Context(), userToken, username, saToken, admin)
 	if !admin && !userProjectCheck(w, u, project, "Nothing was changed.") {
 		return nil, false
 	}
@@ -1040,7 +1040,7 @@ var HandleProjectRecipeStatus = withAuth(func(c *cluster.Client, w http.Response
 		return
 	}
 	user := resolveUsername(r)
-	u := userReadClient(r.Context(), c, extractUserToken(r), user)
+	u := userReadClient(r.Context(), c, extractUserToken(r), user, admin)
 	if !admin && !userProjectCheck(w, u, project, "Nothing was read.") {
 		return
 	}

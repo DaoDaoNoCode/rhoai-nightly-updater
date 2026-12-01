@@ -24,7 +24,7 @@ var HandleKueueStatus = withAuth(func(c *cluster.Client, w http.ResponseWriter, 
 		writeError(w, "invalid project name", http.StatusBadRequest, "validation")
 		return
 	}
-	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r))
+	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), adminVerified(r))
 	st, err := getKueueStatus(c, u, project)
 	if err != nil {
 		writeUserReadError(w, "Cannot read distributed workloads", err)

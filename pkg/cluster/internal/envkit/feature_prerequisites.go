@@ -144,6 +144,41 @@ func ComponentBlock(r rhoai.DSCRead, fc FeatureComponent) *types.ComponentBlock 
 	return nil
 }
 
+// knownManagementStates are the DataScienceCluster managementState values
+// (its CRD's enum); anything else is not shown to a user.
+var knownManagementStates = map[string]bool{"Managed": true, "Removed": true, "Unmanaged": true}
+
+// UserComponentBlock is b as a user who is not a cluster-admin sees it:
+// only fixed text. b's Reason names the DataScienceCluster (an SA read);
+// the user gets the component key (this tool's own constant), its state
+// when it is one of the CRD's values, and a fixed reason naming feature
+// (this tool's own words; "" for "This feature").
+func UserComponentBlock(b *types.ComponentBlock, feature string) *types.ComponentBlock {
+	if b == nil {
+		return nil
+	}
+	reason := "This feature is not turned on on this cluster. A cluster-admin turns it on."
+	if feature != "" {
+		reason = feature + " is turned off on this cluster, so nothing would run it. A cluster-admin turns it on."
+	}
+	out := &types.ComponentBlock{Component: b.Component, Reason: reason}
+	if knownManagementStates[b.State] {
+		out.State = b.State
+	}
+	return out
+}
+
+// ComponentBlockFor is ComponentBlock in the words c's user may read: a
+// project user's client (c.ProjectUser(): their action, or a read for
+// them) gets UserComponentBlock.
+func ComponentBlockFor(c *kube.Client, r rhoai.DSCRead, fc FeatureComponent) *types.ComponentBlock {
+	b := ComponentBlock(r, fc)
+	if c.ProjectUser() {
+		return UserComponentBlock(b, fc.Feature)
+	}
+	return b
+}
+
 // ErrorCodePrerequisitesUnknown: whether a setup's prerequisites are met
 // could not be read, so it was refused before any change (fail closed).
 const ErrorCodePrerequisitesUnknown = "prerequisites_unknown"
@@ -166,13 +201,15 @@ const ErrorCodePrerequisitesUnknown = "prerequisites_unknown"
 // and a CR of a component that is off is created and never starts. The
 // reason and the log give the read's HTTP status and a fixed category, not
 // its text (the ServiceAccount's error may name what a user does not see).
+// A project user's reason does not name the DataScienceCluster
+// (ComponentBlockFor).
 func SetupComponentBlock(c *kube.Client, fc FeatureComponent) (reason, errorCode string) {
 	r, err := rhoai.ReadFirstDSC(c.Facts())
 	if err != nil {
 		kube.LogFactReadFailure("cannot read the DataScienceCluster for a setup check; the setup is refused", "DataScienceCluster", err, "feature", fc.Feature)
 		return fmt.Sprintf("Cannot read whether %s is turned on: the DataScienceCluster could not be read (%s).", fc.Feature, kube.FactReadProblem(err)), ErrorCodePrerequisitesUnknown
 	}
-	if b := ComponentBlock(r, fc); b != nil {
+	if b := ComponentBlockFor(c, r, fc); b != nil {
 		return b.Reason, "prerequisites"
 	}
 	return "", ""

@@ -9,6 +9,7 @@ import (
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/authz"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/envkit"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
@@ -269,26 +270,6 @@ func listProjectInferenceServices(u *Client, project string) ([]types.ProjectInf
 	return out, nil
 }
 
-// knownManagementStates are the DataScienceCluster managementState values
-// (its CRD's enum); anything else is not shown to a user.
-var knownManagementStates = map[string]bool{"Managed": true, "Removed": true, "Unmanaged": true}
-
-// userComponentBlock is b as a user who is not a cluster-admin sees it:
-// only fixed text. b's Reason names the DataScienceCluster (an SA read);
-// the user gets the component key (this tool's own constant), its state
-// when it is one of the CRD's values, and a fixed reason.
-func userComponentBlock(b *types.ComponentBlock) *types.ComponentBlock {
-	if b == nil {
-		return nil
-	}
-	out := &types.ComponentBlock{Component: b.Component,
-		Reason: "This feature is not turned on on this cluster. A cluster-admin turns it on."}
-	if knownManagementStates[b.State] {
-		out.State = b.State
-	}
-	return out
-}
-
 // PlaygroundStatusForUser is st as a user who is not a cluster-admin sees
 // it: what the ServiceAccount read is reduced to fixed values (the
 // operator's readiness, the gen-ai backend's state, whether the feature is
@@ -302,7 +283,7 @@ func PlaygroundStatusForUser(st *types.PlaygroundStatus) *types.PlaygroundStatus
 	}
 	out := *st
 	out.OperatorMessage = ""
-	out.Blocked = userComponentBlock(st.Blocked)
+	out.Blocked = envkit.UserComponentBlock(st.Blocked, "")
 	switch out.OperatorReady {
 	case "True", "False", "":
 	default:

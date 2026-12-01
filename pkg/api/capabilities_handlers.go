@@ -107,14 +107,14 @@ var HandleProjectCapabilities = withAuth(func(sa *cluster.Client, w http.Respons
 		return
 	}
 	token := extractUserToken(r)
-	u := userReadClient(r.Context(), sa, token, resolveUsername(r))
-	if !userProjectCheck(w, u, project, "") {
+	if !userProjectCheck(w, userReadClient(r.Context(), sa, token, resolveUsername(r), false), project, "") {
 		return
 	}
 	admin, ok := requestRole(w, r)
 	if !ok {
 		return
 	}
+	u := userReadClient(r.Context(), sa, token, resolveUsername(r), admin)
 	out := types.ProjectCapabilities{Project: project, Role: roleUser, Actions: map[string]types.ProjectCapability{}}
 	if admin {
 		out.Role = roleAdmin

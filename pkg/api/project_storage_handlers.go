@@ -35,7 +35,7 @@ var HandleProjectStorageStatus = withAuth(func(c *cluster.Client, w http.Respons
 	if !ok {
 		return
 	}
-	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r))
+	u := userReadClient(r.Context(), c, extractUserToken(r), resolveUsername(r), admin)
 	if !admin && !userProjectCheck(w, u, project, "Nothing was read.") {
 		return
 	}
