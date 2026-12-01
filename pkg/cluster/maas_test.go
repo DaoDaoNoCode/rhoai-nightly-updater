@@ -610,3 +610,46 @@ const authorinoServingDeployment = `{"metadata":{"generation":1},"spec":{"replic
 	"volumes":[{"name":"tls-cert","secret":{"secretName":"authorino-server-cert"}}],
 	"containers":[{"name":"authorino","env":[{"name":"SSL_CERT_FILE","value":"/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"}]}]}}},
 	"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}`
+
+// rc.1: a GatewayClass openshift-default of another controller, which setup
+// refuses, blocks Set up in status with the setup's own words, shown on the
+// gateway row: one shared check, so the tab no longer offers a Set up that
+// is then refused.
+func TestMaaSStatus_ForeignGatewayClassBlocksSetupAsSetupRefuses(t *testing.T) {
+	mc := newMaaSCluster(t)
+	mc.f.putJSON(tMaaSClass, `{"metadata":{"name":"openshift-default"},"spec":{"controllerName":"example.com/other-controller"}}`)
+	st, err := GetMaaSStatus(mc.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "setup", Database: tCNPG})
+	if res.Success || res.ErrorCode != "not_managed" {
+		t.Fatalf("setup: %+v", res)
+	}
+	why := st.Platform.SetupBlockedReason
+	if why == "" || !strings.Contains(why, `"example.com/other-controller"`) || !strings.HasPrefix(res.Message, why) {
+		t.Fatalf("status blocker %q, setup refusal %q", why, res.Message)
+	}
+	seen := false
+	for _, p := range st.Parts {
+		if p.ID == "gateway" {
+			seen = true
+			if p.State != "problem" || p.Message != why {
+				t.Fatalf("gateway part = %+v", p)
+			}
+		}
+	}
+	if !seen {
+		t.Fatalf("no gateway part: %+v", st.Parts)
+	}
+	for _, step := range st.SetupPlan {
+		if strings.HasPrefix(step, "Create Gateway") {
+			t.Fatalf("plan still creates the gateway: %v", st.SetupPlan)
+		}
+	}
+	// OpenShift's own class is used as it is: nothing blocks Set up.
+	mc.f.putJSON(tMaaSClass, `{"metadata":{"name":"openshift-default"},"spec":{"controllerName":"openshift.io/gateway-controller/v1"}}`)
+	if st, err := GetMaaSStatus(mc.c); err != nil || st.Platform.SetupBlockedReason != "" || !slices.ContainsFunc(st.SetupPlan, func(s string) bool { return strings.HasPrefix(s, "Create Gateway") }) {
+		t.Fatalf("OpenShift's class: %q %v %v", st.Platform.SetupBlockedReason, st.SetupPlan, err)
+	}
+}

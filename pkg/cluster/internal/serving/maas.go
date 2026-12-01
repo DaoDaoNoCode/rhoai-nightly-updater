@@ -1593,14 +1593,15 @@ func (r *maasStatusRun) statusGateway() {
 	gwPart := types.MaaSPart{ID: "gateway", Title: "MaaS gateway", DocURL: maasDocsBase + "install/maas-setup.md#create-gateway"}
 	gw, gwErr := readMaaSGateway(c)
 	// What setup's gateway check (maasGatewayRefusal) refuses blocks Set up
-	// here too; a gateway someone else made needs no options ConfigMap.
+	// here too; a gateway someone else made needs no options ConfigMap and
+	// no class of OpenShift's.
 	var refusal, refusalCode string
 	if gwErr == nil && (!gw.found || gw.owned) {
-		cm, cmFound, err := readMaaSGatewayOptions(c)
-		if err != nil {
-			refusal = fmt.Sprintf("Cannot read %s: %v.", maasDesc("ConfigMap", ""), err)
+		read, why, _ := readMaaSGatewayChecked(c, gw.gw.Metadata, gw.found)
+		if why != "" {
+			refusal = why
 		} else {
-			refusal, refusalCode = maasGatewayRefusal(gw.gw.Metadata, gw.found, cm, cmFound)
+			refusal, refusalCode = read.refusal()
 		}
 		if refusal != "" {
 			r.blockers = append(r.blockers, refusal)
@@ -1647,6 +1648,9 @@ func (r *maasStatusRun) statusGateway() {
 		}
 		gone, modelsErr := r.gone, r.modelsErr
 		var warnings []string
+		if refusal != "" {
+			warnings = append(warnings, refusal)
+		}
 		if len(gone) > 0 {
 			w := "It still admits routes from published projects that are gone (" + goneMaaSText(gone) + "). Anyone who creates a project of such a name could attach routes to it. The background check (every few minutes) or the next MaaS change, Models change or Clean up removes them."
 			if !gw.owned {

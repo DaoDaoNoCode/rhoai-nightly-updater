@@ -730,6 +730,11 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The MaaS tab no longer offers Set up when GatewayClass
+  `openshift-default` belongs to another controller.** Setup refuses such a
+  class, but the status did not check it, so the tab offered a Set up that
+  then failed. The status now uses setup's own gateway check: the refusal is
+  shown on the MaaS gateway row, in the same words, and Set up is disabled.
 - **The automatic restore no longer writes over a Subscription or catalog
   someone else created while it ran.** After a failed Update or Install a
   different build, the restore re-applied the previous Subscription with a
