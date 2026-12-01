@@ -297,9 +297,25 @@ func RunPrerequisitesSet(c *kube.Client, items []SetItem, onStep func(types.Upda
 			return r, err
 		}
 		note = n
+		if note != "" {
+			// What KServe names once it runs (installNamedDependencies).
+			added, r, err := installNamedDependencies(m, plans)
+			if r != nil || err != nil {
+				return r, err
+			}
+			if added {
+				timeout = within(c, prerequisiteReadyTimeout)
+				if note, r, err = waitReady(m, plans, timeout, timeout < prerequisiteReadyTimeout); r != nil || err != nil {
+					return r, err
+				}
+			}
+		}
+	}
+	if note != "" {
+		return m.Fail("ready", stillMissingText(what, note), "prerequisites", "dependency still missing")
 	}
 	slog.Info("prerequisites set up", "features", strings.Join(ids, ","), "user", kube.GetUser(c))
-	return m.Done(fmt.Sprintf("What %s %s on the cluster is set up.%s", what, need, note))
+	return m.Done(fmt.Sprintf("What %s %s on the cluster is set up.", what, need))
 }
 
 // needsReadyWait: a plan has a component, a dependency condition or a

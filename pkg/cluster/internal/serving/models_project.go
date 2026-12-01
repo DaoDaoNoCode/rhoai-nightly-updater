@@ -202,6 +202,8 @@ func projectModelsBlock(c *kube.Client) (string, string) {
 		return "", ""
 	case envkit.ComponentBlock(dsc, KServeComponent) != nil:
 		return "Model serving (KServe) is not turned on on this cluster. A cluster-admin turns it on (Components page).", "prerequisites"
+	case block.Reason == KServeStartingWords:
+		return KServeStartingWords, "prerequisites"
 	}
 	return "KServe cannot serve LLMInferenceServices yet: the DataScienceCluster reports that their dependencies are missing. A cluster-admin installs them (Components page).", "prerequisites"
 }

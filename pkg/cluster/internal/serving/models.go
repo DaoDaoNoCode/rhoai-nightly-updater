@@ -823,6 +823,27 @@ var KServeComponent = envkit.FeatureComponent{Feature: "Model serving (KServe)",
 // llmDependencies reads the DataScienceCluster condition that says whether
 // LLMInferenceService's dependencies are met: "True", "False" or "" (not
 // reported: unknown), with its message.
+// KServeStartingWords: KServe's dependency check has not run yet.
+const KServeStartingWords = "KServe is still starting: it has not finished checking what LLMInferenceServices need. Try again in a few minutes."
+
+// kserveStarting: KServe's dependency condition says that the module has
+// not reported yet (reason AwaitingReadiness, or a message saying it has
+// not reported its status yet), not that something is missing.
+func kserveStarting(dsc map[string]any) bool {
+	status, _ := dsc["status"].(map[string]any)
+	conds, _ := status["conditions"].([]any)
+	for _, raw := range conds {
+		cond, _ := raw.(map[string]any)
+		if t, _ := cond["type"].(string); t != LLMDependenciesCondition {
+			continue
+		}
+		reason, _ := cond["reason"].(string)
+		msg, _ := cond["message"].(string)
+		return reason == "AwaitingReadiness" || strings.Contains(strings.ToLower(msg), "has not reported its status yet")
+	}
+	return false
+}
+
 func llmDependencies(dsc map[string]any) (string, string) {
 	status, _ := dsc["status"].(map[string]any)
 	conds, _ := status["conditions"].([]any)
@@ -854,6 +875,9 @@ func ModelsBlock(dsc rhoai.DSCRead) (*types.ComponentBlock, string) {
 	// a model that needs it says so.
 	if deps == "False" && onlyConnectivityLinkMissing(msg) {
 		return nil, deps
+	}
+	if deps == "False" && kserveStarting(dsc.Object) {
+		return &types.ComponentBlock{Component: "kserve", Reason: KServeStartingWords}, deps
 	}
 	if deps == "False" {
 		meta, _ := dsc.Object["metadata"].(map[string]any)

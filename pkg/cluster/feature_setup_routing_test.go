@@ -45,6 +45,25 @@ func TestPrerequisites_ModelsPlanDependsOnTheExposure(t *testing.T) {
 	}
 }
 
+// A KServe that names Connectivity Link as missing (RHOAI 3.7 does for any
+// LLMInferenceService) gets it planned whatever the exposure: the
+// condition decides, not a version.
+func TestPrerequisites_ModelsPlanAddsWhatKServeNames(t *testing.T) {
+	pc := newPrereqCluster(t)
+	pc.sim.packages["rhcl-operator"] = rhclFakePackage()
+	pc.putPackage("rhcl-operator")
+	pc.f.putJSON(tDSC, `{"spec":{"components":{"kserve":{"managementState":"Managed"}}},
+		"status":{"conditions":[{"type":"KserveLLMInferenceServiceDependencies","status":"False","reason":"PreConditionFailed","message":"Red Hat Connectivity Link not installed"}]}}`)
+	st, err := GetPrerequisitesStatusFor(pc.c, serving.ExposureInternal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := strings.Join(st.Features["models"].SetupPlan, "\n")
+	if !strings.Contains(plan, "Install Red Hat Connectivity Link") || strings.Contains(plan, "Kuadrant") {
+		t.Fatalf("plan %q", plan)
+	}
+}
+
 // Set up with a gateway exposure installs Connectivity Link after
 // cert-manager, then creates the Kuadrant CR once its API is served.
 func TestPrerequisites_ModelsThroughAGatewayInstallsConnectivityLink(t *testing.T) {

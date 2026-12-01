@@ -616,19 +616,43 @@ func TestPrerequisites_ModelsWaitsForKServe(t *testing.T) {
 			t.Fatalf("did not wait for KServe (reads %d): %+v", pc.reads, events)
 		}
 	})
-	t.Run("connectivity link is reported", func(t *testing.T) {
+	// RHOAI 3.7 names Connectivity Link for any LLMInferenceService (live,
+	// recipe-e2e5): whatever the exposure, Set up installs what KServe
+	// names once it runs, then waits until KServe sees it.
+	t.Run("connectivity link named by KServe is installed", func(t *testing.T) {
 		pc := newPrereqCluster(t)
+		pc.sim.packages["rhcl-operator"] = rhclFakePackage()
+		pc.putPackage("rhcl-operator")
 		pc.depMissing = "Red Hat Connectivity Link not installed"
+		prev := pc.sim.onInstalled
+		pc.sim.onInstalled = func(pkg, ns, from, to string) {
+			prev(pkg, ns, from, to)
+			if pkg == "rhcl-operator" {
+				pc.depMissing = ""
+			}
+		}
+		var events []UpdateStepEvent
+		res, err := RunPrerequisites(pc.c, types.PrerequisitesRequest{Feature: "models", Exposure: serving.ExposureInternal}, func(e UpdateStepEvent) { events = append(events, e) })
+		if err != nil || !res.Success || res.Message != "What Models needs on the cluster is set up." {
+			t.Fatalf("setup: %+v %v", res, err)
+		}
+		installed := false
+		for _, e := range events {
+			installed = installed || (e.Step == "rhcl" && e.Status == "success")
+		}
+		if !installed {
+			t.Fatalf("Connectivity Link was not installed: %+v", events)
+		}
+	})
+	t.Run("what it cannot install is reported, never set up", func(t *testing.T) {
+		pc := newPrereqCluster(t)
+		pc.depMissing = "Some Operator not installed"
 		res, _ := runPrereqs(t, pc.c, "models")
-		if !res.Success || !strings.Contains(res.Message, "KServe still reports missing: Red Hat Connectivity Link not installed") {
+		if res.Success || strings.Contains(res.Message, "is set up") || !strings.Contains(res.Message, "KServe still reports missing: Some Operator not installed") {
 			t.Fatalf("setup: %+v", res)
 		}
-		st := prereqStatus(t, pc.c, "models")
-		if !st.Ready {
-			t.Fatalf("not ready: %+v", st)
-		}
-		for _, p := range st.Parts {
-			if p.ID == "dependencies" && (p.State != "manual" || !strings.Contains(p.Message, "MaaS tab")) {
+		for _, p := range prereqStatus(t, pc.c, "models").Parts {
+			if p.ID == "dependencies" && (p.State != "manual" || !strings.Contains(p.Message, "which this tool does not install")) {
 				t.Fatalf("part = %+v", p)
 			}
 		}
