@@ -19,13 +19,13 @@ import { UpdatePipeline } from "./UpdatePipeline";
 import { ReconciliationProgress } from "./ReconciliationProgress";
 import { BuildSummary } from "./BuildSummary";
 import { SummaryWithMore } from "./LongText";
-import { OPERATION_NAMES, STEP_SETS, type ReconcileKind } from "../operationSteps";
+import { STEP_SETS, type ReconcileKind } from "../operationSteps";
 import { describeOutcomeError } from "../errors";
 import { operatorManaged } from "../gitops";
 
 /** Backend refusals that guarantee nothing changed on the cluster (pkg/cluster operations). */
 const NOTHING_CHANGED_CODES = new Set(["dashboard_dev_active", "downgrade_requires_confirmation", "validation", "prerequisites", "prerequisites_unknown", "catalog_image_pull", "cluster_busy", "lock_unavailable", "gitops_managed"]);
-import { isRunning } from "../state/operation";
+import { isRunning, operationName } from "../state/operation";
 import { useClusterStatus, useOperation } from "../state/AppState";
 
 const COMPLETE_TITLES: Record<ReconcileKind, string> = {
@@ -89,8 +89,8 @@ export const OperationProgress: React.FC = () => {
   if (running && connecting) {
     return (
       <Card>
-        <CardHeader actions={{ actions: <Spinner size="md" aria-label={`${OPERATION_NAMES[run.kind]} starting`} />, hasNoOffset: true }}>
-          <CardTitle><Title headingLevel="h2" size="lg">{OPERATION_NAMES[run.kind]}: starting</Title></CardTitle>
+        <CardHeader actions={{ actions: <Spinner size="md" aria-label={`${operationName(run)} starting`} />, hasNoOffset: true }}>
+          <CardTitle><Title headingLevel="h2" size="lg">{operationName(run)}: starting</Title></CardTitle>
         </CardHeader>
         <CardBody>
           <Content component="p" className="pf-v6-u-text-color-subtle">
@@ -116,7 +116,7 @@ export const OperationProgress: React.FC = () => {
   // alert says so, instead of a pipeline of pending steps.
   const firstStep = run ? STEP_SETS[run.kind][0].id : "";
   const notStarted = !!run && outcome?.status === "failed" && run.steps.every((s) => s.step === firstStep || s.step === "operation_complete");
-  const notStartedText = notStarted && outcome?.status === "failed" ? describeOutcomeError(outcome, `${OPERATION_NAMES[run.kind]} did not start`) : null;
+  const notStartedText = notStarted && outcome?.status === "failed" ? describeOutcomeError(outcome, `${operationName(run)} did not start`) : null;
   const nothingChanged = outcome?.status === "failed" && (outcome.rejected || NOTHING_CHANGED_CODES.has(outcome.errorCode ?? ""));
 
   return (
@@ -127,7 +127,7 @@ export const OperationProgress: React.FC = () => {
             variant={nothingChanged ? "warning" : notStartedText.variant}
             isInline
             component="p"
-            title={nothingChanged ? `${OPERATION_NAMES[run.kind]} did not start; nothing was changed` : notStartedText.title}
+            title={nothingChanged ? `${operationName(run)} did not start; nothing was changed` : notStartedText.title}
             actionClose={<AlertActionCloseButton onClose={() => setDismissedRun(run.id)} />}
           >
             {outcome?.status === "failed" && outcome.errorCode === "catalog_image_pull" ? (
@@ -150,7 +150,7 @@ export const OperationProgress: React.FC = () => {
       {/* The server reported the failure (lastCompleted) without a failed step event. */}
       {run && outcome?.status === "failed" && !notStarted && !run.steps.some((s) => s.status === "failed") && (
         <StackItem>
-          <Alert variant={nothingChanged ? "warning" : "danger"} isInline component="p" title={`${OPERATION_NAMES[run.kind]} failed`}>
+          <Alert variant={nothingChanged ? "warning" : "danger"} isInline component="p" title={`${operationName(run)} failed`}>
             {outcome.errorCode === "catalog_image_pull" ? <SummaryWithMore text={outcome.message} /> : outcome.message}
           </Alert>
         </StackItem>
@@ -169,7 +169,7 @@ export const OperationProgress: React.FC = () => {
                 : `Live progress stopped after ${completedSteps} steps; following the operator status instead`}
             />
           ) : (
-            <Alert variant="success" isInline isPlain component="p" title={`${OPERATION_NAMES[run.kind]} applied (${completedSteps} steps)`} />
+            <Alert variant="success" isInline isPlain component="p" title={`${operationName(run)} applied (${completedSteps} steps)`} />
           )}
         </StackItem>
       )}

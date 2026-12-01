@@ -27,6 +27,7 @@ import { usePolling } from "../hooks/usePolling";
 import { OPERATION_NAMES, STEP_SETS, operationKindForServerType, reconcileKindFor, stepLabel, type OperationKind, type ReconcileKind } from "../operationSteps";
 import {
   initialOperationState,
+  isFirstInstall,
   isRunning,
   operationPhase,
   operationReducer,
@@ -568,7 +569,8 @@ export const AppStateProvider: React.FC<React.PropsWithChildren<AppStateProvider
   const start = useCallback((kind: OperationKind, open: StreamOpener, detail?: string): number | null => {
     if (isRunning(stateRef.current.run)) return null;
     const id = ++nextRunId.current;
-    const startAction = { type: "start", id, kind, source: "stream", now: Date.now(), detail, baseline: statusFingerprint(statusRef.current) } as const;
+    // The run keeps whether it installs the operator (none was installed when it started), for its name.
+    const startAction = { type: "start", id, kind, source: "stream", now: Date.now(), detail, baseline: statusFingerprint(statusRef.current), firstInstall: kind === "update" && !!statusRef.current && isFirstInstall(statusRef.current) } as const;
     // Update the ref synchronously so a double click cannot start two runs.
     stateRef.current = operationReducer(stateRef.current, startAction);
     dispatch(startAction);

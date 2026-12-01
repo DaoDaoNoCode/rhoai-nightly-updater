@@ -736,6 +736,16 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The Update page's checklist no longer shows a running install as a
+  failure.** After Install this build on a fresh cluster, "Before you
+  update" showed a red "Your update is still running. Wait for it to
+  finish.", which read like a failed check. A running operation (yours,
+  another tab's or a teammate's, or OLM still installing) is now a note that
+  its progress is shown above and that you can start another once it
+  finishes; a reason that is not a running operation (permissions, the
+  session) still shows as blocking. An update that installs the operator
+  on a cluster without one is now called an install in these messages, in
+  the banner on other pages and on the progress card.
 - **Set up again shows the publish step of a model reached through MaaS
   only.** Set up again (and Use the released image) publishes such a model
   again when its publication is missing, but the progress dialog listed

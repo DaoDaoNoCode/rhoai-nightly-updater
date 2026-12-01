@@ -45,6 +45,8 @@ export interface OperationRun {
   pod?: string;
   /** statusFingerprint of the operator when this tab started the run. */
   baseline?: string;
+  /** An update this tab started on a cluster with no operator installed (isFirstInstall then): it installs. */
+  firstInstall?: boolean;
 }
 
 /**
@@ -95,7 +97,7 @@ export interface ServerResult {
 }
 
 export type OperationAction =
-  | { type: "start"; id: number; kind: OperationKind; source: OperationSource; now: number; serverId?: string; steps?: UpdateStep[]; detail?: string; user?: string; pod?: string; baseline?: string }
+  | { type: "start"; id: number; kind: OperationKind; source: OperationSource; now: number; serverId?: string; steps?: UpdateStep[]; detail?: string; user?: string; pod?: string; baseline?: string; firstInstall?: boolean }
   | { type: "step"; id: number; step: UpdateStep }
   | { type: "end"; id: number; outcome: OperationOutcome; now: number }
   /** The backend id of a run this tab streams, learned while its stream held the lock. */
@@ -130,6 +132,16 @@ export function initialOperationState(reconcile: Partial<ReconcileState> = {}): 
 
 export function isRunning(run: OperationRun | null): run is OperationRun & { outcome?: undefined } {
   return !!run && !run.outcome;
+}
+
+/** No RHOAI operator is installed (no CSV), so an update installs it: the Update page's "Install this build". */
+export function isFirstInstall(status: { csv: { phase?: string } } | null | undefined): boolean {
+  return !status?.csv.phase || status.csv.phase === "Not Found";
+}
+
+/** The run's name for status messages ("Update"; "Install" for an update that installs the operator first). */
+export function operationName(run: Pick<OperationRun, "kind" | "firstInstall">): string {
+  return run.kind === "update" && run.firstInstall ? "Install" : OPERATION_NAMES[run.kind];
 }
 
 /**
@@ -180,6 +192,7 @@ export function operationReducer(state: OperationState, action: OperationAction)
           user: action.user,
           pod: action.pod,
           baseline: action.baseline,
+          ...(action.firstInstall ? { firstInstall: true } : {}),
         },
         // A new run supersedes the previous run's tracking and result.
         reconcile: { ...IDLE_RECONCILE, kind: state.reconcile.kind },
