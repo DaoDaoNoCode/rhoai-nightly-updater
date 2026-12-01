@@ -518,7 +518,7 @@ describe("a clean-up that skipped a part", () => {
   it("shows the skipped step as neither done nor failed, and the run's own outcome", async () => {
     const cleanup: RecipeRun = {
       ...run("succeeded", [
-        { id: "mlflow-samples", title: "MLflow sample data", status: "skipped", message: "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Data MLflow kept on its own volume was deleted with it. Nothing was removed here.", typicalSeconds: 60, maxSeconds: 900 },
+        { id: "mlflow-samples", title: "MLflow sample data", status: "skipped", message: "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Nothing was removed here.", typicalSeconds: 60, maxSeconds: 900 },
         { id: "workbench", title: "Workbench", status: "success", typicalSeconds: 30, maxSeconds: 900 },
       ]),
       projectRecipe: { project: "team-a", projectUid: "u", steps: ["mlflow-samples", "workbench"], cleanup: true },

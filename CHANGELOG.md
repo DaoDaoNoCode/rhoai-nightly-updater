@@ -909,9 +909,10 @@ install shows "deployment is out of date" until it is redeployed.
   stopped there and removed nothing, by anyone. When MLflow is not deployed
   (its CR read succeeded and found none), Clean up now skips the sample data
   with "MLflow is not deployed on this cluster, so this run's sample data
-  cannot be reached and was not checked. Data MLflow kept on its own volume
-  was deleted with it. Nothing was removed here.", writes the same line to
-  the activity log, and removes the other parts; its preview lists the
+  cannot be reached and was not checked. Nothing was removed here.", writes
+  the same line to the activity log, and removes the other parts (it does
+  not say what became of MLflow's own data, which it does not read; an
+  earlier rc.2 build said it was deleted with MLflow); its preview lists the
   sample data as "cannot be reached while MLflow is not deployed; skipped".
   MLflow that is not ready, being deleted, without an address, or that
   cannot be read still stops Clean up before anything is removed, and Clean

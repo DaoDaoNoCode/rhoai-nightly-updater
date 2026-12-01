@@ -514,7 +514,7 @@ func TestProjectRecipeCleanupSkipsSamplesWithoutMLflow(t *testing.T) {
 	startProjectRecipe(t, "workbench", "mlflow-samples")
 	f.wait(t)
 	setup := f.record(t)
-	const note = "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Data MLflow kept on its own volume was deleted with it. Nothing was removed here."
+	const note = "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Nothing was removed here."
 	f.mu.Lock()
 	f.cleanupCheck = map[string]cluster.RecipeCheck{"mlflow-samples": {Done: true, Reason: "cannot be reached while MLflow is not deployed; skipped", Note: note}}
 	f.mu.Unlock()
