@@ -81,6 +81,41 @@ describe("the project's own wording", () => {
     expect(await within(pipelines).findByText(/which an admin of project team-a sets up: ask one of them\./)).toBeInTheDocument();
   });
 
+  it("before the S3 storage exists, an admin of the project who sets it up is not told to ask a cluster-admin", async () => {
+    stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), pipelineServers: [] }),
+      "/api/resources/project-s3": () => jsonResponse({ ...contract.projectStorageUser("team-a"), deployed: false, ready: false, readyForPipelineServer: false }),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const pipelines = await screen.findByRole("region", { name: "Pipelines" });
+    expect(await within(pipelines).findByText("No pipeline server in team-a. Set up the project's S3 storage first; then its pipeline server can be set up here. You can also add one in the RHOAI dashboard.")).toBeInTheDocument();
+    expect(within(pipelines).queryByText(/ask a cluster-admin/)).toBeNull();
+  });
+
+  it("while the S3 storage is not ready, says to ask a cluster-admin only to a user who may not set up the pipeline server", async () => {
+    // Deployed, but its Service is gone (a repair): not ready for a pipeline server, and not re-read as settling.
+    const storage = { ...contract.projectStorageUser("team-a"), readyForPipelineServer: false, missing: ["Service nightly-s3"] };
+    stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), pipelineServers: [] }),
+      "/api/resources/project-s3": () => jsonResponse(storage),
+    });
+    const { unmount } = render(<UserProjectView project="team-a" refreshKey={0} />);
+    let pipelines = await screen.findByRole("region", { name: "Pipelines" });
+    expect(await within(pipelines).findByText("No pipeline server in team-a. Once the project's S3 storage is ready, its pipeline server can be set up here. You can also add one in the RHOAI dashboard.")).toBeInTheDocument();
+    unmount();
+
+    const caps: ProjectCapabilities = contract.capabilitiesUser("team-a");
+    caps.actions["project-pipeline-server.setup"] = { ...caps.actions["project-pipeline-server.setup"], allowed: false, code: "missing_permissions", reason: "Ask an admin of project team-a to give you the edit role there." };
+    stubUserApi({
+      "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), pipelineServers: [] }),
+      "/api/resources/project-s3": () => jsonResponse(storage),
+      "/api/resources/projects/capabilities": () => jsonResponse(caps),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    pipelines = await screen.findByRole("region", { name: "Pipelines" });
+    expect(await within(pipelines).findByText("No pipeline server in team-a. Once the project's S3 storage is ready, its pipeline server can be set up here. Add one in the RHOAI dashboard, or ask a cluster-admin to set one up here.")).toBeInTheDocument();
+  });
+
   it("Set up pipeline server follows the setup's own storage check, not the Deployment's readiness alone", async () => {
     stubUserApi({
       "/api/resources/status": () => jsonResponse({ ...projectStatus("team-a"), pipelineServers: [] }),

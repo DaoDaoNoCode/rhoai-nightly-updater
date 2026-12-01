@@ -730,6 +730,15 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **A project recipe no longer offers MLflow sample data while MLflow is not
+  available.** On the Environment page, Run a recipe in this project offered
+  the MLflow sample data step while MLflow was not deployed (or not ready),
+  and the run then failed at once. The step is now disabled with the samples
+  read's own reason and "A cluster-admin sets this up.", as the playground
+  step is without a usable chat model; while that read is pending it says it
+  is checking. A failed run whose remaining step cannot succeed now says so
+  next to Resume. A project admin who can set up the project's S3 storage is
+  no longer told to ask a cluster-admin for a pipeline server.
 - **MaaS Set up no longer offers recording user IDs while their setting is
   unknown.** When the MaasTenantConfig could not be read, the status row
   said "User IDs: unknown", but the Set up dialog still offered (and could
