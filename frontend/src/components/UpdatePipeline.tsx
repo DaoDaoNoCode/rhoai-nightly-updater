@@ -37,6 +37,8 @@ export interface UpdatePipelineProps {
   startedBy?: string;
   /** Argo CD manages the operator: an Update runs its GitOps steps. */
   gitOps?: boolean;
+  /** The heading's name (default: the operation type's, PIPELINE_TITLES); "Install" for a first install. */
+  title?: string;
 }
 
 function formatStepDuration(ms: number): string {
@@ -120,9 +122,10 @@ export const UpdatePipeline: React.FC<UpdatePipelineProps> = ({
   operationType = "update",
   startedBy,
   gitOps = false,
+  title,
 }) => {
   const pipelineSteps = pipelineStepsFor(operationType, events, gitOps);
-  const pipelineTitle = PIPELINE_TITLES[operationType];
+  const pipelineTitle = title ?? PIPELINE_TITLES[operationType];
 
   // Tick the elapsed timer while the pipeline is active.
   const [elapsed, setElapsed] = useState("");

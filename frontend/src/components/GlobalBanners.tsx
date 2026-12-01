@@ -31,8 +31,8 @@ import {
   useUpdateCheck,
   useVersion,
 } from "../state/AppInfo";
-import { isRunning } from "../state/operation";
-import { OPERATION_NAMES, RECIPE_OPERATION_TYPE, STEP_SETS, operationKindForServerType, recipeTarget, stepLabel } from "../operationSteps";
+import { isRunning, operationName } from "../state/operation";
+import { RECIPE_OPERATION_TYPE, STEP_SETS, operationKindForServerType, recipeTarget, stepLabel } from "../operationSteps";
 import { formatClockTime, formatElapsed, formatRelativeTime } from "../utils";
 import { sentence, shortTarget } from "../build";
 import { BackgroundRunAlert, ViewProgressLink, useBackgroundRun, useViewServerOperation } from "./ProgressViews";
@@ -139,7 +139,7 @@ function useOperationNotice(onStatusPage: boolean, pathname = "", own: OwnProjec
           isInline
           component="p"
           customIcon={<InProgressIcon />}
-          title={`Your ${OPERATION_NAMES[ownStream.kind].toLowerCase()} is running: ${step} (${formatElapsed(ownStream.startedAt, now)})`}
+          title={`Your ${operationName(ownStream).toLowerCase()} is running: ${step} (${formatElapsed(ownStream.startedAt, now)})`}
           actionLinks={<AlertActionLink onClick={() => navigate("/")}>View progress</AlertActionLink>}
         >
           Leaving this page does not stop it.

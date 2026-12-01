@@ -13,8 +13,8 @@ import { usePermissions, useRole, useSessionExpired } from "./Permissions";
 import { useBackgroundRun } from "../components/ProgressViews";
 import { usePolling } from "../hooks/usePolling";
 import { useLatestRequest } from "../hooks/useLatestRequest";
-import { OPERATION_NAMES, RECIPE_OPERATION_TYPE, STEP_SETS, operationKindForServerType, recipeTarget, stepLabel } from "../operationSteps";
-import { isRunning } from "./operation";
+import { RECIPE_OPERATION_TYPE, STEP_SETS, operationKindForServerType, recipeTarget, stepLabel } from "../operationSteps";
+import { isRunning, operationName } from "./operation";
 import { useClusterStatus, useOperation } from "./AppState";
 import { formatElapsed, isReleaseVersion, sameData } from "../utils";
 import { isGitOpsProfile } from "../profile";
@@ -338,6 +338,51 @@ export function useClusterBusyHandler(): (res: { errorCode?: string }) => void {
 }
 
 /**
+ * Why a cluster-changing button must stay disabled now (reason), or null:
+ * useMutationBlocker's source. running is set when the reason is an
+ * operation still running (not the user's permissions or session): what
+ * runs, as a sentence without its end ("Your install is running").
+ */
+export interface MutationBlock {
+  reason: string;
+  running?: string;
+}
+
+/**
+ * useMutationBlocker with what is running, for a page that tells a running
+ * operation from a refusal. The same object while neither text changes.
+ */
+export function useMutationBlock(options: { ignoreReconcile?: boolean } = {}): MutationBlock | null {
+  const { reason } = usePermissions();
+  const { run, server, state } = useOperation();
+  const { status } = useClusterStatus();
+  // A run of the Environment page: between the parts of a Set up the backend lock is free.
+  const background = useBackgroundRun();
+  const block = ((): MutationBlock | null => {
+    const wait = (running: string, still = running): MutationBlock => ({ reason: `${still}. Wait for it to finish.`, running });
+    if (reason) return { reason };
+    if (background) return wait(`${background.title} is running`, `${background.title} is still running`);
+    if (options.ignoreReconcile && !isRunning(run) && !server.inProgress) return null;
+    if (isRunning(run) && run.source === "stream") {
+      const name = operationName(run).toLowerCase();
+      return wait(`Your ${name} is running`, `Your ${name} is still running`);
+    }
+    if (server.inProgress) {
+      return wait(server.operation ? describeServerOperation(server.operation, status?.cluster.user) : "Another operation is changing this cluster");
+    }
+    if (isRunning(run)) return wait(`${operationName(run)} is running`, `${operationName(run)} is still running`);
+    if (state.reconcile.active) {
+      const phase = status?.csv.phase || "installing";
+      return wait(`The operator is still being installed after the last ${state.reconcile.kind} (CSV ${phase}, ${formatElapsed(state.reconcile.startTime)})`);
+    }
+    return null;
+  })();
+  const blockReason = block?.reason;
+  const running = block?.running;
+  return useMemo(() => (blockReason === undefined ? null : { reason: blockReason, ...(running !== undefined ? { running } : {}) }), [blockReason, running]);
+}
+
+/**
  * Why a cluster-changing button must stay disabled now, or null: the one
  * source every page uses. Covers the user's permissions and session, this
  * tab's own operation, any operation the backend reports (another tab or a
@@ -346,26 +391,5 @@ export function useClusterBusyHandler(): (res: { errorCode?: string }) => void {
  * be stuck in that install (Diagnostics fixes, rollout assists).
  */
 export function useMutationBlocker(options: { ignoreReconcile?: boolean } = {}): string | null {
-  const { reason } = usePermissions();
-  const { run, server, state } = useOperation();
-  const { status } = useClusterStatus();
-  // A run of the Environment page: between the parts of a Set up the backend lock is free.
-  const background = useBackgroundRun();
-  if (reason) return reason;
-  if (background) return `${background.title} is still running. Wait for it to finish.`;
-  if (options.ignoreReconcile && !isRunning(run) && !server.inProgress) return null;
-  if (isRunning(run) && run.source === "stream") {
-    return `Your ${OPERATION_NAMES[run.kind].toLowerCase()} is still running. Wait for it to finish.`;
-  }
-  if (server.inProgress) {
-    return server.operation
-      ? `${describeServerOperation(server.operation, status?.cluster.user)}. Wait for it to finish.`
-      : "Another operation is changing this cluster. Wait for it to finish.";
-  }
-  if (isRunning(run)) return `${OPERATION_NAMES[run.kind]} is still running. Wait for it to finish.`;
-  if (state.reconcile.active) {
-    const phase = status?.csv.phase || "installing";
-    return `The operator is still being installed after the last ${state.reconcile.kind} (CSV ${phase}, ${formatElapsed(state.reconcile.startTime)}). Wait for it to finish.`;
-  }
-  return null;
+  return useMutationBlock(options)?.reason ?? null;
 }

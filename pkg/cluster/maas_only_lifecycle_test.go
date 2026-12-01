@@ -316,6 +316,122 @@ func TestModelsTeardown_MaaSOnlyModelIsUnpublishedThenDeleted(t *testing.T) {
 	}
 }
 
+// The final message of a Delete that unpublished the model first says so;
+// a Delete that did not unpublish anything does not mention MaaS.
+func TestModelsTeardown_FinalMessageSaysUnpublishedOnlyWhenItRan(t *testing.T) {
+	mc := maasOnlyModel(t)
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
+	if !res.Success {
+		t.Fatalf("teardown: %+v\n%s", res, finalSteps(events))
+	}
+	if want := "Unpublished from MaaS first. Model qwen35-0-8b deleted from proj;"; !strings.HasPrefix(res.Message, want) {
+		t.Fatalf("message = %q, want it to start with %q", res.Message, want)
+	}
+
+	plain := newModelsCluster(t)
+	if res, _ := runModels(t, plain.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"}); !res.Success {
+		t.Fatalf("setup: %+v", res)
+	}
+	res, events = runModels(t, plain.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
+	if !res.Success || strings.Contains(res.Message, "MaaS") || !strings.HasPrefix(res.Message, "Model qwen35-0-8b deleted from proj;") {
+		t.Fatalf("teardown of a model not reached through MaaS: %+v", res)
+	}
+	if got := finalSteps(events); got != "model=success" {
+		t.Fatalf("steps = %s", got)
+	}
+}
+
+// A model step that fails after the unpublish ran still says the model was
+// unpublished: that part of the operation changed the cluster.
+func TestModelsTeardown_FailedDeleteAfterUnpublishSaysItWasUnpublished(t *testing.T) {
+	mc := maasOnlyModel(t)
+	mc.f.fail["DELETE "+testModelPath] = http.StatusInternalServerError
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"})
+	if res.Success || !strings.HasPrefix(res.Message, "Unpublished from MaaS first. Failed to delete LLMInferenceService proj/qwen35-0-8b") {
+		t.Fatalf("teardown = %+v\n%s", res, finalSteps(events))
+	}
+	if got := finalSteps(events); got != "unpublish=success model=failed" {
+		t.Fatalf("steps = %s", got)
+	}
+}
+
+// A gateway delete that fails after the model's teardown (which unpublished
+// it first) keeps both earlier outcomes in the message, in order.
+func TestModelsTeardown_FailedGatewayDeleteAfterUnpublishKeepsTheOutcomes(t *testing.T) {
+	mc := maasOnlyModel(t)
+	mc.f.fail["DELETE "+testGatewayPath] = http.StatusInternalServerError
+	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b", Gateway: true})
+	if res.Success || !strings.HasPrefix(res.Message, "Unpublished from MaaS first. Model qwen35-0-8b deleted from proj;") {
+		t.Fatalf("teardown = %+v\n%s", res, finalSteps(events))
+	}
+	if got := finalSteps(events); got != "unpublish=success model=success gateway=failed" {
+		t.Fatalf("steps = %s", got)
+	}
+}
+
+// The publication went away between the teardown's check and the
+// unpublish's own (another session unpublished it): the unpublish changes
+// nothing, so the final message does not claim it.
+func TestModelsTeardown_UnpublishThatChangedNothingIsNotClaimed(t *testing.T) {
+	mc := maasOnlyModel(t)
+	published := snapshotFakeObjects(mc)
+	if res, _ := runMaaSOp(t, mc.c, types.MaaSRequest{Action: "unpublish", Project: "proj", Model: "qwen35-0-8b"}); !res.Success {
+		t.Fatalf("unpublish: %+v", res)
+	}
+	unpublished := snapshotFakeObjects(mc)
+	restoreFakeObjects(mc, published)
+	// Right after the teardown's check (maasOnlySetup) found it published,
+	// as the unpublish step starts, the publication goes away.
+	swapped := false
+	var events []UpdateStepEvent
+	res, err := RunModels(mc.c, types.ModelsRequest{Action: "teardown", Project: "proj", Model: "qwen35-0-8b"}, func(e UpdateStepEvent) {
+		if e.Step == "unpublish" && e.Status == "running" && !swapped {
+			restoreFakeObjects(mc, unpublished)
+			swapped = true
+		}
+		events = append(events, e)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !swapped {
+		t.Fatal("the publication was never taken away")
+	}
+	if !res.Success || strings.Contains(res.Message, "npublished") || !strings.HasPrefix(res.Message, "Model qwen35-0-8b deleted from proj;") {
+		t.Fatalf("teardown = %+v\n%s", res, finalSteps(events))
+	}
+	if !strings.Contains(saidIn(events, "unpublish"), "nothing to undo") {
+		t.Fatalf("unpublish step = %s", saidIn(events, "unpublish"))
+	}
+}
+
+// snapshotFakeObjects is a deep copy of the fake's objects.
+func snapshotFakeObjects(mc *modelsCluster) map[fakeKey]map[string]any {
+	mc.f.mu.Lock()
+	defer mc.f.mu.Unlock()
+	out := make(map[fakeKey]map[string]any, len(mc.f.objects))
+	for k, obj := range mc.f.objects {
+		raw, _ := json.Marshal(obj)
+		var cp map[string]any
+		_ = json.Unmarshal(raw, &cp)
+		out[k] = cp
+	}
+	return out
+}
+
+// restoreFakeObjects puts a snapshot back (a copy, so it can be used again).
+func restoreFakeObjects(mc *modelsCluster, snap map[fakeKey]map[string]any) {
+	mc.f.mu.Lock()
+	defer mc.f.mu.Unlock()
+	mc.f.objects = make(map[fakeKey]map[string]any, len(snap))
+	for k, obj := range snap {
+		raw, _ := json.Marshal(obj)
+		var cp map[string]any
+		_ = json.Unmarshal(raw, &cp)
+		mc.f.objects[k] = cp
+	}
+}
+
 // Fail closed: when whether the model is published cannot be read, the
 // teardown stops before it changes or deletes anything.
 func TestModelsTeardown_MaaSCheckThatFailsDeletesNothing(t *testing.T) {

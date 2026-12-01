@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initialOperationState, isRunning, operationPhase, operationReducer, type OperationState } from "./operation";
+import { initialOperationState, isRunning, operationName, operationPhase, operationReducer, pipelineTitle, type OperationState } from "./operation";
 import type { UpdateStep } from "../types";
 
 const step = (name: string, status: UpdateStep["status"]): UpdateStep => ({ step: name, status, message: "", elapsedMs: 0 });
@@ -127,5 +127,32 @@ describe("operationReducer", () => {
     let s = operationReducer(initialOperationState(), { type: "start", id: 1, kind: "reinstall_nightly", source: "stream", now: 1 });
     s = operationReducer(s, { type: "end", id: 1, outcome: { status: "succeeded", message: "ok" }, now: 2 });
     expect(s.reconcile.kind).toBe("reinstall");
+  });
+});
+
+describe("a first install's name", () => {
+  it("is set once: unknown at the start, then from the first status, never renamed when a CSV appears", () => {
+    let s = started();
+    expect(s.run?.firstInstall).toBeUndefined();
+    expect(operationName(s.run!)).toBe("Update");
+    s = operationReducer(s, { type: "resolveFirstInstall", id: 1, firstInstall: true });
+    expect(operationName(s.run!)).toBe("Install");
+    expect(pipelineTitle(s.run!)).toBe("Install");
+    const resolved = s;
+    s = operationReducer(s, { type: "resolveFirstInstall", id: 1, firstInstall: false });
+    expect(s).toBe(resolved);
+  });
+
+  it("a run known at its start keeps that, also false", () => {
+    let s = operationReducer(initialOperationState(), { type: "start", id: 1, kind: "update", source: "stream", now: 100, firstInstall: false });
+    s = operationReducer(s, { type: "resolveFirstInstall", id: 1, firstInstall: true });
+    expect(operationName(s.run!)).toBe("Update");
+  });
+
+  it("a run taken over from the server is never resolved: its record does not say", () => {
+    let s = operationReducer(initialOperationState(), { type: "start", id: 1, kind: "update", source: "server", now: 100, serverId: "op-1" });
+    s = operationReducer(s, { type: "resolveFirstInstall", id: 1, firstInstall: true });
+    expect(s.run?.firstInstall).toBeUndefined();
+    expect(pipelineTitle(s.run!)).toBe("Update");
   });
 });

@@ -736,6 +736,31 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The Update page's checklist no longer shows a running install as a
+  failure.** After Install this build on a fresh cluster, "Before you
+  update" showed a red "Your update is still running. Wait for it to
+  finish.", which read like a failed check. A running operation (yours,
+  another tab's or a teammate's, or OLM still installing) is now a note that
+  its progress is shown above and that you can start another once it
+  finishes; a reason that is not a running operation (permissions, the
+  session) still shows as blocking. An update that installs the operator
+  on a cluster without one is now called an install in these messages, in
+  the banner on other pages and on the progress card.
+- **Set up again shows the publish step of a model reached through MaaS
+  only.** Set up again (and Use the released image) publishes such a model
+  again when its publication is missing, but the progress dialog listed
+  only the steps of a model reached another way, so the publish step never
+  showed. The dialog now takes how the model is reached from its status and
+  shows the step once the operation runs it; a Delete's unpublish step
+  shows the same way. The Use the released image dialog now says such a
+  model stays published and is published again when its publication is
+  missing, as Set up again's does.
+- **Delete on the Models tab says when it unpublished the model first.**
+  Deleting a model reached through MaaS only unpublishes it first, in the
+  same operation, but the final message spoke only of the delete. It now
+  starts with "Unpublished from MaaS first.", also when a later step fails.
+  A Delete whose unpublish changed nothing (the model was no longer
+  published) says nothing of MaaS.
 - **A hard reset keeps its record when its delete gets no answer.** The
   delete of the DataScienceCluster cleared the record behind Finish the hard
   reset on any error, so a delete the API server applied but whose answer
