@@ -734,7 +734,8 @@ const WORKBENCH_CANCEL = "It stops before its next step. Before the storage is c
 const PLAYGROUND_CANCEL = "It stops before its next step. Until the dashboard accepts the setup, nothing stays; after that, the playground stays, and its Delete removes it.";
 const PROJECT_ACTIONS = () => [
   { id: "op-7a1c", type: "workbench", label: "Set up the workbench", user: F.USER, project: "dev-project", startedAt: F.ago(2), cancelNote: WORKBENCH_CANCEL },
-  { id: "op-3e9d", type: "playground", label: "Set up the playground", user: "ml-engineer", project: "llm-eval", startedAt: F.ago(6), cancelNote: PLAYGROUND_CANCEL },
+  { id: "op-3e9d", type: "playground", label: "Set up the playground", user: "ml-engineer", project: "llm-eval", startedAt: F.ago(6), cancelNote: PLAYGROUND_CANCEL,
+    step: "ready", message: "Waiting until the playground is ready (typically 1 to 2 minutes)", updatedAt: F.ago(1) },
   { id: "op-b52f", type: "mlflow-samples", label: "Add MLflow sample data", user: "data-scientist", project: "fraud-detection", startedAt: F.ago(4) },
 ];
 // Project recipes (B7): the user's run in dev-project at its second step,
@@ -970,6 +971,8 @@ export const reads = {
   // (pkg/api OperationStatus.operations), with who started them.
   "GET /api/operation": (w) => (w.projectActions?.length ? { ...w.operation, operations: w.projectActions.map((a) => ({
     id: a.id, type: a.type, label: a.label, user: a.user, startedAt: a.startedAt, project: a.project, projectUid: "uid-" + a.project, scope: "project",
+    // Its latest progress event, as the backend records it (pkg/api recordStep).
+    ...(a.message ? { step: a.step, stepStatus: "running", message: a.message, updatedAt: a.updatedAt } : {}),
     ...(a.cancelNote ? { cancelNote: a.cancelNote, ...(a.cancelling ? { cancelling: true } : { cancellable: true }) } : {}),
   })) } : w.operation),
   "GET /api/user/permissions": (w) => ({ canMutate: w.canMutate !== false, user: F.USER, role: w.role || "admin" }),

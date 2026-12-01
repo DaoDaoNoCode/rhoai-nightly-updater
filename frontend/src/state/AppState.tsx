@@ -129,13 +129,15 @@ export interface ProjectActionNotice {
   /** What a cancel leaves (the action's own words). */
   cancelNote?: string;
   cancelling: boolean;
+  /** The whole entry of a cluster-admin's answer (who, latest progress), for its read-only view; a user's answer has none. */
+  operation?: ServerOperation;
 }
 
 /** The running project actions of a cluster-admin's answer. */
 export function adminProjectActions(res: OperationStatusResponse): ProjectActionNotice[] {
   return (res.operations ?? [])
     .filter((op) => op.scope === "project" && !op.interrupted)
-    .map((op) => ({ id: op.id, label: op.label || op.type, project: op.project ?? "", startedAt: op.startedAt, user: op.user, own: false, cancellable: !!op.cancellable, cancelNote: op.cancelNote, cancelling: !!op.cancelling }));
+    .map((op) => ({ id: op.id, label: op.label || op.type, project: op.project ?? "", startedAt: op.startedAt, user: op.user, own: false, cancellable: !!op.cancellable, cancelNote: op.cancelNote, cancelling: !!op.cancelling, operation: op }));
 }
 
 /** The running project actions of a user's answer: in their own projects. */
