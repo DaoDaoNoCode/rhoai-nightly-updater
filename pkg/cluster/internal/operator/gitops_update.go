@@ -337,7 +337,7 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 			return fail("Cannot remove the current Subscription: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
 		}
 	}
-	if r, err := applyUpdateSubscription(c, newSub, target.Channel, recovery, logs, emit, fail); r != nil || err != nil {
+	if r, err := applyUpdateSubscription(c, newSub, target.Channel, false, recovery, logs, emit, fail); r != nil || err != nil {
 		return r, err
 	}
 	return verifyUpdateInstall(c, target, recovery, logs, emit)

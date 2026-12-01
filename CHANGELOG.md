@@ -760,7 +760,10 @@ install shows "deployment is out of date" until it is redeployed.
   same version installed meanwhile (same CSV name) was deleted unchecked. The
   delete is now bound to the CSV's UID recorded before the first change; a
   replacement is left in place, by the operation and by its restore, and the
-  operation stops and says so.
+  operation stops and says so. A CSV that takes the name after the delete,
+  while the operation waits for OLM to remove the old one, is handled the
+  same way, and the restore deletes a CSV it did not see before only when the
+  operation's own Subscription could have installed it.
 - **Update deletes only the old InstallPlan it checked.** Update (and Update
   under GitOps) deleted the InstallPlan the Subscription referenced by name,
   so a plan someone else created under that name meanwhile was deleted
@@ -768,12 +771,14 @@ install shows "deployment is out of date" until it is redeployed.
   `installPlanRef`, recorded before the first change; a replacement is left
   in place and the log says so. Deleting the old plan only tidies up, so
   Update goes on.
-- **Update no longer takes over a nightly catalog created while it ran.**
-  Update force-applied CatalogSource `rhoai-catalog-dev` after deleting the
-  previous one (or when there was none), which took over a catalog someone
-  else created under that name in between. Update now creates it with a
+- **Update no longer takes over a nightly catalog or Subscription created
+  while it ran.** Update force-applied CatalogSource `rhoai-catalog-dev`
+  after deleting the previous one (or when there was none), and the
+  Subscription after the old CSV was deleted, which took over one someone
+  else created under that name in between. Update now creates both with a
   create-only request, as the restore does: one that appeared meanwhile is
-  left as it is, and Update stops with a conflict that says so.
+  left as it is, by Update and by its restore, and Update stops with a
+  conflict that says so.
 - A project S3 storage whose network policy cannot be read now shows it under
   "Network policy cannot be checked" on the Environment page, not "Network
   policy changed": the status says the policy was not verified

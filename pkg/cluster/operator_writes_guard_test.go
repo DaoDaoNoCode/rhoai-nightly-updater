@@ -70,6 +70,116 @@ func TestOperationsDeleteOnlyTheCSVTheyChecked(t *testing.T) {
 	}
 }
 
+// A CSV of the same name that appears after the operation's guarded
+// DELETE, while it waits for OLM's finalizer to remove the deleted one
+// (another Subscription installed it, for example an administrator's or an
+// Argo CD sync's), is someone else's: the operation stops with a conflict,
+// and neither it nor its restore deletes that CSV.
+func TestOperationsKeepACSVThatAppearsAfterTheirDelete(t *testing.T) {
+	const name = "rhods-operator.3.6.0"
+	csvPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, name)
+	for _, op := range []string{"update", "reinstall", "refresh"} {
+		t.Run(op, func(t *testing.T) {
+			f := newFakeOLM(t).installed(name, nil)
+			f.stuckCSVs[name] = true // the DELETE leaves it to OLM's finalizer
+			deleted, replacement := false, ""
+			f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+				switch {
+				case r.Method == http.MethodDelete && r.URL.Path == csvPath && !deleted:
+					deleted = true
+				case r.Method == http.MethodGet && r.URL.Path == csvPath && deleted && replacement == "":
+					// The finalizer finished, and another build of the
+					// version was installed under the name before the
+					// operation's next read.
+					delete(f.stuckCSVs, name)
+					f.addCSV(name, "Succeeded")
+					replacement = f.csvs[name]["metadata"].(map[string]any)["uid"].(string)
+				}
+				return false
+			}
+			r := runOperatorOp(t, op, f.client(context.Background()))
+			if r.Success || r.ErrorCode != "conflict" || !strings.Contains(r.Message, "appeared while") {
+				t.Fatalf("result = %+v", r)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			csv, ok := f.csvs[name]
+			if replacement == "" || !ok || csv["metadata"].(map[string]any)["uid"] != replacement || csv["metadata"].(map[string]any)["deletionTimestamp"] != nil {
+				t.Fatalf("the replacement CSV %q was deleted: %v", replacement, f.csvs)
+			}
+		})
+	}
+}
+
+// Update deletes the Subscription it checked when it replaces the catalog,
+// and creates its own after the old CSV is gone. A Subscription someone
+// else created in between (while the catalog is verified, or while the old
+// CSV is deleted) is left as it is: Update's create fails with a conflict,
+// and the restore neither deletes it nor the CSV it installed.
+func TestUpdate_LeavesASubscriptionCreatedAfterItsDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		when func(r *http.Request) bool
+	}{
+		{"while the catalog is verified", func(r *http.Request) bool {
+			return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/namespaces/"+rhoai.CatalogNS+"/catalogsources")
+		}},
+		{"while the old CSV is deleted", func(r *http.Request) bool {
+			return r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/clusterserviceversions/rhods-operator.3.6.0")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+			f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+			f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+				if f.sub == nil && tc.when(r) {
+					f.sub = adminSubscription()
+					f.addCSV("rhods-operator.3.5.0", "Succeeded") // installed for it
+				}
+				return false
+			}
+			r := runOperatorOp(t, "update", f.client(context.Background()))
+			if r.Success || r.ErrorCode != "conflict" || !strings.Contains(r.Message, "created by someone else") {
+				t.Fatalf("result = %+v", r)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			spec, _ := f.sub["spec"].(map[string]any)
+			if f.sub == nil || f.sub["metadata"].(map[string]any)["uid"] != "admin-sub" || spec["channel"] != "stable" || spec["source"] != "redhat-operators" || spec["startingCSV"] != nil {
+				t.Fatalf("the administrator's Subscription was deleted or overwritten: %v", f.sub)
+			}
+			if _, ok := f.csvs["rhods-operator.3.5.0"]; !ok {
+				t.Fatalf("the CSV installed for the administrator's Subscription was deleted: %v", f.csvs)
+			}
+		})
+	}
+}
+
+// The restore deletes a CSV that was not there before the operation (or
+// holds the name with another UID) only when the operation created a
+// Subscription that could have installed it. An operation that failed
+// after it deleted the previous Subscription, and before it created its
+// own, leaves a CSV that another Subscription installed meanwhile.
+func TestRestore_KeepsACSVTheAttemptDidNotInstall(t *testing.T) {
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+	c := f.client(context.Background())
+	r, err := operator.CaptureRecovery(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SubscriptionChanged = true
+	f.mu.Lock()
+	f.sub = adminSubscription()
+	f.addCSV("rhods-operator.3.5.0", "Succeeded") // the administrator's
+	f.mu.Unlock()
+	r.Restore(c, &types.OperationResponse{}, func(UpdateStepEvent) {})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.csvs["rhods-operator.3.5.0"]; !ok {
+		t.Fatalf("a CSV the attempt did not install was deleted: %v", f.csvs)
+	}
+}
+
 // adminSubscription is a Subscription an administrator (or an Argo CD sync)
 // creates, on the stable catalog.
 func adminSubscription() map[string]any {
@@ -104,6 +214,7 @@ func TestRestore_LeavesASubscriptionCreatedWhileItRan(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.SubscriptionChanged = true
+			r.AttemptSubscriptionUID = "uid-sub-installed" // the attempt's Subscription installed the new CSV
 			f.mu.Lock()
 			f.addCSV("rhods-operator.3.6.1", "Failed") // the attempt's
 			f.intercept = func(f *fakeOLM, _ http.ResponseWriter, req *http.Request) bool {

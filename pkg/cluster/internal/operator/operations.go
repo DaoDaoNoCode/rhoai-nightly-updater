@@ -124,13 +124,36 @@ func waitForNightlyPackageManifest(c *kube.Client, image string, logs *[]string)
 // recovery, when set, records the UID of the Subscription the apply left
 // (noteAttemptSubscription), so the restore deletes only that one.
 func ApplySubscriptionWithRetry(c *kube.Client, path string, sub map[string]any, recovery *Recovery, onFailure func(attempt int, err error, willRetry bool, backoff time.Duration)) (applyErr, cancelErr error) {
+	return writeSubscriptionWithRetry(c, func() ([]byte, error) {
+		body, _, err := c.Apply(path, sub)
+		return body, err
+	}, recovery, onFailure)
+}
+
+// createSubscriptionWithRetry is ApplySubscriptionWithRetry with a
+// create-only POST (createOnly): a Subscription that exists already is
+// errReplacedMeanwhile, returned at once and never written over. A retry
+// after a failed POST that still reached the API server finds the
+// Subscription that POST created and reports it the same way: it is left
+// in place, which errs on the side of not touching it.
+func createSubscriptionWithRetry(c *kube.Client, sub map[string]any, recovery *Recovery, onFailure func(attempt int, err error, willRetry bool, backoff time.Duration)) (createErr, cancelErr error) {
+	collection := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, "")
+	return writeSubscriptionWithRetry(c, func() ([]byte, error) { return createOnly(c, collection, sub) }, recovery, onFailure)
+}
+
+// writeSubscriptionWithRetry runs write up to three times (see
+// ApplySubscriptionWithRetry); errReplacedMeanwhile is not retried.
+func writeSubscriptionWithRetry(c *kube.Client, write func() ([]byte, error), recovery *Recovery, onFailure func(attempt int, err error, willRetry bool, backoff time.Duration)) (applyErr, cancelErr error) {
 	const attempts = 3
 	for attempt := 1; attempt <= attempts; attempt++ {
 		var body []byte
-		body, _, applyErr = c.Apply(path, sub)
+		body, applyErr = write()
 		if applyErr == nil {
 			recovery.noteAttemptSubscription(c, body)
 			return nil, nil
+		}
+		if errors.Is(applyErr, errReplacedMeanwhile) {
+			return applyErr, nil
 		}
 		willRetry := attempt < attempts
 		var backoff time.Duration
@@ -346,7 +369,7 @@ func UpdateStreamWithOptions(c *kube.Client, image string, opts OperationOptions
 	newSub["spec"].(map[string]any)["startingCSV"] = target.HeadCSV
 	logs = append(logs, fmt.Sprintf("The new Subscription pins startingCSV %s: OLM installs exactly that CSV, or reports that the catalog does not have it", target.HeadCSV))
 	recovery.SubscriptionChanged = true
-	if r, err := applyUpdateSubscription(c, newSub, nightlyChannel, recovery, &logs, emit, fail); r != nil || err != nil {
+	if r, err := applyUpdateSubscription(c, newSub, nightlyChannel, true, recovery, &logs, emit, fail); r != nil || err != nil {
 		return r, err
 	}
 	return withRegistryPullCopy(c)(verifyUpdateInstall(c, target, recovery, &logs, emit))
@@ -632,7 +655,11 @@ func updateDeleteCSV(c *kube.Client, currentCSV types.CSVInfo, recovery *Recover
 		case err != nil:
 			return fail("Cannot delete current CSV: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
 		case !gone:
-			if gone, err = waitForCSVUIDGone(c, csv); err != nil {
+			gone, err = recovery.waitForReviewedCSVGone(c, csv)
+			switch {
+			case errors.Is(err, errReplacedMeanwhile):
+				return fail(csvReplacedAfterDelete(currentCSV.Name), "conflict")
+			case err != nil:
 				return &types.OperationResponse{Success: false, Message: "Operation stopped while waiting for the current CSV to be deleted", Logs: *logs}, err
 			}
 		}
@@ -646,17 +673,35 @@ func updateDeleteCSV(c *kube.Client, currentCSV types.CSVInfo, recovery *Recover
 	return nil, nil
 }
 
-// applyUpdateSubscription is Update's apply_subscription step: it applies sub
-// with retries. It returns a nil response when the Subscription was applied.
-func applyUpdateSubscription(c *kube.Client, sub map[string]any, channel string, recovery *Recovery, logs *[]string, emit func(types.UpdateStepEvent), fail func(msg, code string) (*types.OperationResponse, error)) (*types.OperationResponse, error) {
-	subApplyErr, cancelErr := ApplySubscriptionWithRetry(c, rhoai.SubscriptionPath(), sub, recovery, func(attempt int, err error, willRetry bool, _ time.Duration) {
+// applyUpdateSubscription is Update's apply_subscription step: it writes sub
+// with retries. create (the managed path, which deleted the Subscription it
+// checked when it replaced the catalog) creates it with a POST, as the
+// catalog is created: a Subscription someone else created after that
+// delete, while the catalog was verified or the old CSV deleted, fails it
+// with 409 and is left as it is, by Update and by its restore
+// (subscriptionReplaced); an apply would take it over. Otherwise (the
+// GitOps path, which writes right after it re-read the Subscription and
+// deleted the one it validated) sub is applied.
+// It returns a nil response when the Subscription was written.
+func applyUpdateSubscription(c *kube.Client, sub map[string]any, channel string, create bool, recovery *Recovery, logs *[]string, emit func(types.UpdateStepEvent), fail func(msg, code string) (*types.OperationResponse, error)) (*types.OperationResponse, error) {
+	onFailure := func(attempt int, err error, willRetry bool, _ time.Duration) {
 		if willRetry {
 			slog.Warn("failed to apply Subscription, retrying", "attempt", attempt, "error", err)
 			*logs = append(*logs, fmt.Sprintf("  Warning: Subscription apply attempt %d failed: %v — retrying", attempt, err))
 		}
-	})
+	}
+	var subApplyErr, cancelErr error
+	if create {
+		subApplyErr, cancelErr = createSubscriptionWithRetry(c, sub, recovery, onFailure)
+	} else {
+		subApplyErr, cancelErr = ApplySubscriptionWithRetry(c, rhoai.SubscriptionPath(), sub, recovery, onFailure)
+	}
 	if cancelErr != nil {
 		return &types.OperationResponse{Success: false, Message: "Operation stopped during Subscription apply retry", Logs: *logs}, cancelErr
+	}
+	if errors.Is(subApplyErr, errReplacedMeanwhile) {
+		recovery.subscriptionReplaced = true
+		return fail(fmt.Sprintf("A Subscription %s/%s was created by someone else while Update ran (after Update removed the previous one), so it was left unchanged and Update did not create its own. Check it (oc get subscription %s -n %s -o yaml) and the installed operator before running Update again.", rhoai.SubNS, rhoai.SubName, rhoai.SubName, rhoai.SubNS), "conflict")
 	}
 	if subApplyErr != nil {
 		return fail(fmt.Sprintf("Failed to apply Subscription after 3 attempts: %v", subApplyErr), kube.ErrorCodeFromK8sErr(subApplyErr))
@@ -1307,7 +1352,11 @@ func reinstallRemoveOperator(c *kube.Client, csv types.CSVInfo, recovery *Recove
 		case err != nil:
 			return fail("Cannot delete current CSV: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
 		case !gone:
-			if gone, err = waitForCSVUIDGone(c, deleted); err != nil {
+			gone, err = recovery.waitForReviewedCSVGone(c, deleted)
+			switch {
+			case errors.Is(err, errReplacedMeanwhile):
+				return fail(csvReplacedAfterDelete(csv.Name), "conflict")
+			case err != nil:
 				return &types.OperationResponse{Success: false, Message: "Operation stopped while waiting for the current CSV to be deleted", Logs: *logs}, err
 			}
 		}
@@ -1828,7 +1877,10 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 		gone := deletedGone
 		var err error
 		if !gone {
-			gone, err = waitForCSVUIDGone(c, deletedCSV)
+			gone, err = recovery.waitForReviewedCSVGone(c, deletedCSV)
+		}
+		if errors.Is(err, errReplacedMeanwhile) {
+			return fail(csvReplacedAfterDelete(csv.Name), "conflict")
 		}
 		if err != nil {
 			return &types.OperationResponse{Success: false, Message: "Operation cancelled while waiting for the CSV to be removed.", Logs: logs}, err

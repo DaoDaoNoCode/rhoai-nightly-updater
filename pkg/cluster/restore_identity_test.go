@@ -52,6 +52,7 @@ func TestRestore_OperationRemovedCSV_DeletesOnlyTheAttemptsCSV(t *testing.T) {
 	// The operation deletes the installed CSV, then the attempt installs a
 	// new one that fails.
 	r.SubscriptionChanged = true
+	r.AttemptSubscriptionUID = "uid-sub-installed" // the attempt's Subscription installed the new CSV
 	r.NoteCSVRemoved("rhods-operator.3.6.0")
 	f.mu.Lock()
 	delete(f.csvs, "rhods-operator.3.6.0")
@@ -109,6 +110,7 @@ func TestRestore_ObjectsReplacedMeanwhileAreNotDeleted(t *testing.T) {
 		c := f.client(context.Background())
 		r, _ := operator.CaptureRecovery(c)
 		r.SubscriptionChanged = true
+		r.AttemptSubscriptionUID = "uid-sub-installed" // the attempt's Subscription installed the new CSV
 		f.mu.Lock()
 		f.addCSV("rhods-operator.3.6.1", "Failed")
 		f.intercept = func(f *fakeOLM, _ http.ResponseWriter, req *http.Request) bool {
@@ -164,6 +166,7 @@ func TestRestore_ListFailureFallsBackToUIDGuardedDeletes(t *testing.T) {
 	c := f.client(context.Background())
 	r, _ := operator.CaptureRecovery(c)
 	r.SubscriptionChanged = true
+	r.AttemptSubscriptionUID = "uid-sub-installed" // the attempt's Subscription installed the new CSV
 	r.NoteAttemptCSV("rhods-operator.3.6.1")
 	r.NoteAttemptCSV("rhods-operator.3.6.0") // existed before: kept
 	f.mu.Lock()
