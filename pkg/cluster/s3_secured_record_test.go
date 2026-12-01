@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/storage"
@@ -102,4 +103,75 @@ func TestS3Secured_RepairWritesTheRecordOnlyWhereItWas(t *testing.T) {
 			t.Errorf("Repair dropped the record: %v", templateAnnotations(f))
 		}
 	})
+}
+
+// putAlphaSecuredStorage is storage a 5.0.0 pre-release secured: the IAM
+// flags and a pod template checksum that matches its admin key, but no
+// record that this tool rotated the key. Pipeline server own/dspa has its
+// own key.
+func putAlphaSecuredStorage(f *resourceFake) {
+	putManagedDSC(f)
+	putReadyManagedS3(f)
+	d := f.get(s3DeployPath)
+	meta := d["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)
+	delete(meta["annotations"].(map[string]any), storage.S3SecuredAnnotation)
+	f.put(s3DeployPath, d)
+	putToolDSPAOnStorage(f, "own")
+	recordDSPAs(f, "own/dspa")
+	id, secret := f.sw.giveScopedKey("own")
+	putProjectS3Secrets(f, "own", id, secret)
+	annotateKey(f, "own", id)
+}
+
+// S2 rework (option C): on storage with IAM writes on but no record, the
+// status looks each server up live: a server with its own key is not on
+// the "old key", and nothing is "not secured".
+func TestS3Keys_IAMOnWithoutTheRecordIsLookedUpLive(t *testing.T) {
+	f, c := newResourceFake(t)
+	putAlphaSecuredStorage(f)
+	st, _ := GetResourcesStatus(c)
+	ks := st.S3Keys
+	if ks == nil || ks.Secured || !ks.IAMOn || ks.NeedsSecuring || strings.Join(ks.OwnKey, ",") != "own/dspa" || len(ks.OldKey) != 0 {
+		t.Fatalf("status = %+v", ks)
+	}
+}
+
+// S2 rework: a new pipeline server on such storage gets a key of its own;
+// setup is not refused.
+func TestSetupPipelineServer_IAMOnWithoutTheRecordIsNotRefused(t *testing.T) {
+	fastS3Timings(t)
+	f, c := newResourceFake(t)
+	putAlphaSecuredStorage(f)
+	putDSProject(f, "proj")
+	resp, _ := SetupPipelineServer(c, "proj")
+	if !resp.Success {
+		t.Fatalf("setup: %+v", resp)
+	}
+	keys, _, _ := storage.ReadS3Keys(c)
+	if id := secretValue(t, f, secretPath("proj", storage.DSPASecretName), storage.S3AccessKeyField); id == keys.AccessKey || f.sw.userOf(id) != storage.ScopedUserName("proj") {
+		t.Fatalf("project key %q is not its own", id)
+	}
+}
+
+// S2 rework: Secure S3 storage on such storage rotates the admin key and
+// writes the record; the server with its own key keeps it.
+func TestSecureS3_IAMOnWithoutTheRecordRotatesAndRecords(t *testing.T) {
+	fastS3Timings(t)
+	f, c := newResourceFake(t)
+	putAlphaSecuredStorage(f)
+	readyAfterApply(f)
+	resp, _ := secureRun(t, c)
+	if !resp.Success || !slices.Contains(lastStatuses(), "rollout=success") {
+		t.Fatalf("got %+v, steps %v", resp, lastStatuses())
+	}
+	if keys, _, _ := storage.ReadS3Keys(c); keys.AccessKey == oldAdminID {
+		t.Error("the admin key was not rotated")
+	}
+	if _, ep, _ := storage.S3StatusAndEndpoints(c); !ep.Secured {
+		t.Errorf("no record after Secure S3 storage: %v", templateAnnotations(f))
+	}
+	st, _ := GetResourcesStatus(c)
+	if ks := st.S3Keys; strings.Join(ks.OwnKey, ",") != "own/dspa" {
+		t.Errorf("status = %+v", ks)
+	}
 }

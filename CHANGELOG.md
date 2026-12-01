@@ -2296,11 +2296,14 @@ install shows "deployment is out of date" until it is redeployed.
   fence is not verified instead of nothing.
 - **"Secured" S3 storage is this tool's record, not the IAM flags.** Flags
   added by hand left the old admin key working while the S3 tab said it no
-  longer works, and Secure S3 storage skipped the key rotation. Secured now
-  needs the pod template's `rhoai-nightly-updater/secured-admin-key` that
-  only the rotating flows write; Repair keeps it only where it was. Storage
-  a 5.0.0 pre-release secured shows Not secured until Secure S3 storage
-  runs once more.
+  longer works, and Secure S3 storage skipped the key rotation. The claim
+  now needs the pod template's `rhoai-nightly-updater/secured-admin-key`,
+  which only the rotating flows write (Repair keeps it only where it was);
+  the flags alone stay a capability. Storage with the flags but no record
+  (a 5.0.0 pre-release's, or flags set by hand) still gives new pipeline
+  servers keys of their own and looks each server's key up live; it shows
+  "Admin key rotation not recorded" instead of claiming the old key stopped
+  working, and Secure S3 storage rotates the admin key and records it.
 - **Observability Clean up puts MaaS's user IDs setting back.** It removed
   the usage logs but left `captureUser: true` that this tool set, so a
   later usage-logs Set up recorded user names without a new opt-in. Clean

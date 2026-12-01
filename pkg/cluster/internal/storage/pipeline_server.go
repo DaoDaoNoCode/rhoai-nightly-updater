@@ -424,8 +424,12 @@ func setupPipelineServer(c *kube.Client, project string, recreate bool, confirme
 		return fail("The S3 storage is not deployed or not ready. Set it up first (or, with storage from an earlier version, migrate it).", "prerequisites", "S3 storage not ready")
 	}
 	// Storage an earlier version set up hands its admin key to every
-	// pipeline project; a new project must not get it (fail closed).
-	if !storageEP.Secured {
+	// pipeline project; a new project must not get it (fail closed). With
+	// IAM writes on, the project gets a SeaweedFS user and key of its own
+	// (provisionScopedKey, step 3), never the admin key, whether or not this
+	// tool recorded rotating the admin key: that is a capability, not the
+	// record (storageEP.Secured).
+	if !storageEP.IAMOn {
 		return fail(SecureFirstReason+" Nothing was changed.", "prerequisites", "S3 storage not secured")
 	}
 	// Only a Data Science project gets a pipeline server, as with the

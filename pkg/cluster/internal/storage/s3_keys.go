@@ -463,19 +463,22 @@ func keyServers(ep S3Endpoints, dspas []DSPA, rec PipelineRecord) (recorded []DS
 // nightly-dspa-s3) matches a live key on its IAM user in SeaweedFS (DSPA
 // annotations are ignored here). The status reads the Connection, not
 // nightly-dspa-s3: the ServiceAccount may get the Connection by name
-// already and gets no new grant for this. Unsecured storage marks every
-// recorded server on the legacy key without live lookups. Returns nil when
-// storage is foreign, absent, or pending migration.
+// already and gets no new grant for this. Storage without IAM writes marks
+// every recorded server on the legacy key without live lookups. Storage with
+// IAM writes on but no record that this tool rotated the admin key (an
+// earlier pre-release, or flags set by hand) is looked up live like secured
+// storage: IAMOn and not Secured is its own state. Returns nil when storage
+// is foreign, absent, or pending migration.
 func KeysState(c *kube.Client, state types.ResourceState, ep S3Endpoints, dspas []DSPA, rec PipelineRecord) *types.S3KeysState {
 	if !state.Deployed || !state.ManagedByTool || state.Terminating {
 		return nil
 	}
 	recorded, kept := keyServers(ep, dspas, rec)
-	ks := &types.S3KeysState{Secured: ep.Secured, KeepOldKey: kept, Users: map[string]string{}}
+	ks := &types.S3KeysState{Secured: ep.Secured, IAMOn: ep.IAMOn, KeepOldKey: kept, Users: map[string]string{}}
 	for _, d := range recorded {
 		ks.Users[d.Meta.Namespace+"/"+d.Meta.Name] = ScopedUserName(d.Meta.Namespace)
 	}
-	if !ep.Secured {
+	if !ep.IAMOn {
 		for _, d := range recorded {
 			ks.OldKey = append(ks.OldKey, d.Meta.Namespace+"/"+d.Meta.Name)
 		}
@@ -486,7 +489,7 @@ func KeysState(c *kube.Client, state types.ResourceState, ep S3Endpoints, dspas 
 		ks.SecureBlockedReason = "The S3 storage is not ready."
 		return ks
 	}
-	if !ep.Secured {
+	if !ep.IAMOn {
 		return ks
 	}
 	sw, err := adminSeaweed(c)

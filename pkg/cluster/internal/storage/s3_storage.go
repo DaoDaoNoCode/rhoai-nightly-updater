@@ -609,8 +609,13 @@ func readService(c *kube.Client, namespace, name string) (serviceSpec, error) {
 // traffic, and the addresses pipeline servers may use to reach it.
 type S3Endpoints struct {
 	Address Address
-	// Secured is set by S3StatusAndEndpoints from the Deployment: the
-	// server runs with the secured args (S3DeploymentSpec.Secured).
+	// IAMOn and Secured are set by S3StatusAndEndpoints from the
+	// Deployment. IAMOn is a capability: the server runs with IAM writes on
+	// and self-service off, so a pipeline server gets a SeaweedFS user and
+	// key of its own (iamWritesOn). Secured is a claim: IAMOn, and this
+	// tool's record that it rotated the admin key with them
+	// (S3DeploymentSpec.Secured), so the old admin key no longer works.
+	IAMOn   bool
 	Secured bool
 	svc     serviceSpec
 	ui      routeSpec
@@ -761,7 +766,7 @@ func S3StatusAndEndpoints(c *kube.Client) (types.ResourceState, S3Endpoints, err
 	}
 	state.CurrentImage = deploy.image(s3Container)
 	state.UIUser = S3AdminUser
-	endpoints.Secured = deploy.Secured()
+	endpoints.IAMOn, endpoints.Secured = deploy.iamWritesOn(), deploy.Secured()
 	scaledDown := deploy.Spec.Replicas != nil && *deploy.Spec.Replicas == 0
 	serving := ""
 	scaledDownText := fmt.Sprintf("Deployment %s is scaled to 0 replicas.", S3Deployment)
