@@ -184,6 +184,30 @@ func ModelInClusterURL(m LLMISvcObject) string {
 	return service
 }
 
+// modelServiceURL is the model's own Service among the addresses KServe
+// reports (ModelInClusterURL's second choice), never a gateway's path: the
+// address a model without a route answers at. "" when KServe does not
+// report it (yet).
+func modelServiceURL(m LLMISvcObject) string {
+	ns, name := m.Metadata.Namespace, m.Metadata.Name
+	for _, a := range m.Status.Addresses {
+		if !kube.SnippetURL(a.URL) {
+			continue
+		}
+		u, err := url.Parse(a.URL)
+		if err != nil || strings.Trim(u.Path, "/") != "" {
+			continue
+		}
+		host := u.Hostname()
+		if strings.HasSuffix(host, ".svc.cluster.local") || strings.HasSuffix(host, ".svc") {
+			if childOf(strings.SplitN(host, ".", 2)[0], name) && strings.Contains(host, "."+ns+".svc") {
+				return a.URL
+			}
+		}
+	}
+	return ""
+}
+
 // WithServicePort completes an in-cluster address that names a Service with
 // no port. KServe reports the model's own Service as "https://<svc>.<ns>.svc
 // .cluster.local" while the Service listens on another port (8000 on RHOAI

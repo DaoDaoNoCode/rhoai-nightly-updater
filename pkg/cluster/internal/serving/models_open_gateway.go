@@ -157,7 +157,14 @@ func closeOpenModel(c *kube.Client, project, name, uid, typ, gw string, toolGate
 		check.Message = fmt.Sprintf("%s Setup could not take it off the gateway (%v): it is still reachable without a token at %s; set it up again inside the cluster or delete it.", first, err, kube.FirstNonEmpty(model.Status.URL, target))
 		return check
 	}
-	inside := kube.FirstNonEmpty(ModelInClusterURL(model), internalAddress(project, name))
+	// The model's own Service, read after the patch: the gateway's
+	// internal address no longer reaches it, and no name is guessed.
+	reached := "it is now reached only inside the cluster (its address appears on the Models tab once KServe updates the model)"
+	if again, found, err := ReadToolModel(c, project, name); err == nil && found && again.Metadata.UID == uid {
+		if inside := WithServicePort(c, modelServiceURL(again)); inside != "" {
+			reached = "it is now reached only inside the cluster at " + inside
+		}
+	}
 	kept := "The model and its token Secret are kept."
 	if toolGateway {
 		kept = fmt.Sprintf("The model, its token Secret and %s's entry in the gateway's allowed projects are kept.", project)
@@ -174,7 +181,7 @@ func closeOpenModel(c *kube.Client, project, name, uid, typ, gw string, toolGate
 			after = fmt.Sprintf("A request without a token is now not answered (HTTP %d).", status)
 		}
 	}
-	msg := fmt.Sprintf("%s Setup took it off the gateway; it is now reached only inside the cluster at %s. %s %s Gateway %s does not check who calls, so other models routed through it may be reachable the same way. Once %s's AuthPolicy is enforced, Set up again to reach it through the gateway.", first, inside, after, kept, gw, gw)
+	msg := fmt.Sprintf("%s Setup took it off the gateway; %s. %s %s Gateway %s does not check who calls, so other models routed through it may be reachable the same way. Once %s's AuthPolicy is enforced, Set up again to reach it through the gateway.", first, reached, after, kept, gw, gw)
 	// The tab no longer says anyone can use it: what is remembered for
 	// this model is that it was taken off the gateway.
 	rememberCallCheck(c, project, name, uid, types.ModelCallCheck{Result: "not-checked", At: now,
