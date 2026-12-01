@@ -207,7 +207,7 @@ describe("a user's models", () => {
     expect(await within(models).findByText("No models in team-a. Deploy a small CPU model of this tool's catalog here, or add one in the RHOAI dashboard.")).toBeInTheDocument();
   });
 
-  it("disables Deploy for a model in the project that the setup here refuses, with why", async () => {
+  it("opens Deploy on a model the setup accepts, and disables it for one the setup here refuses, with why", async () => {
     stubUserApi({
       "/api/resources/status": () => jsonResponse(withQwen({ exposure: "default-gateway" })),
       "/api/resources/models/exposures": () => jsonResponse(INTERNAL),
@@ -218,11 +218,13 @@ describe("a user's models", () => {
     await waitFor(() => expect(deploy).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(deploy);
     const dialog = await screen.findByRole("dialog", { name: "Deploy a model in team-a" });
+    // The catalog's default (qwen) is refused here: it opens on the first model the setup accepts, ready to deploy.
+    expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("smollm2-135m-instruct");
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled());
+    // Choosing the refused model disables Deploy, with why.
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "qwen35-0-8b" } });
     expect(await within(dialog).findByText("qwen35-0-8b in team-a is reached through a gateway, which a cluster-admin manages.")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeDisabled();
-    // Another model of the catalog is not in the project: offered.
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "smollm2-135m-instruct" } });
-    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled());
   });
 
   it("does not offer the recipe's model step a model in the project that the step would refuse", async () => {
@@ -486,7 +488,7 @@ describe("Clean up while MLflow is not deployed", () => {
 });
 
 describe("Clean up of a run whose only parts are skipped", () => {
-  it("says it removes nothing and finishes, and keeps its Clean up enabled", async () => {
+  it("says nothing can be removed now and what Clean up does, keeps it enabled, and confirms that nothing is removed", async () => {
     const done = run("succeeded", [{ id: "mlflow-samples", title: "MLflow sample data", status: "success", typicalSeconds: 60, maxSeconds: 900 }]);
     const api = stubUserApi({
       "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: done, cleanup: ["mlflow-samples"] })),
@@ -500,7 +502,7 @@ describe("Clean up of a run whose only parts are skipped", () => {
     await waitFor(() => expect(within(region).getByText("MLflow is not deployed on this cluster. A cluster-admin sets it up.")).toBeInTheDocument());
     fireEvent.click(within(region).getByRole("button", { name: "Clean up" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Nothing is removed from team-a: each part below is gone or cannot be reached. Clean up checks them again, skips them and finishes, so it is no longer offered for this run.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Nothing can be removed from team-a right now: each part below is gone or cannot be reached. Clean up checks them again when it runs: if one can be removed by then, it stops and asks you to review Clean up again; otherwise it skips them and finishes, so it is no longer offered for this run.")).toBeInTheDocument();
     expect(within(dialog).queryByText("This removes from team-a:")).toBeNull();
     expect(within(dialog).getByText("Left unchanged: MLflow sample data (cannot be reached while MLflow is not deployed; skipped).")).toBeInTheDocument();
     const confirm = within(dialog).getByRole("button", { name: "Clean up" });
@@ -508,7 +510,8 @@ describe("Clean up of a run whose only parts are skipped", () => {
     fireEvent.click(confirm);
     await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]).toEqual([
       { project: "team-a", runId: "0123456789abcdef", preview: true },
-      { project: "team-a", runId: "0123456789abcdef" },
+      // An empty confirmRemove: the server refuses if anything became removable since.
+      { project: "team-a", runId: "0123456789abcdef", confirmRemove: [] },
     ]));
   });
 });
@@ -517,7 +520,7 @@ describe("a clean-up that skipped a part", () => {
   it("shows the skipped step as neither done nor failed, and the run's own outcome", async () => {
     const cleanup: RecipeRun = {
       ...run("succeeded", [
-        { id: "mlflow-samples", title: "MLflow sample data", status: "skipped", message: "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Data MLflow kept on its own volume was deleted with it. Nothing was removed here.", typicalSeconds: 60, maxSeconds: 900 },
+        { id: "mlflow-samples", title: "MLflow sample data", status: "skipped", message: "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Nothing was removed here.", typicalSeconds: 60, maxSeconds: 900 },
         { id: "workbench", title: "Workbench", status: "success", typicalSeconds: 30, maxSeconds: 900 },
       ]),
       projectRecipe: { project: "team-a", projectUid: "u", steps: ["mlflow-samples", "workbench"], cleanup: true },

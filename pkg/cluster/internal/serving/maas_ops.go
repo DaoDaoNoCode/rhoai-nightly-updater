@@ -1100,6 +1100,22 @@ func (m *Run) publish(project, name string, access *types.MaaSAudience, limitReq
 	return m.publishWaitReady(pl)
 }
 
+// publishRHCLNoUpgrade is why the MaaS tab does not offer Upgrade
+// Connectivity Link for rhcl, as Publish's refusals say it: the status's
+// own decision (offer) when it decided for the same version. Otherwise
+// (it could not read the operators, or the version changed between the
+// two reads) the pure part of the check, or, when that allows it, that
+// the offer could not be checked: never the action's name unchecked.
+func publishRHCLNoUpgrade(offer rhclUpgradeOffered, rhcl envkit.OperatorState) string {
+	if offer.checked && offer.version == rhcl.Version {
+		return offer.noUpgrade
+	}
+	if why := rhclUpgradeRefusal(rhcl); why != "" {
+		return why
+	}
+	return "This tool could not check now whether the MaaS tab offers the upgrade; open the MaaS tab to see."
+}
+
 // publishCheckPlatform checks the limit, the platform, and Connectivity
 // Link's version (below the docs' minimum, also that MaaS has no other
 // subscription).
@@ -1110,7 +1126,7 @@ func (m *Run) publishCheckPlatform(pl *maasPublish, limitReq *types.MaaSLimit) (
 	if problem != "" {
 		return m.Fail("check", "Invalid limit: "+problem+". Nothing was changed.", "validation", "invalid limit")
 	}
-	st, err := GetMaaSStatus(c)
+	st, offer, err := maasStatus(c)
 	if err != nil {
 		return m.Fail("check", err.Error()+" Nothing was changed.", kube.ErrorCodeFromK8sErr(err), "status failed")
 	}
@@ -1122,8 +1138,11 @@ func (m *Run) publishCheckPlatform(pl *maasPublish, limitReq *types.MaaSLimit) (
 	if err != nil {
 		return m.Fail("check", fmt.Sprintf("Cannot read the installed operators, so this tool cannot check Connectivity Link's version; nothing was changed: %v.", err), kube.ErrorCodeFromK8sErr(err), "csv read failed")
 	}
+	// What the refusals say of the upgrade follows whether the MaaS tab
+	// offers it (the status read above decided it).
+	noUpgrade := publishRHCLNoUpgrade(offer, rhcl)
 	if envkit.VersionCore(rhcl.Version) == rhclAuthBypassVersion {
-		return m.Fail("check", RHCLWarning(rhcl.Version, rhclUpgradeRefusal(rhcl))+" Nothing was changed.", "prerequisites", "rhcl auth bypass")
+		return m.Fail("check", RHCLWarning(rhcl.Version, noUpgrade)+" Nothing was changed.", "prerequisites", "rhcl auth bypass")
 	}
 	// Below the docs' minimum, a caller in two or more subscriptions can
 	// hang: only then do the other subscriptions matter here.
@@ -1133,7 +1152,7 @@ func (m *Run) publishCheckPlatform(pl *maasPublish, limitReq *types.MaaSLimit) (
 			return m.Fail("check", fmt.Sprintf("Cannot list the MaaSSubscriptions, so this tool cannot tell whether a signed-in user would have two or more on Connectivity Link %s; nothing was changed: %v.", rhcl.Version, err), kube.ErrorCodeFromK8sErr(err), "subscription list failed")
 		}
 		if len(others) > 0 {
-			return m.Fail("check", rhclSeveralSubscriptionsReason(others, rhcl.Version, rhclUpgradeRefusal(rhcl))+" Nothing was changed.", "prerequisites", "rhcl too old for several subscriptions")
+			return m.Fail("check", rhclSeveralSubscriptionsReason(others, rhcl.Version, noUpgrade)+" Nothing was changed.", "prerequisites", "rhcl too old for several subscriptions")
 		}
 	}
 	infra, err := MaaSInfraNamespace(c)

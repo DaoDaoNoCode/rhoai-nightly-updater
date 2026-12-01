@@ -663,7 +663,7 @@ export const ProjectRecipeCard: React.FC<{
             <ConfirmActionModal isOpen title="Clean up what the recipe set up?" confirmLabel="Clean up" confirmVariant="danger"
               changesIntro={`This removes from ${project}:`}
               changes={preview.remove.map(partTitle)}
-              summary={skipsOnly ? <Content component="p">{`Nothing is removed from ${project}: each part below is gone or cannot be reached. Clean up checks them again, skips them and finishes, so it is no longer offered for this run.`}</Content> : undefined}
+              summary={skipsOnly ? <Content component="p">{`Nothing can be removed from ${project} right now: each part below is gone or cannot be reached. Clean up checks them again when it runs: if one can be removed by then, it stops and asks you to review Clean up again; otherwise it skips them and finishes, so it is no longer offered for this run.`}</Content> : undefined}
               confirmDisabled={unresolved.length > 0 || (preview.remove.length === 0 && !skipsOnly) || (needsConnection && !connectionConfirmed)}
               dataLoss={deleted.length > 0 ? deleted.join(" ") : undefined}
               choice={needsConnection ? (
@@ -673,7 +673,8 @@ export const ProjectRecipeCard: React.FC<{
               onConfirm={() => {
                 setCleanupPreview(null);
                 const confirm = needsConnection ? Object.fromEntries(connectionWorkbenches.map((w) => [w.name, w.uid])) : undefined;
-                void act("cleanup", "Clean up did not start", () => cleanupProjectRecipe(shown.project, shown.runId, confirm));
+                // What this dialog listed to remove: the server removes no other part (one that became removable since refuses).
+                void act("cleanup", "Clean up did not start", () => cleanupProjectRecipe(shown.project, shown.runId, preview.remove, confirm));
               }}
               onCancel={() => setCleanupPreview(null)}>
               <Stack hasGutter>

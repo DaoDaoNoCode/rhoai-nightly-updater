@@ -737,11 +737,17 @@ install shows "deployment is out of date" until it is redeployed.
   DataScienceCluster gone with nothing to finish. Only a refusal of the
   delete (a 4xx but 408) now clears the record at once. Otherwise the delete
   asks the API server to give up after 30 seconds, and the reset reads the
-  DataScienceCluster until the delete can no longer be applied (1 minute 30
-  seconds after it was sent): gone or being deleted, the reset goes on and
-  waits for it; still there and unchanged after that, nothing was changed
-  and the record goes; unreadable, or the reset stopped, the record stays and
-  the result says the outcome is unknown and what to check.
+  DataScienceCluster for 1 minute 30 seconds after it was sent: gone or being
+  deleted, the reset goes on and waits for it. Still there and not being
+  deleted after that, the reset stops and keeps its record, since the API
+  server (a 504 says it may still be processing the request) may still apply
+  the delete: the result says when it was read last and that this cannot be
+  ruled out, and the Components page offers Dismiss while the
+  DataScienceCluster stays and Finish the hard reset once it is gone.
+  Unreadable, or the reset stopped, the record stays too and the result says
+  the outcome is unknown and what to check. The Components page's card of a
+  record whose DataScienceCluster is still there no longer says the reset
+  "changed nothing".
 - **Distributed workloads Set up leaves the Ray samples out while ray is
   off.** With the DataScienceCluster's ray component off, Set up offered the
   RayCluster sample ticked and the server then refused the whole setup. The
@@ -808,7 +814,10 @@ install shows "deployment is out of date" until it is redeployed.
   part offered no such action (a Subscription that approves by hand, is
   managed by Argo CD, is not named as the docs name it, or a catalog whose
   channels cannot be read). They now say that a cluster-admin upgrades it,
-  and why this tool does not.
+  and why this tool does not. Publish's refusals (Connectivity Link 1.4.0,
+  and two or more subscriptions on 1.4.x) take that from the same check as
+  the tab, so they no longer name the action when the catalog has no
+  channel of 1.5 or later or its package cannot be read (rc.2).
 - **MaaS Change limit, Change who can use them and Set to the lowest
   priority no longer claim "unchanged" after a write that may have been
   applied.** When the write of this tool's subscription failed without an
@@ -900,9 +909,10 @@ install shows "deployment is out of date" until it is redeployed.
   stopped there and removed nothing, by anyone. When MLflow is not deployed
   (its CR read succeeded and found none), Clean up now skips the sample data
   with "MLflow is not deployed on this cluster, so this run's sample data
-  cannot be reached and was not checked. Data MLflow kept on its own volume
-  was deleted with it. Nothing was removed here.", writes the same line to
-  the activity log, and removes the other parts; its preview lists the
+  cannot be reached and was not checked. Nothing was removed here.", writes
+  the same line to the activity log, and removes the other parts (it does
+  not say what became of MLflow's own data, which it does not read; an
+  earlier rc.2 build said it was deleted with MLflow); its preview lists the
   sample data as "cannot be reached while MLflow is not deployed; skipped".
   MLflow that is not ready, being deleted, without an address, or that
   cannot be read still stops Clean up before anything is removed, and Clean
@@ -939,10 +949,26 @@ install shows "deployment is out of date" until it is redeployed.
   removed since, offered Clean up, but its dialog showed "This removes
   from <project>:" over an empty list and kept its Clean up disabled, so the
   run could never be cleaned up. When nothing is left to remove and every
-  part is skipped, the dialog now says "Nothing is removed from <project>:
-  each part below is gone or cannot be reached. Clean up checks them again,
-  skips them and finishes, so it is no longer offered for this run." and its
-  Clean up runs.
+  part is skipped, the dialog now says "Nothing can be removed from
+  <project> right now: each part below is gone or cannot be reached. Clean
+  up checks them again when it runs: if one can be removed by then, it stops
+  and asks you to review Clean up again; otherwise it skips them and
+  finishes, so it is no longer offered for this run." and its Clean up runs.
+- **A project recipe's Clean up removes only what its dialog listed
+  (rc.2).** The dialog lists what Clean up removes and what it leaves
+  unchanged, but the Clean up then removed whatever it found: a part shown
+  as skipped or unchanged that became removable before or while it ran
+  (MLflow back, with the run's sample data) was removed although the user
+  was told it stays. The dialog now sends what it listed (`confirmRemove`;
+  an empty list when nothing is removed). Clean up checks again under the
+  project's lock and refuses with 409, nothing changed, when another part
+  would now be removed ("What Clean up would remove in <project> changed
+  since you reviewed it. Open Clean up again to review it. Nothing was
+  changed."), and a step outside the list that becomes removable while the
+  Clean up runs stops before it removes anything ("This part became
+  removable after you reviewed Clean up, so this run stopped before
+  removing it. Open Clean up again to review it."). A request without
+  `confirmRemove` (an earlier client) is handled as before.
 - **A project recipe's finished run tells what the run did (rc.2).** A run
   that succeeded said "Every part you chose is set up in <project>.", which
   read as the project's state now and stayed so after a part was removed
@@ -993,7 +1019,9 @@ install shows "deployment is out of date" until it is redeployed.
   the project in a shape their setup refuses (not this tool's, being
   deleted, published to Models as a Service, reached through a gateway, or
   with token authentication on): Deploy is now disabled with the setup's
-  reason, and the recipe's choice is disabled with it. The delete's
+  reason, and the recipe's choice is disabled with it; the dialog opens on
+  the first model the user may deploy that the setup accepts, as the
+  recipe's choice does, not on a refused catalog default. The delete's
   confirmation names the token Secret and ServiceAccount when this tool made
   them, instead of "its token objects if it has them", and "Deploy a small
   CPU model of this tool's catalog here" is said only while Deploy a model is

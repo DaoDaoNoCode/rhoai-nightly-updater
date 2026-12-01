@@ -479,6 +479,10 @@ type recipeExec struct {
 	// written is the run as its last record write that went through wrote
 	// it (nil before one); only the loop's goroutine uses it.
 	written *types.RecipeRun
+	// reviewed, for a project Clean up sent with confirmRemove, are the
+	// steps the user reviewed as removed: any other step that would
+	// remove something stops before it does. nil: no such check.
+	reviewed map[string]bool
 }
 
 // runner is the run's runner: rr, or this process's environment recipe
@@ -1156,6 +1160,8 @@ func (x *recipeExec) runStep(step cluster.RecipeStep, st *cluster.RecipeState) (
 		return types.RecipeStepFailed, chk.Blocked, "prerequisites", nil
 	case chk.Done:
 		return types.RecipeStepSkipped, x.skipped(step, chk), "", nil
+	case x.reviewed != nil && !x.reviewed[step.ID]:
+		return types.RecipeStepFailed, "This part became removable after you reviewed Clean up, so this run stopped before removing it. Open Clean up again to review it.", "conflict", nil
 	}
 	res, err := step.Run(c, st, emit)
 	switch {

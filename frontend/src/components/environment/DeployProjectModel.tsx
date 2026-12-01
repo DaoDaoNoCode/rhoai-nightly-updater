@@ -68,11 +68,15 @@ export const DeployProjectModel: React.FC<{
   onClose: () => void;
 }> = ({ project, catalog, models = [], onDeploy, onClose }) => {
   const targets = useCapabilityTargets(project, "models.setup");
-  // The catalog's default, unless the user may not deploy it and may deploy another: then the first they may.
+  // The catalog's default, unless the user may not deploy it or the setup here refuses it (projectModelRefusal) and
+  // another model passes both: then the first that does.
   const [model, setModel] = useState(() => {
+    const refused = (name: string) => !!projectModelRefusal(models.find((m) => m.name === name), project);
     const preferred = (catalog.find((m) => m.default) ?? catalog[0])?.name ?? "";
-    if (targets?.[preferred]?.allowed !== false) return preferred;
-    return catalog.find((m) => targets?.[m.name]?.allowed)?.name ?? preferred;
+    if (targets?.[preferred]?.allowed !== false && !refused(preferred)) return preferred;
+    return catalog.find((m) => targets?.[m.name]?.allowed && !refused(m.name))?.name
+      ?? catalog.find((m) => targets?.[m.name]?.allowed !== false && !refused(m.name))?.name
+      ?? preferred;
   });
   const [answer, setAnswer] = useState<{ model: string; exposures: ModelExposures | null; error: ApiError | null }>({ model: "", exposures: null, error: null });
   const [releasedImage, setReleasedImage] = useState(false);

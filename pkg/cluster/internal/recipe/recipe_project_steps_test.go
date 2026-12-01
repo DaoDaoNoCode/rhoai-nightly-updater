@@ -603,7 +603,7 @@ func TestProjectRecipe_CleanupSkipsSamplesOnlyWhenMLflowIsNotDeployed(t *testing
 		return &types.MLflowSamplesStatus{Reason: "MLflow is not deployed on this cluster. A cluster-admin sets it up.", NotDeployed: true, Samples: []types.SampleStatus{}}, nil
 	}
 	chk, err := step.Check(c, &State{})
-	want := "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Data MLflow kept on its own volume was deleted with it. Nothing was removed here."
+	want := "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Nothing was removed here."
 	if err != nil || !chk.Done || chk.Blocked != "" || chk.Note != want || chk.Reason != "cannot be reached while MLflow is not deployed; skipped" {
 		t.Fatalf("not deployed: %+v %v", chk, err)
 	}

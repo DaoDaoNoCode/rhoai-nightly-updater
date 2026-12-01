@@ -1129,9 +1129,10 @@ func unreadableSamples(st *types.MLflowSamplesStatus, ids []string) string {
 
 // samplesUnreachableNote is a Clean up's sample data step skipped while
 // MLflow is not deployed, and samplesUnreachableReason its preview's why.
-// MLflow's own volume is owned by its CR and garbage-collected with it.
+// What became of MLflow's data (its volume may be retained, or its garbage
+// collection still pending) is not read, so neither says.
 const (
-	samplesUnreachableNote   = "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Data MLflow kept on its own volume was deleted with it. Nothing was removed here."
+	samplesUnreachableNote   = "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Nothing was removed here."
 	samplesUnreachableReason = "cannot be reached while MLflow is not deployed; skipped"
 )
 

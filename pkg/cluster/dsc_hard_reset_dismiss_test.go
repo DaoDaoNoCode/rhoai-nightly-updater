@@ -232,7 +232,7 @@ func TestDismissWaitsForTheCreateWindowWithADSC(t *testing.T) {
 
 // A reset stopped after its record and before its delete: the DSC it
 // reviewed is still there and nothing runs. The record is shown, with
-// only Dismiss, and saying the reset changed nothing; while an operation
+// only Dismiss, saying the DataScienceCluster is still there; while an operation
 // holds the lock (the reset still running), nothing is shown.
 func TestARecordLeftBeforeTheDeleteCanBeDismissed(t *testing.T) {
 	f, c := managerWorld(t, nil)
@@ -254,7 +254,7 @@ func TestARecordLeftBeforeTheDeleteCanBeDismissed(t *testing.T) {
 	f.put(operationRecordPath(), cm)
 	m, _ := GetDSCManager(c)
 	p := m.PendingHardReset
-	if p == nil || p.Token != "" || !p.CanDismiss || !strings.Contains(p.Blocked, "stopped before it deleted DataScienceCluster default-dsc, so it changed nothing") {
+	if p == nil || p.Token != "" || !p.CanDismiss || !strings.Contains(p.Blocked, "DataScienceCluster default-dsc, which the hard reset was to delete, is still there and is not being deleted; only the reset's record is left.") {
 		t.Fatalf("pending = %+v", p)
 	}
 	from := callCount(f)

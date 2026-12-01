@@ -514,7 +514,7 @@ func TestProjectRecipeCleanupSkipsSamplesWithoutMLflow(t *testing.T) {
 	startProjectRecipe(t, "workbench", "mlflow-samples")
 	f.wait(t)
 	setup := f.record(t)
-	const note = "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Data MLflow kept on its own volume was deleted with it. Nothing was removed here."
+	const note = "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Nothing was removed here."
 	f.mu.Lock()
 	f.cleanupCheck = map[string]cluster.RecipeCheck{"mlflow-samples": {Done: true, Reason: "cannot be reached while MLflow is not deployed; skipped", Note: note}}
 	f.mu.Unlock()
@@ -544,6 +544,130 @@ func TestProjectRecipeCleanupSkipsSamplesWithoutMLflow(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.ContainsFunc(details, func(d string) bool { return strings.Contains(d, note) }) {
 		t.Errorf("activity %q has no line for the skipped sample data", details)
+	}
+}
+
+// cleanupPreviewOf answers alice's Clean up preview of run in team-a.
+func cleanupPreviewOf(t *testing.T, runID string) types.ProjectRecipeCleanupPreview {
+	t.Helper()
+	w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+runID+`","preview":true}`)
+	var p types.ProjectRecipeCleanupPreview
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &p) != nil {
+		t.Fatalf("preview: %d %s", w.Code, w.Body.String())
+	}
+	return p
+}
+
+// A Clean up confirmed with what its preview removes (confirmRemove, rc.2
+// review): MLflow comes back between the preview, where every part was
+// skipped, and the Clean up, so the sample data step would now remove the
+// run's samples the user was told stay. The Clean up is refused with 409
+// before anything is written or removed; the same for a mixed Clean up
+// whose skipped part became removable.
+func TestProjectRecipeCleanupRefusesARemovalNotReviewed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		steps   []string
+		confirm string
+	}{
+		{"skips only", []string{"mlflow-samples"}, `[]`},
+		{"mixed", []string{"workbench", "mlflow-samples"}, `["workbench"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newProjectRecipeFake(t)
+			startProjectRecipe(t, tc.steps...)
+			f.wait(t)
+			setup := f.record(t)
+			f.mu.Lock()
+			f.cleanupCheck = map[string]cluster.RecipeCheck{"mlflow-samples": {Done: true, Reason: "cannot be reached while MLflow is not deployed; skipped", Note: "skipped"}}
+			f.mu.Unlock()
+			if p := cleanupPreviewOf(t, setup.ID); slices.Contains(p.Remove, "mlflow-samples") || p.Unchanged["mlflow-samples"] == "" {
+				t.Fatalf("preview %+v", p)
+			}
+			// MLflow is back: the sample data step would remove the samples.
+			f.mu.Lock()
+			f.cleanupCheck = nil
+			saves, ran := len(f.saved), len(f.ran)
+			f.mu.Unlock()
+			body := `{"project":"team-a","runId":"` + setup.ID + `","confirmRemove":` + tc.confirm + `}`
+			w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", body)
+			if w.Code != http.StatusConflict || decodeError(t, w)["error"] != "What Clean up would remove in team-a changed since you reviewed it. Open Clean up again to review it. Nothing was changed." {
+				t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
+			}
+			f.mu.Lock()
+			wrote, removed := len(f.saved)-saves, len(f.ran)-ran
+			f.mu.Unlock()
+			if wrote != 0 || removed != 0 || locks.projectOp("uid-team-a") != "" {
+				t.Fatalf("a refused Clean up wrote %d records and ran %d steps", wrote, removed)
+			}
+			// Reviewed again, with the sample data to remove: it runs.
+			p := cleanupPreviewOf(t, setup.ID)
+			confirm, _ := json.Marshal(p.Remove)
+			body = `{"project":"team-a","runId":"` + setup.ID + `","confirmRemove":` + string(confirm) + `}`
+			if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", body); w.Code != http.StatusAccepted {
+				t.Fatalf("clean up reviewed again: %d %s", w.Code, w.Body.String())
+			}
+			f.wait(t)
+			if run := f.record(t); run.State != types.RecipeRunSucceeded {
+				t.Fatalf("clean up: %s %+v", run.State, run.Steps)
+			}
+		})
+	}
+}
+
+// A part outside the confirmed removals that becomes removable while the
+// Clean up runs (after the start's check): its step stops before it
+// removes anything, and the Clean up ends failed, offered again.
+func TestProjectRecipeCleanupStepStopsAtARemovalNotReviewed(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	startProjectRecipe(t, "project-s3", "project-pipeline-server")
+	f.wait(t)
+	setup := f.record(t)
+	f.mu.Lock()
+	f.done["project-s3"] = true // gone: the preview leaves it unchanged
+	f.onRun["project-pipeline-server"] = func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.done["project-s3"] = false
+	}
+	f.mu.Unlock()
+	if p := cleanupPreviewOf(t, setup.ID); !slices.Equal(p.Remove, []string{"project-pipeline-server"}) {
+		t.Fatalf("preview %+v", p)
+	}
+	f.mu.Lock()
+	ran := len(f.ran)
+	f.mu.Unlock()
+	body := `{"project":"team-a","runId":"` + setup.ID + `","confirmRemove":["project-pipeline-server"]}`
+	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", body); w.Code != http.StatusAccepted {
+		t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
+	}
+	f.wait(t)
+	run := f.record(t)
+	if run.State != types.RecipeRunFailed || len(run.Steps) != 2 || run.Steps[0].Status != types.RecipeStepSuccess {
+		t.Fatalf("clean up run: %s %+v", run.State, run.Steps)
+	}
+	if s := run.Steps[1]; s.ID != "project-s3" || s.Status != types.RecipeStepFailed || s.ErrorCode != "conflict" ||
+		s.Message != "This part became removable after you reviewed Clean up, so this run stopped before removing it. Open Clean up again to review it." {
+		t.Fatalf("storage step: %+v", s)
+	}
+	if got := f.ranSteps()[ran:]; !slices.Equal(got, []string{"project-pipeline-server"}) {
+		t.Fatalf("ran %v", got)
+	}
+}
+
+// A Clean up without confirmRemove (an API caller of an earlier version)
+// removes what its steps find, as before.
+func TestProjectRecipeCleanupWithoutConfirmRemoveRemovesWhatItFinds(t *testing.T) {
+	f := newProjectRecipeFake(t)
+	startProjectRecipe(t, "mlflow-samples")
+	f.wait(t)
+	setup := f.record(t)
+	if w := projectRecipeCall(t, HandleProjectRecipeCleanup, "/api/recipes/project/cleanup", "user:alice", `{"project":"team-a","runId":"`+setup.ID+`"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("clean up: %d %s", w.Code, w.Body.String())
+	}
+	f.wait(t)
+	if run := f.record(t); run.State != types.RecipeRunSucceeded || run.Steps[0].Status != types.RecipeStepSuccess {
+		t.Fatalf("clean up run: %s %+v", run.State, run.Steps)
 	}
 }
 

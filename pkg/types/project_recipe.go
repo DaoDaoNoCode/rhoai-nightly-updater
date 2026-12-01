@@ -61,6 +61,12 @@ type ProjectRecipeRunRequest struct {
 	// Preview (Clean up): change nothing, answer what Clean up would
 	// leave unchanged (ProjectRecipeCleanupPreview).
 	Preview bool `json:"preview,omitempty"`
+	// ConfirmRemove (Clean up): the steps the user reviewed as removed
+	// (the preview's Remove; [] when it removed nothing). When set, Clean
+	// up refuses, and its steps stop, before removing a part of any other
+	// step. Absent (nil): an earlier client; no such check. Kept in memory
+	// for this Clean up only, never in the run's record.
+	ConfirmRemove []string `json:"confirmRemove,omitempty"`
 }
 
 // ProjectRecipeCleanupPreview answers a Clean up's preview: the parts it
