@@ -539,3 +539,17 @@ describe("Dashboard Dev build commits (GET /api/dashboard/builds)", () => {
     await settleApps();
   });
 });
+
+describe("Dashboard Dev deploy refused by the server's state (rc.2 D1)", () => {
+  it("disables Deploy with the server's reason while Revert to default stays available", async () => {
+    const why = "RHOAI version changed from 3.6.0 to 3.6.1 since the session started. Click Revert to default to apply the new release, then deploy again.";
+    stubApi({ "/api/dashboard/state": active({ override: { ...session, deployBlockedReason: why } }) });
+    renderPage();
+    await settleApps();
+    const deploy = await screen.findByRole("button", { name: "Deploy PR" });
+    expect(deploy).toHaveAttribute("aria-disabled", "true");
+    expect(document.getElementById("dashboard-deploy-blocked")).toHaveTextContent(why);
+    expect(screen.getByRole("button", { name: "Revert to default" })).not.toHaveAttribute("aria-disabled");
+    await settleApps();
+  });
+});

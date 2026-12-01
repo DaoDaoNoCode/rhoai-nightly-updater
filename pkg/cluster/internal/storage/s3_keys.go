@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -627,28 +628,56 @@ func leftoverUsers(sw *seaweedClient, dspas []DSPA) ([]leftover, error) {
 }
 
 // deleteUsers deletes users by name: their keys, then the user. On an
-// error it returns the names already deleted.
-func deleteUsers(sw *seaweedClient, users []string) ([]string, error) {
-	var deleted []string
+// error it returns the names already deleted and, in partial, what it may
+// have changed of the user it stopped at ("" when it sent that user no
+// write, or the only one it sent was refused: partialUserText).
+func deleteUsers(sw *seaweedClient, users []string) (deleted []string, partial string, err error) {
 	for _, u := range users {
 		if !strings.HasPrefix(u, ScopedUserPrefix) {
 			continue
 		}
 		ids, _, err := sw.ListAccessKeys(u)
 		if err != nil {
-			return deleted, err
+			return deleted, "", err
 		}
-		for _, id := range ids {
+		for i, id := range ids {
 			if err := sw.DeleteAccessKey(u, id); err != nil {
-				return deleted, err
+				return deleted, partialUserText(u, i, false, err), err
 			}
 		}
 		if err := sw.DeleteUser(u); err != nil {
-			return deleted, err
+			return deleted, partialUserText(u, len(ids), true, err), err
 		}
 		deleted = append(deleted, u)
 	}
-	return deleted, nil
+	return deleted, "", nil
+}
+
+// iamRefused reports whether err is an answer of the IAM API that refused
+// the request (a 4xx other than a timeout), so it changed nothing. A 5xx
+// or no answer at all may have been applied.
+func iamRefused(err error) bool {
+	e, ok := errors.AsType[*IAMError](err)
+	return ok && e.Status >= 400 && e.Status < 500 && e.Status != 408
+}
+
+// partialUserText says what deleteUsers may have changed of user u when a
+// write failed with err after it removed removed of the user's keys
+// (atUser: the write that failed was DeleteUser, after all its keys). ""
+// when that write was the first and was refused.
+func partialUserText(u string, removed int, atUser bool, err error) string {
+	refused := iamRefused(err)
+	switch {
+	case removed == 0 && refused:
+		return ""
+	case atUser && refused:
+		return fmt.Sprintf("The access keys of %s are removed, the user itself is not.", u)
+	case atUser && removed > 0:
+		return fmt.Sprintf("The access keys of %s are removed; whether the user itself is deleted is not known.", u)
+	case atUser:
+		return fmt.Sprintf("Whether %s is deleted is not known.", u)
+	}
+	return fmt.Sprintf("Access keys of %s may be removed already; the user itself is not deleted.", u)
 }
 
 // deleteConfirmedLeftovers deletes the users the user confirmed that are
@@ -657,38 +686,38 @@ func deleteUsers(sw *seaweedClient, users []string) ([]string, error) {
 // project's pipeline servers are read once more, so one created meanwhile
 // keeps its user. Any read that fails, a DSPA API that answers 404
 // included, stops it: nothing more is deleted. It returns the users
-// deleted, also with an error.
-func deleteConfirmedLeftovers(c *kube.Client, sw *seaweedClient, confirmed []string) ([]string, error) {
+// deleted, also with an error, and what it may have changed of the user it
+// stopped at (deleteUsers' partial).
+func deleteConfirmedLeftovers(c *kube.Client, sw *seaweedClient, confirmed []string) (deleted []string, partial string, err error) {
 	if len(confirmed) == 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 	dspas, err := ListDSPAs(c, "")
 	if err != nil {
-		return nil, fmt.Errorf("list the pipeline servers: %w", err)
+		return nil, "", fmt.Errorf("list the pipeline servers: %w", err)
 	}
 	fresh, err := leftoverUsers(sw, dspas)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	var deleted []string
 	for _, l := range fresh {
 		if !slices.Contains(confirmed, l.user) {
 			continue
 		}
 		here, err := ListDSPAs(c, l.project)
 		if err != nil {
-			return deleted, fmt.Errorf("list the pipeline servers of %s: %w", l.project, err)
+			return deleted, "", fmt.Errorf("list the pipeline servers of %s: %w", l.project, err)
 		}
 		if slices.ContainsFunc(here, func(d DSPA) bool { return !d.Meta.Terminating() }) {
 			continue
 		}
-		done, err := deleteUsers(sw, []string{l.user})
+		done, partial, err := deleteUsers(sw, []string{l.user})
 		deleted = append(deleted, done...)
 		if err != nil {
-			return deleted, err
+			return deleted, partial, err
 		}
 	}
-	return deleted, nil
+	return deleted, "", nil
 }
 
 // RemoveLeftoverKeys deletes the users of pipeline servers that no longer
@@ -711,12 +740,16 @@ func RemoveLeftoverKeys(c *kube.Client, confirmed []string) (*types.OperationRes
 	if err != nil {
 		return fail(fmt.Sprintf("Cannot read the admin key: %v. Nothing was changed.", err), kube.ErrorCodeFromK8sErr(err))
 	}
-	deleted, err := deleteConfirmedLeftovers(c, sw, confirmed)
+	deleted, partial, err := deleteConfirmedLeftovers(c, sw, confirmed)
 	if err != nil {
 		msg := fmt.Sprintf("Cannot remove the leftover keys: %v.", err)
 		if len(deleted) > 0 {
 			msg += fmt.Sprintf(" Removed before that: %s.", strings.Join(deleted, ", "))
-		} else {
+		}
+		if partial != "" {
+			msg += " " + partial
+		}
+		if len(deleted) == 0 && partial == "" {
 			msg += " Nothing was changed."
 		}
 		return fail(msg+" Run it again.", "s3_keys")

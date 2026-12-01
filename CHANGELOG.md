@@ -748,6 +748,60 @@ install shows "deployment is out of date" until it is redeployed.
   sample checkboxes are now unticked and disabled, with the reason, and Set
   up sends no sample. While whether ray is on cannot be read, they stay as
   they are and the server decides.
+- **Recipes: Resume of a run with a retired model says what will happen.**
+  The Resume dialog hedged that Resume finishes "only where this tool
+  already has that model", although the server knows. The run's status now
+  carries Resume's own check of that model: when Resume would refuse,
+  Resume is disabled with that reason (Clean up stays available); otherwise
+  the dialog says what Resume does with the model. When the model cannot be
+  read, the dialog keeps the general note.
+- **The model registry tab no longer offers Set up while the cluster does
+  not serve the ModelRegistry API.** Right after the component is enabled,
+  the API can be missing for a while; the status read took the 404 for "no
+  registry" and offered Set up, which then refused. The read now checks the
+  API group's discovery document when it finds no registry and, when the
+  API is not served, gives Set up's own reason, which disables Set up. A
+  discovery read that fails gives no reason.
+- **Old-storage messages name the action the page has.** Messages of the
+  old storage's removal said "Run Remove old storage again", but the
+  Storage tab's action is Delete old storage; they now say so.
+- **Dashboard Dev no longer offers a Deploy the server refuses.** While the
+  session panel showed a state Deploy refuses (RHOAI updated during the
+  session, the operator at 0 replicas from an older version's pause, an
+  opt-out made outside Dashboard Dev, a session that cannot be read),
+  Deploy and the "Deploy ... again" link stayed enabled and the deploy then
+  failed. The state read now carries Deploy's own refusal, the same rule
+  Deploy checks, and both controls are disabled with that reason; Revert to
+  default stays available. An installed release that cannot be read is not
+  shown as a reason (Deploy still checks it).
+- **Clean up usage logs no longer says "Nothing was changed." when its
+  first write may have been applied.** The DSCInitialization patch that
+  removes the monitoring fields (and marks them put back) said nothing
+  changed for any failure, also a timeout or a 5xx after which the
+  operator may already be deleting the stack. It now says so only when the
+  API server refused the patch; otherwise it says the outcome is not known
+  and that Clean up again checks and continues.
+- **The user IDs and MaaS portal settings no longer say "Nothing was
+  changed." inside a larger outcome.** Record user IDs, the MaaS portal,
+  and putting either back run at the end of MaaS Set up, Clean up MaaS and
+  Clean up usage logs, after those changed things; a failure there still
+  ended with "Nothing was changed.". It now speaks of that setting only:
+  not changed when the API server refused the write, and "may or may not
+  have been changed; the MaaS tab shows it" when the write got no answer.
+- **Dashboard Dev Revert to default and Deploy no longer say nothing changed
+  after they changed something.** Revert restores the workload opt-outs of
+  this tool's old PR flow and scales a paused operator back up before it
+  returns the operator to the Platform; Deploy restores those opt-outs
+  before it opts the operator out. When the next step failed, both still
+  said "Nothing was changed" (or "No changes were made."). They now name
+  what they changed before the failure, and when the operator patch got no
+  answer they say its outcome is not known instead.
+- **Remove leftover keys no longer says "Nothing was changed." after it
+  removed access keys.** It removes a user's access keys before the user;
+  when deleting the user then failed, the message still said nothing was
+  changed. It now says the keys are removed (or may be, when SeaweedFS did
+  not answer), and says "Nothing was changed." only when no delete was sent
+  or the first one was refused. Secure S3 storage reports the same.
 - **A project recipe no longer offers MLflow sample data while MLflow is not
   available.** On the Environment page, Run a recipe in this project offered
   the MLflow sample data step while MLflow was not deployed (or not ready),

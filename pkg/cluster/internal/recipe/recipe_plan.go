@@ -194,7 +194,7 @@ func Plan(c *kube.Client, r types.EnvironmentRecipe, pinned *types.RecipePinnedB
 	plan.TypicalSeconds, plan.MaxSeconds = RunSeconds(steps, typical), RunSeconds(steps, most)
 	plan.Pinned = s.Pinned
 	plan.Warnings = append(planKueueWarnings(c, r), playgroundWarnings(r)...)
-	if w, problem := retiredModelCheck(c, &s); problem != "" {
+	if w, problem, _ := retiredModelCheck(c, &s); problem != "" {
 		p.addFix(checkFailed(), "spec.features.models.model", "%s", problem)
 	} else if w != nil {
 		plan.Warnings = append(plan.Warnings, *w)
@@ -318,23 +318,41 @@ func RecordActivity(c *kube.Client, action, detail string, success bool) {
 // could not finish its model step, so it is a problem; with one, a line in
 // the plan says what Resume does. New runs never name a retired model
 // (Validate).
-func retiredModelCheck(c *kube.Client, s *State) (*types.RecipeWarning, string) {
+// unreadable is true when the problem is only that the model could not be
+// read (not known either way).
+func retiredModelCheck(c *kube.Client, s *State) (warning *types.RecipeWarning, problem string, unreadable bool) {
 	r := s.Recipe
 	name := modelName(r)
 	if !r.Spec.Features.Models.Enabled || !serving.RetiredModelName(name) {
-		return nil, ""
+		return nil, "", false
 	}
 	project := projectOf(s)
 	st, found, err := readModel(c, project, name)
 	switch {
 	case err != nil:
-		return nil, fmt.Sprintf("Cannot read model %s in %s, which this run sets up: %v. Nothing was changed.", name, project, err)
+		return nil, fmt.Sprintf("Cannot read model %s in %s, which this run sets up: %v. Nothing was changed.", name, project, err), true
 	case !found || !st.ManagedByTool:
-		return nil, retiredRunProblem(name, project)
+		return nil, retiredRunProblem(name, project), false
 	case st.Terminating:
-		return nil, fmt.Sprintf("%s Its model in %s is being deleted, so this run cannot finish; this resume started no steps. Clean up the run, or run the recipe again with another model.", serving.RetiredModelRefusal(name), project)
+		return nil, fmt.Sprintf("%s Its model in %s is being deleted, so this run cannot finish; this resume started no steps. Clean up the run, or run the recipe again with another model.", serving.RetiredModelRefusal(name), project), false
 	}
-	return &types.RecipeWarning{Kind: types.RecipeWarningAdvice, Message: fmt.Sprintf("%s: this run sets up %s, which is retired from the catalog. Its model in %s stays as it was set up, and is set up again there if needed.", modelTitle(r), name, project)}, ""
+	return &types.RecipeWarning{Kind: types.RecipeWarningAdvice, Message: fmt.Sprintf("%s: this run sets up %s, which is retired from the catalog. Its model in %s stays as it was set up, and is set up again there if needed.", modelTitle(r), name, project)}, "", false
+}
+
+// RetiredModelResume is what Resume's plan says of run's retired model
+// (retiredModelCheck, the same rule), for the run's status: the advice
+// line, or the problem Resume refuses with. Both "" when the model is not
+// retired, or could not be read (not known; Resume checks it itself).
+func RetiredModelResume(c *kube.Client, run types.RecipeRun) (advice, problem string) {
+	s := State{Recipe: run.Recipe, Project: run.Project}
+	w, problem, unreadable := retiredModelCheck(c, &s)
+	if unreadable {
+		return "", ""
+	}
+	if w != nil {
+		advice = w.Message
+	}
+	return advice, problem
 }
 
 // RetiredModel is the display name of the model recipe r sets up when the

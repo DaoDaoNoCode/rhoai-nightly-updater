@@ -1208,6 +1208,10 @@ type DashboardOverride struct {
 	// operator keeps the images and env from before the update.
 	Stale        bool     `json:"stale"`
 	StaleReasons []string `json:"staleReasons,omitempty"`
+	// DeployBlockedReason is why Deploy refuses on the operator's state
+	// (Revert to default first), "" when it does not or the installed
+	// release is unknown (Deploy then checks it itself).
+	DeployBlockedReason string `json:"deployBlockedReason,omitempty"`
 	// Warnings are user-facing explanations of the risks above.
 	Warnings   []string                     `json:"warnings,omitempty"`
 	Components []DashboardOverrideComponent `json:"components,omitempty"`

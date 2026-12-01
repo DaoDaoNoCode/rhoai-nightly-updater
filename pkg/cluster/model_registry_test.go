@@ -565,6 +565,26 @@ func TestModelRegistryStatus_States(t *testing.T) {
 	}
 }
 
+// rc.2 MR1: a cluster that does not serve the ModelRegistry API answers the
+// registry's read with 404, as for no registry. The status then says why
+// Set up refuses, in Set up's own words, so the page does not offer it.
+func TestModelRegistryStatus_APINotServedSaysWhy(t *testing.T) {
+	e := newMREnv(t)
+	st, err := GetModelRegistryStatus(e.sa, e.u)
+	if err != nil || st.State != "absent" || st.Message != "" {
+		t.Fatalf("served, no registry: %+v %v", st, err)
+	}
+	delete(e.f.groups, "/apis/modelregistry.opendatahub.io")
+	st, err = GetModelRegistryStatus(e.sa, e.u)
+	if err != nil || st.State != "absent" || !strings.HasPrefix(st.Message, "This cluster does not serve the ModelRegistry API") {
+		t.Fatalf("not served: %+v %v", st, err)
+	}
+	res, _ := runMR(t, e.u, types.ModelRegistryRequest{Action: "setup"})
+	if res.Success || res.Message != st.Message+" Nothing was changed." {
+		t.Fatalf("setup %+v, status message %q", res, st.Message)
+	}
+}
+
 // Under DataScienceCluster v3 (RHOAI 3.6) the feature maps to aiHub and instancesNamespace; the
 // prerequisites plan should enable aiHub when it is missing.
 func TestModelRegistry_V3AIHub(t *testing.T) {

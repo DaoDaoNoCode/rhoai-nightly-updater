@@ -600,6 +600,7 @@ func dashboardOverrideFromOperator(operator *Deployment, releaseNow string) *typ
 		}
 	}
 	o.Active = o.OperatorPaused || o.OptedOut || o.Detached || session != nil || err != nil
+	o.DeployBlockedReason = deployRefusal(operator, releaseNow)
 	if o.Stale {
 		o.Warnings = append(o.Warnings, dashboardStaleWarning(o.OperatorName, session.ReleaseVersion, releaseNow))
 	}

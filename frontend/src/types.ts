@@ -1171,6 +1171,8 @@ export interface DashboardOverride {
   /** RHOAI changed during the session. */
   stale: boolean;
   staleReasons?: string[] | null;
+  /** Why Deploy refuses on the operator's state (Revert to default first); absent when it does not or the release is unknown. */
+  deployBlockedReason?: string;
   warnings?: string[] | null;
   components?: DashboardOverrideComponent[] | null;
   lastAction?: DashboardDevAction;
@@ -2513,6 +2515,9 @@ export interface RecipeRunStatus {
   cleanupKueueSetting?: boolean;
   /** The model the run sets up when the catalog retired it since the run started (Resume says so). */
   retiredModel?: string;
+  /** What Resume does with that model, or why Resume refuses it, by Resume's own check (absent when the model could not be read). */
+  retiredModelAdvice?: string;
+  retiredModelProblem?: string;
   /** The projects recipes created (this run's and earlier ones') that the cluster has now, once no run runs. */
   projects?: RecipeOwnedProject[];
   /** Why those could not be read (none is offered then). */

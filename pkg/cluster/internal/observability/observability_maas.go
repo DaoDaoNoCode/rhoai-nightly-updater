@@ -337,6 +337,17 @@ func patchMerge(c *kube.Client, path, manager string, body map[string]any) error
 	return err
 }
 
+// settingOutcome says what became of a setting (what, "The user IDs
+// setting") after its only write failed with err: not changed when the API
+// server refused it before storage (kube.WriteRefused), else possibly
+// changed. Never "Nothing was changed": callers run it after other writes.
+func settingOutcome(what string, err error) string {
+	if kube.WriteRefused(err) {
+		return what + " was not changed."
+	}
+	return what + " may or may not have been changed; the MaaS tab shows it."
+}
+
 // setCaptureUser turns the default tenant's captureUser on (recording its
 // value before), or back to that value (only when this tool turned it on).
 func setCaptureUser(m *serving.Run, on bool) (*types.OperationResponse, error) {
@@ -347,7 +358,7 @@ func setCaptureUser(m *serving.Run, on bool) (*types.OperationResponse, error) {
 		return m.Fail(StepCaptureUser, fmt.Sprintf("Cannot read MaasTenantConfig models-as-a-service/default-tenant: %v.", err), kube.ErrorCodeFromK8sErr(err), "tenant read failed")
 	}
 	if !t.Found {
-		return m.Fail(StepCaptureUser, "MaaS's default tenant (MaasTenantConfig models-as-a-service/default-tenant) does not exist: set up MaaS first. Nothing was changed.", "prerequisites", "no tenant")
+		return m.Fail(StepCaptureUser, "MaaS's default tenant (MaasTenantConfig models-as-a-service/default-tenant) does not exist: set up MaaS first. The user IDs setting was not changed.", "prerequisites", "no tenant")
 	}
 	path := rhoai.NamespacedPath(serving.MaaSAPI(c), "maastenantconfigs", "models-as-a-service", "default-tenant")
 	prev, byTool := t.Meta.Annotations[captureUserAnnotation]
@@ -369,7 +380,7 @@ func setCaptureUser(m *serving.Run, on bool) (*types.OperationResponse, error) {
 		meta["annotations"] = map[string]any{captureUserAnnotation: was}
 		body = map[string]any{"metadata": meta, "spec": map[string]any{"telemetry": map[string]any{"logs": map[string]any{"captureUser": true}}}}
 	case !byTool:
-		return m.Fail(StepCaptureUser, "This tool did not turn user IDs on, so it does not turn them off: whoever set captureUser changes it. Nothing was changed.", "not_managed", "not set by this tool")
+		return m.Fail(StepCaptureUser, "This tool did not turn user IDs on, so it does not turn them off: whoever set captureUser changes it. The user IDs setting was not changed.", "not_managed", "not set by this tool")
 	case !current:
 		// Changed by someone since: their value stays; only the record goes.
 		meta["annotations"] = map[string]any{captureUserAnnotation: nil}
@@ -383,7 +394,9 @@ func setCaptureUser(m *serving.Run, on bool) (*types.OperationResponse, error) {
 		body = map[string]any{"metadata": meta, "spec": map[string]any{"telemetry": map[string]any{"logs": map[string]any{"captureUser": value}}}}
 	}
 	if err := patchMerge(c, path, captureUserManager, body); err != nil {
-		return m.Fail(StepCaptureUser, fmt.Sprintf("Failed to change MaasTenantConfig models-as-a-service/default-tenant: %v. Nothing was changed.%s", err, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "tenant patch failed")
+		// The callers put this in a larger outcome (Set up, Clean up), so
+		// it speaks of this setting only.
+		return m.Fail(StepCaptureUser, fmt.Sprintf("Failed to change MaasTenantConfig models-as-a-service/default-tenant: %v. %s%s", err, settingOutcome("The user IDs setting", err), kube.TemplateHint(err)), serving.MaaSWriteCode(err), "tenant patch failed")
 	}
 	m.Logs = append(m.Logs, "OK: MaasTenantConfig models-as-a-service/default-tenant spec.telemetry.logs.captureUser changed")
 	m.Step(StepCaptureUser, "success", map[bool]string{true: "MaaS records user IDs in the usage logs.", false: "The user IDs setting is as before."}[on])
@@ -400,14 +413,14 @@ func setPortal(m *serving.Run, on bool) (*types.OperationResponse, error) {
 		return m.Fail(StepPortal, fmt.Sprintf("Cannot read the DataScienceCluster: %v.", err), kube.ErrorCodeFromK8sErr(err), "dsc read failed")
 	}
 	if read.Object == nil {
-		return m.Fail(StepPortal, "This cluster has no DataScienceCluster. Nothing was changed.", "prerequisites", "no dsc")
+		return m.Fail(StepPortal, "This cluster has no DataScienceCluster. The MaaS portal was not changed.", "prerequisites", "no dsc")
 	}
 	key, state, found := portalKey(read)
 	if !found {
-		return m.Fail(StepPortal, "This RHOAI's DataScienceCluster has no MaaS portal (spec.components.dashboard.maasPortal). Nothing was changed.", "unsupported", "no portal")
+		return m.Fail(StepPortal, "This RHOAI's DataScienceCluster has no MaaS portal (spec.components.dashboard.maasPortal). The MaaS portal was not changed.", "unsupported", "no portal")
 	}
 	if tr := argo.TrackingOf(c, read.Object, rhoai.DSCGroup, "DataScienceCluster"); tr.ManagedBy() != "" {
-		return m.Fail(StepPortal, argo.GitOpsRefusal("The DataScienceCluster", tr.ManagedBy(), "changing the MaaS portal")+tr.UnconfirmedNote()+" Nothing was changed.", kube.ErrorCodeGitOpsManaged, "gitops")
+		return m.Fail(StepPortal, argo.GitOpsRefusal("The DataScienceCluster", tr.ManagedBy(), "changing the MaaS portal")+tr.UnconfirmedNote()+" The MaaS portal was not changed.", kube.ErrorCodeGitOpsManaged, "gitops")
 	}
 	md, _ := read.Object["metadata"].(map[string]any)
 	annotations, _ := md["annotations"].(map[string]any)
@@ -427,7 +440,7 @@ func setPortal(m *serving.Run, on bool) (*types.OperationResponse, error) {
 		meta["annotations"] = map[string]any{portalAnnotation: was}
 		body = map[string]any{"metadata": meta, "spec": map[string]any{"components": map[string]any{"dashboard": map[string]any{key: map[string]any{"managementState": "Managed"}}}}}
 	case !byTool:
-		return m.Fail(StepPortal, "This tool did not turn the MaaS portal on, so it does not turn it off: whoever turned it on changes it in the DataScienceCluster. Nothing was changed.", "not_managed", "not set by this tool")
+		return m.Fail(StepPortal, "This tool did not turn the MaaS portal on, so it does not turn it off: whoever turned it on changes it in the DataScienceCluster. The MaaS portal was not changed.", "not_managed", "not set by this tool")
 	case state != "Managed":
 		meta["annotations"] = map[string]any{portalAnnotation: nil}
 		body = map[string]any{"metadata": meta}
@@ -440,13 +453,14 @@ func setPortal(m *serving.Run, on bool) (*types.OperationResponse, error) {
 		body = map[string]any{"metadata": meta, "spec": map[string]any{"components": map[string]any{"dashboard": map[string]any{key: map[string]any{"managementState": value}}}}}
 	}
 	path, err := rhoai.DataScienceClusterPath(c)
-	if err == nil {
-		err = patchMerge(c, path, portalManager, body)
-	}
 	if err != nil {
-		msg := fmt.Sprintf("Failed to change the DataScienceCluster: %v. Nothing was changed.%s", err, kube.TemplateHint(err))
+		return m.Fail(StepPortal, fmt.Sprintf("Cannot find the DataScienceCluster: %v. The MaaS portal was not changed.", err), kube.ErrorCodeFromK8sErr(err), "dsc read failed")
+	}
+	if err := patchMerge(c, path, portalManager, body); err != nil {
+		// As setCaptureUser: of this setting only.
+		msg := fmt.Sprintf("Failed to change the DataScienceCluster: %v. %s%s", err, settingOutcome("The MaaS portal", err), kube.TemplateHint(err))
 		if kube.IsK8sConflict(err) {
-			msg = "The DataScienceCluster changed while this was read; nothing was changed. Try again."
+			msg = "The DataScienceCluster changed while this was read; the MaaS portal was not changed. Try again."
 		}
 		return m.Fail(StepPortal, msg, serving.MaaSWriteCode(err), "dsc patch failed")
 	}

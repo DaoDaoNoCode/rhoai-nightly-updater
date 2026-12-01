@@ -88,11 +88,7 @@ func setup(m *serving.Run, samples bool, annotations map[string]string) (*types.
 	}
 	ns := p.namespace
 	if v := rhoai.ServedVersions(c, Group, nil); !slices.Contains(v.Versions, Version) {
-		msg := fmt.Sprintf("This cluster does not serve the ModelRegistry API at %s, which the dashboard lists registries with, so a registry made here would not show there. Nothing was changed.", APIVersion)
-		if !v.Discovered {
-			msg = fmt.Sprintf("This cluster does not serve the ModelRegistry API (%s): RHOAI's operator has not installed it yet. Wait until component %s is ready, then set up again. Nothing was changed.", Group, p.component)
-		}
-		return m.Fail("check", msg, "prerequisites", "api not served")
+		return m.Fail("check", apiNotServedReason(v.Discovered, p.component)+" Nothing was changed.", "prerequisites", "api not served")
 	}
 	rec, err := ReadRecord(c)
 	if err != nil {

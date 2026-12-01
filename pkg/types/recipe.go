@@ -557,6 +557,12 @@ type RecipeRunStatus struct {
 	// RetiredModel is the model the run sets up when the catalog retired it
 	// since the run started (its display name): Resume says so.
 	RetiredModel string `json:"retiredModel,omitempty"`
+	// RetiredModelAdvice is what Resume does with that model, and
+	// RetiredModelProblem why Resume refuses it, as Resume's own check
+	// says when the run is not running (both empty when the model could
+	// not be read).
+	RetiredModelAdvice  string `json:"retiredModelAdvice,omitempty"`
+	RetiredModelProblem string `json:"retiredModelProblem,omitempty"`
 	// Projects are the projects recipes created (this run's and earlier
 	// runs') that the cluster has now, as Clean up may delete them, when no
 	// run is running; ProjectsError says why they could not be read.
