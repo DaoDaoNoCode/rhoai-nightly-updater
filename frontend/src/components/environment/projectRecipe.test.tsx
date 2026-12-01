@@ -42,7 +42,7 @@ function recordedRun(state: RecipeRun["state"], overrides: Partial<RecipeRun> = 
 function withoutParts(): Record<string, unknown> {
   const status = projectStatus("team-a");
   return {
-    "/api/resources/project-s3": { ...contract.projectStorageUser("team-a"), deployed: false, ready: false, objects: [], usedBy: [] },
+    "/api/resources/project-s3": { ...contract.projectStorageUser("team-a"), deployed: false, ready: false, readyForPipelineServer: false, objects: [], usedBy: [] },
     "/api/resources/workbench": { ...contract.workbenchUser("team-a"), items: [] },
     "/api/resources/status": () => jsonResponse({ ...status, pipelineServers: [] }),
     "/api/resources/playground": () => jsonResponse({ ...contract.playground("team-a"), items: [] }),

@@ -444,7 +444,7 @@ export const MaaSTab: React.FC<MaaSTabProps> = (props) => {
           </PartList>
         </StackItem>
       )}
-      {maas && setupPlan.length > 0 && attention.length > 0 && (
+      {maas && setupPlan.length > 0 && attention.length > 0 && !maas.platform.setupBlockedReason && (
         <StackItem>
           <Alert variant="warning" isInline component="p" title="Set up runs; these parts need attention too">
             {attention.map((p) => p.title).join(", ")}: each shows above what it needs. MaaS works once they are ready.

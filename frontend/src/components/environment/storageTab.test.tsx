@@ -87,6 +87,17 @@ describe("the S3 storage tab", () => {
     expect(within(storage).getByText("The S3 storage can't be set up: namespace seaweedfs belongs to someone else")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Set up/ })).not.toBeInTheDocument();
   });
+
+  it("its own namespace being deleted: says the deletion is in progress, with no ownership advice", async () => {
+    const deleting: ResourceState = { deployed: false, ready: false, managedByTool: true, terminating: true, namespace: "seaweedfs", message: "Terminating", setupBlockedReason: "Namespace seaweedfs is still being deleted." };
+    stubApi({ "/api/resources/status": statusOf({ minio: deleting }), "/api/resources/projects": { projects: ["dev"] } });
+    renderAt("/test-resources?tab=storage");
+    const storage = await part("SeaweedFS");
+    expect(within(storage).getByText("Namespace seaweedfs is being deleted")).toBeInTheDocument();
+    expect(within(storage).getByText("Namespace seaweedfs is still being deleted. The S3 storage can be set up once it is gone.")).toBeInTheDocument();
+    expect(storage).not.toHaveTextContent(/belongs to someone else|ask its owner|oc delete project/);
+    expect(screen.queryByRole("button", { name: /^Set up/ })).not.toBeInTheDocument();
+  });
 });
 
 describe("the S3 storage elsewhere", () => {

@@ -52,6 +52,11 @@ type ProjectStorageStatus struct {
 	Ready       bool   `json:"ready"`
 	Terminating bool   `json:"terminating"`
 	Message     string `json:"message"`
+	// ReadyForPipelineServer: a pipeline server can be set up on it now,
+	// by the pipeline setup's own check (recorded as this tool's; its
+	// Secret, NetworkPolicy, Service and Deployment present, this tool's
+	// and not being deleted; the Deployment ready).
+	ReadyForPipelineServer bool `json:"readyForPipelineServer"`
 	// Missing are objects of a storage that are gone (Repair makes them).
 	Missing []string `json:"missing,omitempty"`
 	// NetworkPolicyProblem says how its NetworkPolicy differs from what

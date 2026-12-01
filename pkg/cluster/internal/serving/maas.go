@@ -1461,9 +1461,28 @@ func (r *maasStatusRun) statusGateway() {
 	// The gateway.
 	gwPart := types.MaaSPart{ID: "gateway", Title: "MaaS gateway", DocURL: maasDocsBase + "install/maas-setup.md#create-gateway"}
 	gw, gwErr := readMaaSGateway(c)
+	// What setup's gateway check (maasGatewayRefusal) refuses blocks Set up
+	// here too; a gateway someone else made needs no options ConfigMap.
+	var refusal, refusalCode string
+	if gwErr == nil && (!gw.found || gw.owned) {
+		cm, cmFound, err := readMaaSGatewayOptions(c)
+		if err != nil {
+			refusal = fmt.Sprintf("Cannot read %s: %v.", maasDesc("ConfigMap", ""), err)
+		} else {
+			refusal, refusalCode = maasGatewayRefusal(gw.gw.Metadata, gw.found, cm, cmFound)
+		}
+		if refusal != "" {
+			r.blockers = append(r.blockers, refusal)
+		}
+	}
 	switch {
 	case gwErr != nil:
 		gwPart.State, gwPart.Message = "unknown", "Cannot read the gateway: "+gwErr.Error()
+	case !gw.found && refusal != "":
+		gwPart.State, gwPart.Message = "problem", refusal
+		if refusalCode == "" {
+			gwPart.State = "unknown"
+		}
 	case !gw.found:
 		gwPart.State, gwPart.Message = "missing", "Set up creates it with an external load balancer at "+kube.FirstNonEmpty(st.URL, "maas.<apps domain>")
 		plan(fmt.Sprintf("Create Gateway %s/%s with an external load balancer at %s (a cloud cost while it exists), and GatewayClass %s if the cluster has none", inferenceGatewayNamespace, MaaSGatewayName, kube.FirstNonEmpty(strings.TrimPrefix(st.URL, "https://"), "maas.<apps domain>"), maasGatewayClass))

@@ -43,7 +43,7 @@ describe("a pending create", () => {
 
   it("the S3 storage shows the pending line before it is set up", async () => {
     stubUserApi({
-      "/api/resources/project-s3": () => jsonResponse({ ...contract.projectStorageUser("team-a"), deployed: false, ready: false, pending: PENDING }),
+      "/api/resources/project-s3": () => jsonResponse({ ...contract.projectStorageUser("team-a"), deployed: false, ready: false, readyForPipelineServer: false, pending: PENDING }),
     });
     render(<UserProjectView project="team-a" refreshKey={0} />);
     const s3 = await screen.findByRole("region", { name: "S3 storage" });

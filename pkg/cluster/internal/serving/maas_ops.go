@@ -279,6 +279,31 @@ type maasGatewayPlan struct {
 	host         string
 }
 
+// readMaaSGatewayOptions reads the MaaS gateway's options ConfigMap.
+func readMaaSGatewayOptions(c *kube.Client) (kube.ObjectMeta, bool, error) {
+	return kube.ReadObjectMeta(c, maasObjectPath("ConfigMap", ""))
+}
+
+// maasGatewayRefusal is why setup or a publication does not write the MaaS
+// gateway's objects as read (the gateway, found or not, and its options
+// ConfigMap): the gateway still being deleted, or an options ConfigMap
+// this tool did not create. A gateway someone else made is used as it is,
+// with whatever options it names, so the code is "foreign" and the
+// options ConfigMap is not checked. Status (statusGateway) and
+// planMaaSGateway decide by it, so Set up is offered only when this check
+// lets it run.
+func maasGatewayRefusal(gw kube.ObjectMeta, gwFound bool, cm kube.ObjectMeta, cmFound bool) (string, string) {
+	switch {
+	case gwFound && gw.Terminating():
+		return fmt.Sprintf("%s is still being deleted. Wait until it is gone, then try again.", maasDesc("Gateway", "")), "terminating"
+	case gwFound && !gatewayOwned(gw):
+		return "", "foreign"
+	case cmFound && !ToolOwned(cm):
+		return fmt.Sprintf("%s exists and was not created by this tool, so it is left alone. Remove it, or ask its owner, then try again.", maasDesc("ConfigMap", "")), "not_managed"
+	}
+	return "", ""
+}
+
 // planMaaSGateway reads the class and the gateway this tool writes, for the
 // namespaces the gateway admits. A refusal is a message and a code.
 func planMaaSGateway(c *kube.Client, infraNS string, published []string) (*maasGatewayPlan, string, string) {
@@ -288,21 +313,16 @@ func planMaaSGateway(c *kube.Client, infraNS string, published []string) (*maasG
 		return nil, fmt.Sprintf("Cannot read %s; nothing was changed: %v.%s", maasDesc("Gateway", ""), err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
 	}
 	plan.current["Gateway"], plan.found["Gateway"] = meta, ok
-	cm, cmOK, err := kube.ReadObjectMeta(c, maasObjectPath("ConfigMap", ""))
+	cm, cmOK, err := readMaaSGatewayOptions(c)
 	if err != nil {
 		return nil, fmt.Sprintf("Cannot read %s; nothing was changed: %v.%s", maasDesc("ConfigMap", ""), err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
 	}
 	plan.current["ConfigMap"], plan.found["ConfigMap"] = cm, cmOK
-	if ok && meta.Terminating() {
-		return nil, fmt.Sprintf("%s is still being deleted. Wait until it is gone, then try again.", maasDesc("Gateway", "")), "terminating"
-	}
-	// A gateway someone else made is used as it is, with whatever options
-	// it names: the options ConfigMap matters only to the tool's own.
-	if ok && !gatewayOwned(meta) {
-		return nil, "", "foreign"
-	}
-	if cmOK && !ToolOwned(cm) {
-		return nil, fmt.Sprintf("%s exists and was not created by this tool. Nothing was changed.", maasDesc("ConfigMap", "")), "not_managed"
+	switch why, code := maasGatewayRefusal(meta, ok, cm, cmOK); {
+	case code == "foreign":
+		return nil, "", code
+	case why != "":
+		return nil, why + " Nothing was changed.", code
 	}
 	// setup-gateway.sh uses an existing openshift-default as it is; only
 	// OpenShift's own controller's.
