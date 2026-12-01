@@ -730,6 +730,12 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Delete model is not offered for a model published on the MaaS tab.**
+  The Models tab offered Delete model for a model published to Models as a
+  Service from the MaaS tab, and the delete then refused ("Unpublish it on
+  the MaaS tab first; nothing was deleted."). The status now gives that
+  reason for such a model and the menu item is disabled with it. A model set
+  up through MaaS only keeps Delete model, which unpublishes it first.
 - **Recreate with the standard name waits for the S3 storage, as Set up
   does.** A pipeline server with the earlier name (`nightly-dspa`) offered
   Recreate with the standard name while the S3 storage was not ready, the

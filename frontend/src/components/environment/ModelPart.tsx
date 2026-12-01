@@ -96,7 +96,7 @@ export const ModelPart: React.FC<ModelsTabProps> = ({ status, project, model: na
     ? [
       // The same setup as a new model's, in place: same model, project and way it is reached.
       { key: "setup-again", label: "Set up again", onClick: () => setPending({ kind: "setup-models", gateway: false, project, model: name, again: true }), disabledReason: baseReason ?? modelsBlockedReason(status) },
-      { key: "delete", label: "Delete model", onClick: () => setPending({ kind: "teardown-model", project, model: name, ...(model?.maasOnlySetup ? { unpublish: true } : {}) }), disabledReason: baseReason ?? null, isDanger: true },
+      { key: "delete", label: "Delete model", onClick: () => setPending({ kind: "teardown-model", project, model: name, ...(model?.maasOnlySetup ? { unpublish: true } : {}) }), disabledReason: baseReason ?? model?.teardownBlockedReason ?? null, isDanger: true },
     ]
     : [];
   // The options the tool's model runs with; the catalog's for one not set up.
