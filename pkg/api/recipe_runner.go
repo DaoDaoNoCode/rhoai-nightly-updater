@@ -999,7 +999,37 @@ func (x *recipeExec) ended(l *recipeLoop) recipeEnd {
 			return recipeEnd{types.RecipeRunFailed, fmt.Sprintf("Step %d of %d (%s) could not start: a step it comes after never ended.", i+1, n, x.steps[i].Title), "internal"}
 		}
 	}
-	return recipeEnd{state: types.RecipeRunSucceeded, reason: kubeFirst(x.doneMessage, fmt.Sprintf("Every step of recipe %s is set up.", x.state.Recipe.Metadata.Name))}
+	return recipeEnd{state: types.RecipeRunSucceeded, reason: x.doneReason(l)}
+}
+
+// doneReason is what a run that succeeded says: doneMessage, except for a
+// project Clean up that skipped a step (its part gone already, or out of
+// reach), which says what it removed and what it skipped instead.
+func (x *recipeExec) doneReason(l *recipeLoop) string {
+	if x.cleanup() {
+		// The parts by their own titles, as the card names them (a
+		// removal step's title is "Remove the ...").
+		titles := map[string]string{}
+		for _, c := range cluster.ProjectRecipeStepCatalog() {
+			titles[c.ID] = c.Title
+		}
+		var removed, skipped []string
+		for i, s := range x.steps {
+			title := kubeFirst(titles[s.ID], s.Title)
+			if l.status[i] == types.RecipeStepSkipped {
+				skipped = append(skipped, title)
+			} else {
+				removed = append(removed, title)
+			}
+		}
+		if len(skipped) > 0 {
+			if len(removed) == 0 {
+				return fmt.Sprintf("Removed nothing in %s; skipped %s (its step says why).", x.project.project, andList(skipped))
+			}
+			return fmt.Sprintf("Removed %s in %s; skipped %s, which this clean-up did not remove (its step says why).", andList(removed), x.project.project, andList(skipped))
+		}
+	}
+	return kubeFirst(x.doneMessage, fmt.Sprintf("Every step of recipe %s is set up.", x.state.Recipe.Metadata.Name))
 }
 
 // cleanup: the run is a project recipe's Clean up.

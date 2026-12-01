@@ -633,7 +633,7 @@ func beginProjectRecipe(w http.ResponseWriter, st *projectRecipeStart, spec type
 	rr.run, rr.opID, rr.running, rr.stop, rr.steps, rr.done = run, st.op.ID, true, false, nil, done
 	rr.mu.Unlock()
 	client := st.scope.userClient(st.runCtx)
-	doneMessage := fmt.Sprintf("Every part you chose is set up in %s.", st.project)
+	doneMessage := fmt.Sprintf("Every part you chose was set up in %s.", st.project)
 	if spec.Cleanup {
 		doneMessage = fmt.Sprintf("Removed what this recipe set up in %s.", st.project)
 	}

@@ -485,6 +485,57 @@ describe("Clean up while MLflow is not deployed", () => {
   });
 });
 
+describe("Clean up of a run whose only parts are skipped", () => {
+  it("says it removes nothing and finishes, and keeps its Clean up enabled", async () => {
+    const done = run("succeeded", [{ id: "mlflow-samples", title: "MLflow sample data", status: "success", typicalSeconds: 60, maxSeconds: 900 }]);
+    const api = stubUserApi({
+      "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: done, cleanup: ["mlflow-samples"] })),
+      "/api/resources/samples/mlflow": () => jsonResponse({ project: "team-a", available: false, notDeployed: true, reason: "MLflow is not deployed on this cluster. A cluster-admin sets it up.", samples: [] }),
+      "POST /api/recipes/project/cleanup": (_url: string, init?: RequestInit) => typeof init?.body === "string" && (JSON.parse(init.body) as { preview?: boolean }).preview === true
+        ? jsonResponse({ remove: [], unchanged: { "mlflow-samples": "cannot be reached while MLflow is not deployed; skipped" } })
+        : jsonResponse({ runId: "1123456789abcdef" }, 202),
+    });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    await waitFor(() => expect(within(region).getByText("MLflow is not deployed on this cluster. A cluster-admin sets it up.")).toBeInTheDocument());
+    fireEvent.click(within(region).getByRole("button", { name: "Clean up" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Nothing is removed from team-a: each part below is gone or cannot be reached. Clean up checks them again, skips them and finishes, so it is no longer offered for this run.")).toBeInTheDocument();
+    expect(within(dialog).queryByText("This removes from team-a:")).toBeNull();
+    expect(within(dialog).getByText("Left unchanged: MLflow sample data (cannot be reached while MLflow is not deployed; skipped).")).toBeInTheDocument();
+    const confirm = within(dialog).getByRole("button", { name: "Clean up" });
+    expect(confirm).not.toBeDisabled();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(api.bodies["POST /api/recipes/project/cleanup"]).toEqual([
+      { project: "team-a", runId: "0123456789abcdef", preview: true },
+      { project: "team-a", runId: "0123456789abcdef" },
+    ]));
+  });
+});
+
+describe("a clean-up that skipped a part", () => {
+  it("shows the skipped step as neither done nor failed, and the run's own outcome", async () => {
+    const cleanup: RecipeRun = {
+      ...run("succeeded", [
+        { id: "mlflow-samples", title: "MLflow sample data", status: "skipped", message: "MLflow is not deployed on this cluster, so this run's sample data cannot be reached and was not checked. Data MLflow kept on its own volume was deleted with it. Nothing was removed here.", typicalSeconds: 60, maxSeconds: 900 },
+        { id: "workbench", title: "Workbench", status: "success", typicalSeconds: 30, maxSeconds: 900 },
+      ]),
+      projectRecipe: { project: "team-a", projectUid: "u", steps: ["mlflow-samples", "workbench"], cleanup: true },
+      stopReason: "Removed Workbench in team-a; skipped MLflow sample data, which this clean-up did not remove (its step says why).",
+    };
+    stubUserApi({ "/api/recipes/project/run": () => jsonResponse(projectRecipe("team-a", { canControl: true, run: cleanup })) });
+    render(<UserProjectView project="team-a" refreshKey={0} />);
+    const region = await card();
+    expect(await within(region).findByText(cleanup.stopReason!)).toBeInTheDocument();
+    const skipped = document.getElementById("project-recipe-run-mlflow-samples");
+    expect(skipped).not.toHaveClass("pf-m-success");
+    expect(within(skipped!).getByText(": Skipped")).toBeInTheDocument();
+    const removed = document.getElementById("project-recipe-run-workbench");
+    expect(removed).toHaveClass("pf-m-success");
+    expect(within(removed!).getByText(": Done")).toBeInTheDocument();
+  });
+});
+
 describe("the MLflow sample data part", () => {
   it("says the samples read's reason as it is, without adding who sets MLflow up to a reason that is not about setting it up", async () => {
     stubUserApi({ "/api/resources/samples/mlflow": () => jsonResponse({ project: "team-a", available: false, reason: NOT_READY, samples: [] }) });

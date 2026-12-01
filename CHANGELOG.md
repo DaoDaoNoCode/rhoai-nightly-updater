@@ -926,6 +926,38 @@ install shows "deployment is out of date" until it is redeployed.
   available." for good. Another member's unfinished run now says
   "Whoever started it (a member of this project) or a cluster-admin can
   resume it or clean it up." instead of "Ask them".
+- **A project recipe's Resume is disabled when no step it would run can be
+  set up (rc.2).** A failed run whose only remaining step was MLflow sample
+  data, with MLflow not deployed, said "Resume cannot set up MLflow sample
+  data now. MLflow is not deployed on this cluster. A cluster-admin sets it
+  up." and still offered Resume, which could only fail again. Resume is now
+  disabled, with that line as why, when every step not yet done cannot be
+  set up now; it stays offered when at least one of them can, or while what
+  decides one is still being checked.
+- **A project recipe's Clean up can close a run whose parts are all
+  skipped (rc.2).** A run that set up only MLflow sample data, with MLflow
+  removed since, offered Clean up, but its dialog showed "This removes
+  from <project>:" over an empty list and kept its Clean up disabled, so the
+  run could never be cleaned up. When nothing is left to remove and every
+  part is skipped, the dialog now says "Nothing is removed from <project>:
+  each part below is gone or cannot be reached. Clean up checks them again,
+  skips them and finishes, so it is no longer offered for this run." and its
+  Clean up runs.
+- **A project recipe's finished run tells what the run did (rc.2).** A run
+  that succeeded said "Every part you chose is set up in <project>.", which
+  read as the project's state now and stayed so after a part was removed
+  (MLflow sample data once MLflow was removed). New runs now say "Every
+  part you chose was set up in <project>."; runs recorded before keep their
+  words.
+- **A project recipe's Clean up that skipped a part says so (rc.2).** A
+  Clean up that skipped the MLflow sample data (MLflow not deployed) and
+  removed the workbench ended with "Removed what this recipe set up in
+  <project>.", and the skipped step showed the same green check as a
+  removed part. Such a Clean up now ends with, for example, "Removed
+  Workbench in <project>; skipped MLflow sample data, which this clean-up
+  did not remove (its step says why)." ("Removed nothing in <project>;
+  ..." when every step was skipped), and a skipped clean-up step shows a
+  grey Skipped instead of Done.
 - **A project recipe's S3 storage and pipeline server steps say why they
   cannot run (rc.2).** The Project S3 storage step was offered while the
   project's storage was being deleted, not this tool's, still starting or in

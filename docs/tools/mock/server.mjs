@@ -815,7 +815,7 @@ function advanceProjectRecipe(entry) {
   }
   run.state = next ? "stopped" : "succeeded";
   run.finishedAt = new Date().toISOString();
-  run.stopReason = next ? `Stopped after ${run.steps[i].title}, as asked. Resume continues with ${next.title}.` : `Every part you chose is set up in ${run.projectRecipe.project}.`;
+  run.stopReason = next ? `Stopped after ${run.steps[i].title}, as asked. Resume continues with ${next.title}.` : `Every part you chose was set up in ${run.projectRecipe.project}.`;
   if (next) run.errorCode = "stopped";
 }
 

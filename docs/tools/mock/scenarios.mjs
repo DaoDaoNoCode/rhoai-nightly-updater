@@ -756,7 +756,7 @@ scenarios["user-project-recipe-stopped"] = (w) => {
 // A run of the user's that finished: Done, with Clean up.
 scenarios["user-project-recipe-done"] = (w) => {
   scenarios.user(w);
-  w.projectRecipes = { "dev-project": { run: { ...F.projectRecipeRun("dev-project", ["workbench", "model"], "succeeded", 2), stopReason: "Every part you chose is set up in dev-project." } } };
+  w.projectRecipes = { "dev-project": { run: { ...F.projectRecipeRun("dev-project", ["workbench", "model"], "succeeded", 2), stopReason: "Every part you chose was set up in dev-project." } } };
 };
 // A run the user cancelled while its model step ran (pkg/api: stopped,
 // errorCode cancelled; the step failed with errorCode cancelled).

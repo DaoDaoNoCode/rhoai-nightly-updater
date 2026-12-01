@@ -386,6 +386,10 @@ func TestProjectRecipeStopResumeByStarterAdminOther(t *testing.T) {
 	if run.State != types.RecipeRunSucceeded || run.ResumedAt == "" {
 		t.Fatalf("resumed run: %s %s", run.State, run.StopReason)
 	}
+	// The run's outcome is what it did, not a claim about the project now.
+	if want := "Every part you chose was set up in team-a."; run.StopReason != want {
+		t.Errorf("stop reason %q, want %q", run.StopReason, want)
+	}
 	// The starter keeps the run; the admin's Resume is recorded apart,
 	// and never shown to another member.
 	if run.User != "alice" || run.RunBy != "admin" {
@@ -524,6 +528,11 @@ func TestProjectRecipeCleanupSkipsSamplesWithoutMLflow(t *testing.T) {
 	}
 	if s := run.Steps[0]; s.Status != types.RecipeStepSkipped || s.Message != note {
 		t.Errorf("sample data step: %+v", s)
+	}
+	// The outcome says what this clean-up removed and what it skipped,
+	// never "Removed what this recipe set up" over a skipped part.
+	if want := "Removed Workbench in team-a; skipped MLflow sample data, which this clean-up did not remove (its step says why)."; run.StopReason != want {
+		t.Errorf("stop reason %q, want %q", run.StopReason, want)
 	}
 	if ran := f.ranSteps(); !slices.Equal(ran, []string{"workbench", "mlflow-samples", "workbench"}) {
 		t.Errorf("ran %v", ran)
