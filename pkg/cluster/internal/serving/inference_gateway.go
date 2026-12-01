@@ -1059,6 +1059,9 @@ type gatewayPlan struct {
 	// foreign: a Gateway openshift-ai-inference exists that this tool did
 	// not create; it is used as it is.
 	foreign bool
+	// moved names the objects whose field ownership the plan's dry run
+	// moved to server-side apply (envkit.MovedRecords).
+	moved   envkit.MovedRecords
 	gateway GatewayObject
 	// objects to apply, by kind, with what was read of each.
 	objects map[string]map[string]any
@@ -1242,7 +1245,7 @@ func writeInferenceGateway(c *kube.Client, plan *gatewayPlan, logf func(string))
 		if next.foreign {
 			return plan, fmt.Sprintf("Gateway %s/%s was replaced by one this tool did not create while this ran, so it was left alone.", inferenceGatewayNamespace, inferenceGatewayName), "not_managed"
 		}
-		next.gatewayOnly = plan.gatewayOnly
+		next.gatewayOnly, next.moved = plan.gatewayOnly, plan.moved
 		plan = next
 	}
 }
@@ -1274,6 +1277,7 @@ func applyInferenceGateway(c *kube.Client, plan *gatewayPlan, dryRun bool, logf 
 			}
 		}
 		action, meta, found, err := envkit.EnsureToolObject(c, gatewayDesc(kind), path, createPath, plan.objects[kind], plan.current[kind], plan.found[kind], read, gatewayOwned, dryRun)
+		plan.moved.Note(gatewayDesc(kind), plan.current[kind], meta)
 		plan.current[kind], plan.found[kind] = meta, found
 		if err != nil {
 			if errors.Is(err, errGatewayChanged) && !dryRun {
@@ -1288,7 +1292,7 @@ func applyInferenceGateway(c *kube.Client, plan *gatewayPlan, dryRun bool, logf 
 				code = "conflict"
 			}
 			if dryRun {
-				return fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.%s", gatewayDesc(kind), err, kube.TemplateHint(err)), code, false
+				return fmt.Sprintf("The API server rejects %s: %v. %s%s", gatewayDesc(kind), err, plan.moved.Text(), kube.TemplateHint(err)), code, false
 			}
 			done := "nothing"
 			if len(applied) > 0 {

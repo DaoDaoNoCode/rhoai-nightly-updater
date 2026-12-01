@@ -1334,7 +1334,7 @@ func (m *modelsRun) allow(project string) (*types.OperationResponse, error) {
 	m.step("check", "success", "The gateway is this tool's; the project exists.")
 	m.step("gateway", "running", fmt.Sprintf("Adding %s to the projects the inference gateway allows", project))
 	if err := recordGatewayProject(c, project); err != nil {
-		return m.fail("gateway", err.Error()+" Nothing was changed.", kube.ErrorCodeFromK8sErr(err), "record write failed")
+		return m.fail("gateway", err.Error()+" "+plan.moved.Text(), kube.ErrorCodeFromK8sErr(err), "record write failed")
 	}
 	written, msg, code := writeInferenceGateway(c, plan, func(line string) { m.step("gateway", "running", line) })
 	if msg != "" {
@@ -1442,6 +1442,30 @@ type modelPlan struct {
 	// depNote is what KServe's dependency check names that does not stop
 	// this model (Dependencies.Note), "" for nothing.
 	depNote string
+	// moved names what this run's preflights moved to server-side apply
+	// (envkit.MovedRecords), which persists even in a dry run: the model,
+	// and in a cluster-admin's setup the gateway objects before it.
+	moved envkit.MovedRecords
+}
+
+// nothingChanged ends the message of a run that stopped before the
+// model's real write (envkit.NothingChangedText); p may be nil (no model
+// part).
+func (p *modelPlan) nothingChanged() string {
+	if p == nil {
+		return envkit.NothingChangedText()
+	}
+	return p.moved.Text()
+}
+
+// nothingChanged ends the message of a setup that stopped before its real
+// writes: what its preflights moved (the model plan holds the gateway's
+// moves too, setupCheck).
+func (s *modelsSetup) nothingChanged() string {
+	if s.mp == nil && s.gw != nil {
+		return s.gw.moved.Text()
+	}
+	return s.mp.nothingChanged()
 }
 
 // modelsSetup is what Set up's check step planned, and the summary the
@@ -1544,11 +1568,17 @@ func (m *modelsRun) setupCheck(req types.ModelsRequest, s *modelsSetup) (*types.
 		}
 	}
 	if mp != nil {
+		// What the gateway's dry runs moved, the model's messages name too.
+		for _, plan := range []*gatewayPlan{gw, allow} {
+			if plan != nil {
+				mp.moved = append(mp.moved, plan.moved...)
+			}
+		}
 		if msg, code := m.applyModel(mp, true); msg != "" {
 			return m.fail("check", msg, code, "model dry run failed")
 		}
 		if _, msg, code := applyModelToken(c, mp.project, mp.entry.Name, mp.current.UID, mp.token, true); msg != "" {
-			return m.fail("check", msg+" Nothing was changed.", code, "token dry run failed")
+			return m.fail("check", msg+" "+mp.nothingChanged(), code, "token dry run failed")
 		}
 	}
 	m.step("check", "success", strings.TrimSpace("Everything the parts need is there. "+strings.Join(notes, " ")))
@@ -1569,7 +1599,7 @@ func (m *modelsRun) setupGateway(req types.ModelsRequest, s *modelsSetup) (*type
 		m.step("gateway", "running", "Creating the inference gateway")
 		if listed, _ := gw.gateway.listedNamespaces(); req.Project != "" && !slices.Contains(listed, req.Project) {
 			if err := recordGatewayProject(c, req.Project); err != nil {
-				return m.fail("gateway", err.Error()+" Nothing was changed.", kube.ErrorCodeFromK8sErr(err), "record write failed")
+				return m.fail("gateway", err.Error()+" "+s.nothingChanged(), kube.ErrorCodeFromK8sErr(err), "record write failed")
 			}
 		}
 		written, msg, code := writeInferenceGateway(c, gw, func(line string) { m.step("gateway", "running", line) })
@@ -1607,7 +1637,7 @@ func (m *modelsRun) setupModelApply(s *modelsSetup) (*types.OperationResponse, e
 	if allow != nil {
 		m.step("model", "running", fmt.Sprintf("Adding %s to the projects the inference gateway allows", mp.project))
 		if err := recordGatewayProject(c, mp.project); err != nil {
-			return m.fail("model", err.Error()+" Nothing was changed.", kube.ErrorCodeFromK8sErr(err), "record write failed")
+			return m.fail("model", err.Error()+" "+mp.nothingChanged(), kube.ErrorCodeFromK8sErr(err), "record write failed")
 		}
 		if _, msg, code := writeInferenceGateway(c, allow, func(line string) { m.step("model", "running", line) }); msg != "" {
 			return m.fail("model", msg, code, "gateway list failed")
@@ -1827,7 +1857,9 @@ func (m *modelsRun) planModel(req types.ModelsRequest, gw *gatewayPlan) (*modelP
 
 // applyRetiredModel writes the manifest of a retired model over the model
 // the plan checked, and never creates it. Like EnsureToolObject it first
-// upgrades the tool's field ownership to server-side apply, then sends one
+// upgrades the tool's field ownership to server-side apply (for real in a
+// dry run too, unlike kubectl's dry run, so the dry run tests the real
+// write: EnsureToolObject), then sends one
 // server-side apply (force, the tool's field manager), so it merges as a
 // normal setup does: fields other managers own (a nodeSelector,
 // tolerations or volumes on the pod template) stay, and a field the tool
@@ -1845,11 +1877,14 @@ func applyRetiredModel(c *kube.Client, path, desc string, p *modelPlan, dryRun b
 	if err != nil {
 		return retiredWriteFailed(c, desc, p, sent, fmt.Errorf("upgrade the field ownership of %s to server-side apply: %w", desc, err), dryRun)
 	}
+	p.moved.Note(desc, sent, upgraded)
 	if upgraded.UID != sent.UID {
-		return retiredChanged(desc), "conflict"
+		return retiredChanged(desc, p), "conflict"
 	}
-	// The upgrade is made for real in a dry run too (EnsureToolObject):
-	// the real write is guarded by the version it left.
+	// The upgrade is persisted in a dry run too, on purpose: a dry-run
+	// apply over the tool's old Update entry can fail with 422 where the
+	// real write would not (EnsureToolObject; kubectl's dry run persists
+	// nothing). The real write is guarded by the version it left.
 	p.current, sent = upgraded, upgraded
 	obj := make(map[string]any, len(p.obj))
 	maps.Copy(obj, p.obj)
@@ -1889,17 +1924,17 @@ func retiredWriteFailed(c *kube.Client, desc string, p *modelPlan, sent kube.Obj
 		case !found:
 			return fmt.Sprintf("%s is gone: it was deleted while it was being set up again. A retired model is set up again only in place, so nothing was created.", desc), "conflict"
 		case now.Metadata.UID != sent.UID || now.Metadata.ResourceVersion != sent.ResourceVersion || now.Metadata.Terminating():
-			return retiredChanged(desc), "conflict"
+			return retiredChanged(desc, p), "conflict"
 		}
 	}
 	if dryRun {
-		return fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.%s", desc, err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
+		return fmt.Sprintf("The API server rejects %s: %v. %s%s", desc, err, p.nothingChanged(), kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
 	}
 	return fmt.Sprintf("Failed to apply %s: %v.%s", desc, err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err)
 }
 
-func retiredChanged(desc string) string {
-	return fmt.Sprintf("%s changed while it was being set up again, so it was not written over. Review it and try again. Nothing was changed.", desc)
+func retiredChanged(desc string, p *modelPlan) string {
+	return fmt.Sprintf("%s changed while it was being set up again, so it was not written over. Review it and try again. %s", desc, p.nothingChanged())
 }
 
 // applyModel writes the model (a server-side dry run when dryRun).
@@ -1923,6 +1958,7 @@ func (m *modelsRun) applyModel(p *modelPlan, dryRun bool) (string, string) {
 	}
 	ensure := func(obj map[string]any) (string, error) {
 		action, meta, found, err := envkit.EnsureToolObject(c, desc, path, createPath, obj, p.current, p.found, read, p.rec.Owns, dryRun)
+		p.moved.Note(desc, p.current, meta)
 		p.current, p.found = meta, found
 		return action, err
 	}
@@ -1972,7 +2008,7 @@ func (m *modelsRun) applyModel(p *modelPlan, dryRun bool) (string, string) {
 		code = "conflict"
 	}
 	if dryRun {
-		return fmt.Sprintf("The API server rejects %s: %v. Nothing was changed.%s", desc, err, kube.TemplateHint(err)), code
+		return fmt.Sprintf("The API server rejects %s: %v. %s%s", desc, err, p.nothingChanged(), kube.TemplateHint(err)), code
 	}
 	return fmt.Sprintf("Failed to apply %s: %v. Set up again to retry.%s", desc, err, kube.TemplateHint(err)), code
 }

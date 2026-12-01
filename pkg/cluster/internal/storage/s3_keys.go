@@ -770,7 +770,7 @@ func rekeyServer(c *kube.Client, sw *seaweedClient, d DSPA, progress func(string
 	} {
 		setDSPAOwner(s.obj, d.Meta.Name, d.Meta.UID)
 		s.meta, s.found = current[s.name].meta, current[s.name].found
-		if _, err := writeProjectSecret(s, projectSecretPath(project, s.name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", project, "")), false); err != nil {
+		if _, err := writeProjectSecret(s, projectSecretPath(project, s.name), envkit.WithToolFieldManager(rhoai.NamespacedPath("v1", "secrets", project, "")), false, nil); err != nil {
 			msg, _ := pipelineWriteFailure(fmt.Sprintf("secret %s", s.name), project, err)
 			return true, fmt.Errorf("%s", strings.TrimSuffix(msg, "."))
 		}

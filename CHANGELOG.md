@@ -737,6 +737,18 @@ install shows "deployment is out of date" until it is redeployed.
   the setup's own check and give its reason, in the same words; a model
   reached inside the cluster still deploys when KServe names only
   Connectivity Link or an operator this tool does not install.
+- **A run that stops before its writes no longer says "Nothing was changed"
+  when it moved field-ownership records.** Before checking an object this
+  tool created, a run moves the tool's own field-ownership record of it to
+  server-side apply, for real, so the API server's dry run tests the write
+  that follows. When a dry run is refused, the project user cancels before
+  the write, or a later check stops the run, the message now says that this
+  tool changed no configuration and only moved those records, naming the
+  objects. This covers models, the inference gateway (with a model, both are
+  named), MaaS (Set up, publish, Change who can use them, the limit, Change
+  database), S3 storage (Set up, Secure, pipeline servers on it or on a
+  project's own storage, a project's S3 storage) and usage logs. An object
+  moved by an earlier run still gets "Nothing was changed".
 - **Deploy a model and the recipe's Model step give the real reason they are
   off.** When the whole action was refused (a prerequisite missing, a cluster
   operation running, the project being deleted), they said that what you may

@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 )
@@ -97,10 +99,19 @@ type ToolObjectReader func() (kube.ObjectMeta, bool, error)
 // With dryRun the POST and the apply are server-side dry runs
 // (?dryRun=All): the API server runs admission, validation and the apply
 // merge and persists nothing (Kubernetes API concepts, "Dry-run"). The
-// ownership upgrade is still made for real, because the dry-run apply must
-// see it: it changes only metadata.managedFields, no spec. Callers dry-run
-// every write of a setup before making any, so an object the API server
-// rejects stops the setup before anything changed.
+// ownership upgrade is still made for real, on purpose, so the dry run
+// tests the object the real write sees: every object the tool created
+// starts with an Update entry (a create is a POST), and a dry-run apply
+// over it can fail with 422 where the real write, after the upgrade,
+// succeeds (the duplicate port of UpgradeToolFieldOwnership). kubectl
+// differs here: under --dry-run=server its own migration
+// (migrateToSSAIfNecessary, kubectl pkg/cmd/apply/apply.go) goes through
+// the same dry-run resource.Helper and persists nothing. The upgrade
+// changes only the tool's own metadata.managedFields entries, never what
+// the object configures, and is a no-op once made. Callers dry-run every
+// write of a setup before making any, so an object the API server rejects
+// stops the setup before its configuration changed; a caller that then
+// says so names the upgrades it made (MovedRecords).
 //
 // current is the object as already read by the caller (found=false when it
 // was absent). createPath is the collection POST path (query allowed), path
@@ -195,10 +206,13 @@ func afterWrite(body []byte, current kube.ObjectMeta, found, dryRun bool) (kube.
 }
 
 // UpgradeToolFieldOwnership moves this tool's field ownership of the object
-// at path from client-side to server-side apply, with the semantics of
-// k8s.io/client-go/util/csaupgrade UpgradeManagedFields (what kubectl apply
-// --server-side does for its own managers; Kubernetes docs "Server-Side
-// Apply", "Upgrading from client-side apply to server-side apply"):
+// at path from client-side to server-side apply, with the managedFields
+// semantics of k8s.io/client-go/util/csaupgrade UpgradeManagedFields (what
+// kubectl apply --server-side does for its own managers; Kubernetes docs
+// "Server-Side Apply", "Upgrading from client-side apply to server-side
+// apply"). Unlike kubectl, which makes its migration a dry run too under
+// --dry-run=server, this tool persists the upgrade before a preflight dry
+// run as well (EnsureToolObject says why):
 //   - the fieldsV1 of the tool's Update entry (recorded when the tool, or an
 //     earlier version, created the object with POST) of the same API version
 //     is folded into the tool's Apply entry; when there is no Apply entry
@@ -216,11 +230,10 @@ func afterWrite(body []byte, current kube.ObjectMeta, found, dryRun bool) (kube.
 // with the checked one, so it fails with 409 when the object changed since
 // current was read (csaupgrade.UpgradeManagedFieldsPatch does the same). It
 // writes nothing when the tool has no Update entry, and returns the
-// object's metadata after the change.
+// object's metadata after the change: a resourceVersion other than
+// current's means it wrote (OwnershipMoved).
 func UpgradeToolFieldOwnership(c *kube.Client, path string, current kube.ObjectMeta) (kube.ObjectMeta, error) {
-	ours := func(e kube.ManagedFieldsEntry, op string) bool {
-		return e.Manager == ToolFieldManager && e.Operation == op && e.Subresource == ""
-	}
+	ours := toolEntry
 	entries := make([]kube.ManagedFieldsEntry, len(current.ManagedFields))
 	copy(entries, current.ManagedFields)
 	target := -1
@@ -278,6 +291,66 @@ func UpgradeToolFieldOwnership(c *kube.Client, path string, current kube.ObjectM
 		return current, err
 	}
 	return kube.ParseObjectMeta(body)
+}
+
+// toolEntry reports whether e is this tool's own managedFields entry of
+// operation op on the object itself (not a subresource).
+func toolEntry(e kube.ManagedFieldsEntry, op string) bool {
+	return e.Manager == ToolFieldManager && e.Operation == op && e.Subresource == ""
+}
+
+// hasToolUpdate reports whether UpgradeToolFieldOwnership has something to
+// write for m: an Update entry of this tool.
+func hasToolUpdate(m kube.ObjectMeta) bool {
+	for _, e := range m.ManagedFields {
+		if toolEntry(e, "Update") {
+			return true
+		}
+	}
+	return false
+}
+
+// OwnershipMoved reports whether UpgradeToolFieldOwnership wrote between
+// before, the object as read, and after, its metadata as the upgrade or
+// EnsureToolObject returned it: the same object at another
+// resourceVersion, with this tool's Update entries gone. An object
+// already upgraded, or one changed only by someone else, reports false.
+func OwnershipMoved(before, after kube.ObjectMeta) bool {
+	return before.UID != "" && before.UID == after.UID && before.ResourceVersion != after.ResourceVersion && hasToolUpdate(before) && !hasToolUpdate(after)
+}
+
+// MovedRecords names the objects whose field ownership a run moved to
+// server-side apply (OwnershipMoved), in the order it moved them. The
+// preflight persists those moves, so a run that stops before its real
+// writes says it made them (Text) instead of "Nothing was changed".
+type MovedRecords []string
+
+// Note adds desc when the upgrade wrote between before and after
+// (OwnershipMoved). A nil m notes nothing.
+func (m *MovedRecords) Note(desc string, before, after kube.ObjectMeta) {
+	if m == nil || !OwnershipMoved(before, after) || slices.Contains(*m, desc) {
+		return
+	}
+	*m = append(*m, desc)
+}
+
+// Text ends the message of a run that stopped before its real writes
+// (NothingChangedText).
+func (m MovedRecords) Text() string { return NothingChangedText(m...) }
+
+// NothingChangedText ends the message of a run that stopped before its
+// real writes: "Nothing was changed." when its preflight moved no field
+// ownership, else what it did change, naming the objects (descs, for
+// example "Gateway openshift-ingress/openshift-ai-inference").
+func NothingChangedText(descs ...string) string {
+	switch len(descs) {
+	case 0:
+		return "Nothing was changed."
+	case 1:
+		return fmt.Sprintf("This tool changed nothing in the configuration of %s; it only moved its own field-ownership record to server-side apply.", descs[0])
+	}
+	list := strings.Join(descs[:len(descs)-1], ", ") + " and " + descs[len(descs)-1]
+	return fmt.Sprintf("This tool changed no configuration; it only moved its own field-ownership records of %s to server-side apply.", list)
 }
 
 // unionFieldsV1 returns the union of two field sets in their fieldsV1 form:

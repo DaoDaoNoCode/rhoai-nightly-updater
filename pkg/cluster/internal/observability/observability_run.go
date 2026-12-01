@@ -90,14 +90,16 @@ func SetUp(m *serving.Run) (*types.OperationResponse, error) {
 		if secretFound && !serving.ToolOwned(secretMeta) {
 			return m.Fail(StepCheck, fmt.Sprintf("Secret %s/%s exists and was not created by this tool, so this tool does not change it. Nothing was changed.", v.ns, storage.UsageLogsSecret), "not_managed", "foreign secret")
 		}
-		if _, _, _, err := writeSecret(c, v.ns, storage.S3Keys{AccessKey: "dry-run", SecretKey: "dry-run"}, "dry-run", secretMeta, secretFound, true); err != nil {
-			return m.Fail(StepCheck, fmt.Sprintf("The API server rejects Secret %s/%s: %v. Nothing was changed.", v.ns, storage.UsageLogsSecret, err), serving.MaaSWriteCode(err), "dry run failed")
+		_, after, _, dryErr := writeSecret(c, v.ns, storage.S3Keys{AccessKey: "dry-run", SecretKey: "dry-run"}, "dry-run", secretMeta, secretFound, true)
+		m.NoteMoved("Secret "+v.ns+"/"+storage.UsageLogsSecret, secretMeta, after)
+		if dryErr != nil {
+			return m.Fail(StepCheck, fmt.Sprintf("The API server rejects Secret %s/%s: %v. %s", v.ns, storage.UsageLogsSecret, dryErr, m.NothingChanged()), serving.MaaSWriteCode(dryErr), "dry run failed")
 		}
 	}
 	body, _ := settingsPatch(v, storageClass, nil)
 	if body != nil {
 		if _, err := patchDSCI(c, v.d, body, true); err != nil {
-			return m.Fail(StepCheck, fmt.Sprintf("The API server rejects the monitoring fields in DSCInitialization %s: %v. Nothing was changed.%s", v.d.Meta.Name, err, kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dry run failed")
+			return m.Fail(StepCheck, fmt.Sprintf("The API server rejects the monitoring fields in DSCInitialization %s: %v. %s%s", v.d.Meta.Name, err, m.NothingChanged(), kube.TemplateHint(err)), serving.MaaSWriteCode(err), "dry run failed")
 		}
 	}
 	m.Step(StepCheck, "success", "Everything Set up changes is checked.")

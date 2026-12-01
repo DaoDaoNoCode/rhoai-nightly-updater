@@ -244,23 +244,28 @@ func setupProjectPipelineServer(c *kube.Client, project string) (*types.Operatio
 	dspaPath := rhoai.NamespacedPath(DSPAAPIGroup, "datasciencepipelinesapplications", project, DSPAName)
 	readDSPA := func() (kube.ObjectMeta, bool, error) { return kube.ReadObjectMeta(c, dspaPath) }
 	owned := func(m kube.ObjectMeta) bool { return m.HasToolLabel() && rec.OwnsOnProjectStorage(m) }
+	// moved: the objects whose field ownership the dry runs moved
+	// (envkit.MovedRecords).
+	var moved envkit.MovedRecords
 	writeDSPA := func(dryRun bool) (string, error) {
-		action, meta, found, err := envkit.EnsureToolObject(c, fmt.Sprintf("DataSciencePipelinesApplication %s/%s", project, DSPAName), dspaPath,
+		desc := fmt.Sprintf("DataSciencePipelinesApplication %s/%s", project, DSPAName)
+		action, meta, found, err := envkit.EnsureToolObject(c, desc, dspaPath,
 			envkit.WithToolFieldManager(rhoai.NamespacedPath(DSPAAPIGroup, "datasciencepipelinesapplications", project, ""))+"&fieldValidation=Strict",
 			dspa, dspaMeta, dspaFound, readDSPA, owned, dryRun)
+		moved.Note(desc, dspaMeta, meta)
 		dspaMeta, dspaFound = meta, found
 		return action, err
 	}
 	logs = append(logs, "Checking the secrets and the pipeline server with the API server (dry run)")
 	for _, s := range secrets {
-		if _, err := writeProjectSecret(s, projectPipelineSecretPath(project, s.name), secretCreate, true); err != nil {
+		if _, err := writeProjectSecret(s, projectPipelineSecretPath(project, s.name), secretCreate, true, &moved); err != nil {
 			msg, code := pipelineWriteFailure("secret "+s.name, project, err)
-			return fail(msg+" Nothing was changed.", code, s.what+" dry run failed")
+			return fail(msg+" "+moved.Text(), code, s.what+" dry run failed")
 		}
 	}
 	if _, err := writeDSPA(true); err != nil {
 		msg, code := pipelineWriteFailure("pipeline server "+DSPAName, project, err)
-		return fail(msg+" Nothing was changed.", code, "DSPA dry run failed")
+		return fail(msg+" "+moved.Text(), code, "DSPA dry run failed")
 	}
 
 	// The writes. What this run creates is deleted again (by UID) when a
@@ -294,7 +299,7 @@ func setupProjectPipelineServer(c *kube.Client, project string) (*types.Operatio
 		return fmt.Sprintf(" %s stayed; delete the pipeline server here to remove %s.", strings.Join(kept, ", "), kube.Verb(len(kept), "it", "them"))
 	}
 	for _, s := range secrets {
-		action, err := writeProjectSecret(s, projectPipelineSecretPath(project, s.name), secretCreate, false)
+		action, err := writeProjectSecret(s, projectPipelineSecretPath(project, s.name), secretCreate, false, nil)
 		if err != nil {
 			msg, code := pipelineWriteFailure("secret "+s.name, project, err)
 			return fail(msg+rollback(), code, s.what+" write failed")
@@ -327,7 +332,7 @@ func setupProjectPipelineServer(c *kube.Client, project string) (*types.Operatio
 			continue
 		}
 		setDSPAOwner(s.obj, DSPAName, dspaMeta.UID)
-		if _, err := writeProjectSecret(s, projectPipelineSecretPath(project, s.name), secretCreate, false); err != nil {
+		if _, err := writeProjectSecret(s, projectPipelineSecretPath(project, s.name), secretCreate, false, nil); err != nil {
 			record.Action(c, op, fmt.Sprintf("project=%s (%s owner not set: %v)", project, s.what, err), false)
 			return &types.OperationResponse{Success: false, ErrorCode: "partial_failure", Logs: logs,
 				Message: fmt.Sprintf("Pipeline server set up, but secret %s could not be linked to it: %v. Deleting the pipeline server in the RHOAI dashboard would leave the secret behind; delete it here instead.", s.name, err)}, nil
