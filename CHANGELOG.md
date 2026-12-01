@@ -2428,6 +2428,18 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Security
 
+- **Model setup takes a model off a gateway that does not check tokens.**
+  When a model set up through a gateway also answered a request without a
+  token, setup failed but left it reachable by anyone. Setup now asks again
+  for up to a minute (a refusal in that time is a pass: the gateway's
+  authentication was still being set up); if it still answers, setup
+  removes the route from the model it just applied, so the model answers
+  only inside the cluster, and says what a further request without a token
+  got. The model, its token and the project's place on the gateway stay;
+  the operation still fails, and the message says to fix the gateway's
+  AuthPolicy and set the model up again. A model replaced meanwhile is not
+  changed. The Check and the status only report it and point to Set up
+  again inside the cluster.
 - **A user's reads no longer show what the ServiceAccount read.** Every
   read client of a user who is not a cluster-admin is now marked as theirs,
   as their project actions are. So the Environment status of their project

@@ -35,20 +35,21 @@ func TestModelExposures_NeverRecommendsAGatewayWithUnknownTokenChecks(t *testing
 }
 
 // A gateway that answers without a token fails "Can it be called?" as
-// unauthenticated (the setup fails, the model stays); an internal-only
-// model is never probed (it is called without a token anyway).
+// unauthenticated (the setup fails, the model stays, taken off the
+// gateway: models_open_gateway_test.go); an internal-only model is never
+// probed (it is called without a token anyway).
 func TestModelsSetup_AGatewayThatAnswersWithoutATokenFailsTheCheck(t *testing.T) {
 	mc := newModelsCluster(t)
 	mc.calls.open = true
 	res, events := runModels(t, mc.c, types.ModelsRequest{Action: "setup", Gateway: true, Project: "proj"})
-	if res.Success || res.ErrorCode != "not_callable" || !strings.Contains(res.Message, "answers without a token") || !strings.Contains(finalSteps(events), "callable=failed") {
+	if res.Success || res.ErrorCode != "not_callable" || !strings.Contains(res.Message, "answered without a token") || !strings.Contains(finalSteps(events), "callable=failed") {
 		t.Fatalf("setup: %+v %s", res, finalSteps(events))
 	}
 	if !mc.f.has(testModelPath) {
 		t.Fatal("the model must stay set up")
 	}
 	st, _ := GetResourcesStatus(mc.c)
-	if c := st.Models.Items[0].CallCheck; c == nil || c.OK || c.Result != "unauthenticated" {
+	if c := st.Models.Items[0].CallCheck; c == nil || c.OK || c.Result != "not-checked" || !strings.Contains(c.Message, "took it off gateway") {
 		t.Fatalf("status check: %+v", c)
 	}
 	// The model's own token never goes on the probe.
