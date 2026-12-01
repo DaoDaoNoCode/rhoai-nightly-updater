@@ -802,6 +802,79 @@ install shows "deployment is out of date" until it is redeployed.
   changed. It now says the keys are removed (or may be, when SeaweedFS did
   not answer), and says "Nothing was changed." only when no delete was sent
   or the first one was refused. Secure S3 storage reports the same.
+- **The Connectivity Link warning names Upgrade Connectivity Link only when
+  the tab offers it.** Below the MaaS docs' minimum, the warning (and
+  Publish's refusal) said "Upgrade Connectivity Link does it" also when the
+  part offered no such action (a Subscription that approves by hand, is
+  managed by Argo CD, is not named as the docs name it, or a catalog whose
+  channels cannot be read). They now say that a cluster-admin upgrades it,
+  and why this tool does not.
+- **MaaS Change limit, Change who can use them and Set to the lowest
+  priority no longer claim "unchanged" after a write that may have been
+  applied.** When the write of this tool's subscription failed without an
+  answer that proves it was refused (a timeout, a 5xx, a lost connection),
+  the outcome said the limit or priority was unchanged, or "Nothing was
+  changed.". It now says the outcome is unknown, that the MaaS tab shows
+  the current value once it reads it again, and (for the limit and the
+  priority) that running it again is safe. A refusal by the API server
+  still says nothing changed.
+- **Publish is not offered on Connectivity Link 1.4.x while others'
+  subscriptions exist.** Below the MaaS docs' minimum (1.5), Publish
+  refuses while MaaS has other subscriptions (a caller in two or more can
+  hang), but the rows still offered it. Unpublished rows now carry the
+  same reason, and Publish is disabled with it.
+- **Publish is not offered for a model without the usage flag.** A chat
+  model set up by an earlier version (its vLLM runs without
+  `--enable-force-include-usage`) had a MaaS row that warned "Publish
+  refuses it until then" next to an enabled Publish, which then refused.
+  Publish is now disabled with that reason: set the model up again on the
+  Models tab first.
+- **Clean up MaaS is not offered while it would refuse.** The MaaS tab
+  offered Clean up MaaS while others used the platform (their model
+  references, subscriptions or access policies), while someone else had
+  turned MaaS on, or while modelsAsAService was set by someone else since
+  setup; the clean-up then refused with "Nothing was deleted.". The MaaS
+  status now applies the clean-up's own checks and Clean up MaaS is
+  disabled with its reason. A check that cannot be read gives no reason;
+  the clean-up checks again.
+- **The test sign-in is not offered while its namespace is being deleted.**
+  Set up soon after a Clean up that deleted namespace
+  `rhoai-nightly-updater-keycloak` was offered and then refused. The status
+  now shows the operator part as waiting with the same reason, and Set up
+  is disabled with it.
+- **Finish setting up the test sign-in is not offered for a realm an
+  earlier build imported.** Such a realm (test users named
+  `rnu-kc-<kind>`) is refused by Set up, which asks for a Clean up first,
+  but the MaaS tab still offered to finish setting it up. The status now
+  gives the same reason and the action is disabled with it.
+- **The test sign-in is not offered while MaaS has no access policy.** Right
+  after MaaS Set up, with no model published, the MaaS tab offered Set up
+  the test sign-in, which then refused ("publish a model through MaaS
+  first"). The test sign-in's status now counts MaaS's access policies, as
+  Set up does, with the signed-in admin's own token, and Set up is disabled
+  with the same reason. A count that cannot be read gives no reason; Set up
+  checks again.
+- **Delete model is not offered for a model published on the MaaS tab.**
+  The Models tab offered Delete model for a model published to Models as a
+  Service from the MaaS tab, and the delete then refused ("Unpublish it on
+  the MaaS tab first; nothing was deleted."). The status now gives that
+  reason for such a model and the menu item is disabled with it. A model set
+  up through MaaS only keeps Delete model, which unpublishes it first.
+- **Recreate with the standard name waits for the S3 storage, as Set up
+  does.** A pipeline server with the earlier name (`nightly-dspa`) offered
+  Recreate with the standard name while the S3 storage was not ready, the
+  data of an earlier version still waited for Migrate storage, or the
+  storage was not secured; the run refused each time before deleting
+  anything. The link is now disabled in those states, and the alert says
+  why with the same words as Set up.
+- **Migrate storage is not offered while the old storage's server does not
+  run.** With the earlier version's SeaweedFS or MinIO in namespace `minio`
+  stopped (or gone), the S3 storage tab offered Migrate storage, which then
+  refused at once, and its banner said the pipeline servers kept working on
+  the old storage. The status now gives the run's own reason (one rule for
+  both), Migrate storage is disabled with it, and the banner says that
+  pipeline servers on the old storage cannot reach their artifacts while its
+  server is not running.
 - **A project recipe no longer offers MLflow sample data while MLflow is not
   available.** On the Environment page, Run a recipe in this project offered
   the MLflow sample data step while MLflow was not deployed (or not ready),

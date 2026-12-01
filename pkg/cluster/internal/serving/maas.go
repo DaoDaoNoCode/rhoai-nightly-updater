@@ -679,15 +679,26 @@ func rhclBelowMinimum(version string) bool {
 // "RHOAI 3.6 — use RHCL v1.5"; 1.4.x can hang callers,
 // Kuadrant/wasm-shim#425), and 1.4.0 bypasses gateway authentication
 // (rhclAuthBypassVersion). Upgrade Connectivity Link (upgradeRHCL) finds
-// OLM's path in the catalog and takes it.
-func RHCLWarning(version string) string {
+// OLM's path in the catalog and takes it; noUpgrade is why the MaaS tab
+// does not offer it ("" when it does: rhclUpgradeOffer's why), and the
+// warning then says that a cluster-admin upgrades it, and why.
+func RHCLWarning(version, noUpgrade string) string {
 	switch {
 	case !rhclBelowMinimum(version):
 		return ""
 	case envkit.VersionCore(version) == rhclAuthBypassVersion:
-		return fmt.Sprintf("Red Hat Connectivity Link %s silently lets requests past the gateway's authentication (the MaaS docs' prerequisites: \"RHCL v1.4.0 contains a Wasm shim bug that silently bypasses gateway authentication\"). This tool publishes nothing until it is upgraded: Upgrade Connectivity Link does it.", version)
+		return fmt.Sprintf("Red Hat Connectivity Link %s silently lets requests past the gateway's authentication (the MaaS docs' prerequisites: \"RHCL v1.4.0 contains a Wasm shim bug that silently bypasses gateway authentication\"). This tool publishes nothing until it is upgraded: %s", version, rhclUpgradeWho(noUpgrade, "Upgrade Connectivity Link does it."))
 	}
-	return fmt.Sprintf("Red Hat Connectivity Link %s is installed; the MaaS docs ask for %s or later: on 1.4.x a caller with two or more subscriptions can hang. MaaS works for a single subscription meanwhile. Upgrade Connectivity Link takes the upgrade path OLM offers, one channel at a time, and sets up Authorino TLS again afterwards.", version, rhclDocsMinimum)
+	return fmt.Sprintf("Red Hat Connectivity Link %s is installed; the MaaS docs ask for %s or later: on 1.4.x a caller with two or more subscriptions can hang. MaaS works for a single subscription meanwhile. %s", version, rhclDocsMinimum, rhclUpgradeWho(noUpgrade, "Upgrade Connectivity Link takes the upgrade path OLM offers, one channel at a time, and sets up Authorino TLS again afterwards."))
+}
+
+// rhclUpgradeWho says who upgrades Connectivity Link: offered, the
+// action's words; else a cluster-admin, and why this tool does not.
+func rhclUpgradeWho(noUpgrade, offered string) string {
+	if noUpgrade == "" {
+		return offered
+	}
+	return "A cluster-admin upgrades it: " + noUpgrade
 }
 
 // maasObjectPath is the path of a platform object this tool reads or
@@ -1366,6 +1377,7 @@ func GetMaaSStatus(c *kube.Client) (*types.MaaSStatus, error) {
 		st.URL = u
 	}
 	rhcl, cnpg, cnpgReadErr, kVersion, kvErr := r.statusRHCL()
+	r.rhclVersion = rhcl.Version
 	kq := r.statusKuadrant(rhcl)
 	r.statusDatabase(cnpg, cnpgReadErr)
 	r.statusGateway()
@@ -1375,7 +1387,7 @@ func GetMaaSStatus(c *kube.Client) (*types.MaaSStatus, error) {
 	if r.denyNote != "" && len(st.SetupPlan) > 0 {
 		r.plan(r.denyNote)
 	}
-	r.statusPlatform(dsc)
+	r.statusPlatform(dsc, dscErr)
 	r.statusModels()
 	return st, nil
 }
@@ -1405,6 +1417,49 @@ type maasStatusRun struct {
 	// terminating are the projects read for the rows, and whether each is
 	// being deleted.
 	terminating map[string]bool
+	// others is ForeignMaaSObjects, listed at most once per read
+	// (othersRead) for Change database and Clean up MaaS.
+	others     []string
+	othersErr  error
+	othersRead bool
+	// rhclVersion is Connectivity Link's installed version ("" unknown);
+	// subs are others' MaaSSubscriptions, listed at most once (subsRead)
+	// while it is below the docs' minimum.
+	rhclVersion string
+	// rhclNoUpgrade is why the Connectivity Link part does not offer
+	// Upgrade Connectivity Link ("" when it does, or is not below the
+	// minimum).
+	rhclNoUpgrade string
+	subs          []maasSubscriptionListed
+	subsErr       error
+	subsRead      bool
+}
+
+// rhclPublishBlocked is why Publish refuses every model now because of
+// Connectivity Link's version and others' subscriptions (the run's
+// check), or "" when it does not or that cannot be told (a list that
+// fails: Publish lists them again).
+func (r *maasStatusRun) rhclPublishBlocked() string {
+	if !rhclBelowMinimum(r.rhclVersion) {
+		return ""
+	}
+	if !r.subsRead {
+		r.subs, r.subsErr = maasOtherSubscriptions(r.c)
+		r.subsRead = true
+	}
+	if r.subsErr != nil || len(r.subs) == 0 {
+		return ""
+	}
+	return rhclSeveralSubscriptionsReason(r.subs, r.rhclVersion, r.rhclNoUpgrade)
+}
+
+// foreignObjects is ForeignMaaSObjects, listed once for this read.
+func (r *maasStatusRun) foreignObjects() ([]string, error) {
+	if !r.othersRead {
+		r.others, r.othersErr = ForeignMaaSObjects(r.c)
+		r.othersRead = true
+	}
+	return r.others, r.othersErr
 }
 
 // goneOf is the gone publication of name in project, if it is gone.
@@ -1473,21 +1528,26 @@ func (r *maasStatusRun) statusRHCL() (rhcl, cnpg envkit.OperatorState, cnpgReadE
 		if rhcl.Sub != nil {
 			where = fmt.Sprintf("Subscription %s/%s, channel %s", rhcl.Sub.Metadata.Namespace, rhcl.Sub.Metadata.Name, kube.FirstNonEmpty(rhcl.Sub.Spec.Channel, "not set"))
 		}
-		switch {
-		case envkit.VersionCore(rhcl.Version) == rhclAuthBypassVersion:
-			rhclPart.State, rhclPart.Message = "problem", fmt.Sprintf("Version %s (%s). ", rhcl.Version, where)+RHCLWarning(rhcl.Version)
-		case rhcl.Phase != "Succeeded":
-			rhclPart.State, rhclPart.Message = "waiting", fmt.Sprintf("Version %s is being installed (%s; CSV %s)", rhcl.Version, where, kube.FirstNonEmpty(rhcl.Phase, "pending"))
-		default:
-			rhclPart.State, rhclPart.Message = "ready", fmt.Sprintf("Version %s runs (%s)", rhcl.Version, where)
-			rhclPart.Warning = RHCLWarning(rhcl.Version)
-		}
+		// What the warnings say of the upgrade follows whether the part
+		// offers it.
+		noUpgrade := ""
 		if rhclBelowMinimum(rhcl.Version) {
-			action, cmds := rhclUpgradeOffer(c, rhcl)
+			action, cmds, why := rhclUpgradeOffer(c, rhcl)
 			if action != nil {
 				rhclPart.Actions = append(rhclPart.Actions, *action)
 			}
 			rhclPart.Commands = cmds
+			noUpgrade = why
+		}
+		r.rhclNoUpgrade = noUpgrade
+		switch {
+		case envkit.VersionCore(rhcl.Version) == rhclAuthBypassVersion:
+			rhclPart.State, rhclPart.Message = "problem", fmt.Sprintf("Version %s (%s). ", rhcl.Version, where)+RHCLWarning(rhcl.Version, noUpgrade)
+		case rhcl.Phase != "Succeeded":
+			rhclPart.State, rhclPart.Message = "waiting", fmt.Sprintf("Version %s is being installed (%s; CSV %s)", rhcl.Version, where, kube.FirstNonEmpty(rhcl.Phase, "pending"))
+		default:
+			rhclPart.State, rhclPart.Message = "ready", fmt.Sprintf("Version %s runs (%s)", rhcl.Version, where)
+			rhclPart.Warning = RHCLWarning(rhcl.Version, noUpgrade)
 		}
 		if action, note, cmd := rhclDenyOffer(rhcl); note != "" {
 			if action != nil {
@@ -1577,7 +1637,7 @@ func (r *maasStatusRun) statusDatabase(cnpg envkit.OperatorState, cnpgReadErr er
 			State: "unknown", Message: kube.SentenceStart(r.infraErr.Error())})
 		return
 	}
-	dbs := maasDatabaseStatus(c, rec, infra, cnpg, cnpgReadErr)
+	dbs := maasDatabaseStatus(c, rec, infra, cnpg, cnpgReadErr, r.foreignObjects)
 	for _, p := range dbs.parts {
 		part(p)
 	}
@@ -1835,7 +1895,7 @@ func (r *maasStatusRun) statusDSC(dsc maasDSC, dscErr error) {
 }
 
 // statusPlatform sums the parts up for the platform as a whole.
-func (r *maasStatusRun) statusPlatform(dsc maasDSC) {
+func (r *maasStatusRun) statusPlatform(dsc maasDSC, dscErr error) {
 	rec, infra, st := r.rec, r.infra, r.st
 	// The platform as a whole. The shared pieces (Connectivity Link, its
 	// Kuadrant CR and Authorino TLS, CloudNativePG) do not make the
@@ -1880,8 +1940,50 @@ func (r *maasStatusRun) statusPlatform(dsc maasDSC) {
 	}
 	if !p.ManagedByTool {
 		p.TeardownBlockedReason = "No part of the MaaS platform was set up by this tool, so there is nothing for it to remove."
+	} else if dscErr == nil && dsc.read.Object != nil {
+		p.TeardownBlockedReason = r.teardownBlocked(dsc)
 	}
 }
+
+// teardownBlocked is why Clean up MaaS refuses now, by the teardown's own
+// rules (maasTeardownRefusal, then others' MaaS objects), or "" when it
+// would run or when that cannot be told: a read that fails gives no reason
+// (the teardown reads again and says what it could not read). The
+// platform's objects are read only when a rule needs them (MaaS on while
+// the record says this tool did not turn it on, or a record that names
+// nothing), as the teardown reads them.
+func (r *maasStatusRun) teardownBlocked(dsc maasDSC) string {
+	rec := r.rec
+	owned := -1
+	if (!rec.DSCChanged && dsc.maas == "Managed") || maasRecordEmpty(rec) {
+		infra := rec.DBNamespace
+		if infra == "" {
+			if r.infraErr != nil {
+				return ""
+			}
+			infra = r.infra
+		}
+		_, n, _, err := maasTeardownObjects(r.c, rec, infra)
+		if err != nil {
+			return ""
+		}
+		owned = n
+	}
+	if owned == 0 && maasRecordEmpty(rec) {
+		return ""
+	}
+	if why, note, _, _ := maasTeardownRefusal(rec, dsc, owned); why != "" {
+		return why + note
+	}
+	if others, err := r.foreignObjects(); err == nil && len(others) > 0 {
+		return maasOthersReason(others)
+	}
+	return ""
+}
+
+// maasUsageFlagReason is why Publish refuses a chat model without
+// usageFlag: its spec differs from the catalog's (specChangedRefusal).
+const maasUsageFlagReason = "Its vLLM runs without " + usageFlag + " (set up by an earlier version), so Publish refuses it: set it up again on the Models tab first (the model restarts)."
 
 // statusModels lists this tool's models with their publication, and the
 // recorded publications whose model is gone.
@@ -2034,8 +2136,15 @@ func (r *maasStatusRun) modelRow(m LLMISvcObject, entry CatalogModel, v maasMode
 		}
 		if !p.Ready {
 			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, maasNotReadyRowReason(st))
+		} else if why := r.rhclPublishBlocked(); why != "" {
+			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, why)
 		} else if !item.ModelReady {
 			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, "The model is not ready yet.")
+		}
+		// Every chat model of the catalog runs with usageFlag, so Publish's
+		// spec check (publishCheckModel) refuses a model without it.
+		if m.lacksUsageFlag() {
+			item.SetupBlockedReason = kube.FirstNonEmpty(item.SetupBlockedReason, maasUsageFlagReason)
 		}
 	}
 	if recorded, ok := rec.RouteBefore(m.Metadata.Namespace, m.Metadata.Name, m.Metadata.UID, modelGatewayRefsOf(m)); (item.Published || item.RoutingPending) && recErr == nil && ok {

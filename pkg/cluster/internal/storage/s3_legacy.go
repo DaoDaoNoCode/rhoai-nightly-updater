@@ -483,8 +483,10 @@ func LegacyState(l *Legacy, dspas []DSPA, rec PipelineRecord, newReady, copied b
 		}
 	}
 	state.Stage = "migrate"
+	state.MigrateBlockedReason = MigrateBlocked(l)
 	if newReady && copied && movedReady && len(state.Repoint) == 0 {
 		state.Stage = "remove"
+		state.MigrateBlockedReason = ""
 		state.RemoveBlockedReason = S3TeardownBlocker(dspas, l.Address)
 	}
 	state.NamespaceDeletable, state.NamespaceKeptReason = LegacyNamespaceDeletable(l.nsMeta)

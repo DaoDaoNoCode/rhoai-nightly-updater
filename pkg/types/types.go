@@ -2415,6 +2415,10 @@ type LegacyStorageState struct {
 	// storage writes the new storage's keys into their project only when
 	// the user confirms the project (MigrateStorageRequest.ConfirmProjects).
 	Unrecorded []string `json:"unrecorded,omitempty"`
+	// MigrateBlockedReason explains why Migrate storage cannot copy from
+	// the old storage now (its server is not running, or none is left), in
+	// stage "migrate"; Migrate storage refuses on the same rule.
+	MigrateBlockedReason string `json:"migrateBlockedReason,omitempty"`
 	// RemoveBlockedReason explains why the old storage cannot be removed
 	// yet (a pipeline server still uses it).
 	RemoveBlockedReason string `json:"removeBlockedReason,omitempty"`

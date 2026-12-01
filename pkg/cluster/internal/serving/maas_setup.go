@@ -69,7 +69,7 @@ func (m *Run) setup(db *types.MaaSDatabaseRequest) (*types.OperationResponse, er
 		}
 		rhclPlan = plan
 	}
-	if w := RHCLWarning(rhcl.Version); w != "" {
+	if w := RHCLWarning(rhcl.Version, rhclUpgradeRefusal(rhcl)); w != "" {
 		m.Step("check", "running", w)
 	}
 	kq, err := ReadKuadrant(c)

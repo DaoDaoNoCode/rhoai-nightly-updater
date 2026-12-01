@@ -64,21 +64,25 @@ func rhclUpgradeRefusal(st envkit.OperatorState) string {
 
 // rhclUpgradeOffer is the Upgrade Connectivity Link action for an install
 // below the docs' minimum, with the commands that do the same by hand; nil
-// when this tool cannot do it (the commands, or the reason, say why).
-func rhclUpgradeOffer(c *kube.Client, st envkit.OperatorState) (*types.MaaSAction, string) {
+// when this tool cannot do it, and then the third value says why (the commands may say
+// it too).
+func rhclUpgradeOffer(c *kube.Client, st envkit.OperatorState) (*types.MaaSAction, string, string) {
 	if why := rhclUpgradeRefusal(st); why != "" {
 		if st.Sub == nil {
-			return nil, fmt.Sprintf("# %s\noc get subscriptions -n %s", why, kube.ShellQuote(st.CSVNS))
+			return nil, fmt.Sprintf("# %s\noc get subscriptions -n %s", why, kube.ShellQuote(st.CSVNS)), why
 		}
-		return nil, "# " + why
+		return nil, "# " + why, why
 	}
 	pkg, found, err := envkit.ReadOperatorPackage(c, RHCLOperator.Pkg, st.Sub.Spec.Source)
-	if err != nil || !found {
-		return nil, ""
+	switch {
+	case err != nil:
+		return nil, "", fmt.Sprintf("Package %s in catalog %s cannot be read now (%v), so this tool does not offer the upgrade.", RHCLOperator.Pkg, st.Sub.Spec.Source, err)
+	case !found:
+		return nil, "", fmt.Sprintf("Catalog %s has no package %s, so this tool does not offer the upgrade.", st.Sub.Spec.Source, RHCLOperator.Pkg)
 	}
 	target := RHCLTargetChannel(pkg)
 	if target == "" {
-		return nil, ""
+		return nil, "", fmt.Sprintf("Package %s in catalog %s has no channel with %s or later, so this tool does not offer the upgrade.", RHCLOperator.Pkg, st.Sub.Spec.Source, rhclDocsMinimum)
 	}
 	targetCh, _ := pkg.Channel(target)
 	changes := []string{fmt.Sprintf("Subscription %s/%s: channel %s to %s (version %s). OLM upgrades the operator; there is no way back to %s.", st.Sub.Metadata.Namespace, st.Sub.Metadata.Name, kube.FirstNonEmpty(st.Sub.Spec.Channel, "not set"), target, targetCh.Head(), st.Version)}
@@ -93,7 +97,7 @@ func rhclUpgradeOffer(c *kube.Client, st envkit.OperatorState) (*types.MaaSActio
 		ID: "upgrade-rhcl", Label: "Upgrade Connectivity Link",
 		Summary: fmt.Sprintf("Upgrades Red Hat Connectivity Link from %s to %s or later, as the MaaS docs ask, one channel at a time along the path OLM offers. Gateway authentication and rate limits restart during each step; it takes a few minutes.", st.Version, rhclDocsMinimum),
 		Changes: changes,
-	}, strings.Join(cmds, "\n")
+	}, strings.Join(cmds, "\n"), ""
 }
 
 // rhclMemoryOffer is the action that raises the Kuadrant operator's memory

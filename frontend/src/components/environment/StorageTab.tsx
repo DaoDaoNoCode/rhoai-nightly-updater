@@ -128,7 +128,10 @@ const MigrationAlert: React.FC<{ legacy: LegacyStorageState; reason: string | nu
       <Alert variant="warning" isInline component="div" title="Your pipeline data is in storage from an earlier version">
         <Content component="p">
           This version keeps pipeline data in the S3 storage in namespace <code>{S3_NAMESPACE}</code>; an earlier version put it in namespace <code>{legacy.namespace}</code>.
-          Your pipeline servers keep working on the old storage meanwhile. Migrate storage copies every object to the new storage, checks each copy, and then moves the pipeline servers this tool created; nothing is deleted.
+          {legacy.ready
+            ? "Your pipeline servers keep working on the old storage meanwhile."
+            : legacy.server ? `Pipeline servers still on the old storage cannot reach their artifacts while ${legacy.server} there is not running.` : "Pipeline servers still on the old storage cannot reach their artifacts: no server runs there any more."}{" "}
+          Migrate storage copies every object to the new storage, checks each copy, and then moves the pipeline servers this tool created; nothing is deleted.
         </Content>
         {readOnly ? <Content component="p">A cluster-admin runs the migration.</Content> : reason && <Content component="p">Migrate storage is not available now: {reason}</Content>}
       </Alert>
@@ -258,7 +261,9 @@ const StoragePart: React.FC<StorageTabProps> = ({ status, busy, baseReason, read
   const menu: PartMenuItem[] = [];
   const legacyReason = busy.migrating ? "Migrate storage is running." : baseReason ?? (legacy?.terminating ? `Namespace ${legacy.namespace} is being deleted.` : null);
   if (legacy?.stage === "migrate" && !readOnly) {
-    actions.push(<ActionListItem key="migrate"><TooltipButton variant="primary" onClick={onMigrate} isLoading={busy.migrating} disabledReason={busy.migrating ? null : legacyReason}>Migrate storage</TooltipButton></ActionListItem>);
+    // The server's reason (the old storage's server not running, or none left): Migrate storage refuses then.
+    const migrateReason = legacyReason ?? (legacy.migrateBlockedReason || null);
+    actions.push(<ActionListItem key="migrate"><TooltipButton variant="primary" onClick={onMigrate} isLoading={busy.migrating} disabledReason={busy.migrating ? null : migrateReason}>Migrate storage</TooltipButton></ActionListItem>);
   }
   const keys = status.s3Keys;
   const needsSecuring = storageNeedsSecuring(status);
@@ -415,7 +420,7 @@ export const StorageTab: React.FC<StorageTabProps> = (props) => {
             : <>The pipeline servers this tool sets up keep their artifacts here, in bucket <code>{PIPELINES_BUCKET}</code>; setting up Pipelines sets it up first when it is missing. Other features can use it too.</>}
         </Content>
       </StackItem>
-      {legacy && <StackItem><MigrationAlert legacy={legacy} readOnly={readOnly} reason={busy.migrating ? "Migrate storage is running." : baseReason} /></StackItem>}
+      {legacy && <StackItem><MigrationAlert legacy={legacy} readOnly={readOnly} reason={busy.migrating ? "Migrate storage is running." : baseReason ?? (legacy.stage === "migrate" ? legacy.migrateBlockedReason || null : null)} /></StackItem>}
       {storageNeedsSecuring(status) && status.s3Keys && (!status.s3Keys.secured || (status.s3Keys.oldKey ?? []).length > 0) && <StackItem><NotSecuredAlert keys={status.s3Keys} readOnly={readOnly} /></StackItem>}
       {rotationNotRecorded(status.s3Keys) && !storageNeedsSecuring(status) && !legacy && <StackItem><RotationNotRecordedAlert readOnly={readOnly} /></StackItem>}
       {(status.s3Keys?.leftovers ?? []).length > 0 && !legacy && <StackItem><LeftoverAlert leftovers={status.s3Keys!.leftovers!} readOnly={readOnly} /></StackItem>}

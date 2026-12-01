@@ -130,6 +130,20 @@ func (e *UnsentRequestError) Error() string {
 	return "this updater did not send the request (" + e.Reason + "); nothing was changed. This is a bug in the updater"
 }
 
+// WriteNotApplied reports whether a write to one object (create, update or
+// patch) that failed with err is known not to have been applied: this
+// updater did not send it (UnsentRequestError), or the API server answered
+// with a status that refuses a request before it is applied
+// (refusedBeforeApplied, as Changes counts it). A 5xx, a timeout or a lost
+// connection may have been applied: false.
+func WriteNotApplied(err error) bool {
+	if _, ok := errors.AsType[*UnsentRequestError](err); ok {
+		return true
+	}
+	ke, ok := errors.AsType[*K8sError](err)
+	return ok && refusedBeforeApplied(http.MethodPatch, "", ke.Status)
+}
+
 // RefusedBy names who refused a request that failed with err: this
 // updater, which did not send it (UnsentRequestError), or the API server.
 func RefusedBy(err error) string {

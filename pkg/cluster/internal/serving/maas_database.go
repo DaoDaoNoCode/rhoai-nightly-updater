@@ -701,7 +701,8 @@ type maasDBStatus struct {
 
 // maasDatabaseStatus reports the database (and CloudNativePG while it is
 // the database), the choice Set up asks for, and what Set up does about it.
-func maasDatabaseStatus(c *kube.Client, rec MaaSRecord, infra string, cnpg envkit.OperatorState, cnpgReadErr error) maasDBStatus {
+// foreign is ForeignMaaSObjects (GetMaaSStatus lists them once per read).
+func maasDatabaseStatus(c *kube.Client, rec MaaSRecord, infra string, cnpg envkit.OperatorState, cnpgReadErr error, foreign func() ([]string, error)) maasDBStatus {
 	ns := kube.FirstNonEmpty(rec.DBNamespace, infra)
 	out := maasDBStatus{db: &types.MaaSDatabase{Namespace: ns, Default: maasDBDefault}}
 	part := types.MaaSPart{ID: "database", Title: "Database", DocURL: maasDocsBase + "install/maas-setup.md#database-setup"}
@@ -802,7 +803,7 @@ func maasDatabaseStatus(c *kube.Client, rec MaaSRecord, infra string, cnpg envki
 	// Change database: only for a database this tool set up, that runs, and
 	// while nobody else uses MaaS (their keys would be lost with it).
 	if toolDBKind(st.kind) && part.State == "ready" {
-		others, err := ForeignMaaSObjects(c)
+		others, err := foreign()
 		switch {
 		case err != nil:
 			out.db.ChangeBlockedReason = "Cannot check whether others use MaaS: " + err.Error()

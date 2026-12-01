@@ -841,3 +841,29 @@ describe("The projects the inference gateway allows (RHOAI's names list)", () =>
   });
 });
 
+// rc.2 A3: Delete model refuses a model published on the MaaS tab; the
+// status carries that reason, and the menu item says it.
+describe("Models tab: Delete model of a model published to MaaS", () => {
+  const why = "qwen35-0-8b in dev is published to Models as a Service. Unpublish it on the MaaS tab first.";
+  const open = async (over: Partial<ModelState>) => {
+    stubApi({
+      "/api/resources/status": status({ inferenceGateway: gateway, models: modelsStatus({ items: [model("dev", over)] }) }),
+      "/api/resources/projects": { projects: ["dev"] },
+    });
+    renderAt("/test-resources?tab=models&project=dev");
+    const part = await screen.findByRole("listitem", { name: "Qwen3.5 0.8B (CPU)" });
+    fireEvent.click(within(part).getByRole("button", { name: "Qwen3.5 0.8B (CPU) actions" }));
+    return screen.findByRole("menuitem", { name: /Delete model/ });
+  };
+
+  it("is disabled with the server's reason", async () => {
+    const item = await open({ exposure: "maas", maasPublished: true, teardownBlockedReason: why });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveTextContent(why);
+  });
+
+  it("stays offered for a model set up through MaaS only (its teardown unpublishes it)", async () => {
+    const item = await open({ exposure: "maas", maasPublished: true, maasOnlySetup: true });
+    expect(item).not.toHaveAttribute("aria-disabled", "true");
+  });
+});

@@ -608,6 +608,69 @@ func (m *Run) teardown() (*types.OperationResponse, error) {
 	return m.teardownDatabase(t)
 }
 
+// maasTeardownObjects reads the objects Clean up MaaS deletes when this
+// tool created them: the gateway and its options, then the database:
+// maas-db-config and every database object of this tool, whichever kind it
+// set up (a Change database that stopped half-way leaves two). The user's
+// own database has no object here; one this tool did not create is kept.
+// owned counts this tool's, and the record's postgres-creds (never read:
+// deletePOCCreds deletes it by its UID). kind names the object a read
+// failed for.
+func maasTeardownObjects(c *kube.Client, rec MaaSRecord, infra string) (objs []maasTeardownObj, owned int, kind string, err error) {
+	for _, kind := range []string{"Gateway", "ConfigMap", "Secret", "Cluster", "PostgresDeployment", "PostgresService"} {
+		meta, found, err := kube.ReadObjectMeta(c, maasObjectPath(kind, infra))
+		if err != nil && (kind != "Cluster" || !kube.IsK8sNotFound(err)) {
+			return nil, 0, kind, err
+		}
+		objs = append(objs, maasTeardownObj{kind, meta, found})
+		if found && ToolOwned(meta) {
+			owned++
+		}
+	}
+	if rec.POCCredsUID != "" {
+		owned++
+	}
+	return objs, owned, "", nil
+}
+
+// maasRecordEmpty: the record names nothing Clean up MaaS would undo; with
+// no object of this tool either, there is nothing to remove.
+func maasRecordEmpty(rec MaaSRecord) bool {
+	return !rec.DSCChanged && !rec.AIGatewayChanged && rec.InfraNamespace == "" && len(rec.Published) == 0
+}
+
+// maasTeardownRefusal is why Clean up MaaS refuses, from the record, the
+// DataScienceCluster and how many of the platform's objects are this
+// tool's ("" when it does not): MaaS turned on in Git, by someone else, or
+// changed since setup. note follows the run's "Nothing was deleted." (the
+// GitOps tracking caveat). The status gives the same reason
+// (statusPlatform), so Clean up MaaS is not offered then.
+func maasTeardownRefusal(rec MaaSRecord, dsc maasDSC, owned int) (why, note, code, activity string) {
+	switch {
+	case rec.DSCChanged && dsc.maas == "Managed" && dsc.argoApp != "":
+		return argo.GitOpsRefusal("The DataScienceCluster", dsc.argoApp, "turning off Models as a Service"), dsc.argo.UnconfirmedNote(), kube.ErrorCodeGitOpsManaged, "dsc gitops"
+	case !rec.DSCChanged && dsc.maas == "Managed" && owned > 0:
+		return "MaaS was turned on in the DataScienceCluster by someone else, and it uses the gateway and database this tool created: removing them would break it. Turn MaaS off first (aigateway.modelsAsAService Removed), then remove.", "", "in_use", "maas on, not by tool"
+	case rec.DSCChanged && dsc.maas == "Managed" && !dscMaaSOwned(dsc):
+		return fmt.Sprintf("aigateway.modelsAsAService in DataScienceCluster %[1]s was set after this tool's setup (by someone else, or by an earlier version of this tool that did not mark its change), or a hard reset of this tool recreated the DataScienceCluster, so this tool does not change it back, and the gateway and database MaaS uses stay. To remove the platform: if nobody else uses MaaS, set it to Removed yourself (oc patch datasciencecluster %[1]s --type=merge -p '{\"spec\":{\"components\":{\"aigateway\":{\"modelsAsAService\":{\"managementState\":\"Removed\"}}}}}'), wait until maas-api is gone, then Remove again: it deletes the gateway and database this tool created.", dsc.name), "", "in_use", "dsc changed since setup"
+	}
+	return "", "", "", ""
+}
+
+// rhclSeveralSubscriptionsReason is why Publish refuses below the docs'
+// Connectivity Link minimum while others' subscriptions exist (others),
+// in the run and on the MaaS rows (maasStatusRun.rhclPublishBlocked).
+// noUpgrade is why Upgrade Connectivity Link is not offered (RHCLWarning).
+func rhclSeveralSubscriptionsReason(others []maasSubscriptionListed, version, noUpgrade string) string {
+	return fmt.Sprintf("MaaS already has other subscriptions (%s), and with this tool's a signed-in user would have two or more. On Connectivity Link %s such a caller can hang (the MaaS docs ask for %s or later), so this tool does not publish until it is upgraded: %s", strings.Join(maasSubscriptionNames(others), ", "), version, rhclDocsMinimum, rhclUpgradeWho(noUpgrade, "Upgrade Connectivity Link on the MaaS tab does it."))
+}
+
+// maasOthersReason is why Clean up MaaS refuses while others use MaaS
+// (ForeignMaaSObjects names their objects).
+func maasOthersReason(others []string) string {
+	return fmt.Sprintf("Others use this MaaS platform: %s. Removing it would break them. They unpublish and remove theirs first.", strings.Join(others, ", "))
+}
+
 // teardownCheck reads what this tool set up into t, and refuses while
 // someone else uses MaaS. It ends the run when nothing was set up.
 func (m *Run) teardownCheck(t *maasTeardown) (*types.OperationResponse, error) {
@@ -625,39 +688,16 @@ func (m *Run) teardownCheck(t *maasTeardown) (*types.OperationResponse, error) {
 	if err != nil {
 		return m.Fail("check", kube.SentenceStart(err.Error())+". Nothing was deleted.", "prerequisites", "infra namespace unknown")
 	}
-	var objs []maasTeardownObj
-	owned := 0
-	// The gateway and its options, then the database: maas-db-config and
-	// every database object of this tool, whichever kind it set up (a
-	// Change database that stopped half-way leaves two). The user's own
-	// database has no object here; one this tool did not create is kept.
-	for _, kind := range []string{"Gateway", "ConfigMap", "Secret", "Cluster", "PostgresDeployment", "PostgresService"} {
-		meta, found, err := kube.ReadObjectMeta(c, maasObjectPath(kind, infra))
-		if err != nil && (kind != "Cluster" || !kube.IsK8sNotFound(err)) {
-			return m.Fail("check", fmt.Sprintf("Cannot read %s; nothing was deleted: %v.", maasDesc(kind, infra), err), kube.ErrorCodeFromK8sErr(err), "read failed")
-		}
-		objs = append(objs, maasTeardownObj{kind, meta, found})
-		if found && ToolOwned(meta) {
-			owned++
-		}
+	objs, owned, kind, err := maasTeardownObjects(c, rec, infra)
+	if err != nil {
+		return m.Fail("check", fmt.Sprintf("Cannot read %s; nothing was deleted: %v.", maasDesc(kind, infra), err), kube.ErrorCodeFromK8sErr(err), "read failed")
 	}
-	// postgres-creds is never read: the record says whether this tool made
-	// one (deletePOCCreds deletes it by its UID).
-	if rec.POCCredsUID != "" {
-		owned++
-	}
-	if owned == 0 && !rec.DSCChanged && !rec.AIGatewayChanged && rec.InfraNamespace == "" && len(rec.Published) == 0 {
+	if owned == 0 && maasRecordEmpty(rec) {
 		m.Step("check", "success", "Nothing of the MaaS platform was set up by this tool.")
 		return m.Done("The MaaS platform was not set up by this tool; nothing to remove.")
 	}
-	if rec.DSCChanged && dsc.maas == "Managed" && dsc.argoApp != "" {
-		return m.Fail("check", argo.GitOpsRefusal("The DataScienceCluster", dsc.argoApp, "turning off Models as a Service")+" Nothing was deleted."+dsc.argo.UnconfirmedNote(), kube.ErrorCodeGitOpsManaged, "dsc gitops")
-	}
-	if !rec.DSCChanged && dsc.maas == "Managed" && owned > 0 {
-		return m.Fail("check", "MaaS was turned on in the DataScienceCluster by someone else, and it uses the gateway and database this tool created: removing them would break it. Turn MaaS off first (aigateway.modelsAsAService Removed), then remove. Nothing was deleted.", "in_use", "maas on, not by tool")
-	}
-	if rec.DSCChanged && dsc.maas == "Managed" && !dscMaaSOwned(dsc) {
-		return m.Fail("check", fmt.Sprintf("aigateway.modelsAsAService in DataScienceCluster %[1]s was set after this tool's setup (by someone else, or by an earlier version of this tool that did not mark its change), or a hard reset of this tool recreated the DataScienceCluster, so this tool does not change it back, and the gateway and database MaaS uses stay. To remove the platform: if nobody else uses MaaS, set it to Removed yourself (oc patch datasciencecluster %[1]s --type=merge -p '{\"spec\":{\"components\":{\"aigateway\":{\"modelsAsAService\":{\"managementState\":\"Removed\"}}}}}'), wait until maas-api is gone, then Remove again: it deletes the gateway and database this tool created. Nothing was deleted.", dsc.name), "in_use", "dsc changed since setup")
+	if why, note, code, activity := maasTeardownRefusal(rec, dsc, owned); why != "" {
+		return m.Fail("check", why+" Nothing was deleted."+note, code, activity)
 	}
 	// Others' use of MaaS: their model references, subscriptions and access
 	// policies stop working without the platform (and turning MaaS off
@@ -665,7 +705,7 @@ func (m *Run) teardownCheck(t *maasTeardown) (*types.OperationResponse, error) {
 	if others, err := ForeignMaaSObjects(c); err != nil {
 		return m.Fail("check", fmt.Sprintf("Cannot check whether others use MaaS, so nothing was deleted: %v.%s", err, kube.TemplateHint(err)), kube.ErrorCodeFromK8sErr(err), "maas list failed")
 	} else if len(others) > 0 {
-		return m.Fail("check", fmt.Sprintf("Others use this MaaS platform: %s. Removing it would break them. They unpublish and remove theirs first. Nothing was deleted.", strings.Join(others, ", ")), "in_use", "maas in use")
+		return m.Fail("check", maasOthersReason(others)+" Nothing was deleted.", "in_use", "maas in use")
 	}
 	m.Step("check", "success", "Removing, in reverse order of setup: published models, MaaS in the DataScienceCluster, the gateway, the database.")
 	t.rec, t.dsc, t.infra, t.objs = rec, dsc, infra, objs
@@ -1083,7 +1123,7 @@ func (m *Run) publishCheckPlatform(pl *maasPublish, limitReq *types.MaaSLimit) (
 		return m.Fail("check", fmt.Sprintf("Cannot read the installed operators, so this tool cannot check Connectivity Link's version; nothing was changed: %v.", err), kube.ErrorCodeFromK8sErr(err), "csv read failed")
 	}
 	if envkit.VersionCore(rhcl.Version) == rhclAuthBypassVersion {
-		return m.Fail("check", RHCLWarning(rhcl.Version)+" Nothing was changed.", "prerequisites", "rhcl auth bypass")
+		return m.Fail("check", RHCLWarning(rhcl.Version, rhclUpgradeRefusal(rhcl))+" Nothing was changed.", "prerequisites", "rhcl auth bypass")
 	}
 	// Below the docs' minimum, a caller in two or more subscriptions can
 	// hang: only then do the other subscriptions matter here.
@@ -1093,7 +1133,7 @@ func (m *Run) publishCheckPlatform(pl *maasPublish, limitReq *types.MaaSLimit) (
 			return m.Fail("check", fmt.Sprintf("Cannot list the MaaSSubscriptions, so this tool cannot tell whether a signed-in user would have two or more on Connectivity Link %s; nothing was changed: %v.", rhcl.Version, err), kube.ErrorCodeFromK8sErr(err), "subscription list failed")
 		}
 		if len(others) > 0 {
-			return m.Fail("check", fmt.Sprintf("MaaS already has other subscriptions (%s), and with this tool's a signed-in user would have two or more. On Connectivity Link %s such a caller can hang (the MaaS docs ask for %s or later), so this tool does not publish until it is upgraded: Upgrade Connectivity Link on the MaaS tab does it. Nothing was changed.", strings.Join(maasSubscriptionNames(others), ", "), rhcl.Version, rhclDocsMinimum), "prerequisites", "rhcl too old for several subscriptions")
+			return m.Fail("check", rhclSeveralSubscriptionsReason(others, rhcl.Version, rhclUpgradeRefusal(rhcl))+" Nothing was changed.", "prerequisites", "rhcl too old for several subscriptions")
 		}
 	}
 	infra, err := MaaSInfraNamespace(c)

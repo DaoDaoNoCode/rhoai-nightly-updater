@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -427,6 +428,19 @@ func readKeycloakAccessPolicies(c *kube.Client) (int, error) {
 	return len(items), nil
 }
 
+// keycloakNoAccessPolicyNow: MaaS has no access policy, which Set up
+// refuses on (keycloakNoAccessPolicy). Counted as Set up counts them
+// (everyone's); a read that fails is not a reason here: Set up reads them
+// again and says what it could not read.
+func keycloakNoAccessPolicyNow(c *kube.Client) bool {
+	n, err := readKeycloakAccessPolicies(c)
+	if err != nil {
+		slog.Debug("cannot count MaaS's access policies for the test sign-in", "error", err)
+		return false
+	}
+	return n == 0
+}
+
 // keycloakGatewayHost is the MaaS gateway's host name (its listener's), the
 // client's redirect host and where the models call goes.
 func keycloakGatewayHost(c *kube.Client) (string, error) {
@@ -539,6 +553,9 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 	case nsFound && !ns.HasToolLabel():
 		opPart.State, opPart.Message = "problem", "Namespace "+KeycloakNamespace+" exists and was not created by this tool. Set up does not use it."
 		st.SetupBlockedReason = opPart.Message
+	case nsFound && ns.Terminating():
+		opPart.State, opPart.Message = "waiting", keycloakNamespaceTerminating
+		st.SetupBlockedReason = keycloakNamespaceTerminating
 	case subErr != nil:
 		problem("Subscription "+KeycloakNamespace+"/"+keycloakSubName, subErr)
 		opPart.State, opPart.Message = "unknown", "Cannot read Subscription "+keycloakSubName
@@ -634,12 +651,16 @@ func GetKeycloakStatus(c *kube.Client) (*types.KeycloakStatus, error) {
 
 	switch {
 	case st.SetupBlockedReason != "":
+	case keycloakLegacyRealm(rec):
+		st.SetupBlockedReason = keycloakLegacyRealmReason
 	case !st.TenantReady:
 		st.SetupBlockedReason = "MaaS's tenant is not Ready: " + kube.FirstNonEmpty(st.TenantMessage, "not reported")
 	case st.ForeignOIDC != "":
 		st.SetupBlockedReason = st.ForeignOIDC
 	case st.Drifted != "":
 		st.SetupBlockedReason = st.Drifted
+	case keycloakNoAccessPolicyNow(c):
+		st.SetupBlockedReason = keycloakNoAccessPolicy
 	case st.GatewayHost == "":
 		st.SetupBlockedReason = "The MaaS gateway has no host name yet, which the client's redirect needs"
 	}
