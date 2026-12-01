@@ -23,20 +23,32 @@ fail() {
 	FAILED=$((FAILED + 1))
 }
 pass() { PASSED=$((PASSED + 1)); }
+# install.sh's report of an unexpected stop (its ERR trap): never after a
+# success, a refusal (die, exit) or a failure it checks; the tests that
+# want it look for it themselves.
+UNEXPECTED="stopped unexpectedly"
 expect_ok() {
 	local name=$1 out
 	shift
-	if out=$("$@" 2>&1); then pass; else fail "$name: expected success, got: $out"; fi
+	if ! out=$("$@" 2>&1); then
+		fail "$name: expected success, got: $out"
+	elif grep -qF "$UNEXPECTED" <<<"$out"; then
+		fail "$name: reports an unexpected stop: $out"
+	else
+		pass
+	fi
 }
 expect_fail() {
 	local name=$1 text=$2 out
 	shift 2
 	if out=$("$@" 2>&1); then
 		fail "$name: expected failure, got success: $out"
-	elif grep -qF -- "$text" <<<"$out"; then
-		pass
-	else
+	elif ! grep -qF -- "$text" <<<"$out"; then
 		fail "$name: expected '$text' in: $out"
+	elif grep -qF "$UNEXPECTED" <<<"$out"; then
+		fail "$name: a refusal reported as an unexpected stop: $out"
+	else
+		pass
 	fi
 }
 expect_eq() { if [ "$2" = "$3" ]; then pass; else fail "$1: want '$2', got '$3'"; fi; }
@@ -674,6 +686,67 @@ for f in config index oc; do
 	fi
 done
 
+# --- Pipeline readers that stop early -------------------------------------------
+# 5.0.0-rc.2 on Fedora 45 (bash 5.3, jq 1.8.2) printed "Resolved ..." and
+# stopped without a word: awk read the revision label and exited, jq still
+# had output to write and died of SIGPIPE, and pipefail made the pipeline
+# fail (the registry API "failed", then set -e ended the script in the oc
+# fallback). This jq answers as install.sh's awk parser does, then writes
+# over 1 MiB more, more than a pipe holds: a reader that stops at the label
+# kills it every time, on any system.
+mkdir "$WORK/bigjq"
+{
+	echo '#!/usr/bin/env bash'
+	cat "$WORK/json-flat.sh"
+	echo 'json_flat_awk'
+	printf '%s\n' "awk 'BEGIN { for (i = 0; i < 16384; i++) printf \"padding/%d\\t%064d\\n\", i, 0 }'"
+} >"$WORK/bigjq/jq"
+chmod +x "$WORK/bigjq/jq"
+BIGJQ="$WORK/bigjq:$PATH"
+if printf '{"a": 1}\n' | "$WORK/bigjq/jq" -r . | awk '{exit}'; then
+	fail "the large-output jq survives a reader that stops early (the tests below prove nothing)"
+else
+	pass
+fi
+# The label from the registry API (its config blob), from oc (the registry
+# refuses the manifest), and the digest and the label from oc (the registry
+# is down).
+out=$(PATH=$BIGJQ run bash "$ASSET" resolve-image 2>&1) || fail "large jq output, registry API: $out"
+grep -qxF "$OK_LINE" <<<"$out" && pass || fail "large jq output, registry API: no OK line: $out"
+expect_eq "large jq output, registry API: oc not asked" "" "$(oc_info)"
+out=$(PATH=$BIGJQ FAKE_GET_STATUS="403 Forbidden" run bash "$ASSET" resolve-image 2>&1) || fail "large jq output, label from oc: $out"
+grep -qxF "$OK_LINE" <<<"$out" && pass || fail "large jq output, label from oc: no OK line: $out"
+grep -q "^oc image info quay.io/example/app@$DIGEST" "$LOG" && pass || fail "large jq output, label from oc: oc not asked"
+expect_eq "large jq output, digest and label from oc" "quay.io/example/app@sha256:$(printf 'b%.0s' $(seq 64))" \
+	"$(PATH=$BIGJQ FAKE_REGISTRY_DOWN=1 run bash "$ASSET" resolve-image 2>/dev/null)"
+# The same class in the source: no pipe into head or grep -q/-m, and no awk
+# exit outside END (crude, by line, but it names each new one).
+for f in scripts/install.sh scripts/smoke-test.sh; do
+	early=$(grep -nE '[|][[:space:]]*(head|grep[[:space:]]+-[a-zA-Z]*[qm])([[:space:]]|$)|awk .*[{;[:space:]]exit[[:space:]]*[};]' "$SRC/$f" | grep -v END || true)
+	expect_eq "$f: every pipeline reader reads its input to the end" "" "$early"
+done
+
+# --- An unexpected stop says where it happened ----------------------------------
+# A failure install.sh does not check ends it through set -e, and its ERR
+# trap names the line, the function and the exit status, never the command
+# (it could hold a secret); "Nothing was changed" only before the first
+# change. Here oc process fails: in a dry run nothing was changed, in an
+# install the namespace and the Secrets were created first.
+# shellcheck disable=SC2016 # install.sh's own text
+line=$(grep -n 'oc process -f "$template" --param-file=' "$ASSET" | cut -d: -f1)
+# bash 3.2 (macOS) names the first line of the function instead.
+# shellcheck disable=SC2016
+[ "$(bash -c 'echo "${BASH_VERSINFO[0]}"')" -ge 4 ] || line=$(grep -n '^apply_template() {$' "$ASSET" | cut -d: -f1)
+REPORT="ERROR: install.sh stopped unexpectedly at line $line (in apply_template, exit 1)."
+out=$(FAKE_PROCESS_FAIL=1 run bash "$ASSET" --dry-run --namespace scratch-ns 2>&1) && fail "unexpected stop, dry run: succeeded: $out" || pass
+expect_eq "unexpected stop, dry run: one report, nothing changed" "$REPORT Nothing was changed. Please report this with the output above." \
+	"$(grep -F "$UNEXPECTED" <<<"$out" || true)"
+out=$(FAKE_PROCESS_FAIL=1 run bash "$ASSET" --namespace scratch-ns 2>&1) && fail "unexpected stop, install: succeeded: $out" || pass
+expect_eq "unexpected stop, install: one report, after changes" "$REPORT Please report this with the output above." \
+	"$(grep -F "$UNEXPECTED" <<<"$out" || true)"
+cookie=$(sed 's/^session_secret=//' "$LOG.secret")
+[ ${#cookie} -eq 32 ] && ! grep -qF "$cookie" <<<"$out" && pass || fail "unexpected stop, install: the cookie secret printed, or none created: $out"
+
 # --- The mutating paths (no dry run), against the fake oc ----------------------
 calls() { grep -E "^oc ($1)" "$LOG" | sed 's/ --from-env-file=.*//; s/ --from-file=.*//' || true; }
 
@@ -753,8 +826,14 @@ grep -q 'secret: secret-from-the-cluster' "$LOG.oauthclient" && pass || fail "up
 # A Secret without the key fails the install before anything signs in with it.
 FAKE_INSTALLED=1 FAKE_NS=1 FAKE_SECRET=1 FAKE_CLIENT_SECRET="" \
 	expect_fail "upgrade: an empty client secret stops" "has no client-secret" run bash "$ASSET" --namespace scratch-ns
-FAKE_INSTALLED=1 FAKE_NS=1 FAKE_SECRET=1 FAKE_SSA_FAIL=1 \
-	expect_fail "upgrade: the OAuthClient cannot be applied" "forbidden" run bash "$ASSET" --namespace scratch-ns
+# A failure install.sh does not check, after the objects were applied: oc's
+# error and the report of where it stopped, which does not say that nothing
+# was changed.
+out=$(FAKE_INSTALLED=1 FAKE_NS=1 FAKE_SECRET=1 FAKE_SSA_FAIL=1 run bash "$ASSET" --namespace scratch-ns 2>&1) &&
+	fail "upgrade: the OAuthClient cannot be applied: succeeded: $out" || pass
+grep -qF "forbidden" <<<"$out" && pass || fail "upgrade: the OAuthClient cannot be applied: no oc error: $out"
+grep -qxE 'ERROR: install\.sh stopped unexpectedly at line [0-9]+ \(in oauth_client, exit 1\)\. Please report this with the output above\.' <<<"$out" &&
+	pass || fail "upgrade: the OAuthClient cannot be applied: no report, or one saying nothing was changed: $out"
 expect_eq "upgrade: no rollout without the OAuthClient" "" "$(calls rollout)"
 # A dry run validates the OAuthClient with a placeholder secret only.
 FAKE_INSTALLED=1 FAKE_NS=1 expect_ok "upgrade dry run validates the OAuthClient" run bash "$ASSET" --dry-run --namespace scratch-ns

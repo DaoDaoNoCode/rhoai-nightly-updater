@@ -736,6 +736,22 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **install.sh stopped without a message on Linux** (seen on Fedora 45 with
+  jq 1.8) right after resolving the image: it printed "Resolved ... to
+  ...@sha256:..." and ended, changing nothing. Reading the image's revision
+  label, awk stopped at the label while jq still had output to write; jq
+  died of SIGPIPE, and the installer's pipefail counted that as a failure.
+  The registry's API seemed to give no answer, and the same in the
+  `oc image info` fallback ended the script. On macOS the timing hid it.
+  Every pipeline in install.sh and smoke-test.sh now reads its input to the
+  end, and a test makes jq outlast a reader that stops early, every time.
+  A failure the installer does not check now ends with one line that names
+  the line, the function and the exit status, and says "Nothing was
+  changed" while that is true. The installers of 4.0.1 and 5.0.0-rc.2 still
+  stop on such machines; to get past it, check the image's revision label
+  yourself as the [UPGRADING.md FAQ](docs/UPGRADING.md#7-faq) describes, then
+  run them with `ALLOW_TEMPLATE_MISMATCH=1`.
+
 - **A hard reset keeps its record when its delete gets no answer.** The
   delete of the DataScienceCluster cleared the record behind Finish the hard
   reset on any error, so a delete the API server applied but whose answer

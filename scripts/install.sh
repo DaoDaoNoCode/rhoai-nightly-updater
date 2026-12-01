@@ -40,6 +40,25 @@
 # pairs the checked template with exactly that code.
 set -euo pipefail
 
+# A failure the script does not check stops it through set -e; this ERR trap
+# then says where, instead of the script ending without a word. die, exit
+# and the failures the script checks (in if, || and &&) do not come here.
+# errtrace (-E) gives the trap to functions and command substitutions, but
+# only the main shell reports, where set -e exits: a command substitution's
+# failure reaches it through the assignment that fails. Only the line, the
+# function and the status are printed: the command's text could hold a
+# secret. "Nothing was changed" only before the first change (changing).
+CHANGING=""
+set -E
+unexpected_exit() {
+	[ "${BASH_SUBSHELL:-0}" -eq 0 ] || return 0
+	local nothing=""
+	[ -n "$CHANGING" ] || nothing=" Nothing was changed."
+	printf 'ERROR: install.sh stopped unexpectedly at line %s (in %s, exit %s).%s Please report this with the output above.\n' \
+		"$2" "${FUNCNAME[1]:-main}" "$1" "$nothing" >&2
+}
+trap 'unexpected_exit "$?" "$LINENO"' ERR
+
 # The release this file installs; scripts/release.sh installer fills this
 # block in for release assets. Empty in a clone.
 # @@EMBEDDED-RELEASE-BEGIN@@
@@ -105,6 +124,9 @@ PLATFORM=${PLATFORM:-linux/amd64}
 ROLLOUT_TIMEOUT=${ROLLOUT_TIMEOUT:-20m}
 case "${DRY_RUN:-}" in "" | 0 | false | no) DRY="" ;; *) DRY=1 ;; esac
 DRY_FLAG=${DRY:+--dry-run=server}
+# changing: the commands after it may change the cluster (outside a dry run),
+# so an unexpected stop no longer says that nothing was changed.
+changing() { [ -n "$DRY" ] || CHANGING=1; }
 INSTANCE="$APP_NAME-$NAMESPACE"
 PROXY_SECRET="$APP_NAME-proxy"
 # The OAuth client users sign in with is OAuthClient $INSTANCE (cluster-
@@ -192,7 +214,7 @@ refuse_external_oidc() {
 detect_oauth_proxy_image() {
 	[ -z "${OAUTH_PROXY_IMAGE:-}" ] || return 0
 	local ver major
-	ver=$(oc version -o json 2>/dev/null | sed -n 's/.*"openshiftVersion": *"\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -1)
+	ver=$(oc version -o json 2>/dev/null | sed -n 's/.*"openshiftVersion": *"\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | sed -n 1p || true)
 	[ -n "$ver" ] || die "Cannot detect the OCP version; set OAUTH_PROXY_IMAGE=registry.redhat.io/openshift<major>/ose-oauth-proxy-rhel9:v<major>.<minor>"
 	major=${ver%%.*}
 	OAUTH_PROXY_IMAGE=registry.redhat.io/openshift${major}/ose-oauth-proxy-rhel9:v$ver
@@ -235,7 +257,7 @@ why_text() { if [ -s "$TMP/registry-why" ]; then one_line "$TMP/registry-why"; e
 # token service that the Bearer challenge in a 401 answer's HEADERS names.
 registry_token() {
 	local www realm realm_host service out
-	www=$(printf '%s\n' "$1" | grep -i '^www-authenticate: *bearer' | head -1 || true)
+	www=$(printf '%s\n' "$1" | awk '!f && tolower($0) ~ /^www-authenticate: *bearer/ {print; f = 1}')
 	realm=$(printf '%s\n' "$www" | sed -n 's/.*realm="\([^"]*\)".*/\1/p')
 	service=$(printf '%s\n' "$www" | sed -n 's/.*service="\([^"]*\)".*/\1/p')
 	if [ -z "$realm" ]; then
@@ -258,7 +280,7 @@ registry_token() {
 		registry_why "token service $realm: $(one_line "$TMP/curl-err")"
 		return 1
 	fi
-	REG_TOKEN=$(printf '%s\n' "$out" | sed -nE 's/.*"(token|access_token)" *: *"([^"]*)".*/\2/p' | head -1)
+	REG_TOKEN=$(printf '%s\n' "$out" | sed -nE 's/.*"(token|access_token)" *: *"([^"]*)".*/\2/p' | sed -n 1p)
 	if [ -z "$REG_TOKEN" ]; then
 		registry_why "the token service $realm gave no token for $REG_PATH"
 		return 1
@@ -294,7 +316,7 @@ registry_digest() {
 		registry_why "HTTP ${status:-?} from $url"
 		return 0
 	fi
-	digest=$(printf '%s\n' "$headers" | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' | head -1)
+	digest=$(printf '%s\n' "$headers" | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' | sed -n 1p)
 	[ -n "$digest" ] || registry_why "no Docker-Content-Digest header from $url"
 	printf '%s\n' "$digest"
 }
@@ -366,7 +388,10 @@ registry_redirect_ok() {
 
 # json_flat: the JSON on stdin as "path<TAB>value" lines, one per scalar
 # value, the path's keys and array indexes joined by "/"
-# (config/Labels/version). With jq when there is one, else awk.
+# (config/Labels/version). With jq when there is one, else awk. Its readers
+# read to the end ('!f && ... {print; f = 1}', not 'exit'): one that stops at
+# the first match kills jq with SIGPIPE when jq has more to write, which
+# pipefail turns into a failure (every time on Fedora 45 with jq 1.8).
 json_flat() { if command -v jq >/dev/null 2>&1; then json_flat_jq; else json_flat_awk; fi; }
 json_flat_jq() {
 	jq -r 'paths(type != "object" and type != "array") as $p | [($p | map(tostring) | join("/")), (getpath($p) | tostring)] | @tsv'
@@ -466,7 +491,7 @@ registry_config_label() {
 			fi
 		fi
 		flat=$(json_flat <"$TMP/manifest.json" || true)
-		config=$(printf '%s\n' "$flat" | awk -F'\t' '$1 == "config/digest" {print $2; exit}')
+		config=$(printf '%s\n' "$flat" | awk -F'\t' '!f && $1 == "config/digest" {print $2; f = 1}')
 		[ -z "$config" ] || break
 		# A manifest list (image index): its entry for $PLATFORM, as
 		# oc image info --filter-by-os picks it.
@@ -512,7 +537,7 @@ registry_config_label() {
 		registry_why "the config blob from $url does not match its digest"
 		return 1
 	fi
-	json_flat <"$TMP/config.json" | awk -F'\t' -v k="config/Labels/$label" '$1 == k {print $2; exit}'
+	json_flat <"$TMP/config.json" | awk -F'\t' -v k="config/Labels/$label" '!f && $1 == k {print $2; f = 1}'
 }
 
 # image_revision REF: sets REVISION to the org.opencontainers.image.revision
@@ -529,7 +554,7 @@ image_revision() {
 			return 0
 		fi
 		label=$(printf '%s\n' "$info" | json_flat |
-			awk -F'\t' '$1 ~ /(^|\/)config\/Labels\/org\.opencontainers\.image\.revision$/ {print $2; exit}')
+			awk -F'\t' '!f && $1 ~ /(^|\/)config\/Labels\/org\.opencontainers\.image\.revision$/ {print $2; f = 1}')
 	fi
 	if [[ $label =~ ^[0-9a-f]{40}$ ]]; then REVISION=$label; fi
 }
@@ -674,7 +699,8 @@ ensure_proxy_secret() {
 	local secret
 	secret=$(oc get deployment "$APP_NAME" -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[?(@.name=="oauth-proxy")].env[?(@.name=="COOKIE_SECRET")].value}' 2>/dev/null || true)
 	if [ -z "$secret" ]; then
-		secret=$(head -c 64 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 32)
+		secret=$(head -c 64 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9')
+		secret=${secret:0:32}
 	fi
 	[ ${#secret} -eq 32 ] || die "Could not produce a 32-character cookie secret"
 	printf 'session_secret=%s' "$secret" >"$TMP/secret.env"
@@ -702,7 +728,8 @@ ensure_client_secret() {
 		return 0
 	fi
 	local secret
-	secret=$(head -c 64 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 32)
+	secret=$(head -c 64 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9')
+	secret=${secret:0:32}
 	[ ${#secret} -eq 32 ] || die "Could not produce a 32-character OAuth client secret"
 	printf '%s' "$secret" >"$TMP/client-secret"
 	unset secret
@@ -864,7 +891,7 @@ write_params() {
 apply_template() {
 	local template=$1 image_ref=$2 secret
 	write_params "$image_ref"
-	if oc process -f "$template" --parameters --local | awk 'NR > 1 {print $1}' | grep -qx COOKIE_SECRET; then
+	if oc process -f "$template" --parameters --local | awk 'NR > 1 && $1 == "COOKIE_SECRET" {f = 1} END {exit !f}'; then
 		secret=$(oc get secret "$PROXY_SECRET" -n "$NAMESPACE" -o jsonpath='{.data.session_secret}' 2>/dev/null | base64 -d 2>/dev/null || true)
 		[ -n "$secret" ] || secret=$(oc get deployment "$APP_NAME" -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[?(@.name=="oauth-proxy")].env[?(@.name=="COOKIE_SECRET")].value}' 2>/dev/null || true)
 		[ ${#secret} -eq 32 ] || die "Could not read the current 32-character cookie secret (Secret $PROXY_SECRET)."
@@ -891,7 +918,7 @@ apply_template() {
 		fi
 	fi
 	printf '%s\n' "$out"
-	return "$rc"
+	[ "$rc" -eq 0 ] || die "The API server rejected the dry run (above); nothing was changed."
 }
 
 # The ConsoleLink needs the Route host, which the router assigns.
@@ -981,6 +1008,7 @@ deploy_or_upgrade() {
 	fi
 	resolve_image
 	refuse_foreign_client "$(route_host)"
+	changing
 	if [ -z "$DRY" ]; then
 		if [ "$action" = deploy ]; then
 			oc get project "$NAMESPACE" >/dev/null 2>&1 || oc new-project "$NAMESPACE" >/dev/null
@@ -1074,6 +1102,7 @@ rollback() {
 	local client=""
 	! uses_oauth_client "$TMP/rollback-template.yaml" || client=1
 	[ -z "$client" ] || refuse_foreign_client "$(route_host)"
+	changing
 	[ -n "$DRY" ] || ensure_proxy_secret
 	[ -n "$DRY" ] || [ -z "$client" ] || ensure_client_secret
 	err "$([ -n "$DRY" ] && echo Validating || echo Applying) $REF with the template of commit $rev..."
@@ -1147,6 +1176,7 @@ uninstall() {
 	# namespace and its Route exist, nobody else can claim the Route's host
 	# and receive sign-ins through the client (a cluster-admin's full token
 	# with grantMethod auto).
+	changing
 	if ! remove_oauth_client; then
 		err "ERROR: OAuthClient $INSTANCE could not be deleted, so nothing else was removed: the namespace keeps its Route's host, which the client's redirect URI names. Delete it, then run uninstall again:"
 		die "  oc delete oauthclient $INSTANCE"
@@ -1178,6 +1208,9 @@ resolve-image)
 	resolve_image
 	printf '%s\n' "$REF"
 	;;
-cleanup-legacy) cleanup_legacy ;;
+cleanup-legacy)
+	changing
+	cleanup_legacy
+	;;
 uninstall) uninstall ;;
 esac
