@@ -239,15 +239,21 @@ func (a *appliedCatalog) applied() string {
 }
 
 func (a *appliedCatalog) serve(w http.ResponseWriter, r *http.Request) bool {
-	if strings.HasSuffix(r.URL.Path, "/catalogsources/"+rhoai.CatalogName) && (r.Method == http.MethodPatch || r.Method == http.MethodPut || r.Method == http.MethodPost) {
+	// An apply of the catalog, or its create (a POST to the collection
+	// that names it).
+	if strings.HasSuffix(r.URL.Path, "/catalogsources/"+rhoai.CatalogName) && (r.Method == http.MethodPatch || r.Method == http.MethodPut || r.Method == http.MethodPost) ||
+		strings.HasSuffix(r.URL.Path, "/namespaces/"+rhoai.CatalogNS+"/catalogsources") && r.Method == http.MethodPost {
 		var obj struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
 			Spec struct {
 				Image string `json:"image"`
 			} `json:"spec"`
 		}
 		body, err := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(strings.NewReader(string(body)))
-		if err == nil && json.Unmarshal(body, &obj) == nil && obj.Spec.Image != "" {
+		if err == nil && json.Unmarshal(body, &obj) == nil && obj.Spec.Image != "" && (obj.Metadata.Name == "" || obj.Metadata.Name == rhoai.CatalogName) {
 			a.mu.Lock()
 			a.image = obj.Spec.Image
 			a.mu.Unlock()
@@ -888,10 +894,12 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	// Verify the mock received the expected requests:
 	// New flow: apply Subscription FIRST (idempotent), then delete CSV.
 	// No Subscription delete — keeps cluster safe if request times out.
+	// The catalog is created with a create-only POST after its delete.
+	csCollection := strings.TrimSuffix(csPath, "/"+rhoai.CatalogName)
 	var csApplied, subApplied, csvDeleted bool
 	for _, rec := range *records {
 		switch {
-		case rec.Method == "PATCH" && rec.Path == csPath:
+		case rec.Method == "POST" && rec.Path == csCollection:
 			csApplied = true
 		case rec.Method == "PATCH" && rec.Path == subPath:
 			subApplied = true
@@ -901,7 +909,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	}
 
 	if !csApplied {
-		t.Error("expected CatalogSource apply (PATCH) request")
+		t.Error("expected CatalogSource create (POST) request")
 	}
 	if !subApplied {
 		t.Error("expected Subscription apply (PATCH) request")
@@ -914,7 +922,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	var csApplyIdx, subApplyIdx, csvDelIdx int
 	for i, rec := range *records {
 		switch {
-		case rec.Method == "PATCH" && rec.Path == csPath && csApplyIdx == 0:
+		case rec.Method == "POST" && rec.Path == csCollection && csApplyIdx == 0:
 			csApplyIdx = i + 1
 		case rec.Method == "PATCH" && rec.Path == subPath && subApplyIdx == 0:
 			subApplyIdx = i + 1

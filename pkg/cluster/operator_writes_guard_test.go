@@ -437,3 +437,42 @@ func TestUpdateCreatesTheCatalogWhenNoneWasRecorded(t *testing.T) {
 		t.Fatalf("catalog = %v", f.catalog)
 	}
 }
+
+// After Update deletes the recorded catalog (bound to its UID), it creates
+// the new one with a create-only POST too: a catalog someone else created
+// between the delete and the write is not taken over by an apply. The API
+// server answers 409, Update stops with a conflict that says so, and the
+// restore leaves that catalog as it is.
+func TestUpdateDoesNotTakeOverACatalogCreatedAfterItsDelete(t *testing.T) {
+	catalogPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName)
+	adminCatalog := map[string]any{"metadata": map[string]any{"name": rhoai.CatalogName, "uid": "admin-catalog"}, "spec": map[string]any{"image": "quay.io/example/admin-catalog:1"}}
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+	f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+	deleted, replaced := false, false
+	f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodDelete && r.URL.Path == catalogPath {
+			deleted = true
+		}
+		write := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/catalogsources") ||
+			r.Method == http.MethodPatch && r.URL.Path == catalogPath && r.URL.Query().Get("dryRun") == ""
+		if deleted && !replaced && write {
+			// Created after the delete, just before Update's write, which
+			// the fake then serves as the API server does.
+			f.catalog = adminCatalog
+			replaced = true
+		}
+		return false
+	}
+	r := runOperatorOp(t, "update", f.client(context.Background()))
+	if !replaced {
+		t.Fatal("Update never deleted and wrote the catalog")
+	}
+	if r.Success || r.ErrorCode != "conflict" || !strings.Contains(r.Message, "was created by someone else while Update ran") {
+		t.Fatalf("result = %+v", r)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.catalog == nil || f.catalog["metadata"].(map[string]any)["uid"] != "admin-catalog" || f.catalog["spec"].(map[string]any)["image"] != "quay.io/example/admin-catalog:1" {
+		t.Fatalf("the catalog created meanwhile was taken over or deleted: %v", f.catalog)
+	}
+}

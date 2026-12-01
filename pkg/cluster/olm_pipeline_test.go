@@ -148,7 +148,7 @@ func TestUpdateStream_OrderAndSingleSubscriptionApply(t *testing.T) {
 			idx[w] = i + 1
 		}
 	}
-	order := []string{"DELETE " + subPath, "DELETE " + csPath, "PATCH " + csPath, "DELETE " + operator.CSVPath("rhods-operator.3.6.0"), "PATCH " + subPath}
+	order := []string{"DELETE " + subPath, "DELETE " + csPath, "POST " + rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, ""), "DELETE " + operator.CSVPath("rhods-operator.3.6.0"), "PATCH " + subPath}
 	for i := 1; i < len(order); i++ {
 		if idx[order[i-1]] == 0 || idx[order[i]] == 0 || idx[order[i-1]] > idx[order[i]] {
 			t.Fatalf("expected %q before %q; writes: %v", order[i-1], order[i], f.writes())

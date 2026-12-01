@@ -769,9 +769,9 @@ install shows "deployment is out of date" until it is redeployed.
   in place and the log says so. Deleting the old plan only tidies up, so
   Update goes on.
 - **Update no longer takes over a nightly catalog created while it ran.**
-  When no CatalogSource `rhoai-catalog-dev` existed before Update's first
-  change, Update force-applied one, which took over a catalog someone else
-  created under that name meanwhile. Update now creates it with a
+  Update force-applied CatalogSource `rhoai-catalog-dev` after deleting the
+  previous one (or when there was none), which took over a catalog someone
+  else created under that name in between. Update now creates it with a
   create-only request, as the restore does: one that appeared meanwhile is
   left as it is, and Update stops with a conflict that says so.
 - A project S3 storage whose network policy cannot be read now shows it under
