@@ -689,3 +689,71 @@ func TestCleanUp_RefusesTheS3StorageWhileUsageLogsUseItAndAreNotSelected(t *test
 		t.Fatalf("together: %+v", res)
 	}
 }
+
+// The COOVersionCompatible note: RHOAI's message, which has no final
+// period, ends as a sentence before this tool's own (live: "...the
+// supported version line is v1.5.x RHOAI's operator could not read...").
+func TestObservability_COONoteEndsRHOAIsMessage(t *testing.T) {
+	for _, tc := range []struct{ msg, want string }{
+		{"cluster-observability-operator version could not be determined; the supported version line is v1.5.x", "the supported version line is v1.5.x. RHOAI's operator could not read"},
+		{"cluster-observability-operator version could not be determined; the supported version line is v1.5.x.", "the supported version line is v1.5.x. RHOAI's operator could not read"},
+	} {
+		oc := newObsCluster(t, true)
+		mon := oc.f.get(obsMon)
+		st := ensureMap(mon, "status")
+		st["conditions"] = append(st["conditions"].([]any), map[string]any{"type": "COOVersionCompatible", "status": "False", "reason": "VersionUnavailable", "message": tc.msg, "observedGeneration": oc.gen})
+		oc.f.put(obsMon, mon)
+		obs, err := GetObservabilityStatus(oc.sa)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, pt := range obs.Parts {
+			if pt.ID != "monitoring-stack" {
+				continue
+			}
+			found = true
+			text := pt.Warning + " " + pt.Message
+			if !strings.Contains(text, tc.want) || strings.Contains(text, "..") {
+				t.Errorf("message %q: part = %q / %q", tc.msg, pt.Warning, pt.Message)
+			}
+		}
+		if !found {
+			t.Fatalf("no monitoring-stack part: %+v", obs.Parts)
+		}
+	}
+}
+
+// The default tenant reports usage logs unavailable: while they are not
+// set up that is expected, a plain note in the message; once they are set
+// up (or being set up), a warning. RHOAI's words are kept, never cut
+// mid-word.
+func TestObservability_MaaSTenantUsageLogsNote(t *testing.T) {
+	const tenantMsg = "DSCI UsageLogsCollectorAvailable is not available (Monitoring default-monitoring: UsageLogsNotConfigured: Usage logs not configured in Monitoring CR). Logs-based usage views will not work until UsageLogsCollectorAvailable and PersesAvailable are True; DSCI PersesAvailable is not available (PersesNotConfigured: Perses not configured in Monitoring CR)"
+	tenant := `{"metadata":{"name":"default-tenant","resourceVersion":"3"},"spec":{},"status":{"conditions":[{"type":"Degraded","status":"True","reason":"TelemetryDependenciesUnavailable","message":"` + tenantMsg + `"}]}}`
+
+	oc := newObsCluster(t, true)
+	oc.f.putJSON(obsTenant, tenant)
+	st, err := GetMaaSStatus(oc.sa)
+	if err != nil || st.UsageLogs == nil {
+		t.Fatalf("status = %+v %v", st, err)
+	}
+	u := st.UsageLogs
+	if u.State != "missing" || u.Warning != "" || !strings.Contains(u.Message, "As expected until they are set up, the default tenant reports: "+tenantMsg+".") {
+		t.Fatalf("not set up: %+v", u)
+	}
+
+	// Set up (the DSCInitialization has usage logs) and still not available.
+	set := newObsCluster(t, true)
+	set.f.putJSON(obsTenant, tenant)
+	set.f.putJSON(obsDSCI, `{"metadata":{"name":"default-dsci","resourceVersion":"8"},"spec":{"applicationsNamespace":"redhat-ods-applications",
+		"monitoring":{"managementState":"Managed","namespace":"`+obsNS+`","metrics":{},"usageLogs":{}}}}`)
+	st, err = GetMaaSStatus(set.sa)
+	if err != nil || st.UsageLogs == nil {
+		t.Fatalf("status = %+v %v", st, err)
+	}
+	u = st.UsageLogs
+	if u.State != "waiting" || u.Warning != "The default tenant reports: "+tenantMsg+"." || strings.Contains(u.Message, "default tenant") {
+		t.Fatalf("set up: %+v", u)
+	}
+}

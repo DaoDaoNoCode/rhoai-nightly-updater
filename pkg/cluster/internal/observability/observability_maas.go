@@ -155,7 +155,9 @@ func usageLogsState(c *kube.Client) *types.MaaSUsageLogs {
 		out.SetUpBlockedReason = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v.refusal), "Nothing was changed."))
 	}
 	// A tenant that cannot be read leaves the user IDs setting unknown, and
-	// says so: it may be on.
+	// says so: it may be on. tenantReport is its Degraded condition about the
+	// usage logs.
+	tenantReport := ""
 	if t, err := readTenant(c); err != nil {
 		out.CaptureUserError = "Cannot read MaasTenantConfig models-as-a-service/default-tenant: " + err.Error()
 	} else if t.Found {
@@ -164,12 +166,21 @@ func usageLogsState(c *kube.Client) *types.MaaSUsageLogs {
 			out.CaptureUserByTool, out.CaptureUserPrevious = true, prev
 		}
 		if cond, ok := kube.FindCondition(t.Conditions, "Degraded"); ok && cond.Status == "True" && strings.Contains(cond.Message, "UsageLogs") {
-			out.Warning = "The default tenant reports: " + kube.TruncateText(cond.Message, 300)
+			tenantReport = kube.Sentence(kube.TruncateAtWord(cond.Message, 600))
 		}
 	}
 	if d.field(fieldUsageLogs) == nil {
 		out.State, out.Message = "missing", "Not set up: MaaS calls are not logged, and the usage dashboards (RHOAI dashboard and MaaS portal) have no data. The Observability tab sets them up, as does MaaS's Set up with Also set up usage logs."
+		// The tenant's report is what not setting them up means: a note.
+		if tenantReport != "" {
+			out.Message += " As expected until they are set up, the default tenant reports: " + tenantReport
+		}
 		return out
+	}
+	// Set up, or being set up: the tenant reporting them unavailable needs
+	// attention.
+	if tenantReport != "" {
+		out.Warning = "The default tenant reports: " + tenantReport
 	}
 	mon, err := readMonitoring(c)
 	if err != nil {
@@ -177,7 +188,7 @@ func usageLogsState(c *kube.Client) *types.MaaSUsageLogs {
 		return out
 	}
 	if waiting := notAvailable(mon, []string{"UsageLogsLokiStackAvailable", "UsageLogsCollectorAvailable", "PersesAvailable"}); len(waiting) > 0 {
-		out.State, out.Message = "waiting", "Set up; RHOAI reports: "+strings.Join(waiting, "; ")+". Dashboards MaaS made before Perses ran show up once the Perses operator retries them, by itself."
+		out.State, out.Message = "waiting", kube.Sentence("Set up; RHOAI reports: "+strings.Join(waiting, "; "))+" Dashboards MaaS made before Perses ran show up once the Perses operator retries them, by itself."
 		return out
 	}
 	out.State, out.Message = "ready", "Each call through the MaaS gateway is logged; the Usage dashboard (RHOAI dashboard, Observe & monitor) shows them to cluster-admins, and My Usage shows each user their own calls when user IDs are recorded."
@@ -220,7 +231,7 @@ func portalRead(c *kube.Client) (*types.MaaSPortal, error) {
 		var published bool
 		p.URL, published = portalURL(c)
 		if p.URL != "" && !published {
-			p.Message = strings.TrimSpace(p.Message + " The dashboard operator has not published the portal's address yet; this is where it will be.")
+			p.Message = strings.TrimSpace(kube.Sentence(p.Message) + " The dashboard operator has not published the portal's address yet; this is where it will be.")
 		}
 	}
 	return p, nil

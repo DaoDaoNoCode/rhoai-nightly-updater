@@ -597,6 +597,11 @@ export const scenarios = {
     portal: { on: true, managementState: "Managed", available: "True", setByTool: true, previous: "Removed", url: "https://rh-ai.apps.example-cluster.example.com/maas-portal/" } };
     w.observability = F.observabilityWorld("ready");
   },
+  // Usage logs not set up while MaaS is: the default tenant reports them unavailable, which is expected (a note, not a warning).
+  "env-maas-usage-logs-not-set-up": (w) => {
+    w.maas = { ...F.maasWorld("ready"), usageLogs: { state: "missing", tenantFound: true, captureUser: false,
+      message: "Not set up: MaaS calls are not logged, and the usage dashboards (RHOAI dashboard and MaaS portal) have no data. The Observability tab sets them up, as does MaaS's Set up with Also set up usage logs. As expected until they are set up, the default tenant reports: DSCI UsageLogsCollectorAvailable is not available (Monitoring default-monitoring: UsageLogsNotConfigured: Usage logs not configured in Monitoring CR). Logs-based usage views will not work until UsageLogsCollectorAvailable and PersesAvailable are True; DSCI PersesAvailable is not available (PersesNotConfigured: Perses not configured in Monitoring CR)." } };
+  },
   "env-maas-setup-usage-logs": (w) => {
     w.maas = { ...F.maasWorld("none"), usageLogs: { state: "missing", tenantFound: false, message: "Not set up: MaaS calls are not logged, and the usage dashboards (RHOAI dashboard and MaaS portal) have no data. The Observability tab sets them up, as does MaaS's Set up with Also set up usage logs." },
       portal: { on: false, managementState: "Removed", available: "False", message: "Submodule ManagementState is set to Removed" } };

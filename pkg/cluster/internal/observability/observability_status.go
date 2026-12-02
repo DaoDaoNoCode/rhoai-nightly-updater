@@ -560,7 +560,7 @@ func (v *view) conditionPart(pt types.MaaSPart, conds []string, what string) typ
 	case len(notConfigured) > 0 && len(waiting) == 0:
 		pt.State, pt.Message = "missing", fmt.Sprintf("Not deployed yet (%s report not configured). Once the DSCInitialization's monitoring fields are set, RHOAI's operator deploys %s.", strings.Join(notConfigured, ", "), what)
 	case len(waiting) > 0 || len(notConfigured) > 0:
-		pt.State, pt.Message = "waiting", "RHOAI's operator reports: "+strings.Join(append(waiting, notConfigured...), "; ")+"."
+		pt.State, pt.Message = "waiting", kube.Sentence("RHOAI's operator reports: "+strings.Join(append(waiting, notConfigured...), "; "))
 	default:
 		pt.State, pt.Message = "ready", fmt.Sprintf("%s: deployed (RHOAI's operator reports %s True).", kube.SentenceStart(what), strings.Join(conds, " and "))
 	}
@@ -575,7 +575,7 @@ func (v *view) stackPart() types.MaaSPart {
 		pt.Warning = "RHOAI's operator reports missing operators (MonitoringDependenciesReady False): " + kube.TruncateText(kube.FirstNonEmpty(cond.Message, cond.Reason), 300)
 	}
 	if cond, ok := v.mon.condition("COOVersionCompatible"); ok && cond.Status == "False" {
-		note := fmt.Sprintf("COOVersionCompatible is False (%s): %s", cond.Reason, kube.TruncateText(cond.Message, 300))
+		note := fmt.Sprintf("COOVersionCompatible is False (%s): %s", cond.Reason, kube.Sentence(kube.TruncateAtWord(cond.Message, 300)))
 		if cond.Reason == "VersionUnavailable" {
 			note += " RHOAI's operator could not read the operator's version yet and reads it again by itself; it does not stop the stack."
 		}
@@ -594,7 +594,7 @@ func (v *view) usageLogsPart(c *kube.Client) types.MaaSPart {
 		[]string{"UsageLogsLokiStackAvailable", "UsageLogsCollectorAvailable"}, "the usage-logs LokiStack and its collector")
 	if pt.State == "waiting" || pt.State == "unknown" {
 		if detail := lokiStacksDetail(c, v.ns); detail != "" {
-			pt.Message += " " + detail
+			pt.Message += " " + kube.Sentence(detail)
 		}
 	}
 	return pt

@@ -28,6 +28,37 @@ func TruncateText(s string, n int) string {
 	return s
 }
 
+// TruncateAtWord is TruncateText that cuts at the last whole word within n
+// characters (a single word longer than n is cut at n), so a message read
+// from the cluster is never cut mid-word.
+func TruncateAtWord(s string, n int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	cut := string(r[:n])
+	if r[n] != ' ' {
+		if i := strings.LastIndexAny(cut, " \t\n"); i > 0 {
+			cut = cut[:i]
+		}
+	}
+	return strings.TrimRight(cut, " \t\n,;:") + "..."
+}
+
+// Sentence returns s trimmed, ending as a sentence: a final period is added
+// unless it already ends with one, "!", "?" or a truncation's "...". Used
+// where this tool's own text follows a message read from the cluster
+// (RHOAI's condition messages often have no final period); s is otherwise
+// kept as written.
+func Sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.HasSuffix(s, ".") || strings.HasSuffix(s, "!") || strings.HasSuffix(s, "?") || strings.HasSuffix(s, "\u2026") {
+		return s
+	}
+	return s + "."
+}
+
 // NonEmpty returns s, or fallback when s is empty.
 func NonEmpty(s, fallback string) string {
 	if s == "" {
