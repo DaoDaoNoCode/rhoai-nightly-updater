@@ -54,6 +54,7 @@ func getComponents(c *Client, reads componentRegistryReads, includeLabels bool) 
 		installedOp        *components.InstalledOperator
 		installedOpErr     error
 		installedOpReadyCh = make(chan struct{})
+		moduleCauses       map[string]rhoai.DSCCondition
 	)
 	// The applications namespace is the DSCInitialization's; unknown, its
 	// Deployments are left out and the response says why.
@@ -74,6 +75,10 @@ func getComponents(c *Client, reads componentRegistryReads, includeLabels bool) 
 	run(func() { opPods, _ = components.PodsInNamespace(c, rhoai.SubNS) })
 	run(func() { resp.ConsoleURL = cachedConsoleURL(c) })
 	run(func() { snapshot, snapshotTime = components.ReadDeploymentSnapshot(c) })
+	// The component CRs' own conditions name a not-ready component's cause
+	// more precisely than its DataScienceCluster condition (a read error
+	// keeps what is read, or the DataScienceCluster's text).
+	run(func() { moduleCauses = components.ReadModuleCauses(c) })
 	run(func() {
 		defer close(installedOpReadyCh)
 		installedOp, installedOpErr = components.ReadInstalledOperator(c)
@@ -94,6 +99,7 @@ func getComponents(c *Client, reads componentRegistryReads, includeLabels bool) 
 		components.AddDSCComponents(resp, read.Object)
 	}
 	wg.Wait()
+	components.ApplyModuleCauses(resp, moduleCauses)
 
 	if installedOp != nil {
 		resp.OperatorVersion = installedOp.Version

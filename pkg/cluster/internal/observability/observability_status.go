@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/argo"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/features"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -246,31 +247,79 @@ func read(c *kube.Client) *view {
 			// refuses, and may be run again.
 			v.refuse(fmt.Sprintf("Cannot read RHOAI's Monitoring CR, so this tool cannot tell whether this RHOAI stores usage logs; nothing was changed: %v.%s", v.monErr, kube.TemplateHint(v.monErr)), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(v.monErr), "unavailable"))
 		} else {
-			v.usageLogsSupported()
+			v.usageLogsSupported(c)
 		}
 	}
 	return v
 }
 
-// usageLogsSupported refuses Set up when this RHOAI cannot store usage
-// logs as Set up would configure them: its Monitoring CR reports no usage
-// logs conditions (RHOAI's operator reports UsageLogs* in the releases
-// whose DSCInitialization has spec.monitoring.usageLogs), or the cluster
-// has no default StorageClass (the CRD's default for storageClassName is
-// gp3-csi, an AWS class).
-func (v *view) usageLogsSupported() {
+// usageLogsSupported refuses Set up when this RHOAI has no usage logs to
+// set up, or when that cannot be told. What RHOAI declares decides: the
+// DSCInitialization CRD's schema has spec.monitoring.usageLogs at the
+// version the DSCInitialization is read at (dsciSchemaHasUsageLogs). UsageLogs*
+// conditions on the Monitoring CR also count (RHOAI's operator reports them
+// only in releases that have the field); their absence says nothing, as a
+// Monitoring CR RHOAI's operator has not reconciled has no status at all
+// (live on RHOAI 3.7.0-ea.1 on a fresh cluster, before the monitoring's
+// operators were installed).
+func (v *view) usageLogsSupported(c *kube.Client) {
+	if v.mon.reports("UsageLogs") {
+		return
+	}
+	has, err := dsciSchemaHasUsageLogs(c, v.d.Version)
 	switch {
-	case v.mon == nil:
-		v.refuse("RHOAI's operator has not made the Monitoring CR yet, so this tool cannot tell whether this RHOAI stores usage logs. Nothing was changed.", "prerequisites")
-		return
-	case !v.mon.reports("UsageLogs"):
-		v.refuse("This RHOAI's monitoring reports no usage logs (its Monitoring CR has no UsageLogs conditions), so it has none to set up. Nothing was changed.", "unsupported")
-		return
+	case err != nil:
+		v.refuse(fmt.Sprintf("Cannot read the DSCInitialization's CRD, so this tool cannot tell whether this RHOAI stores usage logs; nothing was changed: %v.%s", err, kube.TemplateHint(err)), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "unavailable"))
+	case !has:
+		v.refuse(fmt.Sprintf("This RHOAI has no usage logs to set up: the DSCInitialization's schema (CRD %s, version %s) has no spec.monitoring.usageLogs. Nothing was changed.", dsciCRDName, v.d.Version), "unsupported")
 	}
 }
 
-// reports: the Monitoring CR has a condition whose type starts with prefix.
+// dsciCRDName is the DSCInitialization's CRD.
+const dsciCRDName = "dscinitializations." + rhoai.DSCIGroup
+
+// dsciSchemaHasUsageLogs reports whether the DSCInitialization CRD's
+// schema at version (served) has spec.monitoring.usageLogs. The CRD is
+// listed by name: the ServiceAccount may list CRDs, and gets only the
+// DataScienceCluster's. A CRD that is not there, or does not serve version,
+// is an error (the DSCInitialization was just read at it).
+func dsciSchemaHasUsageLogs(c *kube.Client, version string) (bool, error) {
+	var crds []struct {
+		Metadata kube.ObjectMeta `json:"metadata"`
+		Spec     struct {
+			Versions []struct {
+				Name   string `json:"name"`
+				Served bool   `json:"served"`
+				Schema struct {
+					OpenAPIV3Schema map[string]any `json:"openAPIV3Schema"`
+				} `json:"schema"`
+			} `json:"versions"`
+		} `json:"spec"`
+	}
+	if err := c.ListInto("/apis/apiextensions.k8s.io/v1/customresourcedefinitions?fieldSelector="+url.QueryEscape("metadata.name="+dsciCRDName), &crds); err != nil {
+		return false, fmt.Errorf("read CRD %s: %w", dsciCRDName, err)
+	}
+	for _, crd := range crds {
+		if crd.Metadata.Name != dsciCRDName {
+			continue
+		}
+		for _, ver := range crd.Spec.Versions {
+			if ver.Name == version && ver.Served {
+				monitoring := components.SchemaChild(components.SchemaChild(ver.Schema.OpenAPIV3Schema, "spec"), "monitoring")
+				return components.SchemaChild(monitoring, "usageLogs") != nil, nil
+			}
+		}
+		return false, fmt.Errorf("CRD %s does not serve version %s", dsciCRDName, version)
+	}
+	return false, fmt.Errorf("CRD %s is not on the cluster", dsciCRDName)
+}
+
+// reports: the Monitoring CR has a condition whose type starts with prefix
+// (false without a Monitoring CR).
 func (m *monitoringCR) reports(prefix string) bool {
+	if m == nil {
+		return false
+	}
 	for _, c := range m.Conditions {
 		if strings.HasPrefix(c.Type, prefix) {
 			return true
@@ -342,7 +391,7 @@ func GetStatus(c *kube.Client) (*types.ObservabilityStatus, error) {
 		out.Parts = append(out.Parts, types.MaaSPart{ID: "volumes", Title: "Disks", State: "unknown", Message: volErr.Error()})
 		out.Ready = false
 	}
-	out.SetupPlan = v.setupPlan()
+	out.SetupPlan = v.setupPlan(volumes)
 	if v.refusal != "" {
 		out.SetupBlockedReason = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v.refusal), "Nothing was changed."))
 	}
@@ -359,6 +408,13 @@ func (l *Left) pvcs() map[string]string {
 	return l.PVCs
 }
 
+func (l *Left) unproven() map[string]UnprovenDisk {
+	if l == nil {
+		return nil
+	}
+	return l.Unproven
+}
+
 func (l *Left) secrets() map[string]string {
 	if l == nil {
 		return nil
@@ -366,8 +422,36 @@ func (l *Left) secrets() map[string]string {
 	return l.Secrets
 }
 
+// lateDisks are the stack's disks made after the record's mark that it
+// does not name (by name and UID), while the record still describes the
+// cluster: provable are those a later Set up checks and records when it
+// proves them the stack's (recordLeft, late), unprovable the others
+// (Prometheus's, and those a later Set up checked and could not prove, with
+// the UID it checked: Left.Unproven). Only the volumes already listed are
+// used: the proof's reads are Set up's, with the signed-in user's token.
+func (v *view) lateDisks(volumes []volume) (provable, unprovable []string) {
+	if !v.recOK || v.rec.Before == nil || v.rec.Restored || len(changedSince(v.rec, v.d)) > 0 {
+		return nil, nil
+	}
+	for _, vol := range volumes {
+		if uid, ok := v.rec.Left.pvcs()[vol.Meta.Name]; ok && uid == vol.Meta.UID {
+			continue
+		}
+		if !leftover(vol.Meta, v.rec.Before.PVCs, v.rec.At) || !stackPVC(vol.Meta) {
+			continue
+		}
+		checked := v.rec.Left.unproven()[vol.Meta.Name].UID == vol.Meta.UID
+		if lateProvable(vol.Meta.Name) && vol.Meta.DeletionTimestamp == "" && !checked {
+			provable = append(provable, vol.Meta.Name)
+		} else {
+			unprovable = append(unprovable, vol.Meta.Name)
+		}
+	}
+	return provable, unprovable
+}
+
 // setupPlan lists every change Set up would make now.
-func (v *view) setupPlan() []string {
+func (v *view) setupPlan(volumes []volume) []string {
 	if !v.dsciOK || v.external {
 		return nil
 	}
@@ -393,6 +477,9 @@ func (v *view) setupPlan() []string {
 		// A setup of this tool that stopped waiting (or before the fields):
 		// Set up again checks the storage and waits again.
 		plan = append(plan, "Check the usage-logs storage, then wait again until RHOAI's operator reports the monitoring stack, Perses, the usage-logs LokiStack and collector available (the last Set up stopped before they were)")
+	}
+	if late, _ := v.lateDisks(volumes); len(late) > 0 && !v.addMetrics && !v.addUsageLogs {
+		plan = append(plan, fmt.Sprintf("Check and record %d %s the stack made after the last Set up ended (%s), so Clean up deletes %s", len(late), kube.Verb(len(late), "disk", "disks"), strings.Join(late, ", "), kube.Verb(len(late), "it", "them")))
 	}
 	return plan
 }
@@ -436,6 +523,23 @@ func (v *view) cleanupPlan(volumes []volume) (plan, kept []string, blocked strin
 	kept = append(kept, "The Cluster Observability Operator, Red Hat build of OpenTelemetry, Loki Operator and cert-manager: left in place, as other features and admins share them")
 	if v.rec.Left == nil {
 		kept = append(kept, "Disks and Secrets the stack made that this tool did not record (its setup did not reach the end): listed with the commands that delete them")
+	}
+	provable, unprovable := v.lateDisks(volumes)
+	if len(provable) > 0 {
+		kept = append(kept, strings.Join(provable, ", ")+": made after Set up's run ended and not recorded; Set up again first to have Clean up delete them")
+	}
+	if len(unprovable) > 0 {
+		var why []string
+		for _, name := range unprovable {
+			if u, ok := v.rec.Left.unproven()[name]; ok {
+				why = append(why, name+": "+u.Reason)
+			}
+		}
+		checked := ""
+		if len(why) > 0 {
+			checked = " (Set up checked: " + strings.Join(why, "; ") + ")"
+		}
+		kept = append(kept, fmt.Sprintf("%s: made after Set up's run ended and not recorded, and nothing this tool reads ties them to the stack%s; a cluster-admin deletes them once nothing needs them: oc delete pvc -n %s %s", strings.Join(unprovable, ", "), checked, kube.ShellQuote(v.ns), strings.Join(unprovable, " ")))
 	}
 	if changed := changedSince(v.rec, v.d); len(changed) > 0 && !v.rec.Restored {
 		blocked = fmt.Sprintf("spec.monitoring.%s in DSCInitialization %s changed since this tool's setup, so Clean up leaves it: put back what this tool set, or remove the fields and annotation %s yourself.", strings.Join(changed, " and spec.monitoring."), v.d.Meta.Name, RecordAnnotation)
@@ -541,6 +645,14 @@ func (v *view) conditionPart(pt types.MaaSPart, conds []string, what string) typ
 		pt.State, pt.Message = "missing", "RHOAI's operator has not made the Monitoring CR yet."
 		return pt
 	}
+	if len(v.mon.Conditions) == 0 {
+		// Not reconciled yet: the CR reports nothing, not "not configured".
+		pt.State, pt.Message = "waiting", fmt.Sprintf("Monitoring CR %s has no status yet: RHOAI's operator has reported nothing on it.", v.mon.Name)
+		if v.addMetrics || v.addUsageLogs {
+			pt.State, pt.Message = "missing", fmt.Sprintf("Not deployed: Monitoring CR %s has no status yet (RHOAI's operator has reported nothing on it). Set up adds the DSCInitialization's missing monitoring fields, from which RHOAI's operator deploys %s.", v.mon.Name, what)
+		}
+		return pt
+	}
 	var waiting, notConfigured []string
 	for _, t := range conds {
 		cond, ok := v.mon.condition(t)
@@ -560,7 +672,7 @@ func (v *view) conditionPart(pt types.MaaSPart, conds []string, what string) typ
 	case len(notConfigured) > 0 && len(waiting) == 0:
 		pt.State, pt.Message = "missing", fmt.Sprintf("Not deployed yet (%s report not configured). Once the DSCInitialization's monitoring fields are set, RHOAI's operator deploys %s.", strings.Join(notConfigured, ", "), what)
 	case len(waiting) > 0 || len(notConfigured) > 0:
-		pt.State, pt.Message = "waiting", "RHOAI's operator reports: "+strings.Join(append(waiting, notConfigured...), "; ")+"."
+		pt.State, pt.Message = "waiting", kube.Sentence("RHOAI's operator reports: "+strings.Join(append(waiting, notConfigured...), "; "))
 	default:
 		pt.State, pt.Message = "ready", fmt.Sprintf("%s: deployed (RHOAI's operator reports %s True).", kube.SentenceStart(what), strings.Join(conds, " and "))
 	}
@@ -575,7 +687,7 @@ func (v *view) stackPart() types.MaaSPart {
 		pt.Warning = "RHOAI's operator reports missing operators (MonitoringDependenciesReady False): " + kube.TruncateText(kube.FirstNonEmpty(cond.Message, cond.Reason), 300)
 	}
 	if cond, ok := v.mon.condition("COOVersionCompatible"); ok && cond.Status == "False" {
-		note := fmt.Sprintf("COOVersionCompatible is False (%s): %s", cond.Reason, kube.TruncateText(cond.Message, 300))
+		note := fmt.Sprintf("COOVersionCompatible is False (%s): %s", cond.Reason, kube.Sentence(kube.TruncateAtWord(cond.Message, 300)))
 		if cond.Reason == "VersionUnavailable" {
 			note += " RHOAI's operator could not read the operator's version yet and reads it again by itself; it does not stop the stack."
 		}
@@ -594,7 +706,7 @@ func (v *view) usageLogsPart(c *kube.Client) types.MaaSPart {
 		[]string{"UsageLogsLokiStackAvailable", "UsageLogsCollectorAvailable"}, "the usage-logs LokiStack and its collector")
 	if pt.State == "waiting" || pt.State == "unknown" {
 		if detail := lokiStacksDetail(c, v.ns); detail != "" {
-			pt.Message += " " + detail
+			pt.Message += " " + kube.Sentence(detail)
 		}
 	}
 	return pt

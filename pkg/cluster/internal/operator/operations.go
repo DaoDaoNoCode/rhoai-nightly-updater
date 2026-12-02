@@ -25,8 +25,9 @@ import (
 
 // DetectNightlyChannel queries the nightly catalog's packagemanifest and picks
 // the best channel for the given FBC image. It filters channels to the target
-// major.minor (extracted from the image tag), excludes lifecycle channels
-// (eus-*, support-required-upgrade-*), and picks the highest version with a
+// major.minor (extracted from the image tag), preferring the tag's EA number
+// when some channel heads have it (registry.ReleaseMatches), excludes lifecycle
+// channels (eus-*, support-required-upgrade-*), and picks the highest version with a
 // deterministic tiebreaker: stable-M.x > stable-M.N > beta > fast > other.
 func DetectNightlyChannel(c *kube.Client, imageRef string) (string, error) {
 	channels, err := catalog.Channels(c, rhoai.CatalogName)

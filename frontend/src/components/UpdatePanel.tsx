@@ -61,8 +61,9 @@ import {
   type OperatorOperationOptions,
 } from "../services/api";
 import { describeError, describeQuayError, describeQuayText } from "../errors";
-import { useClusterStatus, useOperation } from "../state/AppState";
-import { useDashboardOverride, useGitOpsProfile, useMutationBlocker, useVersion } from "../state/AppInfo";
+import { useClusterStatus } from "../state/AppState";
+import { isFirstInstall as isFirstInstallOf } from "../state/operation";
+import { useDashboardOverride, useGitOpsProfile, useMutationBlock, useMutationBlocker, useVersion } from "../state/AppInfo";
 import { GITOPS_PROFILE_UNMANAGED_CATALOG, gitOpsPolicyProblem } from "../profile";
 import { GITOPS_UPDATE_STEPS, STEP_SETS } from "../operationSteps";
 import { catalogImageSetter, catalogManaged, catalogManagedByACM, catalogSpecFrom, gitOpsInstallState, gitOpsInstallWaitReason, operatorGitOpsApp, operatorManaged } from "../gitops";
@@ -107,7 +108,7 @@ export const UpdateConfirmModal: React.FC<UpdateConfirmModalProps> = ({ target, 
   const verifyAbort = useRef<AbortController | null>(null);
   useEffect(() => () => verifyAbort.current?.abort(), []);
 
-  const isFirstInstall = !status?.csv.phase || status.csv.phase === "Not Found";
+  const isFirstInstall = isFirstInstallOf(status);
   const csvFailed = status?.csv.phase === "Failed";
   const gitOpsApp = operatorGitOpsApp(status);
   const managed = operatorManaged(status);
@@ -291,10 +292,10 @@ const PREFLIGHT_ICONS: Record<Preflight["state"], React.ReactNode> = {
 };
 
 export const UpdatePanel: React.FC<UpdatePanelProps> = ({ status, latest, onRequestUpdate }) => {
-  const operation = useOperation();
   // The gitops profile updates only while its admission policy is in place.
   const policyProblem = gitOpsPolicyProblem(useVersion());
-  const blocker = useMutationBlocker() ?? policyProblem;
+  const block = useMutationBlock();
+  const blocker = block?.reason ?? policyProblem;
   const { override } = useDashboardOverride();
   const gitOpsProfile = useGitOpsProfile();
 
@@ -311,7 +312,7 @@ export const UpdatePanel: React.FC<UpdatePanelProps> = ({ status, latest, onRequ
   useEffect(() => () => fetchLatestAbortRef.current?.abort(), []);
 
   const prerequisitesMet = prerequisitesReady(status, gitOpsProfile);
-  const isFirstInstall = !status?.csv.phase || status.csv.phase === "Not Found";
+  const isFirstInstall = isFirstInstallOf(status);
   // Under Argo CD (or an ACM policy), Git sets the catalog image and Update
   // installs the build the catalog serves: the image is not a choice here.
   const imageSetter = catalogImageSetter(status);
@@ -369,11 +370,16 @@ export const UpdatePanel: React.FC<UpdatePanelProps> = ({ status, latest, onRequ
       items.push({ label: `OLM is installing the build Git set${status.installPlan ? ` (InstallPlan ${status.installPlan.name} is ${status.installPlan.phase})` : ""}`, state: "warn" });
     }
     if (override?.active) items.push({ label: "A Dashboard Dev session is active; the update will offer to revert it", state: "info" });
-    // The backend's view (any tab, any user), not only this tab's state.
-    const busy = operation.server.inProgress || operation.running || operation.state.reconcile.active;
-    items.push(busy && blocker ? { label: blocker, state: "fail" } : { label: "No other operation is running", state: "pass" });
+    // Any tab's or user's operation (the backend's view), this tab's
+    // Environment run, or OLM still installing: a note, since the form
+    // works again once it ends; its progress (the progress card or the
+    // banner) is above this card. A reason that is not a running operation
+    // (permissions, the session) blocks.
+    if (block?.running) items.push({ label: `${block.running}. Its progress is shown above; you can start another once it finishes.`, state: "info" });
+    else if (block) items.push({ label: block.reason, state: "fail" });
+    else items.push({ label: "No other operation is running", state: "pass" });
     return items;
-  }, [status, override, blocker, gitOpsState, gitOpsProfile, operation.server.inProgress, operation.running, operation.state.reconcile.active]);
+  }, [status, override, block, gitOpsState, gitOpsProfile]);
 
   const disabledReason = blocker
     ?? (!prerequisitesMet ? SETUP_FIRST_REASON : null)

@@ -22,7 +22,8 @@ func obsSetUp(t *testing.T, oc *obsCluster) {
 }
 
 // A second Set up records nothing new, even an object that looks like the
-// stack's: only the run that added the fields records.
+// stack's: a later run records only what it proves the stack's
+// (observability_late_disks_test.go).
 func TestObservability_ALaterSetUpRecordsNothing(t *testing.T) {
 	oc := newObsCluster(t, true)
 	obsSetUp(t, oc)

@@ -454,8 +454,9 @@ func ParseFBCContent(content []byte, targetTag string) ([]FBCRelatedImage, strin
 		return nil, ""
 	}
 
-	// Match bundle to the tag version. Tag "rhoai-3.5-ea.2" → match "rhods-operator.3.5*-ea.2"
-	// Tag "rhoai-3.4" → match "rhods-operator.3.4.*" (highest patch)
+	// Match bundle to the tag's release. Tag "rhoai-3.5-ea.2" → "rhods-operator.3.5*-ea.2"
+	// when the catalog has one, else the highest 3.5 bundle; tag "rhoai-3.4" →
+	// the highest GA "rhods-operator.3.4.*", else the highest 3.4 bundle.
 	best := FindMatchingBundle(bundles, targetTag)
 	if best == nil {
 		best = highestBundle(bundles)
@@ -560,20 +561,23 @@ func highestBundle(bundles []FBCBundle) *FBCBundle {
 	return best
 }
 
+// FindMatchingBundle returns the highest bundle of the release tag names
+// (ReleaseMatches), or nil when the catalog has none.
 func FindMatchingBundle(bundles []FBCBundle, tag string) *FBCBundle {
 	target, ok := ParseTag(tag)
 	if !ok {
 		return nil
 	}
+	candidates := make([]*FBCBundle, len(bundles))
+	for i := range bundles {
+		candidates[i] = &bundles[i]
+	}
 	var best *FBCBundle
 	var bestVersion Tag
-	for i := range bundles {
-		version, ok := ParseCSVVersion(bundles[i].Name)
-		if !ok || version.Major != target.Major || version.Minor != target.Minor || version.EA != target.EA {
-			continue
-		}
+	for _, b := range ReleaseMatches(target, candidates, func(b *FBCBundle) (Tag, bool) { return ParseCSVVersion(b.Name) }) {
+		version, _ := ParseCSVVersion(b.Name)
 		if best == nil || CompareTags(version, bestVersion) > 0 {
-			best = &bundles[i]
+			best = b
 			bestVersion = version
 		}
 	}

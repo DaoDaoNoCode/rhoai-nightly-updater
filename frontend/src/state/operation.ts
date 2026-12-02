@@ -1,6 +1,6 @@
 import type { ServerOperation, UpdateStep } from "../types";
 import type { StreamDetachReason } from "../services/api";
-import { OPERATION_NAMES, operationKindForServerType, reconcileKindFor, type OperationKind, type ReconcileKind } from "../operationSteps";
+import { OPERATION_NAMES, PIPELINE_TITLES, operationKindForServerType, reconcileKindFor, type OperationKind, type ReconcileKind } from "../operationSteps";
 import { sameData } from "../utils";
 
 /**
@@ -45,6 +45,13 @@ export interface OperationRun {
   pod?: string;
   /** statusFingerprint of the operator when this tab started the run. */
   baseline?: string;
+  /**
+   * An update this tab started on a cluster with no operator installed
+   * (isFirstInstall then): it installs. Undefined while not known (no status
+   * yet when it started: the first status read sets it, once), and for runs
+   * taken over from the server, whose record does not say.
+   */
+  firstInstall?: boolean;
 }
 
 /**
@@ -95,8 +102,9 @@ export interface ServerResult {
 }
 
 export type OperationAction =
-  | { type: "start"; id: number; kind: OperationKind; source: OperationSource; now: number; serverId?: string; steps?: UpdateStep[]; detail?: string; user?: string; pod?: string; baseline?: string }
+  | { type: "start"; id: number; kind: OperationKind; source: OperationSource; now: number; serverId?: string; steps?: UpdateStep[]; detail?: string; user?: string; pod?: string; baseline?: string; firstInstall?: boolean }
   | { type: "step"; id: number; step: UpdateStep }
+  | { type: "resolveFirstInstall"; id: number; firstInstall: boolean }
   | { type: "end"; id: number; outcome: OperationOutcome; now: number }
   /** The backend id of a run this tab streams, learned while its stream held the lock. */
   | { type: "bindServerId"; id: number; serverId: string }
@@ -130,6 +138,21 @@ export function initialOperationState(reconcile: Partial<ReconcileState> = {}): 
 
 export function isRunning(run: OperationRun | null): run is OperationRun & { outcome?: undefined } {
   return !!run && !run.outcome;
+}
+
+/** No RHOAI operator is installed (no CSV), so an update installs it: the Update page's "Install this build". */
+export function isFirstInstall(status: { csv: { phase?: string } } | null | undefined): boolean {
+  return !status?.csv.phase || status.csv.phase === "Not Found";
+}
+
+/** The run's name for status messages ("Update"; "Install" for an update that installs the operator first). */
+export function operationName(run: Pick<OperationRun, "kind" | "firstInstall">): string {
+  return run.kind === "update" && run.firstInstall ? "Install" : OPERATION_NAMES[run.kind];
+}
+
+/** The run's title on its progress card ("Update"; "Install" for an update that installs the operator first). */
+export function pipelineTitle(run: Pick<OperationRun, "kind" | "firstInstall">): string {
+  return run.kind === "update" && run.firstInstall ? "Install" : PIPELINE_TITLES[run.kind];
 }
 
 /**
@@ -180,6 +203,7 @@ export function operationReducer(state: OperationState, action: OperationAction)
           user: action.user,
           pod: action.pod,
           baseline: action.baseline,
+          ...(action.firstInstall !== undefined ? { firstInstall: action.firstInstall } : {}),
         },
         // A new run supersedes the previous run's tracking and result.
         reconcile: { ...IDLE_RECONCILE, kind: state.reconcile.kind },
@@ -191,6 +215,12 @@ export function operationReducer(state: OperationState, action: OperationAction)
       // A poll repeats the server's steps: an unchanged one changes nothing.
       if (run.steps.some((s) => s.step === action.step.step && sameData(s, action.step))) return state;
       return { ...state, run: { ...run, steps: mergeStep(run.steps, action.step) } };
+    }
+    case "resolveFirstInstall": {
+      // Set once: a CSV that appears while the run installs does not rename it.
+      const run = state.run;
+      if (!run || run.id !== action.id || run.kind !== "update" || run.source !== "stream" || run.firstInstall !== undefined) return state;
+      return { ...state, run: { ...run, firstInstall: action.firstInstall } };
     }
     case "bindServerId": {
       const run = state.run;
@@ -237,14 +267,14 @@ export function operationReducer(state: OperationState, action: OperationAction)
         // show a failed run, never a finished rollout.
         let failedRun: OperationRun | null = run;
         if (run && run.outcome?.status === "detached") {
-          failedRun = { ...run, outcome: { status: "failed", message: action.result.message || `${OPERATION_NAMES[run.kind]} failed.`, rejected: false } };
+          failedRun = { ...run, outcome: { status: "failed", message: action.result.message || `${operationName(run)} failed.`, rejected: false } };
         } else if (!run || run.outcome) {
           // No run of this operation in this tab (the page was reloaded while
           // it ran): show the failure from the server's record instead of
           // silently dropping the card (R7 M1).
           const kind = (action.result.type ? operationKindForServerType(action.result.type, action.result.target) : null)
             ?? (r.kind === "reinstall" ? "reinstall_nightly" : r.kind);
-          const said = action.result.message || `${OPERATION_NAMES[kind]} failed.`;
+          const said = action.result.message || `${operationName({ kind })} failed.`;
           const message = `${said}${/[.!?]$/.test(said) ? "" : "."} See the activity log for details.`;
           failedRun = {
             id: -action.now, kind, source: "server", startedAt: r.startTime || action.now, steps: [], endedAt: action.now,

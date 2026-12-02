@@ -86,7 +86,7 @@ for job in "${JOBS[@]}"; do
   curl -fsS -X POST "http://127.0.0.1:$PORT/__docs/job?name=$job&out=$RAW&contrast=$CONTRAST" >/dev/null
   out=$(playwright-cli -s="$SESSION" run-code --filename="$WORK/capture.js" 2>&1)
   if ! grep -q "\"$job: done\"" <<<"$out"; then
-    echo "$out" | head -30 >&2
+    printf '%s\n' "$out" | sed -n '1,30p' >&2
     echo "ERROR: job $job failed" >&2
     exit 1
   fi

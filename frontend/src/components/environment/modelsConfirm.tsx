@@ -6,25 +6,38 @@ import { exposureWords } from "./ExposureChooser";
 import { GATEWAY, GATEWAY_NS } from "./GatewayPart";
 import { modelNeeds } from "./ModelPicker";
 import { tokenSA } from "./modelCommands";
+import type { GoalRunStepInfo } from "./useGoalRun";
 
-/** The steps a Models operation streams, in its order (pkg/cluster RunModels). */
-export function modelsSteps(p: ModelsPending): { id: string; title: string }[] {
+/**
+ * The steps a Models operation streams, in its order (pkg/cluster RunModels).
+ * A setup over a model of the status keeps how that model is reached
+ * (pkg/cluster planModelExposure), so its exposure is the model's, not the
+ * request's; reached through MaaS, it is published only when its
+ * publication is missing, so that step shows once the operation reports it.
+ * It is optional for every setup over an existing model (again, the
+ * released image), so a stale status neither drops it nor leaves it
+ * pending; so is a Delete's unpublish, which the backend decides.
+ */
+export function modelsSteps(p: ModelsPending, status: ResourcesStatus | null = null): GoalRunStepInfo[] {
   switch (p.kind) {
-    case "setup-models":
+    case "setup-models": {
+      const existing = p.project ? modelIn(status, p.project, p.model) : undefined;
+      const exposure = existing?.exposure ?? p.exposure;
       return [
         { id: "check", title: "Check what every part needs" },
         ...(p.gateway ? [{ id: "gateway", title: "Create the inference gateway" }, { id: "gateway-ready", title: "Wait for the gateway and its load balancer" }] : []),
         ...(p.project ? [{ id: "model", title: p.releasedImage ? `Switch ${p.model} in ${p.project} to the released image` : p.again ? `Set up ${p.model} in ${p.project} again` : `Create ${p.model} in ${p.project}` }, { id: "model-ready", title: "Wait until the model runs" }] : []),
-        ...(p.project && p.exposure === "maas" ? [{ id: "publish", title: "Publish it to MaaS" }] : []),
+        ...(p.project && exposure === "maas" ? [{ id: "publish", title: "Publish it to MaaS", ...(p.again || p.releasedImage || existing ? { optional: true } : {}) }] : []),
         ...(p.project ? [{ id: "callable", title: "Check that it can be called" }] : []),
       ];
+    }
     case "check-model":
       return [{ id: "callable", title: `Call ${p.model} in ${p.project} once` }];
     case "disallow-gateway-project":
       return [{ id: "check", title: "Check that no model there uses the gateway" }, { id: "gateway", title: `Take ${p.project} off the gateway's projects` }];
     case "teardown-model":
       return [
-        ...(p.unpublish ? [{ id: "unpublish", title: `Unpublish ${p.model} from MaaS` }] : []),
+        { id: "unpublish", title: `Unpublish ${p.model} from MaaS`, optional: true },
         { id: "model", title: `Delete ${p.model} in ${p.project}` },
       ];
     case "teardown-gateway":
@@ -74,14 +87,14 @@ export function modelsConfirm(pending: Pending, status: ResourcesStatus | null):
       const c = catalogModel(status, name);
       const short = shortModelName(status, name);
       const reason = status?.models?.imagePlanReason;
+      const existing = project ? modelIn(status, project, name) : undefined;
       if (releasedImage && project) {
         return {
           title: `Use the newest released Red Hat image for ${short} in ${project}?`, confirm: "Use the released image", runTitle: `Use the released image for ${short} in ${project}`,
-          summary: <Content component="p">The model restarts on the newest released Red Hat vLLM CPU image, looked up in Red Hat&apos;s container catalog and pinned by digest. It takes 3 to 5 minutes.</Content>,
+          summary: <Content component="p">The model restarts on the newest released Red Hat vLLM CPU image, looked up in Red Hat&apos;s container catalog and pinned by digest. It takes 3 to 5 minutes.{existing?.exposure === "maas" ? " It is reached through MaaS only: it stays published, and is published again when its publication is missing." : ""}</Content>,
           changes: [<>LLMInferenceService <code>{name}</code> in <code>{project}</code>: the main container&apos;s image is set to that image, and its version is recorded on the model. Nothing else changes.</>],
         };
       }
-      const existing = project ? modelIn(status, project, name) : undefined;
       if (pending.again && project && existing) {
         // The live options against the catalog's: the one difference the status reports.
         const live = existing.vllmArgs;

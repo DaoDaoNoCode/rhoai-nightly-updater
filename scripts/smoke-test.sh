@@ -37,14 +37,17 @@ expect() { # expect <label> <actual> <wanted>
 }
 
 [[ -f "$TEMPLATE" ]] || { echo "Template not found: $TEMPLATE"; exit 2; }
-# Values from the template
-T_ROUTE_TIMEOUT=$(sed -n 's/^ *haproxy.router.openshift.io\/timeout: *//p' "$TEMPLATE" | head -1)
-T_UPSTREAM_TIMEOUT=$(sed -n 's/^ *- --upstream-timeout=//p' "$TEMPLATE" | head -1)
-T_COOKIE_EXPIRE=$(sed -n 's/^ *- --cookie-expire=//p' "$TEMPLATE" | head -1)
-T_STRATEGY=$(sed -n '/^ *strategy:/,/type:/s/^ *type: *//p' "$TEMPLATE" | head -1)
-T_GRACE=$(sed -n 's/^ *terminationGracePeriodSeconds: *//p' "$TEMPLATE" | head -1)
-T_REVISION=$(sed -n '/name: TEMPLATE_REVISION/{n;s/^ *value: *"\{0,1\}\([^"]*\)"\{0,1\}/\1/p;}' "$TEMPLATE" | head -1)
-T_METRICS_PORT=$(sed -n '/name: METRICS_PORT/{n;s/^ *value: *"\{0,1\}\([^"]*\)"\{0,1\}/\1/p;}' "$TEMPLATE" | head -1)
+# Values from the template. Every reader in a pipeline reads its input to the
+# end (sed -n 1p, not head -1; [[ ]] on the output, not grep -q): one that
+# stops early kills the command writing into it with SIGPIPE, which pipefail
+# makes the pipeline's failure.
+T_ROUTE_TIMEOUT=$(sed -n 's/^ *haproxy.router.openshift.io\/timeout: *//p' "$TEMPLATE" | sed -n 1p)
+T_UPSTREAM_TIMEOUT=$(sed -n 's/^ *- --upstream-timeout=//p' "$TEMPLATE" | sed -n 1p)
+T_COOKIE_EXPIRE=$(sed -n 's/^ *- --cookie-expire=//p' "$TEMPLATE" | sed -n 1p)
+T_STRATEGY=$(sed -n '/^ *strategy:/,/type:/s/^ *type: *//p' "$TEMPLATE" | sed -n 1p)
+T_GRACE=$(sed -n 's/^ *terminationGracePeriodSeconds: *//p' "$TEMPLATE" | sed -n 1p)
+T_REVISION=$(sed -n '/name: TEMPLATE_REVISION/{n;s/^ *value: *"\{0,1\}\([^"]*\)"\{0,1\}/\1/p;}' "$TEMPLATE" | sed -n 1p)
+T_METRICS_PORT=$(sed -n '/name: METRICS_PORT/{n;s/^ *value: *"\{0,1\}\([^"]*\)"\{0,1\}/\1/p;}' "$TEMPLATE" | sed -n 1p)
 
 echo "=== RHOAI Nightly Updater Smoke Test ==="
 echo "Namespace: $NS  App: $APP"
@@ -74,7 +77,7 @@ echo "  Image: ${IMAGE_ID##*@}"
 VERSION_JSON=$(oc exec -n "$NS" "deploy/$APP" -c app -- curl -sf "http://127.0.0.1:${T_METRICS_PORT}/api/version" 2>/dev/null || true)
 if [[ -n "$VERSION_JSON" ]]; then
   echo "  Build: $VERSION_JSON"
-  if echo "$VERSION_JSON" | grep -q '"templateOutdated":false'; then
+  if [[ "$VERSION_JSON" == *'"templateOutdated":false'* ]]; then
     pass "App reports a current template"
   else
     fail "App reports an outdated template; run 'make upgrade'"
@@ -105,7 +108,7 @@ for flag in "--upstream-timeout=$T_UPSTREAM_TIMEOUT" "--cookie-expire=$T_COOKIE_
   if [[ "$OAUTH_ARGS" == *"$flag"* ]]; then pass "oauth-proxy $flag"; else fail "oauth-proxy missing $flag"; fi
 done
 if [[ "$OAUTH_ARGS" == *"--cookie-secret=\$(COOKIE_SECRET)"* ]]; then fail "cookie secret still in the Deployment env"; fi
-if jp secret "$APP-proxy" -n "$NS" -o name | grep -q .; then pass "Secret $APP-proxy exists"; else fail "Secret $APP-proxy missing (make upgrade creates it)"; fi
+if [[ -n "$(jp secret "$APP-proxy" -n "$NS" -o name)" ]]; then pass "Secret $APP-proxy exists"; else fail "Secret $APP-proxy missing (make upgrade creates it)"; fi
 PROXY_PROBE=$(jp "${DEPLOY_JSON_ARGS[@]}" -o jsonpath='{.spec.template.spec.containers[?(@.name=="oauth-proxy")].readinessProbe.httpGet.path}')
 expect "oauth-proxy readiness probe" "$PROXY_PROBE" "/oauth/healthz"
 APP_PROBE=$(jp "${DEPLOY_JSON_ARGS[@]}" -o jsonpath='{.spec.template.spec.containers[?(@.name=="app")].readinessProbe.httpGet.port}')
@@ -114,10 +117,10 @@ expect "App readiness probe port" "$APP_PROBE" "$T_METRICS_PORT"
 # 4. RBAC
 echo ""
 echo "4. RBAC"
-if jp clusterrole "$INSTANCE" -o name | grep -q .; then pass "ClusterRole $INSTANCE"; else fail "ClusterRole $INSTANCE missing"; fi
-if jp clusterrolebinding "$INSTANCE" -o name | grep -q .; then pass "ClusterRoleBinding $INSTANCE"; else fail "ClusterRoleBinding $INSTANCE missing"; fi
+if [[ -n "$(jp clusterrole "$INSTANCE" -o name)" ]]; then pass "ClusterRole $INSTANCE"; else fail "ClusterRole $INSTANCE missing"; fi
+if [[ -n "$(jp clusterrolebinding "$INSTANCE" -o name)" ]]; then pass "ClusterRoleBinding $INSTANCE"; else fail "ClusterRoleBinding $INSTANCE missing"; fi
 for ns in kube-system openshift-marketplace; do
-  if jp rolebinding "$INSTANCE" -n "$ns" -o name | grep -q .; then pass "RoleBinding in $ns"; else fail "RoleBinding in $ns missing"; fi
+  if [[ -n "$(jp rolebinding "$INSTANCE" -n "$ns" -o name)" ]]; then pass "RoleBinding in $ns"; else fail "RoleBinding in $ns missing"; fi
 done
 LEGACY=$(jp clusterrolebinding "$APP" -o jsonpath='{.subjects[0].namespace}')
 if [[ "$LEGACY" == "$NS" ]]; then fail "Legacy ClusterRoleBinding $APP still bound to $NS (make upgrade removes it)"; else pass "No legacy ClusterRoleBinding for $NS"; fi
@@ -135,9 +138,9 @@ expect "NetworkPolicy ports" "$NP_PORTS" "8443 $T_METRICS_PORT"
 # 6. Monitoring
 echo ""
 echo "6. Monitoring"
-if jp servicemonitor "$APP" -n "$NS" -o name | grep -q .; then pass "ServiceMonitor exists"; else fail "ServiceMonitor missing"; fi
-if jp prometheusrule "$APP" -n "$NS" -o name | grep -q .; then pass "PrometheusRule exists"; else fail "PrometheusRule missing"; fi
-if jp pods -n openshift-user-workload-monitoring -o name | grep -q prometheus; then
+if [[ -n "$(jp servicemonitor "$APP" -n "$NS" -o name)" ]]; then pass "ServiceMonitor exists"; else fail "ServiceMonitor missing"; fi
+if [[ -n "$(jp prometheusrule "$APP" -n "$NS" -o name)" ]]; then pass "PrometheusRule exists"; else fail "PrometheusRule missing"; fi
+if [[ "$(jp pods -n openshift-user-workload-monitoring -o name)" == *prometheus* ]]; then
   pass "User workload monitoring is running"
 else
   warn "User workload monitoring is not enabled: metrics are not scraped and alerts never fire"

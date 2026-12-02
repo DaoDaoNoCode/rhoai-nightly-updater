@@ -736,6 +736,127 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Observability Clean up left behind disks the stack made after Set up
+  ended.** Set up recorded the stack's disks only in the run that added the
+  monitoring fields. When that run stopped waiting at 8 minutes and the
+  stack finished later, a disk it made then (live: Perses's 1Gi
+  `storage-data-science-perses-0`, 18 minutes after Set up's change) was
+  never recorded: the tab showed it Kept, and Clean up left it. The tab now
+  names such disks and offers Set up again, which records each one it proves
+  the stack made: its StatefulSet, read by name, makes that disk, and its
+  owners (Perses or the usage-logs LokiStack) lead to RHOAI's Monitoring CR,
+  all made after this tool's change. A disk it cannot prove, such as
+  Prometheus's, stays Kept, the run's logs say why, and Clean up lists it
+  with the command that deletes it. A disk made again under a recorded name
+  is now recorded again (the record compared counts, not names and UIDs).
+  Set up again also records each disk it checked and could not prove, with
+  its UID and the reason, so the tab stops offering Set up for it.
+- **Observability Clean up stopped after 3 minutes and asked to run again,
+  while RHOAI takes 20 to 30 minutes to remove Perses and the collectors.**
+  Once Clean up removed the monitoring fields, RHOAI 3.7 deleted the
+  MonitoringStack and the LokiStack at once, but kept Perses and both
+  OpenTelemetryCollectors for 18 to 34 minutes, reporting them not
+  configured. Clean up waited 3 minutes for them, stopped, and deleted none
+  of the disks it recorded; Clean up again within that time did the same.
+  It no longer waits for a stack object when the DSCInitialization no longer
+  asks for its part, RHOAI's Monitoring CR reports that part not configured
+  for its latest spec, and the object is not being deleted. It then deletes
+  the recorded disks and Secrets no pod uses, and ends "Partly done": it
+  names what RHOAI still runs, the disks a pod still uses (and certificate
+  Secrets cert-manager would issue again), says RHOAI removes them later,
+  and gives the `oc delete` commands that finish it now; Clean up again
+  then deletes the rest. This tool never deletes RHOAI's objects itself,
+  and the usage-logs LokiStack on this tool's Secret is always waited for.
+- **install.sh stopped without a message on Linux** (seen on Fedora 45 with
+  jq 1.8) right after resolving the image: it printed "Resolved ... to
+  ...@sha256:..." and ended, changing nothing, typically with exit status
+  141 (where SIGPIPE is ignored, jq fails with a write error instead).
+  Reading the image's revision label, awk stopped at the label while jq
+  still had output to write; jq died of SIGPIPE, and the installer's
+  pipefail counted that as a failure. The registry's API seemed to give no
+  answer, and the same in the `oc image info` fallback ended the script. On
+  macOS the timing hid it. Every pipeline in install.sh, smoke-test.sh and
+  the chart's hook scripts now reads its input to the end;
+  scripts/check-pipe-readers.sh finds a reader that stops early in every
+  script that sets pipefail, and a test makes jq outlast such a reader
+  every time. An answer of `oc image info` that the installer cannot read
+  as JSON is now a reason it names, and a failed `oc version` says why. A
+  change the cluster refuses (a webhook, a quota) or a rollout that does
+  not finish now says what failed; any other failure the installer does
+  not check ends with one line that names the line, the function and the
+  exit status (on macOS's bash 3.2, the function's first line), and says
+  "Nothing was changed" while that is true. The installers of 3.0.2
+  through 5.0.0-rc.2 still stop on such machines; to get past it, check
+  the image's revision label yourself as the
+  [UPGRADING.md FAQ](docs/UPGRADING.md#7-faq) describes, then run them with
+  `ALLOW_TEMPLATE_MISMATCH=1`.
+- **RHOAI's messages end as sentences before this tool's text, and the
+  usage-logs tenant note is no longer a cut-off warning.** The Observability
+  tab's COOVersionCompatible note ran RHOAI's message into the next sentence
+  ("...the supported version line is v1.5.x RHOAI's operator could not
+  read..."); it, the waiting notes and the MaaS portal's address note now end
+  RHOAI's text with a period when it has none. On the MaaS tab, while usage
+  logs are not set up, the default tenant's report that they are unavailable
+  is expected: it is now part of the row's message, in full, instead of a
+  yellow warning cut mid-word. It stays a warning once they are set up (or
+  being set up), cut, when it must be, at a whole word.
+- **The Components page names a component's real cause, not its generic
+  Ready text.** A trainer without the JobSet Operator showed
+  "ConditionNotSet: condition DeploymentsAvailable was not set during
+  reconciliation", its Ready condition, which the DataScienceCluster
+  mirrors. The page now also reads the component CRs (as Diagnostics does):
+  when one reports Degraded=True or ProvisioningSucceeded=False with a
+  message, the row shows that reason and message as RHOAI wrote them, with
+  the cause and the link to Diagnostics. Any other component keeps the
+  DataScienceCluster's text.
+- **The Update page's checklist no longer shows a running install as a
+  failure.** After Install this build on a fresh cluster, "Before you
+  update" showed a red "Your update is still running. Wait for it to
+  finish.", which read like a failed check. A running operation (yours,
+  another tab's or a teammate's, or OLM still installing) is now a note that
+  its progress is shown above and that you can start another once it
+  finishes; a reason that is not a running operation (permissions, the
+  session) still shows as blocking. An update that installs the operator
+  on a cluster without one is now called an install in these messages, in
+  the banner on other pages and on the progress card.
+- **Set up again shows the publish step of a model reached through MaaS
+  only.** Set up again (and Use the released image) publishes such a model
+  again when its publication is missing, but the progress dialog listed
+  only the steps of a model reached another way, so the publish step never
+  showed. The dialog now takes how the model is reached from its status and
+  shows the step once the operation runs it; a Delete's unpublish step
+  shows the same way. The Use the released image dialog now says such a
+  model stays published and is published again when its publication is
+  missing, as Set up again's does.
+- **Delete on the Models tab says when it unpublished the model first.**
+  Deleting a model reached through MaaS only unpublishes it first, in the
+  same operation, but the final message spoke only of the delete. It now
+  starts with "Unpublished from MaaS first.", also when a later step fails.
+  A Delete whose unpublish changed nothing (the model was no longer
+  published) says nothing of MaaS.
+- **Install refused the newest 3.7 nightly from Fetch latest.** Fetch latest
+  offered `rhoai-3.7`, and Install and Update then stopped at the catalog
+  check with "no channel matches the image's release", changing nothing. The
+  tool expected a tag without "-ea" to carry an operator version without
+  "-ea", but that image's only 3.7 operator was 3.7.0-ea.1 (on the beta
+  channel). The catalog in the image now decides: the channel, and the
+  operator bundle the dry run and Build Explorer read, are those of the tag's
+  major.minor. When the catalog has versions of that major.minor both with
+  and without the tag's own EA number, the one with it is still chosen (so
+  `rhoai-3.7-ea.2` gets 3.7.0-ea.2 and `rhoai-3.7` gets 3.7.0 from a catalog
+  that has both). Another major.minor is never chosen.
+- **Observability Set up works on a fresh cluster.** Set up refused with
+  "This RHOAI's monitoring reports no usage logs" on a new cluster where
+  RHOAI's Monitoring CR had no status yet: RHOAI had not reported anything
+  on it before the operators Set up installs were there, and the tool read
+  that silence as "this RHOAI has no usage logs". The tool now asks RHOAI's
+  own definition of the DSCInitialization (its CRD) whether it has
+  spec.monitoring.usageLogs; UsageLogs conditions on the Monitoring CR still
+  count when they are there, and a Monitoring CR RHOAI has not made yet no
+  longer blocks Set up either. When the definition cannot be read, Set up
+  refuses and says why, and changes nothing. On the Observability tab, the
+  parts of a Monitoring CR without a status now read "Not deployed" before
+  Set up instead of "Waiting". No new permissions.
 - **A hard reset keeps its record when its delete gets no answer.** The
   delete of the DataScienceCluster cleared the record behind Finish the hard
   reset on any error, so a delete the API server applied but whose answer

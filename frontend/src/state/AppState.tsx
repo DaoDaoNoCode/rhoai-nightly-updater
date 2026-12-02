@@ -24,10 +24,12 @@ import {
   STREAM_MAX_MS,
 } from "../constants";
 import { usePolling } from "../hooks/usePolling";
-import { OPERATION_NAMES, STEP_SETS, operationKindForServerType, reconcileKindFor, stepLabel, type OperationKind, type ReconcileKind } from "../operationSteps";
+import { STEP_SETS, operationKindForServerType, reconcileKindFor, stepLabel, type OperationKind, type ReconcileKind } from "../operationSteps";
 import {
   initialOperationState,
+  isFirstInstall,
   isRunning,
+  operationName,
   operationPhase,
   operationReducer,
   statusFingerprint,
@@ -269,8 +271,7 @@ const DETACH_MESSAGES: Record<StreamDetachReason | "server_lost", string> = {
   server_lost: "The server no longer reports this operation.",
 };
 
-function outcomeAnnouncement(kind: OperationKind, outcome: OperationOutcome): { text: string; assertive: boolean } {
-  const name = OPERATION_NAMES[kind];
+function outcomeAnnouncement(name: string, outcome: OperationOutcome): { text: string; assertive: boolean } {
   switch (outcome.status) {
     case "succeeded":
       return { text: `${name} request completed. Tracking the operator rollout.`, assertive: false };
@@ -448,6 +449,13 @@ export const AppStateProvider: React.FC<React.PropsWithChildren<AppStateProvider
         statusRef.current = s;
         setStatus(s);
       }
+      // A run that started before any status was read learns here whether it installs.
+      const unknown = stateRef.current.run;
+      if (isRunning(unknown) && unknown.source === "stream" && unknown.kind === "update" && unknown.firstInstall === undefined) {
+        const resolve = { type: "resolveFirstInstall", id: unknown.id, firstInstall: isFirstInstall(s) } as const;
+        stateRef.current = operationReducer(stateRef.current, resolve);
+        dispatch(resolve);
+      }
       setError(null);
       setLastRefreshed(new Date());
 
@@ -535,16 +543,17 @@ export const AppStateProvider: React.FC<React.PropsWithChildren<AppStateProvider
   const runId = run?.id;
   const outcome = run?.outcome;
   const runKind = run?.kind;
+  const runName = run ? operationName(run) : undefined;
   useEffect(() => {
-    if (runId === undefined || !outcome || !runKind) return;
+    if (runId === undefined || !outcome || !runName) return;
     if (streamRef.current?.id === runId) {
       clearTimeout(streamRef.current.deadline);
       streamRef.current = null;
     }
-    const { text, assertive } = outcomeAnnouncement(runKind, outcome);
+    const { text, assertive } = outcomeAnnouncement(runName, outcome);
     announce(text, assertive ? "assertive" : "polite");
     void pollStatus();
-  }, [runId, outcome, runKind, announce, pollStatus]);
+  }, [runId, outcome, runName, announce, pollStatus]);
 
   const announcedSteps = useRef(new Map<string, string>());
   const steps = run?.steps;
@@ -568,11 +577,14 @@ export const AppStateProvider: React.FC<React.PropsWithChildren<AppStateProvider
   const start = useCallback((kind: OperationKind, open: StreamOpener, detail?: string): number | null => {
     if (isRunning(stateRef.current.run)) return null;
     const id = ++nextRunId.current;
-    const startAction = { type: "start", id, kind, source: "stream", now: Date.now(), detail, baseline: statusFingerprint(statusRef.current) } as const;
+    // The run keeps whether it installs the operator (none was installed when
+    // it started), for its name; with no status yet, the first read sets it.
+    const firstInstall = kind === "update" && statusRef.current ? isFirstInstall(statusRef.current) : undefined;
+    const startAction = { type: "start", id, kind, source: "stream", now: Date.now(), detail, baseline: statusFingerprint(statusRef.current), firstInstall } as const;
     // Update the ref synchronously so a double click cannot start two runs.
     stateRef.current = operationReducer(stateRef.current, startAction);
     dispatch(startAction);
-    announce(`${OPERATION_NAMES[kind]} started.`);
+    announce(`${operationName({ kind, firstInstall })} started.`);
 
     // Learn the backend id of this run. While the stream delivers events,
     // this request holds the backend's single mutation lock (pkg/api
@@ -600,6 +612,8 @@ export const AppStateProvider: React.FC<React.PropsWithChildren<AppStateProvider
     };
 
     const end = (outcomeValue: OperationOutcome) => dispatch({ type: "end", id, outcome: outcomeValue, now: Date.now() });
+    // The run's name as it is now (an unknown first install is set by the first status read).
+    const nameNow = () => operationName(stateRef.current.run?.id === id ? stateRef.current.run : { kind, firstInstall });
     const controller = open({
       onStep: (step) => {
         // Render each step as it arrives instead of batching a burst of events.
@@ -611,13 +625,13 @@ export const AppStateProvider: React.FC<React.PropsWithChildren<AppStateProvider
           const terminal = stateRef.current.run?.id === id
             ? stateRef.current.run.steps.find((s) => s.step === "operation_complete")
             : undefined;
-          end({ status: "succeeded", message: terminal?.message || `${OPERATION_NAMES[kind]} completed.` });
+          end({ status: "succeeded", message: terminal?.message || `${nameNow()} completed.` });
         } else {
           // HTTP rejections never started anything; a failed operation_complete did run.
           const rejected = !!apiError && apiError.status >= 400;
           end({
             status: "failed",
-            message: message || apiError?.message || `${OPERATION_NAMES[kind]} failed.`,
+            message: message || apiError?.message || `${nameNow()} failed.`,
             errorCode: apiError?.errorCode,
             httpStatus: apiError?.status,
             rejected,
@@ -644,9 +658,9 @@ export const AppStateProvider: React.FC<React.PropsWithChildren<AppStateProvider
         // nothing about success: the old CSV may well be Succeeded.
         const last = lastCompleted && current.serverId && lastCompleted.id === current.serverId && typeof lastCompleted.success === "boolean" ? lastCompleted : undefined;
         if (last?.success) {
-          dispatch({ type: "end", id: current.id, outcome: { status: "succeeded", message: last.message || `${OPERATION_NAMES[current.kind]} completed.` }, now });
+          dispatch({ type: "end", id: current.id, outcome: { status: "succeeded", message: last.message || `${operationName(current)} completed.` }, now });
         } else if (last) {
-          dispatch({ type: "end", id: current.id, outcome: { status: "failed", message: last.message || `${OPERATION_NAMES[current.kind]} failed.`, rejected: false }, now });
+          dispatch({ type: "end", id: current.id, outcome: { status: "failed", message: last.message || `${operationName(current)} failed.`, rejected: false }, now });
         } else {
           dispatch({ type: "end", id: current.id, outcome: { status: "detached", reason: "server_lost", message: DETACH_MESSAGES.server_lost }, now });
         }
@@ -668,9 +682,10 @@ export const AppStateProvider: React.FC<React.PropsWithChildren<AppStateProvider
       dispatch({ type: "start", id, kind: snapshot.kind, source: "server", now: snapshot.startedAt, serverId: snapshot.id, steps: snapshot.steps, detail: snapshot.detail, user: snapshot.user, pod: snapshot.pod });
     }
     if (snapshot.state === "succeeded") {
-      dispatch({ type: "end", id, outcome: { status: "succeeded", message: snapshot.message || `${OPERATION_NAMES[snapshot.kind]} completed.` }, now });
+      // A run taken over from the server: its record does not say whether it installs (no firstInstall).
+      dispatch({ type: "end", id, outcome: { status: "succeeded", message: snapshot.message || `${operationName({ kind: snapshot.kind })} completed.` }, now });
     } else if (snapshot.state === "failed") {
-      dispatch({ type: "end", id, outcome: { status: "failed", message: snapshot.message || `${OPERATION_NAMES[snapshot.kind]} failed.`, errorCode: snapshot.errorCode, rejected: false }, now });
+      dispatch({ type: "end", id, outcome: { status: "failed", message: snapshot.message || `${operationName({ kind: snapshot.kind })} failed.`, errorCode: snapshot.errorCode, rejected: false }, now });
     }
   }, []);
 

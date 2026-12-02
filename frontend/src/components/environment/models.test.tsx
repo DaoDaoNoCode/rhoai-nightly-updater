@@ -136,9 +136,14 @@ describe("Models runs and clean-up", () => {
     expect(modelsSteps({ kind: "check-model", project: "dev", model: "qwen35-2b" }).map((s) => s.id)).toEqual(["callable"]);
     expect(modelsSteps({ kind: "disallow-gateway-project", project: "e2e", gone: true }).map((s) => s.id)).toEqual(["check", "gateway"]);
     expect(modelsSteps({ kind: "setup-models", gateway: false, project: "dev", model: "qwen35-2b", releasedImage: true }).map((s) => s.title)).toContain("Switch qwen35-2b in dev to the released image");
-    expect(modelsSteps({ kind: "teardown-model", project: "dev", model: "smollm2-135m-instruct" }).map((s) => s.title)).toEqual(["Delete smollm2-135m-instruct in dev"]);
+    // The unpublish shows only once the backend reports it (it decides whether the model is unpublished first).
+    expect(modelsSteps({ kind: "teardown-model", project: "dev", model: "smollm2-135m-instruct" }).filter((s) => !s.optional).map((s) => s.title)).toEqual(["Delete smollm2-135m-instruct in dev"]);
     // A model set up through MaaS only is unpublished first, in the same run.
-    expect(modelsSteps({ kind: "teardown-model", project: "dev", model: "qwen35-2b", unpublish: true }).map((s) => s.id)).toEqual(["unpublish", "model"]);
+    for (const unpublish of [true, false]) {
+      const steps = modelsSteps({ kind: "teardown-model", project: "dev", model: "qwen35-2b", unpublish });
+      expect(steps.map((s) => s.id)).toEqual(["unpublish", "model"]);
+      expect(steps[0].optional).toBe(true);
+    }
     expect(cleanupSteps({ mlflow: true, models: ["a"], inferenceGateway: true }).map((s) => s.id)).toEqual(["mlflow", "model:a", "inference-gateway"]);
   });
 
@@ -258,6 +263,90 @@ describe("Models tab: Set up again", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Set up again" }));
     await screen.findByRole("dialog", { name: "Set up Qwen3.5 0.8B in dev again" });
     expect(api.bodies["POST /api/resources/models/stream"]).toEqual([{ action: "setup", project: "dev", model: "qwen35-0-8b" }]);
+  });
+
+  // rc.2 follow-up: the backend publishes a model reached through MaaS
+  // again when its publication is missing (pkg/cluster planModel), but the
+  // run dialog listed only the steps of a pending item without exposure.
+  it("the run dialog shows the publish step of a model reached through MaaS when the setup runs it", async () => {
+    stubApi({
+      "/api/resources/status": status({ inferenceGateway: gateway, models: modelsStatus({ items: [model("dev", { exposure: "maas", maasOnlySetup: true, maasPublished: true })] }) }),
+      "/api/resources/projects": { projects: ["dev"] },
+      "POST /api/resources/models/stream": sse(
+        { step: "check", status: "success", message: "Checked." },
+        { step: "model", status: "success", message: "Applied." },
+        { step: "model-ready", status: "success", message: "The model's server runs." },
+        { step: "publish", status: "success", message: "qwen35-0-8b in dev is published to MaaS." },
+        { step: "callable", status: "success", message: "It answers." },
+        { step: "operation_complete", status: "success", message: "done", elapsedMs: 1 },
+      ),
+    });
+    renderAt("/test-resources?tab=models&project=dev");
+    const part = await screen.findByRole("listitem", { name: "Qwen3.5 0.8B (CPU)" });
+    fireEvent.click(within(part).getByRole("button", { name: "Qwen3.5 0.8B (CPU) actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Set up again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Set up Qwen3.5 0.8B in dev again?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set up again" }));
+    const run = await screen.findByRole("dialog", { name: "Set up Qwen3.5 0.8B in dev again" });
+    expect(await within(run).findByText("Publish it to MaaS")).toBeInTheDocument();
+  });
+
+  it("the run dialog has no publish row when the setup again does not publish", async () => {
+    stubApi({
+      "/api/resources/status": status({ inferenceGateway: gateway, models: modelsStatus({ items: [model("dev", { exposure: "maas", maasOnlySetup: true, maasPublished: true })] }) }),
+      "/api/resources/projects": { projects: ["dev"] },
+      "POST /api/resources/models/stream": sse(
+        { step: "check", status: "success", message: "Checked." },
+        { step: "model", status: "success", message: "Applied." },
+        { step: "model-ready", status: "success", message: "The model's server runs." },
+        { step: "callable", status: "success", message: "It answers." },
+        { step: "operation_complete", status: "success", message: "done", elapsedMs: 1 },
+      ),
+    });
+    renderAt("/test-resources?tab=models&project=dev");
+    const part = await screen.findByRole("listitem", { name: "Qwen3.5 0.8B (CPU)" });
+    fireEvent.click(within(part).getByRole("button", { name: "Qwen3.5 0.8B (CPU) actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Set up again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Set up Qwen3.5 0.8B in dev again?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set up again" }));
+    const run = await screen.findByRole("dialog", { name: "Set up Qwen3.5 0.8B in dev again" });
+    expect(await within(run).findByText("It answers.")).toBeInTheDocument();
+    expect(await within(run).findByText("done")).toBeInTheDocument();
+    expect(within(run).queryByText("Publish it to MaaS")).toBeNull();
+    expect(within(run).getByText("Check that it can be called")).toBeInTheDocument();
+  });
+
+  it("Use the released image on a model reached through MaaS only says it is published again when its publication is missing", () => {
+    const st = status({ models: modelsStatus({ items: [model("dev", { exposure: "maas", maasOnlySetup: true, maasPublished: true }), model("gw", { exposure: "default-gateway" })] }) });
+    const maas = modelsConfirm({ kind: "setup-models", gateway: false, project: "dev", model: "qwen35-0-8b", releasedImage: true }, st)!;
+    render(<>{maas.summary}</>);
+    expect(screen.getByText(/It is reached through MaaS only: it stays published, and is published again when its publication is missing\./)).toBeInTheDocument();
+    cleanup();
+    const other = modelsConfirm({ kind: "setup-models", gateway: false, project: "gw", model: "qwen35-0-8b", releasedImage: true }, st)!;
+    render(<>{other.summary}</>);
+    expect(screen.queryByText(/published again/)).toBeNull();
+  });
+
+  it("names the publish step of a setup again only as one that runs when the publication is missing", () => {
+    const st = status({ models: modelsStatus({ items: [model("dev", { exposure: "maas", maasOnlySetup: true, maasPublished: true }), model("gw", { exposure: "default-gateway" }), model("other", { exposure: "gateway", gateway: "team/team-gateway" })] }) });
+    const again = modelsSteps({ kind: "setup-models", gateway: false, project: "dev", model: "qwen35-0-8b", again: true }, st);
+    expect(again.map((s) => s.id)).toEqual(["check", "model", "model-ready", "publish", "callable"]);
+    // Shown once the backend reports it: it publishes only a missing publication.
+    expect(again.find((s) => s.id === "publish")?.optional).toBe(true);
+    // The released image over a model reached through MaaS: the same.
+    expect(modelsSteps({ kind: "setup-models", gateway: false, project: "dev", model: "qwen35-0-8b", releasedImage: true }, st).find((s) => s.id === "publish")?.optional).toBe(true);
+    // A new model through MaaS only is always published.
+    expect(modelsSteps({ kind: "setup-models", gateway: false, project: "new", model: "qwen35-0-8b", exposure: "maas" }, st).find((s) => s.id === "publish")?.optional).toBeFalsy();
+    // A model reached another way has no publish step.
+    expect(modelsSteps({ kind: "setup-models", gateway: false, project: "gw", model: "qwen35-0-8b", again: true }, st).map((s) => s.id)).not.toContain("publish");
+    // The model's own exposure wins over the pending item's (the backend keeps it).
+    expect(modelsSteps({ kind: "setup-models", gateway: false, project: "other", model: "qwen35-0-8b", exposure: "maas" }, st).map((s) => s.id)).not.toContain("publish");
+    // A setup again with a status that no longer lists the model: the step is optional, never pending forever.
+    const stale = status({ models: modelsStatus({ items: [] }) });
+    for (const p of [{ again: true }, { releasedImage: true }]) {
+      const publish = modelsSteps({ kind: "setup-models", gateway: false, project: "dev", model: "qwen35-0-8b", exposure: "maas", ...p }, stale).find((s) => s.id === "publish");
+      expect(publish?.optional).toBe(true);
+    }
   });
 
   it("is disabled with the reason while another operation runs, and not offered read-only or for a model the tool did not create", async () => {
