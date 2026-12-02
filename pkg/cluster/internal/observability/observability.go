@@ -240,6 +240,16 @@ type Left struct {
 	PVCs         map[string]string `json:"pvcs,omitempty"`
 	Secrets      map[string]string `json:"secrets,omitempty"`
 	Certificates map[string]string `json:"certificates,omitempty"`
+	// Unproven are the stack's disks, by name, that a later Set up checked
+	// and could not prove the stack's: never deleted, and not offered to Set
+	// up again while the disk has this UID.
+	Unproven map[string]UnprovenDisk `json:"unproven,omitempty"`
+}
+
+// UnprovenDisk is a disk a later Set up did not record: its UID and why.
+type UnprovenDisk struct {
+	UID    string `json:"uid"`
+	Reason string `json:"reason"`
 }
 
 // names are the recorded usage-logs bucket and user.

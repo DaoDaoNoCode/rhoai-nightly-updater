@@ -583,7 +583,11 @@ func recordLeft(c *kube.Client, ns string, late bool) ([]string, error) {
 			return nil, err
 		}
 		var notes []string
-		left := Left{PVCs: map[string]string{}, Secrets: map[string]string{}, Certificates: map[string]string{}}
+		left := Left{PVCs: map[string]string{}, Secrets: map[string]string{}, Certificates: map[string]string{}, Unproven: map[string]UnprovenDisk{}}
+		if rec.Left != nil && !late {
+			// A later Set up lists the disks it could not prove afresh.
+			maps.Copy(left.Unproven, rec.Left.Unproven)
+		}
 		if rec.Left != nil {
 			for k, uid := range rec.Left.PVCs {
 				left.PVCs[k] = uid
@@ -605,7 +609,9 @@ func recordLeft(c *kube.Client, ns string, late bool) ([]string, error) {
 				}
 				what := fmt.Sprintf("PersistentVolumeClaim %s/%s", ns, p.Metadata.Name)
 				if why := lateDiskProof(c, ns, p.Metadata, monUID, rec.At); why != "" {
-					notes = append(notes, fmt.Sprintf("Not recorded, so Clean up keeps it: %s: %s.", what, strings.TrimSuffix(why, ".")))
+					why = strings.TrimSuffix(why, ".")
+					notes = append(notes, fmt.Sprintf("Not recorded, so Clean up keeps it: %s: %s.", what, why))
+					left.Unproven[p.Metadata.Name] = UnprovenDisk{UID: p.Metadata.UID, Reason: kube.TruncateText(why, 300)}
 					continue
 				}
 				notes = append(notes, fmt.Sprintf("Recorded for Clean up: %s, which the stack made after the last Set up ended.", what))
@@ -626,7 +632,7 @@ func recordLeft(c *kube.Client, ns string, late bool) ([]string, error) {
 		if rec.Left != nil {
 			was = *rec.Left
 		}
-		if (rec.Left != nil || late) && maps.Equal(left.PVCs, was.PVCs) && maps.Equal(left.Secrets, was.Secrets) && maps.Equal(left.Certificates, was.Certificates) {
+		if (rec.Left != nil || late) && maps.Equal(left.PVCs, was.PVCs) && maps.Equal(left.Secrets, was.Secrets) && maps.Equal(left.Certificates, was.Certificates) && maps.Equal(left.Unproven, was.Unproven) {
 			return notes, nil
 		}
 		rec.Left = &left
