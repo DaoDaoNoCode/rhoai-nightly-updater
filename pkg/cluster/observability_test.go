@@ -48,6 +48,12 @@ type obsCluster struct {
 	// staleReads: reads of the Monitoring CR after a change of the fields
 	// that still answer it as it was (RHOAI's operator has not reconciled).
 	staleReads int
+	// leaveStack: removing the fields leaves the collectors (and Perses,
+	// when a test made it) in place, reported not configured, as RHOAI
+	// 3.7.0-ea.1 does (recipe-e2e6, 2026-12-02).
+	leaveStack bool
+	// conds replaces Monitoring CR conditions by type after each sync.
+	conds map[string]map[string]any
 }
 
 func newObsCluster(t *testing.T, allOps bool) *obsCluster {
@@ -124,8 +130,11 @@ func (oc *obsCluster) syncMonitoring() {
 		obsCond("UsageLogsCollectorAvailable", oc.logs, "UsageLogsNotConfigured"),
 		obsCond("Ready", true, ""),
 	}
-	for _, c := range conds {
-		c.(map[string]any)["observedGeneration"] = oc.gen
+	for i, c := range conds {
+		if o, ok := oc.conds[c.(map[string]any)["type"].(string)]; ok {
+			conds[i] = o
+		}
+		conds[i].(map[string]any)["observedGeneration"] = oc.gen
 	}
 	if oc.neverReady && oc.logs {
 		conds[4] = map[string]any{"type": "UsageLogsLokiStackAvailable", "status": "False", "reason": "Pending", "message": "ingester pending", "observedGeneration": oc.gen}
@@ -136,9 +145,13 @@ func (oc *obsCluster) syncMonitoring() {
 	}
 	collectors := "/apis/opentelemetry.io/v1beta1/namespaces/" + obsNS + "/opentelemetrycollectors/"
 	certs := "/apis/cert-manager.io/v1/namespaces/" + obsNS + "/certificates/"
-	oc.del(collectors + "data-science-collector")
-	oc.del(collectors + "data-science-usage-logs")
-	oc.del(certs + "data-science-collector-ca")
+	if !oc.leaveStack || oc.metrics {
+		oc.del(collectors + "data-science-collector")
+		oc.del(certs + "data-science-collector-ca")
+	}
+	if !oc.leaveStack || oc.logs {
+		oc.del(collectors + "data-science-usage-logs")
+	}
 	if oc.metrics {
 		oc.f.put(collectors+"data-science-collector", map[string]any{"metadata": map[string]any{"name": "data-science-collector", "uid": "uid-coll", "ownerReferences": owned("Monitoring", "default-monitoring", "uid-monitoring")}})
 		oc.f.put(certs+"data-science-collector-ca", map[string]any{"metadata": map[string]any{"name": "data-science-collector-ca", "uid": "uid-cert", "ownerReferences": owned("OpenTelemetryCollector", "data-science-collector", "uid-coll")},

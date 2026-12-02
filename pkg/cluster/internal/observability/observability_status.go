@@ -408,6 +408,13 @@ func (l *Left) pvcs() map[string]string {
 	return l.PVCs
 }
 
+func (l *Left) unproven() map[string]UnprovenDisk {
+	if l == nil {
+		return nil
+	}
+	return l.Unproven
+}
+
 func (l *Left) secrets() map[string]string {
 	if l == nil {
 		return nil
@@ -419,8 +426,9 @@ func (l *Left) secrets() map[string]string {
 // does not name (by name and UID), while the record still describes the
 // cluster: provable are those a later Set up checks and records when it
 // proves them the stack's (recordLeft, late), unprovable the others
-// (Prometheus's). Only the volumes already listed are used: the proof's
-// reads are Set up's, with the signed-in user's token.
+// (Prometheus's, and those a later Set up checked and could not prove, with
+// the UID it checked: Left.Unproven). Only the volumes already listed are
+// used: the proof's reads are Set up's, with the signed-in user's token.
 func (v *view) lateDisks(volumes []volume) (provable, unprovable []string) {
 	if !v.recOK || v.rec.Before == nil || v.rec.Restored || len(changedSince(v.rec, v.d)) > 0 {
 		return nil, nil
@@ -432,7 +440,8 @@ func (v *view) lateDisks(volumes []volume) (provable, unprovable []string) {
 		if !leftover(vol.Meta, v.rec.Before.PVCs, v.rec.At) || !stackPVC(vol.Meta) {
 			continue
 		}
-		if lateProvable(vol.Meta.Name) && vol.Meta.DeletionTimestamp == "" {
+		checked := v.rec.Left.unproven()[vol.Meta.Name].UID == vol.Meta.UID
+		if lateProvable(vol.Meta.Name) && vol.Meta.DeletionTimestamp == "" && !checked {
 			provable = append(provable, vol.Meta.Name)
 		} else {
 			unprovable = append(unprovable, vol.Meta.Name)
@@ -520,7 +529,17 @@ func (v *view) cleanupPlan(volumes []volume) (plan, kept []string, blocked strin
 		kept = append(kept, strings.Join(provable, ", ")+": made after Set up's run ended and not recorded; Set up again first to have Clean up delete them")
 	}
 	if len(unprovable) > 0 {
-		kept = append(kept, fmt.Sprintf("%s: made after Set up's run ended and not recorded, and nothing this tool reads ties them to the stack; a cluster-admin deletes them once nothing needs them: oc delete pvc -n %s %s", strings.Join(unprovable, ", "), kube.ShellQuote(v.ns), strings.Join(unprovable, " ")))
+		var why []string
+		for _, name := range unprovable {
+			if u, ok := v.rec.Left.unproven()[name]; ok {
+				why = append(why, name+": "+u.Reason)
+			}
+		}
+		checked := ""
+		if len(why) > 0 {
+			checked = " (Set up checked: " + strings.Join(why, "; ") + ")"
+		}
+		kept = append(kept, fmt.Sprintf("%s: made after Set up's run ended and not recorded, and nothing this tool reads ties them to the stack%s; a cluster-admin deletes them once nothing needs them: oc delete pvc -n %s %s", strings.Join(unprovable, ", "), checked, kube.ShellQuote(v.ns), strings.Join(unprovable, " ")))
 	}
 	if changed := changedSince(v.rec, v.d); len(changed) > 0 && !v.rec.Restored {
 		blocked = fmt.Sprintf("spec.monitoring.%s in DSCInitialization %s changed since this tool's setup, so Clean up leaves it: put back what this tool set, or remove the fields and annotation %s yourself.", strings.Join(changed, " and spec.monitoring."), v.d.Meta.Name, RecordAnnotation)

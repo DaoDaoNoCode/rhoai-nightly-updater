@@ -330,3 +330,47 @@ func TestObservability_LateSetUpWithNothingNewWritesNothing(t *testing.T) {
 		t.Errorf("left = %+v", rec.Left)
 	}
 }
+
+// A disk Set up again checked and could not prove is recorded as such (name,
+// UID, why): the status then shows it Kept with the command, and offers no
+// Set up for it, until a disk of that name with another UID appears.
+func TestObservability_LateDiskSetUpRefusedIsNotOfferedAgain(t *testing.T) {
+	oc := newObsCluster(t, true)
+	obsSetUp(t, oc)
+	control := "storage-data-science-perses-7"
+	latePerses(oc, obsNow(), 1, control, stsSelector("data-science-perses"))
+	obsSetUpLogs(t, oc)
+	rec, _ := obsRecord(t, oc.f)
+	if u := rec.Left.Unproven[control]; u.UID != "uid-late-"+control || !strings.Contains(u.Reason, "replicas") {
+		t.Fatalf("unproven = %+v", rec.Left.Unproven)
+	}
+	if rec.Left.PVCs[control] != "" {
+		t.Fatalf("%s recorded", control)
+	}
+	st, err := GetObservabilityStatus(oc.sa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan := strings.Join(st.SetupPlan, "\n"); strings.Contains(plan, control) {
+		t.Errorf("setup plan offers the refused disk:\n%s", plan)
+	}
+	kept := strings.Join(st.CleanupKept, "\n")
+	if strings.Contains(kept, "Set up again first") || !strings.Contains(kept, "oc delete pvc -n "+obsNS+" "+control) || !strings.Contains(kept, "replicas") {
+		t.Errorf("cleanup kept:\n%s", kept)
+	}
+	// Set up again with nothing new writes nothing.
+	before := len(oc.f.mutations())
+	if obsSetUpLogs(t, oc); len(oc.f.mutations()) != before {
+		t.Fatalf("setup again wrote %v", oc.f.mutations()[before:])
+	}
+	// The same name with a new UID is a new candidate.
+	putLatePVC(oc, control, "uid-control-again", stsSelector("data-science-perses"))
+	st, _ = GetObservabilityStatus(oc.sa)
+	if plan := strings.Join(st.SetupPlan, "\n"); !strings.Contains(plan, "Check and record 1 disk the stack made after the last Set up ended ("+control+")") {
+		t.Errorf("setup plan:\n%s", plan)
+	}
+	obsSetUpLogs(t, oc)
+	if rec, _ := obsRecord(t, oc.f); rec.Left.Unproven[control].UID != "uid-control-again" {
+		t.Errorf("unproven = %+v", rec.Left.Unproven)
+	}
+}
