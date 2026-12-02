@@ -736,6 +736,16 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **RHOAI's messages end as sentences before this tool's text, and the
+  usage-logs tenant note is no longer a cut-off warning.** The Observability
+  tab's COOVersionCompatible note ran RHOAI's message into the next sentence
+  ("...the supported version line is v1.5.x RHOAI's operator could not
+  read..."); it, the waiting notes and the MaaS portal's address note now end
+  RHOAI's text with a period when it has none. On the MaaS tab, while usage
+  logs are not set up, the default tenant's report that they are unavailable
+  is expected: it is now part of the row's message, in full, instead of a
+  yellow warning cut mid-word. It stays a warning once they are set up (or
+  being set up), cut, when it must be, at a whole word.
 - **The Components page names a component's real cause, not its generic
   Ready text.** A trainer without the JobSet Operator showed
   "ConditionNotSet: condition DeploymentsAvailable was not set during
