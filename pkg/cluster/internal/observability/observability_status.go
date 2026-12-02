@@ -391,7 +391,7 @@ func GetStatus(c *kube.Client) (*types.ObservabilityStatus, error) {
 		out.Parts = append(out.Parts, types.MaaSPart{ID: "volumes", Title: "Disks", State: "unknown", Message: volErr.Error()})
 		out.Ready = false
 	}
-	out.SetupPlan = v.setupPlan()
+	out.SetupPlan = v.setupPlan(volumes)
 	if v.refusal != "" {
 		out.SetupBlockedReason = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v.refusal), "Nothing was changed."))
 	}
@@ -415,8 +415,34 @@ func (l *Left) secrets() map[string]string {
 	return l.Secrets
 }
 
+// lateDisks are the stack's disks made after the record's mark that it
+// does not name (by name and UID), while the record still describes the
+// cluster: provable are those a later Set up checks and records when it
+// proves them the stack's (recordLeft, late), unprovable the others
+// (Prometheus's). Only the volumes already listed are used: the proof's
+// reads are Set up's, with the signed-in user's token.
+func (v *view) lateDisks(volumes []volume) (provable, unprovable []string) {
+	if !v.recOK || v.rec.Before == nil || v.rec.Restored || len(changedSince(v.rec, v.d)) > 0 {
+		return nil, nil
+	}
+	for _, vol := range volumes {
+		if uid, ok := v.rec.Left.pvcs()[vol.Meta.Name]; ok && uid == vol.Meta.UID {
+			continue
+		}
+		if !leftover(vol.Meta, v.rec.Before.PVCs, v.rec.At) || !stackPVC(vol.Meta) {
+			continue
+		}
+		if lateProvable(vol.Meta.Name) && vol.Meta.DeletionTimestamp == "" {
+			provable = append(provable, vol.Meta.Name)
+		} else {
+			unprovable = append(unprovable, vol.Meta.Name)
+		}
+	}
+	return provable, unprovable
+}
+
 // setupPlan lists every change Set up would make now.
-func (v *view) setupPlan() []string {
+func (v *view) setupPlan(volumes []volume) []string {
 	if !v.dsciOK || v.external {
 		return nil
 	}
@@ -442,6 +468,9 @@ func (v *view) setupPlan() []string {
 		// A setup of this tool that stopped waiting (or before the fields):
 		// Set up again checks the storage and waits again.
 		plan = append(plan, "Check the usage-logs storage, then wait again until RHOAI's operator reports the monitoring stack, Perses, the usage-logs LokiStack and collector available (the last Set up stopped before they were)")
+	}
+	if late, _ := v.lateDisks(volumes); len(late) > 0 && !v.addMetrics && !v.addUsageLogs {
+		plan = append(plan, fmt.Sprintf("Check and record %d %s the stack made after the last Set up ended (%s), so Clean up deletes %s", len(late), kube.Verb(len(late), "disk", "disks"), strings.Join(late, ", "), kube.Verb(len(late), "it", "them")))
 	}
 	return plan
 }
@@ -485,6 +514,13 @@ func (v *view) cleanupPlan(volumes []volume) (plan, kept []string, blocked strin
 	kept = append(kept, "The Cluster Observability Operator, Red Hat build of OpenTelemetry, Loki Operator and cert-manager: left in place, as other features and admins share them")
 	if v.rec.Left == nil {
 		kept = append(kept, "Disks and Secrets the stack made that this tool did not record (its setup did not reach the end): listed with the commands that delete them")
+	}
+	provable, unprovable := v.lateDisks(volumes)
+	if len(provable) > 0 {
+		kept = append(kept, strings.Join(provable, ", ")+": made after Set up's run ended and not recorded; Set up again first to have Clean up delete them")
+	}
+	if len(unprovable) > 0 {
+		kept = append(kept, fmt.Sprintf("%s: made after Set up's run ended and not recorded, and nothing this tool reads ties them to the stack; a cluster-admin deletes them once nothing needs them: oc delete pvc -n %s %s", strings.Join(unprovable, ", "), kube.ShellQuote(v.ns), strings.Join(unprovable, " ")))
 	}
 	if changed := changedSince(v.rec, v.d); len(changed) > 0 && !v.rec.Restored {
 		blocked = fmt.Sprintf("spec.monitoring.%s in DSCInitialization %s changed since this tool's setup, so Clean up leaves it: put back what this tool set, or remove the fields and annotation %s yourself.", strings.Join(changed, " and spec.monitoring."), v.d.Meta.Name, RecordAnnotation)
