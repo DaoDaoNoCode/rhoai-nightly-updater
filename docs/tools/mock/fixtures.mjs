@@ -501,9 +501,11 @@ export function notReadyComponents() {
   c.dscReason = "Some modules are not ready: ray, trainer";
   for (const comp of c.components) {
     if (comp.name === "trainer") {
+      // The Trainer CR's Degraded condition, which the row shows in place of
+      // its generic Ready text (pkg/cluster/internal/components ModuleCauses).
       Object.assign(comp, {
-        status: "Error",
-        message: "dependency not met: JobSet Operator is not installed. Please install the JobSet Operator via OLM (OperatorHub) before deploying Trainer.",
+        status: "JobSetOperatorNotInstalled",
+        message: "JobSet Operator is not installed. Please install the JobSet Operator via OLM (OperatorHub) before deploying Trainer.",
         cause: "Prerequisite operator not installed: JobSet Operator",
       });
     }

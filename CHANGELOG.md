@@ -736,6 +736,15 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **The Components page names a component's real cause, not its generic
+  Ready text.** A trainer without the JobSet Operator showed
+  "ConditionNotSet: condition DeploymentsAvailable was not set during
+  reconciliation", its Ready condition, which the DataScienceCluster
+  mirrors. The page now also reads the component CRs (as Diagnostics does):
+  when one reports Degraded=True or ProvisioningSucceeded=False with a
+  message, the row shows that reason and message as RHOAI wrote them, with
+  the cause and the link to Diagnostics. Any other component keeps the
+  DataScienceCluster's text.
 - **The Update page's checklist no longer shows a running install as a
   failure.** After Install this build on a fresh cluster, "Before you
   update" showed a red "Your update is still running. Wait for it to

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -36,6 +37,12 @@ func installedCSVBody(almExamples string) string {
 // every read waits at it.
 func componentsAPI(t *testing.T, gate *callGate, dscV2, dscV1 mockResponse, almExamples string) (*Client, *atomic.Int32) {
 	t.Helper()
+	return componentsAPIWith(t, gate, dscV2, dscV1, almExamples, nil)
+}
+
+// componentsAPIWith is componentsAPI with extra routes (the component CRs).
+func componentsAPIWith(t *testing.T, gate *callGate, dscV2, dscV1 mockResponse, almExamples string, extra map[string]mockResponse) (*Client, *atomic.Int32) {
+	t.Helper()
 	var requests atomic.Int32
 	routes := map[string]mockResponse{
 		"/apis/datasciencecluster.opendatahub.io/v2/datascienceclusters":                                                     dscV2,
@@ -49,6 +56,7 @@ func componentsAPI(t *testing.T, gate *callGate, dscV2, dscV1 mockResponse, almE
 		"/apis/config.openshift.io/v1/consoles/cluster":                                                                      {body: `{"status":{"consoleURL":"https://console"}}`},
 		dsciV2List: {body: `{"items":[{"metadata":{"name":"default-dsci"},"spec":{"applicationsNamespace":"` + fixtureAppsNS + `"}}]}`},
 	}
+	maps.Copy(routes, extra)
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if gate != nil {
@@ -323,5 +331,51 @@ func TestCreateDefaultDSC_UsesInstalledCSVExampleAndToleratesRace(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+// Live (2026-12-01): trainer's row said "ConditionNotSet: condition
+// DeploymentsAvailable was not set during reconciliation", its Ready
+// condition, which the DataScienceCluster mirrors; the cause was in the
+// Trainer CR's other conditions. The row now shows the most specific one,
+// as RHOAI wrote it; a CR with only Ready=False keeps the row's text.
+func TestGetComponents_ModuleCauseReplacesTheGenericReadyText(t *testing.T) {
+	const (
+		notSet  = "condition DeploymentsAvailable was not set during reconciliation"
+		jobSet  = "JobSet Operator is not installed. Please install the JobSet Operator via OLM (OperatorHub) before deploying Trainer."
+		kserveM = "Waiting for the deployments to be available"
+	)
+	dsc := `{"items":[{"apiVersion":"datasciencecluster.opendatahub.io/v2","metadata":{"name":"default-dsc"},` +
+		`"spec":{"components":{"trainer":{"managementState":"Managed"},"kserve":{"managementState":"Managed"}}},` +
+		`"status":{"phase":"Not Ready","conditions":[` +
+		`{"type":"TrainerReady","status":"False","reason":"ConditionNotSet","message":"` + notSet + `"},` +
+		`{"type":"KserveReady","status":"False","reason":"DeploymentsNotAvailable","message":"` + kserveM + `"}]}}]}`
+	group := "/apis/components.platform.opendatahub.io"
+	extra := map[string]mockResponse{
+		group:               {body: `{"kind":"APIGroup","name":"components.platform.opendatahub.io","preferredVersion":{"groupVersion":"components.platform.opendatahub.io/v1alpha1","version":"v1alpha1"}}`},
+		group + "/v1alpha1": {body: `{"resources":[{"name":"trainers","kind":"Trainer"},{"name":"kserves","kind":"Kserve"}]}`},
+		group + "/v1alpha1/trainers": {body: `{"items":[{"metadata":{"name":"default-trainer","generation":1},"status":{"observedGeneration":1,"conditions":[` +
+			`{"type":"Ready","status":"False","reason":"ConditionNotSet","message":"` + notSet + `"},` +
+			`{"type":"DeploymentsAvailable","status":"False","reason":"ConditionNotSet","message":"` + notSet + `"},` +
+			`{"type":"ProvisioningSucceeded","status":"False","reason":"Error","message":"dependency not met: ` + jobSet + `"},` +
+			`{"type":"Degraded","status":"True","reason":"JobSetOperatorNotInstalled","message":"` + jobSet + `"}]}}]}`},
+		group + "/v1alpha1/kserves": {body: `{"items":[{"metadata":{"name":"default-kserve","generation":1},"status":{"observedGeneration":1,"conditions":[` +
+			`{"type":"Ready","status":"False","reason":"DeploymentsNotAvailable","message":"` + kserveM + `"}]}}]}`},
+	}
+	installFakeRegistry(t, newFakeRegistry())
+	c, _ := componentsAPIWith(t, nil, mockResponse{body: dsc}, notFoundResp, almExamplesJSON, extra)
+	resp, err := GetComponents(c, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]types.ComponentInfo{}
+	for _, comp := range resp.Components {
+		byName[comp.Name] = comp
+	}
+	if tr := byName["trainer"]; tr.Status != "JobSetOperatorNotInstalled" || tr.Message != jobSet || tr.Cause != "Prerequisite operator not installed: JobSet Operator" {
+		t.Fatalf("trainer = %+v", tr)
+	}
+	if ks := byName["kserve"]; ks.Status != "DeploymentsNotAvailable" || ks.Message != kserveM || ks.Cause != "" {
+		t.Fatalf("kserve = %+v", ks)
 	}
 }
