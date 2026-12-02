@@ -45,6 +45,9 @@ type obsCluster struct {
 	gen           int
 	// neverReady: the usage logs stay not available (Loki does not schedule).
 	neverReady bool
+	// staleReads: reads of the Monitoring CR after a change of the fields
+	// that still answer it as it was (RHOAI's operator has not reconciled).
+	staleReads int
 }
 
 func newObsCluster(t *testing.T, allOps bool) *obsCluster {
@@ -81,6 +84,10 @@ func newObsCluster(t *testing.T, allOps bool) *obsCluster {
 	f.beforeServe = func(method, path string) {
 		oc.sim.step(method, path)
 		if method == http.MethodGet && strings.Contains(path, "/monitorings") && oc.pending {
+			if oc.staleReads > 0 {
+				oc.staleReads--
+				return
+			}
 			oc.pending = false
 			oc.gen++
 			oc.syncMonitoring()
@@ -687,5 +694,144 @@ func TestCleanUp_RefusesTheS3StorageWhileUsageLogsUseItAndAreNotSelected(t *test
 	_, c := newResourceFake(t)
 	if res, _ := CleanUp(c, types.CleanupRequest{Storage: true, Observability: true}, nil); !res.Success {
 		t.Fatalf("together: %+v", res)
+	}
+}
+
+const obsDSCICRD = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/dscinitializations.dscinitialization.opendatahub.io"
+
+// putDSCICRD is the DSCInitialization CRD, served at v1 and v2 (v2 is the
+// version this tool reads the DSCInitialization at); withLogs are the
+// versions whose schema has spec.monitoring.usageLogs.
+func putDSCICRD(f *resourceFake, withLogs ...string) {
+	var versions []any
+	for _, name := range []string{"v1", "v2"} {
+		monitoring := map[string]any{"managementState": map[string]any{"type": "string"}, "namespace": map[string]any{"type": "string"}}
+		if slices.Contains(withLogs, name) {
+			monitoring["usageLogs"] = map[string]any{"type": "object"}
+		}
+		spec := map[string]any{"type": "object", "properties": map[string]any{"monitoring": map[string]any{"type": "object", "properties": monitoring}}}
+		versions = append(versions, map[string]any{"name": name, "served": true, "storage": name == "v2",
+			"schema": map[string]any{"openAPIV3Schema": map[string]any{"type": "object", "properties": map[string]any{"spec": spec}}}})
+	}
+	f.put(obsDSCICRD, map[string]any{"metadata": map[string]any{"name": "dscinitializations.dscinitialization.opendatahub.io"}, "spec": map[string]any{"versions": versions}})
+}
+
+// unreconciledMonitoring is the Monitoring CR RHOAI's operator made from
+// the DSCInitialization and has not reconciled: status null (live on RHOAI
+// 3.7.0-ea.1 on a fresh cluster, before the monitoring's operators were
+// installed).
+func (oc *obsCluster) unreconciledMonitoring() {
+	oc.f.put(obsMon, map[string]any{"metadata": map[string]any{"name": "default-monitoring", "uid": "uid-monitoring", "generation": 1},
+		"spec": map[string]any{"managementState": "Managed", "namespace": obsNS}, "status": nil})
+}
+
+// A Monitoring CR without a status says nothing about usage logs: the
+// DSCInitialization CRD's schema says this RHOAI has them, the tab offers
+// Set up, and Set up installs the operators, sets the fields and waits
+// through the reads that still find no status.
+func TestObservability_UnreconciledMonitoringCR(t *testing.T) {
+	oc := newObsCluster(t, false)
+	oc.unreconciledMonitoring()
+	putDSCICRD(oc.f, "v1", "v2")
+	st, err := GetObservabilityStatus(oc.sa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.SetupBlockedReason != "" || st.Blocked != nil {
+		t.Fatalf("status = %+v", st)
+	}
+	for _, p := range st.Parts {
+		switch p.ID {
+		case "monitoring-stack", "usage-logs", "metrics-collector", "dashboards":
+			if p.State != "missing" || !strings.Contains(p.Message, "has no status yet") {
+				t.Errorf("part %s = %s: %s", p.ID, p.State, p.Message)
+			}
+		}
+	}
+	if plan := strings.Join(st.SetupPlan, "\n"); !strings.Contains(plan, "Install Loki Operator") || !strings.Contains(plan, "spec.monitoring.usageLogs") {
+		t.Errorf("plan:\n%s", plan)
+	}
+
+	oc.staleReads = 2
+	res, events := obsRun(t, oc.c, "setup")
+	if !res.Success {
+		t.Fatalf("setup: %+v", res)
+	}
+	steps := map[string]string{}
+	waited := false
+	for _, e := range events {
+		steps[e.Step] = e.Status
+		if e.Step == observability.StepReady && strings.Contains(e.Message, "UsageLogsLokiStackAvailable: not reported yet") {
+			waited = true
+		}
+	}
+	for _, s := range []string{"cert-manager", "cluster-observability-operator", "opentelemetry", "loki-operator", observability.StepStorage, observability.StepSettings, observability.StepReady} {
+		if steps[s] != "success" {
+			t.Errorf("step %s = %q (%v)", s, steps[s], steps)
+		}
+	}
+	if !waited {
+		t.Errorf("the wait did not report the Monitoring CR without a status: %+v", events)
+	}
+	if mon := obsMonitoring(oc.f); mon["usageLogs"] == nil || ensureMap(mon, "metrics")["storage"] == nil {
+		t.Errorf("fields not set: %v", mon)
+	}
+}
+
+// Whether this RHOAI has usage logs comes from the DSCInitialization CRD's
+// schema at the version this tool reads; UsageLogs conditions on the
+// Monitoring CR also count. A CRD that cannot be read refuses (fail closed).
+func TestObservability_UsageLogsSupportComesFromTheCRD(t *testing.T) {
+	const crds = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions"
+	for _, tc := range []struct {
+		name, want, code string
+		change           func(oc *obsCluster)
+	}{
+		{"schema without usageLogs", "has no spec.monitoring.usageLogs", "unsupported", func(oc *obsCluster) {
+			oc.unreconciledMonitoring()
+			putDSCICRD(oc.f)
+		}},
+		{"usageLogs only in another version", "version v2) has no spec.monitoring.usageLogs", "unsupported", func(oc *obsCluster) {
+			oc.unreconciledMonitoring()
+			putDSCICRD(oc.f, "v1")
+		}},
+		{"the CRD cannot be read", "so this tool cannot tell whether this RHOAI stores usage logs", "", func(oc *obsCluster) {
+			oc.unreconciledMonitoring()
+			putDSCICRD(oc.f, "v1", "v2")
+			oc.f.fail["GET "+crds] = http.StatusInternalServerError
+		}},
+		{"no CRD", "is not on the cluster", "", func(oc *obsCluster) { oc.unreconciledMonitoring() }},
+		{"UsageLogs conditions, the CRD cannot be read", "", "", func(oc *obsCluster) {
+			oc.f.fail["GET "+crds] = http.StatusInternalServerError
+		}},
+		{"no Monitoring CR yet, schema with usageLogs", "", "", func(oc *obsCluster) {
+			oc.del(obsMon)
+			putDSCICRD(oc.f, "v1", "v2")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oc := newObsCluster(t, true)
+			tc.change(oc)
+			st, err := GetObservabilityStatus(oc.sa)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if st.SetupBlockedReason != "" {
+					t.Fatalf("set up blocked: %s", st.SetupBlockedReason)
+				}
+				return
+			}
+			if !strings.Contains(st.SetupBlockedReason, tc.want) {
+				t.Errorf("status blocked reason = %q, want %q", st.SetupBlockedReason, tc.want)
+			}
+			res, _ := obsRun(t, oc.c, "setup")
+			if res.Success || !strings.Contains(res.Message, tc.want) || (tc.code != "" && res.ErrorCode != tc.code) {
+				t.Fatalf("setup = %+v, want a refusal with %q (%s)", res, tc.want, tc.code)
+			}
+			if m := oc.f.mutations(); len(m) != 0 || len(oc.f.sw.iamCalls()) != 0 {
+				t.Fatalf("a refusal changed something: %v %v", m, oc.f.sw.iamCalls())
+			}
+		})
 	}
 }

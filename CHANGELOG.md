@@ -736,6 +736,18 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Observability Set up works on a fresh cluster.** Set up refused with
+  "This RHOAI's monitoring reports no usage logs" on a new cluster where
+  RHOAI's Monitoring CR had no status yet: RHOAI had not reported anything
+  on it before the operators Set up installs were there, and the tool read
+  that silence as "this RHOAI has no usage logs". The tool now asks RHOAI's
+  own definition of the DSCInitialization (its CRD) whether it has
+  spec.monitoring.usageLogs; UsageLogs conditions on the Monitoring CR still
+  count when they are there, and a Monitoring CR RHOAI has not made yet no
+  longer blocks Set up either. When the definition cannot be read, Set up
+  refuses and says why, and changes nothing. On the Observability tab, the
+  parts of a Monitoring CR without a status now read "Not deployed" before
+  Set up instead of "Waiting". No new permissions.
 - **A hard reset keeps its record when its delete gets no answer.** The
   delete of the DataScienceCluster cleared the record behind Finish the hard
   reset on any error, so a delete the API server applied but whose answer
