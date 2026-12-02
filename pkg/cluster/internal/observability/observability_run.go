@@ -866,8 +866,8 @@ func teardown(m *serving.Run) (*types.OperationResponse, error) {
 		m.Step(StepSettings, "success", fmt.Sprintf("DSCInitialization %s is as before this tool's setup already.", d.Meta.Name))
 	}
 
-	// 2. RHOAI's operator deletes the stack (what it leaves running, though
-	// it reports it not configured, is named at the end).
+	// 2. RHOAI's operator deletes the stack (what it still runs, though it
+	// reports it not configured, is named at the end).
 	rhoaiLeft, r, err := waitGone(m, ns, rec)
 	if r != nil || err != nil {
 		return r, err
@@ -966,7 +966,7 @@ func teardown(m *serving.Run) (*types.OperationResponse, error) {
 			msg += " " + strings.Join(notes, " ")
 		}
 		slog.Info("observability partly cleaned up", "user", kube.GetUser(c))
-		return m.Fail(StepGC, msg, "partial_failure", "left running")
+		return m.Fail(StepGC, msg, "partial_failure", "stack still running")
 	}
 	slog.Info("observability cleaned up", "user", kube.GetUser(c))
 	msg := "Usage logs and the dashboards this tool set up are removed, with their data. The Cluster Observability Operator, OpenTelemetry, the Loki Operator and cert-manager stay: other features share them."
@@ -988,8 +988,8 @@ func readArgo(c *kube.Client, d dsci) string {
 // waitGone waits until RHOAI's operator deleted what the removed fields
 // deployed: the Monitoring CR no longer reports them available, no stack
 // object is left, and no pod uses a disk the record names. It does not
-// wait for the stack objects RHOAI leaves running (leftByRHOAI), which it
-// returns, nor for the disks the pods that are not being deleted use while
+// wait for the stack objects RHOAI still runs though nothing asks for them
+// (leftByRHOAI), which it returns, nor for the disks the pods that are not being deleted use while
 // it does: Clean up names them at the end.
 func waitGone(m *serving.Run, ns string, rec Record) ([]stackObject, *types.OperationResponse, error) {
 	c := m.Client
@@ -1062,7 +1062,7 @@ func waitGone(m *serving.Run, ns string, rec Record) ([]stackObject, *types.Oper
 		for _, o := range left {
 			whats = append(whats, o.what())
 		}
-		m.Step(StepGC, "success", fmt.Sprintf("RHOAI's operator deleted the stack, except what it reports not configured and leaves running: %s.", kube.JoinTitles(whats)))
+		m.Step(StepGC, "success", fmt.Sprintf("RHOAI's operator deleted the stack, except what it reports not configured and still runs: %s.", kube.JoinTitles(whats)))
 		return left, nil, nil
 	}
 	m.Step(StepGC, "success", "RHOAI's operator deleted the stack.")
@@ -1080,9 +1080,10 @@ type stackObject struct {
 
 func (o stackObject) what() string { return o.Kind + " " + o.Name }
 
-// leftByRHOAI: RHOAI's operator leaves o running though nothing asks for it
-// (RHOAI 3.7.0-ea.1 leaves Perses and both OpenTelemetryCollectors, live on
-// 2026-12-02): the DSCInitialization (d, read: dOK) no longer sets the field
+// leftByRHOAI: RHOAI's operator still runs o though nothing asks for it
+// (RHOAI 3.7.0-ea.1 kept Perses and both OpenTelemetryCollectors for 18 to
+// 34 minutes after the fields went, live on 2026-12-02, longer than Clean
+// up's wait): the DSCInitialization (d, read: dOK) no longer sets the field
 // that deploys o; the Monitoring CR reports o's condition False, for its
 // latest spec, with a reason that says not configured (it ends in
 // NotConfigured: MetricsNotConfigured, MetricsAndTracesNotConfigured,
@@ -1099,9 +1100,10 @@ func leftByRHOAI(o stackObject, d dsci, dOK bool, mon *monitoringCR) bool {
 	return ok && mon.current(cond) && cond.Status == "False" && strings.HasSuffix(cond.Reason, "NotConfigured")
 }
 
-// partlyCleanedText is Clean up's outcome when RHOAI left stack objects
-// running or a pod still uses a recorded object (inUse, as said): what is
-// left and the commands that remove RHOAI's objects.
+// partlyCleanedText is Clean up's outcome when RHOAI still runs stack
+// objects or a pod still uses a recorded object (inUse, as said): what is
+// left, that RHOAI removes its objects later, and the commands that remove
+// them now.
 func partlyCleanedText(ns string, left []stackObject, inUse []string) string {
 	var items, cmds []string
 	for _, k := range []struct{ kind, plural, resource string }{
@@ -1140,11 +1142,11 @@ func partlyCleanedText(ns string, left []stackObject, inUse []string) string {
 	if len(left) == 0 {
 		return fmt.Sprintf("Clean up removed what this tool's setup added, except %s. Clean up again deletes %s once no pod uses %s.", list, them, kube.Verb(n, "it", "them"))
 	}
-	out := fmt.Sprintf("Clean up removed what this tool's setup added, except what RHOAI left running: %s. RHOAI reports these not configured but does not remove them (a product issue). To remove them: %s", list, strings.Join(cmds, "; "))
+	out := fmt.Sprintf("Clean up removed what this tool's setup added, except what RHOAI still runs: %s. RHOAI reports these not configured and removes them later (on RHOAI 3.7 this took about 20 to 30 minutes).", list)
 	if n > 0 {
-		return out + "; then Clean up again deletes " + them + "."
+		return out + fmt.Sprintf(" Clean up again after that deletes the rest; to finish now, remove them: %s; then Clean up again.", strings.Join(cmds, "; "))
 	}
-	return out + "."
+	return out + fmt.Sprintf(" Nothing of this tool's setup is left to delete; to remove them now: %s.", strings.Join(cmds, "; "))
 }
 
 // The stack objects each field deploys, by the names RHOAI's monitoring
