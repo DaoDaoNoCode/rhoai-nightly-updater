@@ -736,6 +736,19 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Observability Clean up left behind disks the stack made after Set up
+  ended.** Set up recorded the stack's disks only in the run that added the
+  monitoring fields. When that run stopped waiting at 8 minutes and the
+  stack finished later, a disk it made then (live: Perses's 1Gi
+  `storage-data-science-perses-0`, 18 minutes after Set up's change) was
+  never recorded: the tab showed it Kept, and Clean up left it. The tab now
+  names such disks and offers Set up again, which records each one it proves
+  the stack made: its StatefulSet, read by name, makes that disk, and its
+  owners (Perses or the usage-logs LokiStack) lead to RHOAI's Monitoring CR,
+  all made after this tool's change. A disk it cannot prove, such as
+  Prometheus's, stays Kept, the run's logs say why, and Clean up lists it
+  with the command that deletes it. A disk made again under a recorded name
+  is now recorded again (the record compared counts, not names and UIDs).
 - **install.sh stopped without a message on Linux** (seen on Fedora 45 with
   jq 1.8) right after resolving the image: it printed "Resolved ... to
   ...@sha256:..." and ended, changing nothing, typically with exit status

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -178,14 +180,25 @@ func SetUp(m *serving.Run) (*types.OperationResponse, error) {
 	} else {
 		m.Step(StepSettings, "success", fmt.Sprintf("DSCInitialization %s sets usage logs and metrics storage already.", d.Meta.Name))
 	}
-	// 4. Ready, then what the stack made is recorded for Clean up: only in
-	// the run that added the fields (a later Set up records nothing: what
-	// appears after it is not provably this change's).
+	// 4. Ready, then what the stack made is recorded for Clean up. The run
+	// that added the fields records what appeared since its mark; a later
+	// Set up records only the disks it proves the stack made (a StatefulSet
+	// whose owners lead to RHOAI's Monitoring CR, all made since the mark)
+	// and the certificates' Secrets the certificate proof ties to it.
 	r, err := waitReady(m)
 	if body != nil {
-		if lerr := recordLeft(c, v.ns); lerr != nil {
+		if _, lerr := recordLeft(c, v.ns, false); lerr != nil {
 			m.Logs = append(m.Logs, "Could not record the disks the stack made (Clean up then lists them instead of deleting them): "+lerr.Error())
 		}
+	} else {
+		notes, lerr := recordLeft(c, v.ns, true)
+		m.Logs = append(m.Logs, notes...)
+		if lerr != nil {
+			m.Logs = append(m.Logs, "Could not check the disks the stack made after the last Set up ended (Clean up keeps them): "+lerr.Error())
+		}
+	}
+	if r != nil {
+		r.Logs = m.Logs
 	}
 	return r, err
 }
@@ -406,11 +419,20 @@ func leftover(m kube.ObjectMeta, before []string, at string) bool {
 // cert-manager.io/certificate-name) plus the web CA odh-observability made.
 // Only objects that match are recorded, and so deleted, whatever else
 // appears in the namespace meanwhile.
-var stackPVCNames = []*regexp.Regexp{
-	regexp.MustCompile(`^prometheus-data-science-monitoringstack-db-prometheus-data-science-monitoringstack-\d+$`),
-	regexp.MustCompile(`^storage-data-science-perses-\d+$`),
-	regexp.MustCompile(`^(storage|wal)-data-science-usage-logs-lokistack-[a-z-]+-\d+$`),
-}
+// Group 1 of each is the StatefulSet whose volumeClaimTemplate makes the
+// disk (<template>-<StatefulSet>-<ordinal>).
+var (
+	prometheusPVCName = regexp.MustCompile(`^prometheus-data-science-monitoringstack-db-(prometheus-data-science-monitoringstack)-\d+$`)
+	persesPVCName     = regexp.MustCompile(`^storage-(data-science-perses)-\d+$`)
+	lokiPVCName       = regexp.MustCompile(`^(?:storage|wal)-(data-science-usage-logs-lokistack-[a-z-]+)-\d+$`)
+	stackPVCNames     = []*regexp.Regexp{prometheusPVCName, persesPVCName, lokiPVCName}
+	// lateProvablePVCNames are the disks a later Set up can prove the
+	// stack's (lateDiskProof): their StatefulSets are owned by Perses or the
+	// LokiStack. Prometheus's StatefulSet is owned by a monitoring.rhobs
+	// Prometheus, which this tool does not read, so those disks made after
+	// the run that added the fields stay with Clean up's command.
+	lateProvablePVCNames = []*regexp.Regexp{persesPVCName, lokiPVCName}
+)
 
 const (
 	certificateNameAnnotation = "cert-manager.io/certificate-name"
@@ -420,6 +442,27 @@ const (
 func stackPVC(m kube.ObjectMeta) bool {
 	for _, re := range stackPVCNames {
 		if re.MatchString(m.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// stackPVCMatch is the match of the stack's disk name among stackPVCNames
+// (nil: none); group 1 is its StatefulSet.
+func stackPVCMatch(name string) []string {
+	for _, re := range stackPVCNames {
+		if m := re.FindStringSubmatch(name); m != nil {
+			return m
+		}
+	}
+	return nil
+}
+
+// lateProvable: a later Set up can prove the disk named name the stack's.
+func lateProvable(name string) bool {
+	for _, re := range lateProvablePVCNames {
+		if re.MatchString(name) {
 			return true
 		}
 	}
@@ -497,30 +540,39 @@ func readOwner(c *kube.Client, ns, kind, name string) (kube.ObjectMeta, bool, er
 // collection leaves (leftover), by name and UID, so Clean up can delete
 // exactly those. Without the record's list of what was there before, it
 // records nothing.
-func recordLeft(c *kube.Client, ns string) error {
+//
+// late is a Set up that did not add the fields (they were there): it
+// records only while the record still describes the cluster (not restored,
+// the fields as this tool set them), and a disk only when lateDiskProof
+// proves it the stack's. It returns what it recorded and why it left each
+// other disk, for the run's logs.
+func recordLeft(c *kube.Client, ns string, late bool) ([]string, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		d, found, err := readDSCI(c)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !found {
-			return fmt.Errorf("the DSCInitialization is gone")
+			return nil, fmt.Errorf("the DSCInitialization is gone")
 		}
 		rec, ok, err := readRecord(d)
 		if err != nil || !ok || rec.Before == nil || rec.Restored {
-			return err
+			return nil, err
+		}
+		if changed := changedSince(rec, d); late && len(changed) > 0 {
+			return []string{fmt.Sprintf("No disk made after the last Set up ended is recorded: spec.monitoring.%s changed since this tool set it.", strings.Join(changed, " and spec.monitoring."))}, nil
 		}
 		pvcs, err := listPVCMeta(c, ns)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		secrets, err := listSecretMeta(c, ns)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		mon, err := readMonitoring(c)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		monUID := ""
 		if mon != nil {
@@ -528,8 +580,9 @@ func recordLeft(c *kube.Client, ns string) error {
 		}
 		certs, err := stackCertificates(c, ns, monUID)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		var notes []string
 		left := Left{PVCs: map[string]string{}, Secrets: map[string]string{}, Certificates: map[string]string{}}
 		if rec.Left != nil {
 			for k, uid := range rec.Left.PVCs {
@@ -543,9 +596,21 @@ func recordLeft(c *kube.Client, ns string) error {
 			}
 		}
 		for _, p := range pvcs {
-			if leftover(p.Metadata, rec.Before.PVCs, rec.At) && stackPVC(p.Metadata) {
-				left.PVCs[p.Metadata.Name] = p.Metadata.UID
+			if !leftover(p.Metadata, rec.Before.PVCs, rec.At) || !stackPVC(p.Metadata) {
+				continue
 			}
+			if late {
+				if rec.Left.pvcs()[p.Metadata.Name] == p.Metadata.UID {
+					continue
+				}
+				what := fmt.Sprintf("PersistentVolumeClaim %s/%s", ns, p.Metadata.Name)
+				if why := lateDiskProof(c, ns, p.Metadata, monUID, rec.At); why != "" {
+					notes = append(notes, fmt.Sprintf("Not recorded, so Clean up keeps it: %s: %s.", what, strings.TrimSuffix(why, ".")))
+					continue
+				}
+				notes = append(notes, fmt.Sprintf("Recorded for Clean up: %s, which the stack made after the last Set up ended.", what))
+			}
+			left.PVCs[p.Metadata.Name] = p.Metadata.UID
 		}
 		for _, s := range secrets {
 			cert, ok := certs[s.Metadata.Name]
@@ -554,16 +619,170 @@ func recordLeft(c *kube.Client, ns string) error {
 				left.Certificates[cert.Metadata.Name] = cert.Metadata.UID
 			}
 		}
-		if rec.Left != nil && len(left.PVCs) == len(rec.Left.PVCs) && len(left.Secrets) == len(rec.Left.Secrets) {
-			return nil
+		// By name and UID: a disk made again under a recorded name is
+		// recorded again. A later Set up that proves nothing new writes
+		// nothing, not even an empty list.
+		var was Left
+		if rec.Left != nil {
+			was = *rec.Left
+		}
+		if (rec.Left != nil || late) && maps.Equal(left.PVCs, was.PVCs) && maps.Equal(left.Secrets, was.Secrets) && maps.Equal(left.Certificates, was.Certificates) {
+			return notes, nil
 		}
 		rec.Left = &left
 		_, err = patchDSCI(c, d, map[string]any{"metadata": map[string]any{"annotations": map[string]any{RecordAnnotation: recordJSON(rec)}}}, false)
 		if err == nil || !kube.IsK8sConflict(err) {
-			return err
+			if err != nil {
+				return nil, err
+			}
+			return notes, nil
 		}
 	}
-	return fmt.Errorf("the DSCInitialization kept changing")
+	return nil, fmt.Errorf("the DSCInitialization kept changing")
+}
+
+// statefulSet is a StatefulSet as lateDiskProof reads it.
+type statefulSet struct {
+	Metadata kube.ObjectMeta `json:"metadata"`
+	Spec     struct {
+		Replicas *int64 `json:"replicas"`
+		Selector struct {
+			MatchLabels map[string]string `json:"matchLabels"`
+		} `json:"selector"`
+		VolumeClaimTemplates []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		} `json:"volumeClaimTemplates"`
+	} `json:"spec"`
+}
+
+// lateDiskProof says why p, a disk of the stack's name made after the
+// record's mark (at) that the record does not name, is not proven the
+// stack's ("" when it is). The proof: p is not being deleted; the
+// StatefulSet its name gives, read by name, has a volumeClaimTemplate that
+// makes p (<template>-<StatefulSet>-<ordinal>, the ordinal below
+// spec.replicas) and a selector whose labels p carries (the StatefulSet
+// controller puts them on the disks it makes); it was made at or after the
+// mark, and its owners lead to RHOAI's Monitoring CR (monUID: lateOwnerProof).
+// Any read that fails, or an owner this tool does not follow, leaves p
+// unproven (fail closed). Reads use the caller's client (Set up: the
+// signed-in user's token).
+func lateDiskProof(c *kube.Client, ns string, p kube.ObjectMeta, monUID, at string) string {
+	if p.DeletionTimestamp != "" {
+		return "it is being deleted"
+	}
+	if monUID == "" {
+		return "RHOAI's Monitoring CR does not exist"
+	}
+	match := stackPVCMatch(p.Name)
+	ordinal, err := strconv.ParseInt(p.Name[strings.LastIndex(p.Name, "-")+1:], 10, 64)
+	if match == nil || err != nil {
+		return "its name is not one of the stack's disks"
+	}
+	name := match[1]
+	var sts statefulSet
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath("apps/v1", "statefulsets", ns, name), &sts)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("cannot read StatefulSet %s: %v", name, err)
+	case !found:
+		return fmt.Sprintf("StatefulSet %s does not exist", name)
+	case sts.Metadata.Name != name || sts.Metadata.UID == "":
+		return fmt.Sprintf("StatefulSet %s was read without its name or UID", name)
+	}
+	made := false
+	for _, t := range sts.Spec.VolumeClaimTemplates {
+		if t.Metadata.Name != "" && p.Name == fmt.Sprintf("%s-%s-%d", t.Metadata.Name, name, ordinal) {
+			made = true
+		}
+	}
+	switch {
+	case !made:
+		return fmt.Sprintf("no volumeClaimTemplate of StatefulSet %s makes a disk of this name", name)
+	case sts.Spec.Replicas == nil:
+		return fmt.Sprintf("StatefulSet %s has no spec.replicas", name)
+	case ordinal >= *sts.Spec.Replicas:
+		return fmt.Sprintf("its ordinal %d is not below StatefulSet %s's replicas (%d)", ordinal, name, *sts.Spec.Replicas)
+	case len(sts.Spec.Selector.MatchLabels) == 0:
+		return fmt.Sprintf("StatefulSet %s has no spec.selector.matchLabels", name)
+	}
+	for k, val := range sts.Spec.Selector.MatchLabels {
+		if got, ok := p.Labels[k]; !ok || got != val {
+			return fmt.Sprintf("its labels do not carry StatefulSet %s's selector (label %s)", name, k)
+		}
+	}
+	if !madeSince(sts.Metadata, at) {
+		return fmt.Sprintf("StatefulSet %s was made before this tool's change (%s), so the stack may have had it before", name, at)
+	}
+	return lateOwnerProof(c, ns, "StatefulSet "+name, sts.Metadata, monUID, at, 2)
+}
+
+// madeSince: m was made at or after at.
+func madeSince(m kube.ObjectMeta, at string) bool {
+	created, err1 := time.Parse(time.RFC3339, m.CreationTimestamp)
+	mark, err2 := time.Parse(time.RFC3339, at)
+	return err1 == nil && err2 == nil && !created.Before(mark)
+}
+
+// lateOwnerProof says why the owners of what (metadata m) do not prove it
+// part of the stack of RHOAI's Monitoring CR monUID ("" when they do). It
+// needs at least one owner, and every ownerReference must be that Monitoring
+// CR, or the stack's Perses, LokiStack or MonitoringStack (readStackOwner):
+// read, with the UID the reference names, made at or after at, and proven
+// the same way in turn, up to depth hops.
+func lateOwnerProof(c *kube.Client, ns, what string, m kube.ObjectMeta, monUID, at string, depth int) string {
+	if len(m.OwnerReferences) == 0 {
+		return what + " has no owner"
+	}
+	for _, r := range m.OwnerReferences {
+		owner := r.Kind + " " + r.Name
+		if r.Kind == "Monitoring" {
+			if r.UID != monUID {
+				return fmt.Sprintf("%s is owned by %s, which is not RHOAI's Monitoring CR", what, owner)
+			}
+			continue
+		}
+		if depth == 0 {
+			return fmt.Sprintf("%s is owned by %s, too far from RHOAI's Monitoring CR", what, owner)
+		}
+		om, found, err := readStackOwner(c, ns, r.Kind, r.Name)
+		switch {
+		case errors.Is(err, errOwnerNotFollowed):
+			return fmt.Sprintf("%s is owned by %s, which this tool does not follow to RHOAI's Monitoring CR", what, owner)
+		case err != nil:
+			return fmt.Sprintf("cannot read %s, the owner of %s: %v", owner, what, err)
+		case !found:
+			return fmt.Sprintf("%s, the owner of %s, does not exist", owner, what)
+		case om.UID != r.UID:
+			return fmt.Sprintf("%s is not the one %s names (UID %s, not %s)", owner, what, om.UID, r.UID)
+		case !madeSince(om, at):
+			return fmt.Sprintf("%s, the owner of %s, was made before this tool's change (%s), so the stack may have had it before", owner, what, at)
+		}
+		if why := lateOwnerProof(c, ns, owner, om, monUID, at, depth-1); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// errOwnerNotFollowed: lateOwnerProof does not read this owner.
+var errOwnerNotFollowed = errors.New("owner not followed")
+
+// readStackOwner reads the metadata of an owner of a stack StatefulSet:
+// the stack's Perses, usage-logs LokiStack or MonitoringStack, by the names
+// RHOAI's monitoring gives them; any other is errOwnerNotFollowed.
+func readStackOwner(c *kube.Client, ns, kind, name string) (kube.ObjectMeta, bool, error) {
+	mc := c.MetadataOnlyObject()
+	switch {
+	case kind == "Perses" && name == metricsPerses:
+		return kube.ReadObjectMeta(mc, rhoai.NamespacedPath(persesAPI(c), "perses", ns, metricsPerses))
+	case kind == "LokiStack" && name == usageLogsLokiStack:
+		return kube.ReadObjectMeta(mc, rhoai.NamespacedPath(lokiAPI(c), "lokistacks", ns, usageLogsLokiStack))
+	case kind == "MonitoringStack" && name == metricsMonitoringStack:
+		return kube.ReadObjectMeta(mc, rhoai.NamespacedPath(monitoringStackAPI(c), "monitoringstacks", ns, metricsMonitoringStack))
+	}
+	return kube.ObjectMeta{}, false, errOwnerNotFollowed
 }
 
 // --- Clean up -----------------------------------------------------------------------
