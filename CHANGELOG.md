@@ -736,6 +736,17 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Install refused the newest 3.7 nightly from Fetch latest.** Fetch latest
+  offered `rhoai-3.7`, and Install and Update then stopped at the catalog
+  check with "no channel matches the image's release", changing nothing. The
+  tool expected a tag without "-ea" to carry an operator version without
+  "-ea", but that image's only 3.7 operator was 3.7.0-ea.1 (on the beta
+  channel). The catalog in the image now decides: the channel, and the
+  operator bundle the dry run and Build Explorer read, are those of the tag's
+  major.minor. When the catalog has versions of that major.minor both with
+  and without the tag's own EA number, the one with it is still chosen (so
+  `rhoai-3.7-ea.2` gets 3.7.0-ea.2 and `rhoai-3.7` gets 3.7.0 from a catalog
+  that has both). Another major.minor is never chosen.
 - **A hard reset keeps its record when its delete gets no answer.** The
   delete of the DataScienceCluster cleared the record behind Finish the hard
   reset on any error, so a delete the API server applied but whose answer

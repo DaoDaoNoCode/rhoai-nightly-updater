@@ -43,8 +43,11 @@ func BestChannel(channels []any, imageRef string) (string, error) {
 		slog.Info("detectNightlyChannel: filtering to target version", "major", targetMajor, "minor", targetMinor, "image", imageRef)
 	}
 
-	bestChannel := ""
-	var bestParsed *registry.Tag
+	type head struct {
+		name   string
+		parsed registry.Tag
+	}
+	var heads []head
 	for _, ch := range channels {
 		channel, _ := ch.(map[string]any)
 		name, _ := channel["name"].(string)
@@ -65,19 +68,24 @@ func BestChannel(channels []any, imageRef string) (string, error) {
 		if hasTarget && (parsed.Major != targetMajor || parsed.Minor != targetMinor) {
 			continue
 		}
+		heads = append(heads, head{name, parsed})
+	}
+	// The channels of the tag's release, with its EA number when some have it.
+	if hasRelease {
+		heads = registry.ReleaseMatches(targetRelease, heads, func(h head) (registry.Tag, bool) { return h.parsed, true })
+	}
 
-		if hasRelease && parsed.EA != targetRelease.EA {
-			continue
-		}
-
+	bestChannel := ""
+	var bestParsed *registry.Tag
+	for _, h := range heads {
 		cmp := 0
 		if bestParsed != nil {
-			cmp = registry.CompareTags(parsed, *bestParsed)
+			cmp = registry.CompareTags(h.parsed, *bestParsed)
 		}
 
-		if bestParsed == nil || cmp > 0 || (cmp == 0 && channelPriority(name, parsed.EA) > channelPriority(bestChannel, bestParsed.EA)) {
-			bestParsed = &parsed
-			bestChannel = name
+		if bestParsed == nil || cmp > 0 || (cmp == 0 && channelPriority(h.name, h.parsed.EA) > channelPriority(bestChannel, bestParsed.EA)) {
+			bestParsed = &h.parsed
+			bestChannel = h.name
 		}
 	}
 
