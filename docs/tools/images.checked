@@ -1,17 +1,17 @@
 # Written by docs/tools/screenshots.sh: each docs image and the commit it was last
 # captured at (make docs-stale). Commit it with the images; do not edit it by hand.
-environment-maas.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-environment-mlflow.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-environment-models.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-environment-pipelines.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-environment-playground.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-environment-storage.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-page-build-explorer.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-page-components.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-page-dashboard-dev.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-page-diagnostics.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-page-status.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-page-test-resources.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-page-user-environment.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-page-user-status.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
-status-cluster-setup.png d3152525b8e8f96d146ee7ca97f9e4b281a3cbca
+environment-maas.png f348510cabc4245af7c47c1f20316851cf23a721
+environment-mlflow.png f348510cabc4245af7c47c1f20316851cf23a721
+environment-models.png f348510cabc4245af7c47c1f20316851cf23a721
+environment-pipelines.png f348510cabc4245af7c47c1f20316851cf23a721
+environment-playground.png f348510cabc4245af7c47c1f20316851cf23a721
+environment-storage.png f348510cabc4245af7c47c1f20316851cf23a721
+page-build-explorer.png f348510cabc4245af7c47c1f20316851cf23a721
+page-components.png f348510cabc4245af7c47c1f20316851cf23a721
+page-dashboard-dev.png f348510cabc4245af7c47c1f20316851cf23a721
+page-diagnostics.png f348510cabc4245af7c47c1f20316851cf23a721
+page-status.png f348510cabc4245af7c47c1f20316851cf23a721
+page-test-resources.png f348510cabc4245af7c47c1f20316851cf23a721
+page-user-environment.png f348510cabc4245af7c47c1f20316851cf23a721
+page-user-status.png f348510cabc4245af7c47c1f20316851cf23a721
+status-cluster-setup.png f348510cabc4245af7c47c1f20316851cf23a721
