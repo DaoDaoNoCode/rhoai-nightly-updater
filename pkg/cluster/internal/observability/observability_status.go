@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/argo"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/features"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -246,31 +247,79 @@ func read(c *kube.Client) *view {
 			// refuses, and may be run again.
 			v.refuse(fmt.Sprintf("Cannot read RHOAI's Monitoring CR, so this tool cannot tell whether this RHOAI stores usage logs; nothing was changed: %v.%s", v.monErr, kube.TemplateHint(v.monErr)), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(v.monErr), "unavailable"))
 		} else {
-			v.usageLogsSupported()
+			v.usageLogsSupported(c)
 		}
 	}
 	return v
 }
 
-// usageLogsSupported refuses Set up when this RHOAI cannot store usage
-// logs as Set up would configure them: its Monitoring CR reports no usage
-// logs conditions (RHOAI's operator reports UsageLogs* in the releases
-// whose DSCInitialization has spec.monitoring.usageLogs), or the cluster
-// has no default StorageClass (the CRD's default for storageClassName is
-// gp3-csi, an AWS class).
-func (v *view) usageLogsSupported() {
+// usageLogsSupported refuses Set up when this RHOAI has no usage logs to
+// set up, or when that cannot be told. What RHOAI declares decides: the
+// DSCInitialization CRD's schema has spec.monitoring.usageLogs at the
+// version the DSCInitialization is read at (dsciSchemaHasUsageLogs). UsageLogs*
+// conditions on the Monitoring CR also count (RHOAI's operator reports them
+// only in releases that have the field); their absence says nothing, as a
+// Monitoring CR RHOAI's operator has not reconciled has no status at all
+// (live on RHOAI 3.7.0-ea.1 on a fresh cluster, before the monitoring's
+// operators were installed).
+func (v *view) usageLogsSupported(c *kube.Client) {
+	if v.mon.reports("UsageLogs") {
+		return
+	}
+	has, err := dsciSchemaHasUsageLogs(c, v.d.Version)
 	switch {
-	case v.mon == nil:
-		v.refuse("RHOAI's operator has not made the Monitoring CR yet, so this tool cannot tell whether this RHOAI stores usage logs. Nothing was changed.", "prerequisites")
-		return
-	case !v.mon.reports("UsageLogs"):
-		v.refuse("This RHOAI's monitoring reports no usage logs (its Monitoring CR has no UsageLogs conditions), so it has none to set up. Nothing was changed.", "unsupported")
-		return
+	case err != nil:
+		v.refuse(fmt.Sprintf("Cannot read the DSCInitialization's CRD, so this tool cannot tell whether this RHOAI stores usage logs; nothing was changed: %v.%s", err, kube.TemplateHint(err)), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "unavailable"))
+	case !has:
+		v.refuse(fmt.Sprintf("This RHOAI has no usage logs to set up: the DSCInitialization's schema (CRD %s, version %s) has no spec.monitoring.usageLogs. Nothing was changed.", dsciCRDName, v.d.Version), "unsupported")
 	}
 }
 
-// reports: the Monitoring CR has a condition whose type starts with prefix.
+// dsciCRDName is the DSCInitialization's CRD.
+const dsciCRDName = "dscinitializations." + rhoai.DSCIGroup
+
+// dsciSchemaHasUsageLogs reports whether the DSCInitialization CRD's
+// schema at version (served) has spec.monitoring.usageLogs. The CRD is
+// listed by name: the ServiceAccount may list CRDs, and gets only the
+// DataScienceCluster's. A CRD that is not there, or does not serve version,
+// is an error (the DSCInitialization was just read at it).
+func dsciSchemaHasUsageLogs(c *kube.Client, version string) (bool, error) {
+	var crds []struct {
+		Metadata kube.ObjectMeta `json:"metadata"`
+		Spec     struct {
+			Versions []struct {
+				Name   string `json:"name"`
+				Served bool   `json:"served"`
+				Schema struct {
+					OpenAPIV3Schema map[string]any `json:"openAPIV3Schema"`
+				} `json:"schema"`
+			} `json:"versions"`
+		} `json:"spec"`
+	}
+	if err := c.ListInto("/apis/apiextensions.k8s.io/v1/customresourcedefinitions?fieldSelector="+url.QueryEscape("metadata.name="+dsciCRDName), &crds); err != nil {
+		return false, fmt.Errorf("read CRD %s: %w", dsciCRDName, err)
+	}
+	for _, crd := range crds {
+		if crd.Metadata.Name != dsciCRDName {
+			continue
+		}
+		for _, ver := range crd.Spec.Versions {
+			if ver.Name == version && ver.Served {
+				monitoring := components.SchemaChild(components.SchemaChild(ver.Schema.OpenAPIV3Schema, "spec"), "monitoring")
+				return components.SchemaChild(monitoring, "usageLogs") != nil, nil
+			}
+		}
+		return false, fmt.Errorf("CRD %s does not serve version %s", dsciCRDName, version)
+	}
+	return false, fmt.Errorf("CRD %s is not on the cluster", dsciCRDName)
+}
+
+// reports: the Monitoring CR has a condition whose type starts with prefix
+// (false without a Monitoring CR).
 func (m *monitoringCR) reports(prefix string) bool {
+	if m == nil {
+		return false
+	}
 	for _, c := range m.Conditions {
 		if strings.HasPrefix(c.Type, prefix) {
 			return true
@@ -539,6 +588,14 @@ func (v *view) conditionPart(pt types.MaaSPart, conds []string, what string) typ
 	}
 	if v.mon == nil {
 		pt.State, pt.Message = "missing", "RHOAI's operator has not made the Monitoring CR yet."
+		return pt
+	}
+	if len(v.mon.Conditions) == 0 {
+		// Not reconciled yet: the CR reports nothing, not "not configured".
+		pt.State, pt.Message = "waiting", fmt.Sprintf("Monitoring CR %s has no status yet: RHOAI's operator has reported nothing on it.", v.mon.Name)
+		if v.addMetrics || v.addUsageLogs {
+			pt.State, pt.Message = "missing", fmt.Sprintf("Not deployed: Monitoring CR %s has no status yet (RHOAI's operator has reported nothing on it). Set up adds the DSCInitialization's missing monitoring fields, from which RHOAI's operator deploys %s.", v.mon.Name, what)
+		}
 		return pt
 	}
 	var waiting, notConfigured []string
