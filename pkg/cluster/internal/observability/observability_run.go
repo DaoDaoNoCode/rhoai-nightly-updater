@@ -866,13 +866,15 @@ func teardown(m *serving.Run) (*types.OperationResponse, error) {
 		m.Step(StepSettings, "success", fmt.Sprintf("DSCInitialization %s is as before this tool's setup already.", d.Meta.Name))
 	}
 
-	// 2. RHOAI's operator deletes the stack.
-	if r, err := waitGone(m, ns, rec); r != nil || err != nil {
+	// 2. RHOAI's operator deletes the stack (what it leaves running, though
+	// it reports it not configured, is named at the end).
+	rhoaiLeft, r, err := waitGone(m, ns, rec)
+	if r != nil || err != nil {
 		return r, err
 	}
 
-	// 3. What the stack left.
-	notes, r, err := deleteLeft(m, ns, rec)
+	// 3. What the stack left; what a pod still uses stays recorded.
+	notes, inUse, r, err := deleteLeft(m, ns, rec, len(rhoaiLeft) > 0)
 	if r != nil || err != nil {
 		return r, err
 	}
@@ -951,9 +953,20 @@ func teardown(m *serving.Run) (*types.OperationResponse, error) {
 		}
 	}
 
-	// 6. The record goes last: until then Clean up can continue.
-	if err := dropRecord(c); err != nil {
-		notes = append(notes, "Could not remove this tool's annotation from the DSCInitialization: "+err.Error()+"; Clean up again removes it.")
+	// 6. The record goes last: until then Clean up can continue. It stays
+	// while it names an object a pod still uses (Clean up again deletes it).
+	if len(inUse) == 0 {
+		if err := dropRecord(c); err != nil {
+			notes = append(notes, "Could not remove this tool's annotation from the DSCInitialization: "+err.Error()+"; Clean up again removes it.")
+		}
+	}
+	if len(rhoaiLeft) > 0 || len(inUse) > 0 {
+		msg := partlyCleanedText(ns, rhoaiLeft, inUse)
+		if len(notes) > 0 {
+			msg += " " + strings.Join(notes, " ")
+		}
+		slog.Info("observability partly cleaned up", "user", kube.GetUser(c))
+		return m.Fail(StepGC, msg, "partial_failure", "left running")
 	}
 	slog.Info("observability cleaned up", "user", kube.GetUser(c))
 	msg := "Usage logs and the dashboards this tool set up are removed, with their data. The Cluster Observability Operator, OpenTelemetry, the Loki Operator and cert-manager stay: other features share them."
@@ -973,9 +986,12 @@ func readArgo(c *kube.Client, d dsci) string {
 }
 
 // waitGone waits until RHOAI's operator deleted what the removed fields
-// deployed: the Monitoring CR no longer reports them available, and no pod
-// uses a disk the record names.
-func waitGone(m *serving.Run, ns string, rec Record) (*types.OperationResponse, error) {
+// deployed: the Monitoring CR no longer reports them available, no stack
+// object is left, and no pod uses a disk the record names. It does not
+// wait for the stack objects RHOAI leaves running (leftByRHOAI), which it
+// returns, nor for the disks the pods that are not being deleted use while
+// it does: Clean up names them at the end.
+func waitGone(m *serving.Run, ns string, rec Record) ([]stackObject, *types.OperationResponse, error) {
 	c := m.Client
 	var conds []string
 	if _, ok := rec.Added[fieldMetricsStorage]; ok {
@@ -986,8 +1002,14 @@ func waitGone(m *serving.Run, ns string, rec Record) (*types.OperationResponse, 
 	}
 	m.Step(StepGC, "running", "Waiting for RHOAI's operator to delete the stack (usually seconds)")
 	last := ""
+	var left []stackObject
 	done, err := kube.WaitForGone(c, gcTimeout, pollInterval, func(cc *kube.Client) (bool, error) {
+		left = nil
 		mon, err := readMonitoring(cc)
+		if err != nil {
+			return false, err
+		}
+		d, dOK, err := readDSCI(cc)
 		if err != nil {
 			return false, err
 		}
@@ -997,14 +1019,26 @@ func waitGone(m *serving.Run, ns string, rec Record) (*types.OperationResponse, 
 				waiting = append(waiting, t+" is still True")
 			}
 		}
-		left, err := stackObjectsLeft(cc, ns, rec)
+		objects, err := stackObjectsLeft(cc, ns, rec)
 		if err != nil {
 			return false, err
 		}
-		waiting = append(waiting, left...)
-		users, err := diskUsers(cc, ns, rec.Left.pvcs())
+		for _, o := range objects {
+			if leftByRHOAI(o, d, dOK, mon) {
+				left = append(left, o)
+			} else {
+				waiting = append(waiting, o.what())
+			}
+		}
+		pods, err := podMountsOf(cc, ns, rec.Left.pvcs(), nil)
 		if err != nil {
 			return false, err
+		}
+		var users []string
+		for _, p := range pods {
+			if len(p.PVCs) > 0 && (len(left) == 0 || p.Terminating) {
+				users = append(users, p.Name)
+			}
 		}
 		if len(users) > 0 {
 			waiting = append(waiting, "pods still use the disks: "+strings.Join(users, ", "))
@@ -1017,12 +1051,100 @@ func waitGone(m *serving.Run, ns string, rec Record) (*types.OperationResponse, 
 	})
 	switch {
 	case err != nil:
-		return m.Fail(StepGC, fmt.Sprintf("Stopped waiting for the stack to go: %v. The DSCInitialization is as before; Clean up again to finish.", err), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "cancelled"), "gc wait failed")
+		r, err := m.Fail(StepGC, fmt.Sprintf("Stopped waiting for the stack to go: %v. The DSCInitialization is as before; Clean up again to finish.", err), kube.FirstNonEmpty(kube.ErrorCodeFromK8sErr(err), "cancelled"), "gc wait failed")
+		return nil, r, err
 	case !done:
-		return m.Fail(StepGC, fmt.Sprintf("The stack is not gone after %s (%s). The DSCInitialization is as before; Clean up again to finish.", serving.ClockText(gcTimeout), last), "not_ready", "gc wait timed out")
+		r, err := m.Fail(StepGC, fmt.Sprintf("The stack is not gone after %s (%s). The DSCInitialization is as before; Clean up again to finish.", serving.ClockText(gcTimeout), last), "not_ready", "gc wait timed out")
+		return nil, r, err
+	}
+	if len(left) > 0 {
+		var whats []string
+		for _, o := range left {
+			whats = append(whats, o.what())
+		}
+		m.Step(StepGC, "success", fmt.Sprintf("RHOAI's operator deleted the stack, except what it reports not configured and leaves running: %s.", kube.JoinTitles(whats)))
+		return left, nil, nil
 	}
 	m.Step(StepGC, "success", "RHOAI's operator deleted the stack.")
-	return nil, nil
+	return nil, nil, nil
+}
+
+// stackObject is an object of the stack the removed fields deployed, as
+// read: field is the DSCInitialization field that deploys it, cond the
+// Monitoring CR condition that reports it.
+type stackObject struct {
+	Kind, Name  string
+	field, cond string
+	meta        kube.ObjectMeta
+}
+
+func (o stackObject) what() string { return o.Kind + " " + o.Name }
+
+// leftByRHOAI: RHOAI's operator leaves o running though nothing asks for it
+// (RHOAI 3.7.0-ea.1 leaves Perses and both OpenTelemetryCollectors, live on
+// 2026-12-02): the DSCInitialization (d, read: dOK) no longer sets the field
+// that deploys o; the Monitoring CR reports o's condition False, for its
+// latest spec, with a reason that says not configured (it ends in
+// NotConfigured: MetricsNotConfigured, MetricsAndTracesNotConfigured,
+// UsageLogsNotConfigured ...); and o is not being deleted. Anything else is
+// waited for, and so is the usage-logs LokiStack on this tool's Secret
+// whatever RHOAI reports: Clean up deletes that Secret and the bucket only
+// once nothing stores usage logs with them. Clean up deletes none of
+// RHOAI's objects either way.
+func leftByRHOAI(o stackObject, d dsci, dOK bool, mon *monitoringCR) bool {
+	if o.Kind == "LokiStack" || o.meta.DeletionTimestamp != "" || !dOK || d.field(o.field) != nil {
+		return false
+	}
+	cond, ok := mon.condition(o.cond)
+	return ok && mon.current(cond) && cond.Status == "False" && strings.HasSuffix(cond.Reason, "NotConfigured")
+}
+
+// partlyCleanedText is Clean up's outcome when RHOAI left stack objects
+// running or a pod still uses a recorded object (inUse, as said): what is
+// left and the commands that remove RHOAI's objects.
+func partlyCleanedText(ns string, left []stackObject, inUse []string) string {
+	var items, cmds []string
+	for _, k := range []struct{ kind, plural, resource string }{
+		{"Perses", "Perses", "perses.perses.dev"},
+		{"OpenTelemetryCollector", "OpenTelemetryCollectors", "opentelemetrycollectors.opentelemetry.io"},
+		{"LokiStack", "LokiStacks", "lokistacks.loki.grafana.com"},
+		{"MonitoringStack", "MonitoringStacks", "monitoringstacks.monitoring.rhobs"},
+	} {
+		var names []string
+		for _, o := range left {
+			if o.Kind == k.kind {
+				names = append(names, o.Name)
+			}
+		}
+		if len(names) == 0 {
+			continue
+		}
+		sort.Strings(names)
+		items = append(items, kube.Verb(len(names), k.kind, k.plural)+" "+kube.JoinTitles(names))
+		cmds = append(cmds, fmt.Sprintf("oc delete %s -n %s %s", k.resource, kube.ShellQuote(ns), strings.Join(names, " ")))
+	}
+	items = append(items, inUse...)
+	list := items[0]
+	if len(items) > 1 {
+		list = strings.Join(items[:len(items)-1], ", ") + ", and " + items[len(items)-1]
+	}
+	n := len(inUse)
+	them := kube.Verb(n, "it", "them")
+	disks := true
+	for _, u := range inUse {
+		disks = disks && strings.HasPrefix(u, "disk ")
+	}
+	if disks {
+		them = kube.Verb(n, "the disk", "the disks")
+	}
+	if len(left) == 0 {
+		return fmt.Sprintf("Clean up removed what this tool's setup added, except %s. Clean up again deletes %s once no pod uses %s.", list, them, kube.Verb(n, "it", "them"))
+	}
+	out := fmt.Sprintf("Clean up removed what this tool's setup added, except what RHOAI left running: %s. RHOAI reports these not configured but does not remove them (a product issue). To remove them: %s", list, strings.Join(cmds, "; "))
+	if n > 0 {
+		return out + "; then Clean up again deletes " + them + "."
+	}
+	return out + "."
 }
 
 // The stack objects each field deploys, by the names RHOAI's monitoring
@@ -1088,22 +1210,24 @@ func missingNamesText(rec Record, ns string) string {
 // are still there: the usage-logs LokiStack on this tool's Secret and the
 // usage-logs collector (usageLogs); the metrics collector, MonitoringStack
 // and Perses (metrics.storage).
-func stackObjectsLeft(c *kube.Client, ns string, rec Record) ([]string, error) {
+func stackObjectsLeft(c *kube.Client, ns string, rec Record) ([]stackObject, error) {
 	_, metrics := rec.Added[fieldMetricsStorage]
 	_, logs := rec.Added[fieldUsageLogs]
-	var out []string
-	there := func(what string, found bool, err error) error {
+	var out []stackObject
+	there := func(o stackObject, meta kube.ObjectMeta, found bool, err error) error {
 		switch {
 		case err != nil && !kube.IsK8sNotFound(err):
-			return fmt.Errorf("read %s: %w", what, err)
+			return fmt.Errorf("read %s: %w", o.what(), err)
 		case found:
-			out = append(out, what)
+			o.meta = meta
+			out = append(out, o)
 		}
 		return nil
 	}
 	if logs {
 		var stack struct {
-			Spec struct {
+			Metadata kube.ObjectMeta `json:"metadata"`
+			Spec     struct {
 				Storage struct {
 					Secret struct {
 						Name string `json:"name"`
@@ -1116,24 +1240,24 @@ func stackObjectsLeft(c *kube.Client, ns string, rec Record) ([]string, error) {
 			return nil, fmt.Errorf("read LokiStack %s: %w", usageLogsLokiStack, err)
 		}
 		if found && stack.Spec.Storage.Secret.Name == storage.UsageLogsSecret {
-			out = append(out, "LokiStack "+usageLogsLokiStack)
+			out = append(out, stackObject{Kind: "LokiStack", Name: usageLogsLokiStack, field: fieldUsageLogs, cond: "UsageLogsLokiStackAvailable", meta: stack.Metadata})
 		}
-		found, err = objectThere(c, rhoai.NamespacedPath(otelAPI(c), "opentelemetrycollectors", ns, usageLogsCollector))
-		if err := there("OpenTelemetryCollector "+usageLogsCollector, found, err); err != nil {
+		meta, found, err := objectThere(c, rhoai.NamespacedPath(otelAPI(c), "opentelemetrycollectors", ns, usageLogsCollector))
+		if err := there(stackObject{Kind: "OpenTelemetryCollector", Name: usageLogsCollector, field: fieldUsageLogs, cond: "UsageLogsCollectorAvailable"}, meta, found, err); err != nil {
 			return nil, err
 		}
 	}
 	if metrics {
-		found, err := objectThere(c, rhoai.NamespacedPath(otelAPI(c), "opentelemetrycollectors", ns, metricsCollector))
-		if err := there("OpenTelemetryCollector "+metricsCollector, found, err); err != nil {
+		meta, found, err := objectThere(c, rhoai.NamespacedPath(otelAPI(c), "opentelemetrycollectors", ns, metricsCollector))
+		if err := there(stackObject{Kind: "OpenTelemetryCollector", Name: metricsCollector, field: fieldMetricsStorage, cond: "OpenTelemetryCollectorAvailable"}, meta, found, err); err != nil {
 			return nil, err
 		}
-		found, err = objectThere(c, rhoai.NamespacedPath(monitoringStackAPI(c), "monitoringstacks", ns, metricsMonitoringStack))
-		if err := there("MonitoringStack "+metricsMonitoringStack, found, err); err != nil {
+		meta, found, err = objectThere(c, rhoai.NamespacedPath(monitoringStackAPI(c), "monitoringstacks", ns, metricsMonitoringStack))
+		if err := there(stackObject{Kind: "MonitoringStack", Name: metricsMonitoringStack, field: fieldMetricsStorage, cond: "MonitoringStackAvailable"}, meta, found, err); err != nil {
 			return nil, err
 		}
-		found, err = objectThere(c, rhoai.NamespacedPath(persesAPI(c), "perses", ns, metricsPerses))
-		if err := there("Perses "+metricsPerses, found, err); err != nil {
+		meta, found, err = objectThere(c, rhoai.NamespacedPath(persesAPI(c), "perses", ns, metricsPerses))
+		if err := there(stackObject{Kind: "Perses", Name: metricsPerses, field: fieldMetricsStorage, cond: "PersesAvailable"}, meta, found, err); err != nil {
 			return nil, err
 		}
 	}
@@ -1141,14 +1265,24 @@ func stackObjectsLeft(c *kube.Client, ns string, rec Record) ([]string, error) {
 }
 
 // objectThere reads the metadata at path: whether the object exists.
-func objectThere(c *kube.Client, path string) (bool, error) {
-	_, found, err := kube.ReadObjectMeta(c.MetadataOnlyObject(), path)
-	return found, err
+func objectThere(c *kube.Client, path string) (kube.ObjectMeta, bool, error) {
+	return kube.ReadObjectMeta(c.MetadataOnlyObject(), path)
 }
 
-// diskUsers lists the pods of ns that mount one of pvcs (by name).
-func diskUsers(c *kube.Client, ns string, pvcs map[string]string) ([]string, error) {
-	if len(pvcs) == 0 {
+// podMount is a pod of the monitoring namespace with the recorded objects
+// it mounts.
+type podMount struct {
+	Name        string
+	Terminating bool
+	PVCs        []string
+	Secrets     []string
+}
+
+// podMountsOf lists the pods of ns that mount one of pvcs or secrets (by
+// name): a PersistentVolumeClaim volume, a Secret volume or a projected
+// Secret.
+func podMountsOf(c *kube.Client, ns string, pvcs, secrets map[string]string) ([]podMount, error) {
+	if len(pvcs) == 0 && len(secrets) == 0 {
 		return nil, nil
 	}
 	var pods []struct {
@@ -1158,45 +1292,77 @@ func diskUsers(c *kube.Client, ns string, pvcs map[string]string) ([]string, err
 				PersistentVolumeClaim *struct {
 					ClaimName string `json:"claimName"`
 				} `json:"persistentVolumeClaim"`
+				Secret *struct {
+					SecretName string `json:"secretName"`
+				} `json:"secret"`
+				Projected *struct {
+					Sources []struct {
+						Secret *struct {
+							Name string `json:"name"`
+						} `json:"secret"`
+					} `json:"sources"`
+				} `json:"projected"`
 			} `json:"volumes"`
 		} `json:"spec"`
 	}
 	if err := c.ListInto(rhoai.NamespacedPath("v1", "pods", ns, ""), &pods); err != nil {
 		return nil, fmt.Errorf("list the pods of %s: %w", ns, err)
 	}
-	var out []string
+	var out []podMount
 	for _, p := range pods {
+		pm := podMount{Name: p.Metadata.Name, Terminating: p.Metadata.DeletionTimestamp != ""}
+		addSecret := func(name string) {
+			if _, ok := secrets[name]; ok && !slices.Contains(pm.Secrets, name) {
+				pm.Secrets = append(pm.Secrets, name)
+			}
+		}
 		for _, vol := range p.Spec.Volumes {
 			if vol.PersistentVolumeClaim != nil {
-				if _, ok := pvcs[vol.PersistentVolumeClaim.ClaimName]; ok {
-					out = append(out, p.Metadata.Name)
-					break
+				if _, ok := pvcs[vol.PersistentVolumeClaim.ClaimName]; ok && !slices.Contains(pm.PVCs, vol.PersistentVolumeClaim.ClaimName) {
+					pm.PVCs = append(pm.PVCs, vol.PersistentVolumeClaim.ClaimName)
+				}
+			}
+			if vol.Secret != nil {
+				addSecret(vol.Secret.SecretName)
+			}
+			if vol.Projected != nil {
+				for _, src := range vol.Projected.Sources {
+					if src.Secret != nil {
+						addSecret(src.Secret.Name)
+					}
 				}
 			}
 		}
+		if len(pm.PVCs) > 0 || len(pm.Secrets) > 0 {
+			out = append(out, pm)
+		}
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 
 // deleteLeft deletes what the record names that the stack left: each only
 // with its recorded UID, made after the record's time and without an owner
 // now. Without a record of them nothing is deleted: the disks made after
-// this tool's change are listed with the commands that delete them.
-func deleteLeft(m *serving.Run, ns string, rec Record) ([]string, *types.OperationResponse, error) {
+// this tool's change are listed with the commands that delete them. One a
+// pod still uses is not deleted and stays in the record; inUse says which
+// (Clean up again deletes it once no pod uses it). While RHOAI leaves stack
+// objects running (rhoaiLeft), so is a certificate's Secret whose recorded
+// Certificate is still there: cert-manager would issue it again, as a
+// Secret no record names.
+func deleteLeft(m *serving.Run, ns string, rec Record, rhoaiLeft bool) (notes, inUse []string, r *types.OperationResponse, err error) {
 	c := m.Client
 	m.Step(StepLeft, "running", "Deleting the disks and certificates the stack left")
 	pvcs, err := listPVCMeta(c, ns)
 	if err != nil {
 		r, err := m.Fail(StepLeft, fmt.Sprintf("Cannot list the PersistentVolumeClaims of %s: %v. Clean up again to continue.", ns, err), kube.ErrorCodeFromK8sErr(err), "list failed")
-		return nil, r, err
+		return nil, nil, r, err
 	}
 	secrets, err := listSecretMeta(c, ns)
 	if err != nil {
 		r, err := m.Fail(StepLeft, fmt.Sprintf("Cannot list the Secrets of %s: %v. Clean up again to continue.", ns, err), kube.ErrorCodeFromK8sErr(err), "list failed")
-		return nil, r, err
+		return nil, nil, r, err
 	}
-	var notes []string
 	// The stack's disks made after this tool's change that it did not
 	// record are listed, never deleted.
 	var unrecorded []string
@@ -1225,7 +1391,19 @@ func deleteLeft(m *serving.Run, ns string, rec Record) ([]string, *types.Operati
 	}
 	if rec.Left == nil {
 		m.Step(StepLeft, "success", "Nothing recorded to delete.")
-		return notes, nil, nil
+		return notes, nil, nil, nil
+	}
+	pods, err := podMountsOf(c, ns, rec.Left.PVCs, rec.Left.Secrets)
+	if err != nil {
+		r, err := m.Fail(StepLeft, fmt.Sprintf("Cannot check which pods use the recorded disks and Secrets: %v. Nothing of them was deleted; Clean up again to continue.", err), kube.ErrorCodeFromK8sErr(err), "list failed")
+		return nil, nil, r, err
+	}
+	var liveCerts []certificate
+	if rhoaiLeft && len(rec.Left.Certificates) > 0 {
+		if err := c.ListInto(rhoai.NamespacedPath("cert-manager.io/v1", "certificates", ns, ""), &liveCerts); err != nil && !kube.IsK8sNotFound(err) {
+			r, err := m.Fail(StepLeft, fmt.Sprintf("Cannot list the Certificates of %s: %v. Nothing of what the stack left was deleted; Clean up again to continue.", ns, err), kube.ErrorCodeFromK8sErr(err), "list failed")
+			return nil, nil, r, err
+		}
 	}
 	deleted := 0
 	for _, pvc := range []bool{true, false} {
@@ -1247,20 +1425,52 @@ func deleteLeft(m *serving.Run, ns string, rec Record) ([]string, *types.Operati
 				notes = append(notes, fmt.Sprintf("%s %s/%s was made again or changed owner since this tool's setup, so it was kept.", title, ns, name))
 				continue
 			}
+			if users := podsUsing(pods, name, pvc); len(users) > 0 {
+				what := "Secret " + name
+				if pvc {
+					what = "disk " + name
+				}
+				inUse = append(inUse, fmt.Sprintf("%s, which %s %s still %s", what, kube.Verb(len(users), "pod", "pods"), kube.JoinTitles(users), kube.Verb(len(users), "uses", "use")))
+				m.Logs = append(m.Logs, fmt.Sprintf("Kept: %s %s/%s, which a pod still uses (%s); Clean up again deletes it", title, ns, name, strings.Join(users, ", ")))
+				continue
+			}
+			if certName := o.Annotations[certificateNameAnnotation]; !pvc && slices.ContainsFunc(liveCerts, func(lc certificate) bool {
+				return lc.Metadata.Name == certName && lc.Metadata.UID == rec.Left.Certificates[certName] && lc.Metadata.DeletionTimestamp == ""
+			}) {
+				inUse = append(inUse, fmt.Sprintf("Secret %s, which cert-manager issues again while Certificate %s exists", name, certName))
+				m.Logs = append(m.Logs, fmt.Sprintf("Kept: Secret %s/%s, which cert-manager issues again while Certificate %s exists; Clean up again deletes it", ns, name, certName))
+				continue
+			}
 			path := rhoai.NamespacedPath("v1", "secrets", ns, name)
 			if pvc {
 				path = rhoai.NamespacedPath("v1", "persistentvolumeclaims", ns, name)
 			}
 			if _, err := kube.DeleteWithUID(c, path, o.UID); err != nil && !kube.IsK8sNotFound(err) {
 				r, err := m.Fail(StepLeft, fmt.Sprintf("Failed to delete %s %s/%s: %v. Clean up again to continue.", title, ns, name, err), kube.ErrorCodeFromK8sErr(err), "delete failed")
-				return nil, r, err
+				return nil, nil, r, err
 			}
 			deleted++
 			m.Logs = append(m.Logs, fmt.Sprintf("OK: %s %s/%s deleted", title, ns, name))
 		}
 	}
-	m.Step(StepLeft, "success", fmt.Sprintf("Deleted %d %s the stack left.", deleted, kube.Verb(deleted, "object", "objects")))
-	return notes, nil, nil
+	msg := fmt.Sprintf("Deleted %d %s the stack left.", deleted, kube.Verb(deleted, "object", "objects"))
+	if len(inUse) > 0 {
+		msg += fmt.Sprintf(" Kept %d still in use: %s.", len(inUse), strings.Join(inUse, "; "))
+	}
+	m.Step(StepLeft, "success", msg)
+	return notes, inUse, nil, nil
+}
+
+// podsUsing are the pods of pods that mount the recorded PVC (pvc) or
+// Secret name.
+func podsUsing(pods []podMount, name string, pvc bool) []string {
+	var out []string
+	for _, p := range pods {
+		if (pvc && slices.Contains(p.PVCs, name)) || (!pvc && slices.Contains(p.Secrets, name)) {
+			out = append(out, p.Name)
+		}
+	}
+	return out
 }
 
 // dropRecord removes this tool's annotation from the DSCInitialization.
