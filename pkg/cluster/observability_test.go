@@ -762,6 +762,9 @@ func TestObservability_MaaSTenantUsageLogsNote(t *testing.T) {
 	u = st.UsageLogs
 	if u.State != "waiting" || u.Warning != "The default tenant reports: "+tenantMsg+"." || strings.Contains(u.Message, "default tenant") {
 		t.Fatalf("set up: %+v", u)
+	}
+}
+
 const obsDSCICRD = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/dscinitializations.dscinitialization.opendatahub.io"
 
 // putDSCICRD is the DSCInitialization CRD, served at v1 and v2 (v2 is the
