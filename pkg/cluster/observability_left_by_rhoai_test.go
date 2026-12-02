@@ -6,11 +6,11 @@ import (
 	"testing"
 )
 
-// RHOAI 3.7.0-ea.1 leaves Perses and the OpenTelemetryCollectors in place
-// once the fields are removed, and reports them not configured (live on
-// recipe-e2e6, 2026-12-02): Clean up does not wait for them, deletes the
-// recorded objects no pod uses, keeps the record for the rest, and ends
-// partly done with the commands that remove what RHOAI left.
+// RHOAI 3.7.0-ea.1 keeps Perses and the OpenTelemetryCollectors running for
+// 18 to 34 minutes once the fields are removed, reporting them not
+// configured (live on recipe-e2e6, 2026-12-02): Clean up does not wait for
+// them, deletes the recorded objects no pod uses, keeps the record for the
+// rest, and ends partly done with the commands that remove them now.
 
 const obsPersesPod = "/api/v1/namespaces/" + obsNS + "/pods/data-science-perses-0"
 
@@ -40,12 +40,12 @@ func TestObservability_CleanUpFinishesWithWhatRHOAILeaves(t *testing.T) {
 		t.Fatalf("teardown = %+v", res)
 	}
 	for _, want := range []string{
-		"Clean up removed what this tool's setup added, except what RHOAI left running: Perses data-science-perses, OpenTelemetryCollectors data-science-collector and data-science-usage-logs, disk " + persesPVC + ", which pod data-science-perses-0 still uses, " +
+		"Clean up removed what this tool's setup added, except what RHOAI still runs: Perses data-science-perses, OpenTelemetryCollectors data-science-collector and data-science-usage-logs, disk " + persesPVC + ", which pod data-science-perses-0 still uses, " +
 			"and Secret data-science-collector-ca-cert, which cert-manager issues again while Certificate data-science-collector-ca exists.",
-		"RHOAI reports these not configured but does not remove them (a product issue).",
+		"RHOAI reports these not configured and removes them later (on RHOAI 3.7 this took about 20 to 30 minutes). Clean up again after that deletes the rest; to finish now, remove them: ",
 		"oc delete perses.perses.dev -n " + obsNS + " data-science-perses",
 		"oc delete opentelemetrycollectors.opentelemetry.io -n " + obsNS + " data-science-collector data-science-usage-logs",
-		"then Clean up again deletes them.",
+		"data-science-collector data-science-usage-logs; then Clean up again.",
 	} {
 		if !strings.Contains(res.Message, want) {
 			t.Errorf("message lacks %q:\n%s", want, res.Message)
@@ -85,7 +85,7 @@ func TestObservability_CleanUpFinishesWithWhatRHOAILeaves(t *testing.T) {
 		t.Errorf("cleanup plan:\n%s", plan)
 	}
 
-	// The cluster-admin deletes what RHOAI left; the pod goes with Perses,
+	// RHOAI (or a cluster-admin) deletes them; the pod goes with Perses,
 	// the Certificate with the collector.
 	oc.del("/apis/cert-manager.io/v1/namespaces/" + obsNS + "/certificates/data-science-collector-ca")
 	oc.del(obsPerses)
@@ -127,7 +127,7 @@ func TestObservability_CleanUpStillWaitsForTheStack(t *testing.T) {
 			oc := leftByRHOAI(t)
 			tc.change(oc)
 			res, _ := obsRun(t, oc.c, "teardown")
-			if res.Success || !strings.Contains(res.Message, tc.want) || strings.Contains(res.Message, "except what RHOAI left running") {
+			if res.Success || !strings.Contains(res.Message, tc.want) || strings.Contains(res.Message, "except what RHOAI still runs") {
 				t.Fatalf("teardown = %+v", res)
 			}
 			for _, name := range []string{persesPVC, promPVC0, ingesterPVC} {

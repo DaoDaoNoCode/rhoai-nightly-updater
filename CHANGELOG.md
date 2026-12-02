@@ -751,20 +751,22 @@ install shows "deployment is out of date" until it is redeployed.
   is now recorded again (the record compared counts, not names and UIDs).
   Set up again also records each disk it checked and could not prove, with
   its UID and the reason, so the tab stops offering Set up for it.
-- **Observability Clean up could never finish on RHOAI 3.7.** Once Clean up
-  removed the monitoring fields, RHOAI deleted the MonitoringStack and the
-  LokiStack but left Perses and both OpenTelemetryCollectors running,
-  reporting them not configured. Clean up waited 3 minutes for them, stopped,
-  and deleted none of the disks it recorded; Clean up again did the same.
+- **Observability Clean up stopped after 3 minutes and asked to run again,
+  while RHOAI takes 20 to 30 minutes to remove Perses and the collectors.**
+  Once Clean up removed the monitoring fields, RHOAI 3.7 deleted the
+  MonitoringStack and the LokiStack at once, but kept Perses and both
+  OpenTelemetryCollectors for 18 to 34 minutes, reporting them not
+  configured. Clean up waited 3 minutes for them, stopped, and deleted none
+  of the disks it recorded; Clean up again within that time did the same.
   It no longer waits for a stack object when the DSCInitialization no longer
   asks for its part, RHOAI's Monitoring CR reports that part not configured
   for its latest spec, and the object is not being deleted. It then deletes
   the recorded disks and Secrets no pod uses, and ends "Partly done": it
-  names what RHOAI left, the disks a pod still uses (and certificate
-  Secrets cert-manager would issue again), and the `oc delete` commands that
-  remove RHOAI's objects; Clean up again then deletes the rest. This tool
-  never deletes RHOAI's objects itself, and the usage-logs LokiStack on this
-  tool's Secret is always waited for.
+  names what RHOAI still runs, the disks a pod still uses (and certificate
+  Secrets cert-manager would issue again), says RHOAI removes them later,
+  and gives the `oc delete` commands that finish it now; Clean up again
+  then deletes the rest. This tool never deletes RHOAI's objects itself,
+  and the usage-logs LokiStack on this tool's Secret is always waited for.
 - **install.sh stopped without a message on Linux** (seen on Fedora 45 with
   jq 1.8) right after resolving the image: it printed "Resolved ... to
   ...@sha256:..." and ended, changing nothing, typically with exit status
