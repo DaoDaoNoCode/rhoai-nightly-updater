@@ -26,6 +26,26 @@ package dashdev
 //     its owner reference again. Revert waits until that is observed, then
 //     removes the annotation (one more harmless reconcile) and the session.
 //
+// RHOAI 3.7 and later (opendatahub-operator PR 4362) move the operator's
+// deployment from the Platform to one PlatformModule per module
+// (config.opendatahub.io), the operator's controller owner from then on
+// (live: dashboard-operator owned by PlatformModule dashboard). The opt-out
+// works there as before: the PlatformModule's deploy action drops its owner
+// reference from an opted-out object and skips it, and re-adopts the same
+// Deployment once the opt-out is gone (odh-platform-utilities
+// framework/v0.6.0 controller/actions/deploy action_deploy.go run, deploy).
+// But only a change of the PlatformModule itself makes it reconcile the
+// unowned operator (rhods-operator rhoai-3.7 internal/controller/
+// platformmodules platformmodule_controller.go: the Platform's own changes
+// reach it only on a new release or runlevel; owned objects only through
+// their controller reference), the Platform no longer applies operators
+// (internal/controller/modules modules_controller.go applies the
+// PlatformModules), and the app has no permission to patch PlatformModules.
+// So on such a cluster Deploy refuses (deployRefusal) and Revert removes the
+// opt-out and names the commands that ask the PlatformModule to reconcile
+// (platformModuleOwner); it ends the session once it sees the release under
+// the PlatformModule.
+//
 // Values the tool relies on, all read at run time: the operator Deployment
 // (module finder), its controller owner and the Platform's API version and
 // name (from that owner reference; listed when no session recorded it), the
@@ -110,6 +130,40 @@ func (o *dashboardDevOwner) isPlatform() bool {
 	return ok && version != "" && group == rhoai.PlatformGroup && o.Kind == "Platform" && o.Name != "" && o.UID != ""
 }
 
+// isPlatformModule: the owner is a PlatformModule (RHOAI 3.7 and later; see
+// the top of the file).
+func (o *dashboardDevOwner) isPlatformModule() bool {
+	return components.IsPlatformModuleRef(o.APIVersion, o.Kind) && o.Name != "" && o.UID != ""
+}
+
+// resource is the owner's kind as oc names it.
+func (o *dashboardDevOwner) resource() string {
+	if o.Kind == components.PlatformModuleKind {
+		return "platformmodules." + rhoai.PlatformGroup
+	}
+	return "platforms." + rhoai.PlatformGroup
+}
+
+// platformModuleOwner is the PlatformModule that deploys the operator on
+// RHOAI 3.7 and later: its controller owner when that is a PlatformModule;
+// for an operator without a controller, PlatformModule dashboard (each is
+// named after its module: platformmodule_controller.go maps the module's
+// events to the PlatformModule named after it) when the discovery saw a
+// PlatformModule controller on another Deployment of the namespace
+// (target.Operator.PlatformModules), so this cluster deploys module
+// operators that way. nil otherwise: earlier releases, or an operator the
+// Platform or something else controls. The one without a controller is
+// known by kind and name only (no UID).
+func platformModuleOwner(operator *Deployment, target Target) *dashboardDevOwner {
+	switch o := controllerOwner(operator); {
+	case o != nil && o.isPlatformModule():
+		return o
+	case o != nil || target.Operator == nil || !target.Operator.PlatformModules:
+		return nil
+	}
+	return &dashboardDevOwner{Kind: components.PlatformModuleKind, Name: dashboardModule}
+}
+
 // controllerOwner is d's controller owner reference, nil when it has none.
 func controllerOwner(d *Deployment) *dashboardDevOwner {
 	for _, o := range d.Metadata.OwnerReferences {
@@ -126,6 +180,19 @@ func optedOut(d *Deployment) bool { return d.Metadata.Annotations[ManagedAnnotat
 func ownedByPlatform(d *Deployment, uid string) bool {
 	o := controllerOwner(d)
 	return o != nil && o.isPlatform() && o.UID == uid
+}
+
+// ownedBy: want, a Platform or a PlatformModule, is d's controller. A want
+// without a UID (platformModuleOwner) matches by kind and name.
+func ownedBy(d *Deployment, want *dashboardDevOwner) bool {
+	o := controllerOwner(d)
+	switch {
+	case o == nil || (!o.isPlatform() && !o.isPlatformModule()) || o.Kind != want.Kind:
+		return false
+	case want.UID == "":
+		return o.Name == want.Name
+	}
+	return o.UID == want.UID
 }
 
 // operatorContainerName is the operator's own container: manager (the
@@ -202,10 +269,11 @@ func requestPlatformReconcile(c *kube.Client, owner *dashboardDevOwner, value an
 	})
 }
 
-// reconcileCommands are the manual equivalent of requestPlatformReconcile:
-// set the request, then remove it.
+// reconcileCommands are the manual equivalent of requestPlatformReconcile
+// (for a PlatformModule, of what the tool cannot do): set the request, then
+// remove it.
 func reconcileCommands(owner *dashboardDevOwner, at string) string {
-	resource := "platforms." + rhoai.PlatformGroup
+	resource := owner.resource()
 	return kube.ShellCommand("oc", "annotate", resource, owner.Name, ReconcileRequestedAnnotation+"="+at, "--overwrite") +
 		", then, once it is restored, " + kube.ShellCommand("oc", "annotate", resource, owner.Name, ReconcileRequestedAnnotation+"-")
 }
@@ -450,8 +518,9 @@ func detachedFromPlatform(c *kube.Client, operator *Deployment) error {
 	})
 }
 
-// restoredCheck is one observation of Revert: the Platform with uid owns the
-// operator again, it is not opted out, none of the session's values is left
+// restoredCheck is one observation of Revert: owner (the Platform, or the
+// PlatformModule on RHOAI 3.7 and later; ownedBy) owns the operator again,
+// it is not opted out, none of the session's values is left
 // (session may be nil), it is Ready, and every dashboard workload's pod
 // template has the image the operator's env names and is Ready.
 //
@@ -462,7 +531,7 @@ func detachedFromPlatform(c *kube.Client, operator *Deployment) error {
 // not done stops the check in both modes: it would never roll out. When it
 // is done, it records in seen (when not nil) the Deployments not Ready yet
 // and the dashboard workloads it saw on the release images.
-func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSession, needReady bool, seen *restoreSeen) (bool, string, error) {
+func restoredCheck(c *kube.Client, ns, name string, owner *dashboardDevOwner, session *dashboardDevSession, needReady bool, seen *restoreSeen) (bool, string, error) {
 	current, err := readDashboardOperatorAt(c, ns, name)
 	switch {
 	case err != nil:
@@ -471,8 +540,8 @@ func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSe
 		return false, "Deployment " + ns + "/" + name + " does not exist (the Platform recreates it)", nil
 	case optedOut(current):
 		return false, "", fmt.Errorf("%w: %s is opted out again", errObserveFailed, name)
-	case !ownedByPlatform(current, uid):
-		return false, "the Platform does not own " + name + " yet", nil
+	case !ownedBy(current, owner):
+		return false, owner.String() + " does not own " + name + " yet", nil
 	}
 	if session != nil {
 		env := dashboardOperatorEnv(current)
@@ -602,6 +671,8 @@ func deployRefusal(operator *Deployment, release string) string {
 		switch owner := controllerOwner(operator); {
 		case optedOut(operator) || owner == nil:
 			return opName + " is already opted out of Platform management outside Dashboard Dev (opendatahub.io/managed: \"false\", or no owner). Click Revert to default to return it to the Platform, then deploy again."
+		case owner.isPlatformModule():
+			return opName + " is deployed by " + owner.String() + " (" + owner.APIVersion + "): this RHOAI version deploys each module's operator through its PlatformModule instead of the Platform, and Dashboard Dev does not support that yet, because the tool cannot ask a PlatformModule to put the operator back. Update, Install a different build and Re-deploy still run."
 		case !owner.isPlatform():
 			return opName + " is controlled by " + owner.String() + " (" + owner.APIVersion + "), not by a Platform, so the tool cannot tell how it is restored."
 		}

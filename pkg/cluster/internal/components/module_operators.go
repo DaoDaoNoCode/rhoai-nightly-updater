@@ -37,7 +37,16 @@ import (
 //     applies the module operators with that owner (rhods-operator
 //     internal/controller/modules README, "Module CR ownership and
 //     cleanup"); operands are owned by their module CR, and the RHOAI
-//     operator's own Deployment by its CSV. Or it is detached from the
+//     operator's own Deployment by its CSV. From RHOAI 3.7 the Platform
+//     owns one PlatformModule per module (config.opendatahub.io), which
+//     deploys that module's operator and is its controller owner instead
+//     (opendatahub-operator PR 4362; rhods-operator rhoai-3.7
+//     internal/controller/platformmodules platformmodule_controller.go and
+//     the modules README, "Ownership and cleanup"; live: dashboard-operator
+//     owned by PlatformModule dashboard). Only the controller reference
+//     counts there: the PlatformModule sets it (SetControllerReference in
+//     the deploy action) and leaves stale non-controller ones behind
+//     (deletePlatformModuleResources). Or it is detached from the
 //     Platform: it has no owner at all and carries the documented opt-out
 //     opendatahub.io/managed: "false" (the platform's deploy action then
 //     removes its Platform owner reference and skips it; odh-platform-utilities
@@ -72,7 +81,8 @@ type ModuleOperator struct {
 	RHOAI bool
 	// Via says how it was identified.
 	Via string
-	// Owner is the Deployment's owner, "Platform <name>" or
+	// Owner is the Deployment's owner, "Platform <name>",
+	// "PlatformModule <name>" (RHOAI 3.7 and later) or
 	// "DataScienceCluster <name>" ("" for the RHOAI operator and a detached
 	// Deployment).
 	Owner string
@@ -82,6 +92,11 @@ type ModuleOperator struct {
 	// it; disabling its module still deletes it (live on 3.7.0-ea.1: the
 	// dashboard set to Removed deleted the opted-out dashboard-operator).
 	Detached bool
+	// PlatformModules: a Deployment of the applications namespace (this
+	// one or another) has a PlatformModule controller, so the cluster
+	// deploys its module operators through PlatformModules (RHOAI 3.7 and
+	// later), detached ones included.
+	PlatformModules bool
 }
 
 // ManagedAnnotation is the platform's opt-out: "false" makes the deploy
@@ -91,6 +106,17 @@ const ManagedAnnotation = "opendatahub.io/managed"
 // DashboardDevAnnotation prefixes the annotations Dashboard Dev keeps on
 // the dashboard module's operator (its session and last action).
 const DashboardDevAnnotation = "rhoai-nightly-updater.opendatahub.io/dashboard-dev"
+
+// PlatformModuleKind is the kind (in rhoai.PlatformGroup) that deploys a
+// module's operator from RHOAI 3.7 on, one per module, named after it.
+const PlatformModuleKind = "PlatformModule"
+
+// IsPlatformModuleRef reports whether an owner reference's apiVersion and
+// kind name a PlatformModule (config.opendatahub.io, any version).
+func IsPlatformModuleRef(apiVersion, kind string) bool {
+	group, version, ok := strings.Cut(apiVersion, "/")
+	return ok && version != "" && group == rhoai.PlatformGroup && kind == PlatformModuleKind
+}
 
 func (o ModuleOperator) Ref() string { return o.Namespace + "/" + o.Name }
 
@@ -123,6 +149,7 @@ type moduleOperatorDeployment struct {
 			APIVersion string `json:"apiVersion"`
 			Kind       string `json:"kind"`
 			Name       string `json:"name"`
+			Controller bool   `json:"controller"`
 		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	Spec struct {
@@ -139,12 +166,13 @@ func (d moduleOperatorDeployment) serviceAccount() string {
 	return kube.FirstNonEmpty(d.Spec.Template.Spec.ServiceAccountName, d.Spec.Template.Spec.ServiceAccount, "default")
 }
 
-// platformOwner names the Platform or DataScienceCluster that owns the
-// Deployment ("" when neither does).
+// platformOwner names the Platform, PlatformModule (its controller) or
+// DataScienceCluster that owns the Deployment ("" when none does).
 func (d moduleOperatorDeployment) platformOwner() string {
 	for _, o := range d.Metadata.OwnerReferences {
 		group, _, _ := strings.Cut(o.APIVersion, "/")
-		if (o.Kind == "Platform" && group == "config.opendatahub.io") || (o.Kind == "DataScienceCluster" && group == "datasciencecluster.opendatahub.io") {
+		if (o.Kind == "Platform" && group == rhoai.PlatformGroup) || (o.Kind == "DataScienceCluster" && group == "datasciencecluster.opendatahub.io") ||
+			(o.Controller && IsPlatformModuleRef(o.APIVersion, o.Kind)) {
 			return o.Kind + " " + o.Name
 		}
 	}
@@ -359,10 +387,10 @@ func (f *ModuleOperatorFinder) Find(module, crName string) (op *ModuleOperator, 
 		case 1:
 			d := best[0]
 			if d.detached() {
-				return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Detached: true,
+				return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Detached: true, PlatformModules: f.platformModules(),
 					Via: fmt.Sprintf("detached from the Platform (no owner; opt-out or Dashboard Dev annotation); its ServiceAccount %s may update %s and %s/%s", d.serviceAccount(), plural, plural, sub)}, "", nil
 			}
-			return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Owner: d.platformOwner(),
+			return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Owner: d.platformOwner(), PlatformModules: f.platformModules(),
 				Via: fmt.Sprintf("owned by %s; its ServiceAccount %s may update %s and %s/%s", d.platformOwner(), d.serviceAccount(), plural, plural, sub)}, "", nil
 		default:
 			var names []string
@@ -386,6 +414,20 @@ func (f *ModuleOperatorFinder) Find(module, crName string) (op *ModuleOperator, 
 	}
 	return &ModuleOperator{Namespace: rhoai.SubNS, Name: csv.Deployments[0], RHOAI: true,
 		Via: fmt.Sprintf("the RHOAI operator: the installed CSV %s owns CRD %s", csv.Name, crd)}, "", nil
+}
+
+// platformModules reports whether a Deployment of the applications
+// namespace has a PlatformModule controller (ModuleOperator.PlatformModules).
+// f.mu must be held and load must have succeeded.
+func (f *ModuleOperatorFinder) platformModules() bool {
+	for _, d := range f.deployments {
+		for _, o := range d.Metadata.OwnerReferences {
+			if o.Controller && IsPlatformModuleRef(o.APIVersion, o.Kind) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // moduleResource returns the cluster-scoped module kind named after module

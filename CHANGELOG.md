@@ -736,6 +736,22 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **On RHOAI 3.7 nightlies, Update, Install a different build and Re-deploy
+  were refused ("cannot check for a Dashboard Dev session"), and Dashboard
+  Dev, the module causes and the hard reset could not find the module
+  operators.** RHOAI 3.7 (opendatahub-operator PR 4362) deploys each module's
+  operator through a PlatformModule, which now owns it in place of the
+  Platform (live: dashboard-operator owned by PlatformModule dashboard). The
+  tool now takes a PlatformModule controller owner as the platform's, with
+  no new permission or read, so those operations run again when no Dashboard
+  Dev session is active. A webhook configuration a PlatformModule applies is
+  reported with that owner and never deleted automatically (one labelled
+  with its module could be offered for deletion once the module's CR was
+  gone, although the PlatformModule applies it again). Dashboard Dev Deploy
+  refuses on such a cluster before any change and says why: the tool cannot
+  yet ask a PlatformModule to put the operator back. Revert there removes
+  the opt-out and names the `oc annotate platformmodules.config.opendatahub.io`
+  commands to run, then ends the session once it sees the release.
 - **Observability Clean up left behind disks the stack made after Set up
   ended.** Set up recorded the stack's disks only in the run that added the
   monitoring fields. When that run stopped waiting at 8 minutes and the

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
@@ -130,12 +131,12 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 	}
 	if scaledUp || (session != nil && session.legacyPause()) {
 		pause := session != nil && session.legacyPause()
-		// Only Platform-owned here (otherwise step 2 runs): the resumed
-		// operator puts the release images back by itself, and that is
-		// observed before reporting it, as below.
-		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() && !optedOut(operator) && (session == nil || pause) {
+		// Only owned by its Platform or PlatformModule here (otherwise step
+		// 2 runs): the resumed operator puts the release images back by
+		// itself, and that is observed before reporting it, as below.
+		if owner := controllerOwner(operator); owner != nil && (owner.isPlatform() || owner.isPlatformModule()) && !optedOut(operator) && (session == nil || pause) {
 			if err := observe(c, name+" restoring the release images", func(c *kube.Client) (bool, string, error) {
-				return restoredCheck(c, ns, name, owner.UID, nil, needReady, &seen)
+				return restoredCheck(c, ns, name, owner, nil, needReady, &seen)
 			}); err != nil {
 				return fail("Scaled "+name+" back up, but "+err.Error()+". Revert to default again waits once more.", "not_ready")
 			}
@@ -150,19 +151,26 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 	}
 
 	// 2. Return it to the Platform when it is opted out, detached, or a
-	// session says Dashboard Dev changed it.
+	// session says Dashboard Dev changed it. On RHOAI 3.7 and later its
+	// PlatformModule deploys it (platformModuleOwner): the tool cannot ask
+	// that to reconcile, so after the opt-out it names the commands.
 	note := ""
 	if optedOut(operator) || controllerOwner(operator) == nil || session != nil {
 		// What steps 0 and 1 changed, for a stop below.
 		before := kube.NonEmpty(changedBefore(name, restored, scaledUp), "Nothing was changed.")
-		owner, why, err := revertOwner(c, operator, session)
-		if err != nil {
-			return fail("Cannot read the Platforms: "+err.Error()+". "+before+" Retry Revert to default.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
-		}
+		owner := platformModuleOwner(operator, target)
 		if owner == nil {
-			return fail(why+", so the tool cannot ask a Platform to restore "+name+". "+before+" By hand: "+optOutCommand(operator)+", then annotate the Platform that owns it as RUNBOOK.md (Dashboard Dev) shows.", "prerequisites")
+			var why string
+			var err error
+			owner, why, err = revertOwner(c, operator, session)
+			if err != nil {
+				return fail("Cannot read the Platforms: "+err.Error()+". "+before+" Retry Revert to default.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
+			}
+			if owner == nil {
+				return fail(why+", so the tool cannot ask a Platform to restore "+name+". "+before+" By hand: "+optOutCommand(operator)+", then annotate the Platform that owns it as RUNBOOK.md (Dashboard Dev) shows.", "prerequisites")
+			}
 		}
-		if done, _, err := restoredCheck(c, ns, name, owner.UID, session, needReady, &seen); err == nil && done {
+		if done, _, err := restoredCheck(c, ns, name, owner, session, needReady, &seen); err == nil && done {
 			logs = append(logs, owner.String()+" already owns "+name+" with the release images.")
 			observed = true
 		} else {
@@ -174,14 +182,19 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 					return fail("Failed to remove the opt-out from "+name+": "+err.Error()+". "+before+" Retry Revert to default: it checks again and continues.", kube.ErrorCodeFromK8sErr(err))
 				}
 				logs = append(logs, name+": removed "+ManagedAnnotation+".")
+				before = strings.TrimSuffix("Removed "+ManagedAnnotation+" from "+name+". "+changedBefore(name, restored, scaledUp), " ")
 			}
 			at := kube.NowRFC3339()
+			if owner.Kind == components.PlatformModuleKind {
+				return fail(fmt.Sprintf("On this RHOAI version %s deploys %s, not the Platform, and this version of the tool does not change PlatformModules, so it cannot ask it to put %s back. %s Ask %s by hand: %s. Then click Revert to default again: it checks that the release is back and ends the session.",
+					owner, name, name, before, owner, reconcileCommands(owner, at)), "prerequisites")
+			}
 			if err := requestPlatformReconcile(c, owner, at); err != nil {
 				return fail(fmt.Sprintf("Removed the opt-out from %s, but could not ask %s to reconcile: %v. The tool does not restore the values itself. Ask the Platform by hand: %s. The session stays until Revert to default sees the release.", name, owner, err, reconcileCommands(owner, at)), kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
 			}
 			logs = append(logs, fmt.Sprintf("%s: set %s=%s.", owner, ReconcileRequestedAnnotation, at))
 			if err := observe(c, owner.String()+" restoring "+name, func(c *kube.Client) (bool, string, error) {
-				return restoredCheck(c, ns, name, owner.UID, session, needReady, &seen)
+				return restoredCheck(c, ns, name, owner, session, needReady, &seen)
 			}); err != nil {
 				// The request is not left on the Platform (best effort);
 				// the next Revert sets it again.
@@ -210,9 +223,9 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 	// the operator put the release images back (and no opted-out workload
 	// left on a Dashboard Dev build) first.
 	if !observed && (len(restored) > 0 || len(kept) > 0 || len(pending) > 0 || !needReady || sessionErr != nil) {
-		if owner := controllerOwner(operator); owner != nil && owner.isPlatform() {
+		if owner := controllerOwner(operator); owner != nil && (owner.isPlatform() || owner.isPlatformModule()) {
 			if err := observe(c, name+" restoring the dashboard workloads", func(c *kube.Client) (bool, string, error) {
-				return restoredCheck(c, ns, name, owner.UID, session, needReady, &seen)
+				return restoredCheck(c, ns, name, owner, session, needReady, &seen)
 			}); err != nil {
 				return fail(kube.SentenceStart(strings.TrimPrefix(err.Error(), errObserveFailed.Error()+": "))+". Revert to default again checks once more.", "not_ready")
 			}
