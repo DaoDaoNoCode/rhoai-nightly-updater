@@ -73,6 +73,18 @@ type dashboardDevFixture struct {
 	noDetach          bool
 	noRollout         bool
 	noRestore         bool
+	// platformModule: RHOAI 3.7, where PlatformModule "dashboard" deploys
+	// and owns the operator (toPlatformModule), and the Platform no longer
+	// applies it, so a Platform patch restores nothing. A patch of the
+	// PlatformModule is recorded and restores, as its reconcile would.
+	platformModule        bool
+	platformModulePatches []map[string]any
+	// platformModuleAdopts: the PlatformModule reconciles the operator as
+	// soon as its opt-out is gone, without being asked (it also reconciles
+	// on changes of the module's CR and its other watches).
+	platformModuleAdopts bool
+	// failGet answers a GET of these paths with the status.
+	failGet map[string]int
 	// releaseScalesToZero: the release the Platform applies has the
 	// operator at 0 replicas.
 	releaseScalesToZero bool
@@ -165,7 +177,44 @@ func (f *dashboardDevFixture) env(name string) string {
 }
 
 func (f *dashboardDevFixture) owned() bool {
-	return len(f.operator.Metadata.OwnerReferences) == 1 && f.operator.Metadata.OwnerReferences[0].UID == f.platform["metadata"].(map[string]any)["uid"]
+	uid := f.platform["metadata"].(map[string]any)["uid"]
+	if f.platformModule {
+		uid = fixturePlatformModuleUID
+	}
+	return len(f.operator.Metadata.OwnerReferences) == 1 && f.operator.Metadata.OwnerReferences[0].UID == uid
+}
+
+// The PlatformModule that deploys the dashboard module's operator on RHOAI
+// 3.7 (live: Deployment dashboard-operator owned by PlatformModule
+// dashboard, config.opendatahub.io/v1alpha2, controller).
+const (
+	fixturePlatformModuleUID        = "platformmodule-dashboard-uid"
+	fixturePlatformModuleAPIVersion = "config.opendatahub.io/v1alpha2"
+)
+
+// toPlatformModule makes the fixture an RHOAI 3.7 cluster
+// (toPlatformModuleCluster), and another module's operator in the
+// namespace is owned by its PlatformModule too.
+func (f *dashboardDevFixture) toPlatformModule() {
+	f.toPlatformModuleCluster()
+	var sibling dashdev.Deployment
+	json.Unmarshal([]byte(`{"metadata":{"name":"workbenches-operator","uid":"uid-workbenches-operator","ownerReferences":[{"apiVersion":"`+fixturePlatformModuleAPIVersion+`","kind":"PlatformModule","name":"workbenches","uid":"platformmodule-workbenches-uid","controller":true}]},"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","image":"workbenches-operator-image"}]}}},"status":{"replicas":1,"readyReplicas":1}}`), &sibling)
+	f.workloads["workbenches-operator"] = sibling
+}
+
+// toPlatformModuleCluster makes the fixture an RHOAI 3.7 cluster without
+// any other PlatformModule-owned Deployment (only the dashboard module
+// Managed, or mid-upgrade): API discovery lists platformmodules next to
+// platforms (live, 3.7.0-ea.1), and PlatformModule dashboard owns the
+// operator when something owns it.
+func (f *dashboardDevFixture) toPlatformModuleCluster() {
+	f.platformModule = true
+	f.discovery["/apis/config.opendatahub.io/v1alpha2"] = `{"kind":"APIResourceList","groupVersion":"config.opendatahub.io/v1alpha2","resources":[{"name":"platforms","kind":"Platform","namespaced":false},{"name":"platformmodules","kind":"PlatformModule","namespaced":false}]}`
+	if len(f.operator.Metadata.OwnerReferences) > 0 {
+		raw, _ := json.Marshal(f.owner())
+		f.operator.Metadata.OwnerReferences = nil
+		json.Unmarshal(raw, &f.operator.Metadata.OwnerReferences)
+	}
 }
 
 // rollout is the operator restarting on its new template: it becomes ready
@@ -273,8 +322,12 @@ func (f *dashboardDevFixture) renderOne(name string) {
 	f.workloads[name] = d
 }
 
-// owner is the live Platform as the operator's controller owner reference.
+// owner is the live Platform (PlatformModule dashboard on RHOAI 3.7) as the
+// operator's controller owner reference.
 func (f *dashboardDevFixture) owner() any {
+	if f.platformModule {
+		return []any{map[string]any{"apiVersion": fixturePlatformModuleAPIVersion, "kind": "PlatformModule", "name": "dashboard", "uid": fixturePlatformModuleUID, "controller": true, "blockOwnerDeletion": true}}
+	}
 	pm := f.platform["metadata"].(map[string]any)
 	return []any{map[string]any{"apiVersion": f.platform["apiVersion"], "kind": "Platform", "name": pm["name"], "uid": pm["uid"], "controller": true}}
 }
@@ -353,6 +406,10 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	if r.Method == "GET" {
 		f.reads = append(f.reads, r.URL.Path)
+		if code := f.failGet[r.URL.Path]; code != 0 {
+			writeStatus(w, code, http.StatusText(code))
+			return
+		}
 		if body, ok := f.discovery[r.URL.Path]; ok {
 			io.WriteString(w, body)
 			return
@@ -457,8 +514,15 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 				ann[k] = v
 			}
 		}
-		f.restore()
+		if !f.platformModule {
+			f.restore()
+		}
 		json.NewEncoder(w).Encode(f.platform)
+		return
+	case strings.Contains(r.URL.Path, "/platformmodules/"):
+		f.platformModulePatches = append(f.platformModulePatches, patch)
+		f.restore()
+		io.WriteString(w, `{}`)
 		return
 	case name == fixtureOperatorName:
 		f.patchOperator(w, r, patch, metadata)
@@ -602,6 +666,9 @@ func (f *dashboardDevFixture) patchOperator(w http.ResponseWriter, r *http.Reque
 	}
 	if changed {
 		f.rollout()
+	}
+	if f.platformModule && f.platformModuleAdopts && f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "false" && len(f.operator.Metadata.OwnerReferences) == 0 {
+		f.restore()
 	}
 	if strategic && f.onEnvPatch != nil {
 		f.onEnvPatch(f)

@@ -465,11 +465,11 @@ func dashboardLastAction(operator *Deployment) *types.DashboardDevAction {
 // module (legacy flow, or RHOAI not installed) or the dashboard is removed,
 // and an error when it cannot tell.
 func OverrideSummary(c *kube.Client) (*types.DashboardOverride, error) {
-	_, operator, err := LoadOperator(c, false)
+	target, operator, err := LoadOperator(c, false)
 	if err != nil || operator == nil {
 		return nil, err
 	}
-	return dashboardOverrideFromOperator(operator, sessionReleaseNow(c, operator)), nil
+	return dashboardOverrideFromOperator(operator, sessionReleaseNow(c, operator), target), nil
 }
 
 // sessionReleaseNow is installedRelease while the operator has a session,
@@ -486,16 +486,35 @@ func sessionReleaseNow(c *kube.Client, operator *Deployment) string {
 	return v
 }
 
-func dashboardStaleWarning(op, from, to string) string {
-	return "RHOAI was updated from " + from + " to " + to + " while " + op + " is opted out of Platform management: " + op + " and the dashboard keep the images and environment set before the update, so the dashboard does not run the new release. Revert to default to apply it."
+// The override's warnings. pm names the PlatformModule that deploys the
+// operator on RHOAI 3.7 and later ("" before, where the Platform does).
+
+// optedOutOf is what the operator is opted out of.
+func optedOutOf(pm string) string {
+	if pm != "" {
+		return "management by PlatformModule " + pm
+	}
+	return "Platform management"
 }
 
-func dashboardLegacyPauseWarning(op string) string {
-	return op + " is scaled to 0 replicas (the pause of earlier versions of this tool (up to 5.0.0-alpha.3), or a change outside the tool), so the dashboard does not follow RHOAI updates. Revert to default scales it back up and returns it to the Platform."
+// revertReturns says how Revert to default returns the operator.
+func revertReturns(pm string) string {
+	if pm != "" {
+		return "Revert to default removes the opt-out; when PlatformModule " + pm + " does not take it back by itself, Revert shows the oc annotate platformmodules." + rhoai.PlatformGroup + " commands to run."
+	}
+	return "Revert to default returns it to the Platform."
 }
 
-func dashboardExternalOptOutWarning(op string) string {
-	return op + " is opted out of Platform management outside Dashboard Dev (opendatahub.io/managed: \"false\", or no Platform owner), so it does not follow RHOAI updates. Revert to default returns it to the Platform."
+func dashboardStaleWarning(op, from, to, pm string) string {
+	return "RHOAI was updated from " + from + " to " + to + " while " + op + " is opted out of " + optedOutOf(pm) + ": " + op + " and the dashboard keep the images and environment set before the update, so the dashboard does not run the new release. Revert to default to apply it."
+}
+
+func dashboardLegacyPauseWarning(op, pm string) string {
+	return op + " is scaled to 0 replicas (the pause of earlier versions of this tool (up to 5.0.0-alpha.3), or a change outside the tool), so the dashboard does not follow RHOAI updates. Revert to default scales it back up. " + revertReturns(pm)
+}
+
+func dashboardExternalOptOutWarning(op, pm string) string {
+	return op + " is opted out of " + optedOutOf(pm) + " outside Dashboard Dev (opendatahub.io/managed: \"false\", or no owner), so it does not follow RHOAI updates. " + revertReturns(pm)
 }
 
 // dashboardCRs is what the Dashboard CRs say: how many exist, whether one is
@@ -560,8 +579,10 @@ func dashboardCRDeleting(c *kube.Client) (bool, error) {
 }
 
 // dashboardOverrideFromOperator describes the operator's override.
-// releaseNow is the installed release (sessionReleaseNow), "" when unknown.
-func dashboardOverrideFromOperator(operator *Deployment, releaseNow string) *types.DashboardOverride {
+// releaseNow is the installed release (sessionReleaseNow), "" when unknown;
+// target says whether the cluster deploys its module operators through
+// PlatformModules (platformModuleCluster).
+func dashboardOverrideFromOperator(operator *Deployment, releaseNow string, target Target) *types.DashboardOverride {
 	o := &types.DashboardOverride{
 		OperatorName:      operator.Metadata.Name,
 		OperatorNamespace: operator.Metadata.Namespace,
@@ -600,14 +621,17 @@ func dashboardOverrideFromOperator(operator *Deployment, releaseNow string) *typ
 		}
 	}
 	o.Active = o.OperatorPaused || o.OptedOut || o.Detached || session != nil || err != nil
-	o.DeployBlockedReason = deployRefusal(operator, releaseNow)
+	if pm, _ := platformModuleCluster(target); pm {
+		o.PlatformModule = platformModuleName(operator)
+	}
+	o.DeployBlockedReason = deployRefusal(operator, releaseNow, target)
 	if o.Stale {
-		o.Warnings = append(o.Warnings, dashboardStaleWarning(o.OperatorName, session.ReleaseVersion, releaseNow))
+		o.Warnings = append(o.Warnings, dashboardStaleWarning(o.OperatorName, session.ReleaseVersion, releaseNow, o.PlatformModule))
 	}
 	if o.OperatorPaused {
-		o.Warnings = append(o.Warnings, dashboardLegacyPauseWarning(o.OperatorName))
+		o.Warnings = append(o.Warnings, dashboardLegacyPauseWarning(o.OperatorName, o.PlatformModule))
 	} else if (o.OptedOut || o.Detached) && session == nil {
-		o.Warnings = append(o.Warnings, dashboardExternalOptOutWarning(o.OperatorName))
+		o.Warnings = append(o.Warnings, dashboardExternalOptOutWarning(o.OperatorName, o.PlatformModule))
 	}
 	return o
 }
@@ -631,7 +655,7 @@ func PopulateStateWithOperator(c *kube.Client, state *types.DashboardState, targ
 	state.OperatorNamespace = operator.Metadata.Namespace
 	state.OperatorPaused = dashboardOperatorReplicas(operator) == 0
 	state.Managed = !state.OperatorPaused && !optedOut(operator) && controllerOwner(operator) != nil
-	state.Override = dashboardOverrideFromOperator(operator, sessionReleaseNow(c, operator))
+	state.Override = dashboardOverrideFromOperator(operator, sessionReleaseNow(c, operator), target)
 	session, err := SessionOf(operator)
 	if err != nil {
 		state.OperatorError = err.Error()

@@ -38,6 +38,10 @@ import (
 // refuses: following the legacy flow on a cluster with a dashboard module
 // would patch workloads the module operator resets.
 
+// dashboardModule is the dashboard module's name: the lower-case kind of its
+// CR (Dashboard), and the name of its PlatformModule on RHOAI 3.7 and later.
+const dashboardModule = "dashboard"
+
 // Target is where Dashboard Dev acts.
 type Target struct {
 	// Operator is the dashboard module's operator; nil on the legacy flow.
@@ -87,7 +91,7 @@ func DiscoverTarget(c *kube.Client) (Target, error) {
 		legacy = "no Dashboard kind is served in " + rhoai.ComponentAPIGroup
 	}
 	if legacy == "" {
-		op, why, err := components.NewModuleOperatorFinder(c, func() (rhoai.ComponentAPI, error) { return api, nil }).Find("dashboard", "")
+		op, why, err := components.NewModuleOperatorFinder(c, func() (rhoai.ComponentAPI, error) { return api, nil }).Find(dashboardModule, "")
 		switch {
 		case err != nil:
 			return Target{}, &OperatorError{err: err}

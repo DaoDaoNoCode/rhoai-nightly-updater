@@ -36,7 +36,7 @@ import { RECIPE_OPERATION_TYPE, STEP_SETS, operationKindForServerType, recipeTar
 import { formatClockTime, formatElapsed, formatRelativeTime } from "../utils";
 import { sentence, shortTarget } from "../build";
 import { BackgroundRunAlert, ViewProgressLink, useBackgroundRun, useViewServerOperation } from "./ProgressViews";
-import { dashboardOperatorLabel } from "./dashboardOperator";
+import { dashboardOperatorLabel, optedOutOf } from "./dashboardOperator";
 import { DocLink } from "./DocLink";
 import { partHeadingForOperation } from "./environment/partHeadings";
 
@@ -392,7 +392,7 @@ function overrideWhat(o: DashboardOverride): string {
   if (!o.sessionRecorded) {
     const op = dashboardOperatorLabel(o.operatorName);
     if (o.operatorPaused) return `${op} is at 0 replicas`;
-    if (o.optedOut || o.detached) return `${op} is opted out of Platform management outside this tool`;
+    if (o.optedOut || o.detached) return `${op} is opted out of ${optedOutOf(o)} outside this tool`;
     return `${op} has a Dashboard Dev session that cannot be read`;
   }
   const what = o.mode === "pr" && o.prNumber ? `PR #${o.prNumber}` : o.mode === "main" ? "the main branch" : "a dashboard build";
@@ -428,7 +428,7 @@ function useDashboardOverrideNotice(onDashboardDevPage: boolean): Notice | null 
         title={title}
         actionLinks={<AlertActionLink onClick={() => navigate("/dashboard-dev")}>Open Dashboard Dev</AlertActionLink>}
       >
-        {overrideWhat(override)}; {dashboardOperatorLabel(override.operatorName)} stays out of Platform management until someone reverts it on the Dashboard Dev page.
+        {overrideWhat(override)}; {dashboardOperatorLabel(override.operatorName)} stays out of {optedOutOf(override)} until someone reverts it on the Dashboard Dev page.
         {override.stale && " The dashboard still runs the images from before the update."}
         {reasons.length > 0 && <> {reasons.map(sentence).join(" ")}</>}
         {" "}Update, Re-deploy and Reinstall offer to revert it first.

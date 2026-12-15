@@ -236,7 +236,8 @@ export const DashboardDevPage: React.FC = () => {
     } else if (waitingFor === "revert" && (dashState.operatorAvailable ? dashState.managed && dashState.defaultImagesRestored : !dashState.isCustomPR)) {
       setWaitingFor(null);
       setPrNumber("");
-      setResult((prev) => ({ success: true, message: "The dashboard runs the installed release again, and the Platform manages the dashboard operator.", logs: prev?.logs ?? [] }));
+      const manager = dashState.override?.platformModule ? `PlatformModule ${dashState.override.platformModule}` : "the Platform";
+      setResult((prev) => ({ success: true, message: `The dashboard runs the installed release again, and ${manager} manages the dashboard operator.`, logs: prev?.logs ?? [] }));
     }
   }, [waitingFor, dashState, running, waitingPR]);
 
@@ -318,6 +319,8 @@ export const DashboardDevPage: React.FC = () => {
     return null;
   };
 
+  /** The PlatformModule that manages the operator (RHOAI 3.7 and later), else undefined. */
+  const platformModule = override?.platformModule;
   const sessionOwner = override?.startedBy ? `${override.startedBy}'s session (${override.startedAt ? formatRelativeTime(override.startedAt) : "start unknown"})` : "the active session";
   // The image tags of a build, as code; the words around them are not.
   const tagsFor = ({ kind, pr, flavor: f }: DeployRequest): React.ReactNode => {
@@ -331,7 +334,9 @@ export const DashboardDevPage: React.FC = () => {
   const deployChanges = (req: DeployRequest): React.ReactNode[] => legacy ? [
     <>Deployment <code>{nsLabel}/rhods-dashboard</code> runs the {tagsFor(req)} image and is marked <code>opendatahub.io/managed: &quot;false&quot;</code> so the operator leaves it alone until you revert.</>,
   ] : [
-    <>{operatorDeployment} is opted out of Platform management (<code>opendatahub.io/managed: &quot;false&quot;</code>); the Platform then leaves it alone until you revert.</>,
+    platformModule
+      ? <>{operatorDeployment} is opted out of management (<code>opendatahub.io/managed: &quot;false&quot;</code>); PlatformModule <code>{platformModule}</code> then leaves it alone until you revert.</>
+      : <>{operatorDeployment} is opted out of Platform management (<code>opendatahub.io/managed: &quot;false&quot;</code>); the Platform then leaves it alone until you revert.</>,
     <>Its image variables for all {containers || "the"} dashboard containers are set: those with a {tagsFor(req)} build get it (pinned by digest); the others keep their release image. {OperatorLabel} then rolls the dashboard out itself.</>,
     req.operatorBuild === "build"
       ? <>{OperatorLabel} itself runs the <code>odh-dashboard-operator</code> build of {tagsFor(req)} (pinned by digest), with the installed release&apos;s CRDs and RBAC.</>
@@ -642,8 +647,14 @@ export const DashboardDevPage: React.FC = () => {
           <>Deployment <code>{nsLabel}/rhods-dashboard</code>: the operator takes it back and restores the release image.</>,
         ] : [
           ...(override?.operatorPaused ? [<>{operatorDeployment} is scaled back up from 0 replicas, left by an older Dashboard Dev (to its saved count, or 1).</>] : []),
-          <>The opt-out is removed from {operatorTarget}, and {override?.platform ? <>Platform <code>{override.platform}</code></> : "its Platform"} is asked to reconcile once (annotation <code>rhoai-nightly-updater/reconcile-requested</code>, removed again afterwards).</>,
-          <>The Platform puts the release image and variables back on {operatorLabel} and owns it again, and it then puts the release images back on all {containers || "the"} dashboard containers.</>,
+          ...(platformModule ? [
+            <>The opt-out is removed from {operatorTarget}.</>,
+            <>On this RHOAI version PlatformModule <code>{platformModule}</code> manages {operatorLabel}, and the tool cannot ask it to take {operatorLabel} back. If it has not done so by itself, Revert shows the <code>oc annotate platformmodules.config.opendatahub.io</code> commands to run; run them, then click Revert to default again.</>,
+            <>PlatformModule <code>{platformModule}</code> puts the release image and variables back on {operatorLabel} and owns it again; {operatorLabel} then puts the release images back on all {containers || "the"} dashboard containers.</>,
+          ] : [
+            <>The opt-out is removed from {operatorTarget}, and {override?.platform ? <>Platform <code>{override.platform}</code></> : "its Platform"} is asked to reconcile once (annotation <code>rhoai-nightly-updater/reconcile-requested</code>, removed again afterwards).</>,
+            <>The Platform puts the release image and variables back on {operatorLabel} and owns it again, and it then puts the release images back on all {containers || "the"} dashboard containers.</>,
+          ]),
           <>The saved session on {operatorLabel} is removed once that is observed{override?.startedBy ? `, ending ${sessionOwner}` : ""}.</>,
         ]}
         confirmLabel="Revert to default"

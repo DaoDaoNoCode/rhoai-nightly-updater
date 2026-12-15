@@ -37,7 +37,16 @@ import (
 //     applies the module operators with that owner (rhods-operator
 //     internal/controller/modules README, "Module CR ownership and
 //     cleanup"); operands are owned by their module CR, and the RHOAI
-//     operator's own Deployment by its CSV. Or it is detached from the
+//     operator's own Deployment by its CSV. From RHOAI 3.7 the Platform
+//     owns one PlatformModule per module (config.opendatahub.io), which
+//     deploys that module's operator and is its controller owner instead
+//     (opendatahub-operator PR 4362; rhods-operator rhoai-3.7
+//     internal/controller/platformmodules platformmodule_controller.go and
+//     the modules README, "Ownership and cleanup"; live: dashboard-operator
+//     owned by PlatformModule dashboard). Only the controller reference
+//     counts there: the PlatformModule sets it (SetControllerReference in
+//     the deploy action) and leaves stale non-controller ones behind
+//     (deletePlatformModuleResources). Or it is detached from the
 //     Platform: it has no owner at all and carries the documented opt-out
 //     opendatahub.io/managed: "false" (the platform's deploy action then
 //     removes its Platform owner reference and skips it; odh-platform-utilities
@@ -72,16 +81,37 @@ type ModuleOperator struct {
 	RHOAI bool
 	// Via says how it was identified.
 	Via string
-	// Owner is the Deployment's owner, "Platform <name>" or
+	// Owner is the Deployment's owner, "Platform <name>",
+	// "PlatformModule <name>" (RHOAI 3.7 and later) or
 	// "DataScienceCluster <name>" ("" for the RHOAI operator and a detached
 	// Deployment).
 	Owner string
 	// Detached: the Deployment has no owner and carries the opt-out or a
-	// Dashboard Dev annotation (see above). The Platform does not update it
-	// while it is detached, and deleting the Platform does not cascade to
-	// it; disabling its module still deletes it (live on 3.7.0-ea.1: the
-	// dashboard set to Removed deleted the opted-out dashboard-operator).
+	// Dashboard Dev annotation (see above). Nothing updates it while it is
+	// detached, and deleting the Platform does not cascade to it. Where the
+	// Platform deploys the module operators, disabling its module still
+	// deletes it (live on an early 3.7.0-ea.1 nightly that predates
+	// PlatformModules: the dashboard set to Removed deleted the opted-out
+	// dashboard-operator). Where PlatformModules deploy them
+	// (PlatformModuleCluster), it is not deleted: a PlatformModule's cleanup
+	// keeps objects with the opt-out and skips objects it is not the
+	// controller of (rhods-operator rhoai-3.7 platformmodules
+	// deletePlatformModuleResources).
 	Detached bool
+	// PlatformModuleCluster is a property of the cluster, not of this
+	// Deployment: the cluster deploys its module operators through
+	// PlatformModules (RHOAI 3.7 and later), so this operator's
+	// PlatformModule is the one named after its module, whatever owns the
+	// operator now (it may be opted out, unowned, or still owned by the
+	// Platform during an upgrade). Known from API discovery
+	// (rhoai.PlatformModulesServed), or from any Deployment of the
+	// applications namespace with a PlatformModule controller. False for
+	// the RHOAI operator itself.
+	PlatformModuleCluster bool
+	// PlatformModuleClusterErr is why PlatformModuleCluster is unknown (API
+	// discovery failed and no Deployment showed it); PlatformModuleCluster
+	// is false then. Only decisions that depend on it refuse on it.
+	PlatformModuleClusterErr error
 }
 
 // ManagedAnnotation is the platform's opt-out: "false" makes the deploy
@@ -91,6 +121,39 @@ const ManagedAnnotation = "opendatahub.io/managed"
 // DashboardDevAnnotation prefixes the annotations Dashboard Dev keeps on
 // the dashboard module's operator (its session and last action).
 const DashboardDevAnnotation = "rhoai-nightly-updater.opendatahub.io/dashboard-dev"
+
+// PlatformModuleKind is the kind (in rhoai.PlatformGroup) that deploys a
+// module's operator from RHOAI 3.7 on, one per module, named after it.
+const PlatformModuleKind = "PlatformModule"
+
+// ReconcileRequestedAnnotation on a Platform or PlatformModule asks it to
+// reconcile once: both reconcile on any change of their own annotations
+// (a PlatformModule through the framework's default predicate on
+// generation, labels and annotations). The tool sets it on the Platform
+// only; for a PlatformModule it names the commands.
+const ReconcileRequestedAnnotation = "rhoai-nightly-updater/reconcile-requested"
+
+// PlatformModuleReconcileCommands are the commands an admin runs to ask
+// PlatformModule module to reconcile once, and to remove the request
+// afterwards. at is the request's value as the shell gets it: a timestamp
+// the tool made, or a shell expression such as `"$(date ...)"`; it is put in
+// unquoted, so it must never come from the cluster.
+func PlatformModuleReconcileCommands(module, at string) (set, remove string) {
+	resource := "platformmodules." + rhoai.PlatformGroup
+	return kube.ShellCommand("oc", "annotate", resource, module) + " " + ReconcileRequestedAnnotation + "=" + at + " --overwrite",
+		kube.ShellCommand("oc", "annotate", resource, module, ReconcileRequestedAnnotation+"-")
+}
+
+// ReconcileRequestedNow is the shell expression for the request's value in
+// commands shown to admins: the current time, in RFC 3339.
+const ReconcileRequestedNow = `"$(date -u +%Y-%m-%dT%H:%M:%SZ)"`
+
+// IsPlatformModuleRef reports whether an owner reference's apiVersion and
+// kind name a PlatformModule (config.opendatahub.io, any version).
+func IsPlatformModuleRef(apiVersion, kind string) bool {
+	group, version, ok := strings.Cut(apiVersion, "/")
+	return ok && version != "" && group == rhoai.PlatformGroup && kind == PlatformModuleKind
+}
 
 func (o ModuleOperator) Ref() string { return o.Namespace + "/" + o.Name }
 
@@ -123,6 +186,7 @@ type moduleOperatorDeployment struct {
 			APIVersion string `json:"apiVersion"`
 			Kind       string `json:"kind"`
 			Name       string `json:"name"`
+			Controller bool   `json:"controller"`
 		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	Spec struct {
@@ -139,12 +203,23 @@ func (d moduleOperatorDeployment) serviceAccount() string {
 	return kube.FirstNonEmpty(d.Spec.Template.Spec.ServiceAccountName, d.Spec.Template.Spec.ServiceAccount, "default")
 }
 
-// platformOwner names the Platform or DataScienceCluster that owns the
-// Deployment ("" when neither does).
+// platformOwner names the Platform, PlatformModule or DataScienceCluster
+// that owns the Deployment ("" when none does): its controller reference
+// when that is one of them (as metav1.GetControllerOf picks the owner),
+// else the first Platform or DataScienceCluster reference. A PlatformModule
+// counts only as the controller (see the top of the file).
 func (d moduleOperatorDeployment) platformOwner() string {
+	platformOrDSC := func(apiVersion, kind string) bool {
+		group, _, _ := strings.Cut(apiVersion, "/")
+		return (kind == "Platform" && group == rhoai.PlatformGroup) || (kind == "DataScienceCluster" && group == "datasciencecluster.opendatahub.io")
+	}
 	for _, o := range d.Metadata.OwnerReferences {
-		group, _, _ := strings.Cut(o.APIVersion, "/")
-		if (o.Kind == "Platform" && group == "config.opendatahub.io") || (o.Kind == "DataScienceCluster" && group == "datasciencecluster.opendatahub.io") {
+		if o.Controller && (platformOrDSC(o.APIVersion, o.Kind) || IsPlatformModuleRef(o.APIVersion, o.Kind)) {
+			return o.Kind + " " + o.Name
+		}
+	}
+	for _, o := range d.Metadata.OwnerReferences {
+		if platformOrDSC(o.APIVersion, o.Kind) {
 			return o.Kind + " " + o.Name
 		}
 	}
@@ -187,6 +262,11 @@ type ModuleOperatorFinder struct {
 	csvLoaded   bool
 	csv         *InstalledOperator
 	csvErr      error
+	// Whether the cluster deploys module operators through
+	// PlatformModules, read once (platformModuleCluster).
+	pmLoaded  bool
+	pmCluster bool
+	pmErr     error
 	// The applications namespace's Pods, read only by finalizerOwner.
 	podsLoaded bool
 	pods       []moduleOperatorPod
@@ -358,11 +438,14 @@ func (f *ModuleOperatorFinder) Find(module, crName string) (op *ModuleOperator, 
 				f.appNS, strings.Join(holders, ", "), plural, plural, sub, kube.Verb(len(holders), "it", "them")), nil
 		case 1:
 			d := best[0]
+			// A discovery failure is carried, not returned: only the
+			// decisions that depend on it refuse.
+			pm, pmErr := f.platformModuleCluster()
 			if d.detached() {
-				return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Detached: true,
+				return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Detached: true, PlatformModuleCluster: pm, PlatformModuleClusterErr: pmErr,
 					Via: fmt.Sprintf("detached from the Platform (no owner; opt-out or Dashboard Dev annotation); its ServiceAccount %s may update %s and %s/%s", d.serviceAccount(), plural, plural, sub)}, "", nil
 			}
-			return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Owner: d.platformOwner(),
+			return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Owner: d.platformOwner(), PlatformModuleCluster: pm, PlatformModuleClusterErr: pmErr,
 				Via: fmt.Sprintf("owned by %s; its ServiceAccount %s may update %s and %s/%s", d.platformOwner(), d.serviceAccount(), plural, plural, sub)}, "", nil
 		default:
 			var names []string
@@ -386,6 +469,37 @@ func (f *ModuleOperatorFinder) Find(module, crName string) (op *ModuleOperator, 
 	}
 	return &ModuleOperator{Namespace: rhoai.SubNS, Name: csv.Deployments[0], RHOAI: true,
 		Via: fmt.Sprintf("the RHOAI operator: the installed CSV %s owns CRD %s", csv.Name, crd)}, "", nil
+}
+
+// platformModuleCluster is ModuleOperator.PlatformModuleCluster, read once
+// per finder: API discovery says so, or a Deployment of the applications
+// namespace has a PlatformModule controller. A discovery read that fails
+// is an error only when no such Deployment answers it; Find carries it on
+// the operator (PlatformModuleClusterErr). f.mu must be held and load must
+// have succeeded.
+func (f *ModuleOperatorFinder) platformModuleCluster() (bool, error) {
+	if !f.pmLoaded {
+		f.pmLoaded = true
+		f.pmCluster, f.pmErr = rhoai.PlatformModulesServed(f.c)
+		if f.platformModuleControllers() {
+			f.pmCluster, f.pmErr = true, nil
+		}
+	}
+	return f.pmCluster, f.pmErr
+}
+
+// platformModuleControllers reports whether a Deployment of the
+// applications namespace has a PlatformModule controller. f.mu must be held
+// and load must have succeeded.
+func (f *ModuleOperatorFinder) platformModuleControllers() bool {
+	for _, d := range f.deployments {
+		for _, o := range d.Metadata.OwnerReferences {
+			if o.Controller && IsPlatformModuleRef(o.APIVersion, o.Kind) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // moduleResource returns the cluster-scoped module kind named after module

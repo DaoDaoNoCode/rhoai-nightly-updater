@@ -22,14 +22,18 @@ import (
 const epsPathFmt = "/apis/discovery.k8s.io/v1/namespaces/%s/endpointslices"
 
 type whFixture struct {
-	name     string
-	kind     string // "v" or "m"
-	labels   map[string]string
-	owner    string // ownerReference "Kind" in components.platform.opendatahub.io
-	services []string
-	created  string
-	ignore   bool     // failurePolicy Ignore
-	urls     []string // webhooks called through clientConfig.url
+	name   string
+	kind   string // "v" or "m"
+	labels map[string]string
+	owner  string // ownerReference "Kind" in components.platform.opendatahub.io
+	// platformModule: controller ownerReference to PlatformModule <name>
+	// (config.opendatahub.io/v1alpha2), as RHOAI 3.7 sets on the resources
+	// a module's PlatformModule applies.
+	platformModule string
+	services       []string
+	created        string
+	ignore         bool     // failurePolicy Ignore
+	urls           []string // webhooks called through clientConfig.url
 }
 
 func (w whFixture) object() map[string]any {
@@ -39,6 +43,9 @@ func (w whFixture) object() map[string]any {
 	}
 	if w.owner != "" {
 		meta["ownerReferences"] = []any{map[string]any{"apiVersion": "components.platform.opendatahub.io/v1alpha1", "kind": w.owner, "name": "default-" + strings.ToLower(w.owner)}}
+	}
+	if w.platformModule != "" {
+		meta["ownerReferences"] = []any{map[string]any{"apiVersion": "config.opendatahub.io/v1alpha2", "kind": "PlatformModule", "name": w.platformModule, "uid": "pm-" + w.platformModule, "controller": true, "blockOwnerDeletion": true}}
 	}
 	if w.created != "" {
 		meta["creationTimestamp"] = w.created

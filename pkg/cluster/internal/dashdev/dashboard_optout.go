@@ -26,10 +26,40 @@ package dashdev
 //     its owner reference again. Revert waits until that is observed, then
 //     removes the annotation (one more harmless reconcile) and the session.
 //
+// RHOAI 3.7 and later (opendatahub-operator PR 4362) move the operator's
+// deployment from the Platform to one PlatformModule per module
+// (config.opendatahub.io), the operator's controller owner from then on
+// (live: dashboard-operator owned by PlatformModule dashboard). The opt-out
+// works there as before: the PlatformModule's deploy action drops its owner
+// reference from an opted-out object and skips it, and re-adopts the same
+// Deployment by name once the opt-out is gone (SetControllerReference and a
+// forced server-side apply; odh-platform-utilities framework/v0.6.0
+// controller/actions/deploy action_deploy.go run, deploy). The unowned
+// operator does not trigger that reconcile, but other events do
+// (rhods-operator rhoai-3.7 internal/controller/platformmodules
+// platformmodule_controller.go): a change of the PlatformModule's
+// generation, labels or annotations (the framework's default predicate),
+// and changes of the module's CR (watched with its status), of the module
+// CRDs and of the gate ConfigMap. So setting ReconcileRequestedAnnotation on
+// the PlatformModule asks it to reconcile once, as on the Platform, and the
+// PlatformModule may also take the operator back by itself, at a time
+// nobody can tell. The Platform no longer applies operators
+// (internal/controller/modules modules_controller.go applies the
+// PlatformModules), and the app has no permission to patch PlatformModules.
+// So on such a cluster (API discovery serves platformmodules) Deploy
+// refuses whatever owns the operator (platformModuleDeployRefusal), and
+// Revert removes the opt-out; when the PlatformModule then owns the operator
+// it waits for the release as on the Platform path, otherwise it names the
+// commands that ask the PlatformModule to reconcile (platformModuleOwner);
+// it ends the session once it sees the release under the PlatformModule.
+// Those commands come from the source above; they have not been seen to
+// work on a live cluster yet.
+//
 // Values the tool relies on, all read at run time: the operator Deployment
 // (module finder), its controller owner and the Platform's API version and
 // name (from that owner reference; listed when no session recorded it), the
-// served Platform version (API discovery), and the release env values (the
+// served Platform version and whether platformmodules is served (API
+// discovery), and the release env values (the
 // operator's env when the session starts).
 
 import (
@@ -55,9 +85,9 @@ import (
 const (
 	// ManagedAnnotation is the platform's opt-out (components.ManagedAnnotation).
 	ManagedAnnotation = components.ManagedAnnotation
-	// ReconcileRequestedAnnotation on the Platform asks it to reconcile once:
-	// a Platform reconciles on any change of its own annotations.
-	ReconcileRequestedAnnotation = "rhoai-nightly-updater/reconcile-requested"
+	// ReconcileRequestedAnnotation on the Platform asks it to reconcile once
+	// (components.ReconcileRequestedAnnotation).
+	ReconcileRequestedAnnotation = components.ReconcileRequestedAnnotation
 	// OperatorBuildRepo publishes the dashboard-operator's dev builds
 	// (odh-dashboard dashboard-operator/), under the same tags as the
 	// dashboard: main, main-<sha> and pr-N (OpenShift CI), odh-stable and
@@ -110,6 +140,71 @@ func (o *dashboardDevOwner) isPlatform() bool {
 	return ok && version != "" && group == rhoai.PlatformGroup && o.Kind == "Platform" && o.Name != "" && o.UID != ""
 }
 
+// isPlatformModule: the owner is a PlatformModule (RHOAI 3.7 and later; see
+// the top of the file).
+func (o *dashboardDevOwner) isPlatformModule() bool {
+	return components.IsPlatformModuleRef(o.APIVersion, o.Kind) && o.Name != "" && o.UID != ""
+}
+
+// resource is the owner's kind as oc names it.
+func (o *dashboardDevOwner) resource() string {
+	if o.Kind == components.PlatformModuleKind {
+		return "platformmodules." + rhoai.PlatformGroup
+	}
+	return "platforms." + rhoai.PlatformGroup
+}
+
+// platformModuleOwner is the PlatformModule that deploys the operator on
+// RHOAI 3.7 and later: its controller owner when that is a PlatformModule;
+// for an operator without a controller, PlatformModule dashboard (each is
+// named after its module: platformmodule_controller.go maps the module's
+// events to the PlatformModule named after it) when the cluster deploys its
+// module operators through PlatformModules
+// (target.Operator.PlatformModuleCluster, from API discovery). nil
+// otherwise: earlier releases, or an operator the Platform or something
+// else controls. The one without a controller is known by kind and name
+// only (no UID). err: the operator has no controller and the cluster's
+// topology is unknown (platformModuleCluster), so the caller refuses.
+func platformModuleOwner(operator *Deployment, target Target) (*dashboardDevOwner, error) {
+	o := controllerOwner(operator)
+	if o != nil {
+		if o.isPlatformModule() {
+			return o, nil
+		}
+		return nil, nil
+	}
+	switch pm, err := platformModuleCluster(target); {
+	case err != nil:
+		return nil, err
+	case !pm:
+		return nil, nil
+	}
+	return &dashboardDevOwner{Kind: components.PlatformModuleKind, Name: dashboardModule}, nil
+}
+
+// platformModuleCluster: the cluster deploys its module operators through
+// PlatformModules (components.ModuleOperator.PlatformModuleCluster); err
+// says why that is unknown (API discovery failed).
+func platformModuleCluster(target Target) (bool, error) {
+	if target.Operator == nil {
+		return false, nil
+	}
+	if err := target.Operator.PlatformModuleClusterErr; err != nil {
+		return false, fmt.Errorf("cannot tell whether this RHOAI version deploys each module's operator through a PlatformModule: %w", err)
+	}
+	return target.Operator.PlatformModuleCluster, nil
+}
+
+// platformModuleName is the PlatformModule that deploys the operator on a
+// PlatformModule cluster: its controller when that is one, else the one
+// named after the dashboard module.
+func platformModuleName(operator *Deployment) string {
+	if o := controllerOwner(operator); o != nil && o.isPlatformModule() {
+		return o.Name
+	}
+	return dashboardModule
+}
+
 // controllerOwner is d's controller owner reference, nil when it has none.
 func controllerOwner(d *Deployment) *dashboardDevOwner {
 	for _, o := range d.Metadata.OwnerReferences {
@@ -126,6 +221,19 @@ func optedOut(d *Deployment) bool { return d.Metadata.Annotations[ManagedAnnotat
 func ownedByPlatform(d *Deployment, uid string) bool {
 	o := controllerOwner(d)
 	return o != nil && o.isPlatform() && o.UID == uid
+}
+
+// ownedBy: want, a Platform or a PlatformModule, is d's controller. A want
+// without a UID (platformModuleOwner) matches by kind and name.
+func ownedBy(d *Deployment, want *dashboardDevOwner) bool {
+	o := controllerOwner(d)
+	switch {
+	case o == nil || (!o.isPlatform() && !o.isPlatformModule()) || o.Kind != want.Kind:
+		return false
+	case want.UID == "":
+		return o.Name == want.Name
+	}
+	return o.UID == want.UID
 }
 
 // operatorContainerName is the operator's own container: manager (the
@@ -202,10 +310,15 @@ func requestPlatformReconcile(c *kube.Client, owner *dashboardDevOwner, value an
 	})
 }
 
-// reconcileCommands are the manual equivalent of requestPlatformReconcile:
-// set the request, then remove it.
+// reconcileCommands are the manual equivalent of requestPlatformReconcile
+// (for a PlatformModule, of what the tool cannot do): set the request, then
+// remove it.
 func reconcileCommands(owner *dashboardDevOwner, at string) string {
-	resource := "platforms." + rhoai.PlatformGroup
+	if owner.Kind == components.PlatformModuleKind {
+		set, remove := components.PlatformModuleReconcileCommands(owner.Name, at)
+		return set + ", then, once it is restored, " + remove
+	}
+	resource := owner.resource()
 	return kube.ShellCommand("oc", "annotate", resource, owner.Name, ReconcileRequestedAnnotation+"="+at, "--overwrite") +
 		", then, once it is restored, " + kube.ShellCommand("oc", "annotate", resource, owner.Name, ReconcileRequestedAnnotation+"-")
 }
@@ -450,8 +563,9 @@ func detachedFromPlatform(c *kube.Client, operator *Deployment) error {
 	})
 }
 
-// restoredCheck is one observation of Revert: the Platform with uid owns the
-// operator again, it is not opted out, none of the session's values is left
+// restoredCheck is one observation of Revert: owner (the Platform, or the
+// PlatformModule on RHOAI 3.7 and later; ownedBy) owns the operator again,
+// it is not opted out, none of the session's values is left
 // (session may be nil), it is Ready, and every dashboard workload's pod
 // template has the image the operator's env names and is Ready.
 //
@@ -462,17 +576,17 @@ func detachedFromPlatform(c *kube.Client, operator *Deployment) error {
 // not done stops the check in both modes: it would never roll out. When it
 // is done, it records in seen (when not nil) the Deployments not Ready yet
 // and the dashboard workloads it saw on the release images.
-func restoredCheck(c *kube.Client, ns, name, uid string, session *dashboardDevSession, needReady bool, seen *restoreSeen) (bool, string, error) {
+func restoredCheck(c *kube.Client, ns, name string, owner *dashboardDevOwner, session *dashboardDevSession, needReady bool, seen *restoreSeen) (bool, string, error) {
 	current, err := readDashboardOperatorAt(c, ns, name)
 	switch {
 	case err != nil:
 		return false, "", err
 	case current == nil:
-		return false, "Deployment " + ns + "/" + name + " does not exist (the Platform recreates it)", nil
+		return false, "Deployment " + ns + "/" + name + " does not exist (the RHOAI platform recreates it)", nil
 	case optedOut(current):
 		return false, "", fmt.Errorf("%w: %s is opted out again", errObserveFailed, name)
-	case !ownedByPlatform(current, uid):
-		return false, "the Platform does not own " + name + " yet", nil
+	case !ownedBy(current, owner):
+		return false, owner.String() + " does not own " + name + " yet", nil
 	}
 	if session != nil {
 		env := dashboardOperatorEnv(current)
@@ -586,7 +700,17 @@ func pausedText(ns, name string) string {
 // Deploy that is refused. release is the installed RHOAI release; ""
 // (unknown) skips the check that the session's release is still the
 // installed one, which Deploy then makes itself (fail closed).
-func deployRefusal(operator *Deployment, release string) string {
+// target says whether the cluster deploys its module operators through
+// PlatformModules (platformModuleCluster), where Deploy always refuses
+// (platformModuleDeployRefusal); when that is unknown it refuses too, with
+// the reason.
+func deployRefusal(operator *Deployment, release string, target Target) string {
+	switch pm, err := platformModuleCluster(target); {
+	case err != nil:
+		return kube.SentenceStart(err.Error()) + ", and on one Dashboard Dev could not put the operator back. Retry once API discovery answers."
+	case pm:
+		return platformModuleDeployRefusal(operator)
+	}
 	opName := operator.Metadata.Name
 	if dashboardOperatorReplicas(operator) == 0 {
 		return opName + " is scaled to 0 replicas (the pause of earlier versions of this tool (up to 5.0.0-alpha.3), or a change outside the tool). Click Revert to default to scale it back up, then deploy again."
@@ -614,6 +738,28 @@ func deployRefusal(operator *Deployment, release string) string {
 		return kube.SentenceStart(strings.Join(reasons, "; ")) + " since the session started. Click Revert to default to apply the new release, then deploy again."
 	}
 	return ""
+}
+
+// platformModuleDeployRefusal is deployRefusal on a cluster that deploys
+// its module operators through PlatformModules, whatever owns the
+// operator now: after a deploy only its PlatformModule could put it back,
+// and the tool cannot ask a PlatformModule to (see the top of the file).
+// It says what Revert to default does from the operator's state.
+func platformModuleDeployRefusal(operator *Deployment) string {
+	opName, pm := operator.Metadata.Name, components.PlatformModuleKind+" "+platformModuleName(operator)
+	why := "Dashboard Dev Deploy isn't supported yet on this RHOAI version. It deploys each module's operator through a PlatformModule (" + opName + " through " + pm + "), and the tool cannot ask a PlatformModule to put the operator back after a deploy."
+	session, sessionErr := SessionOf(operator)
+	switch {
+	case dashboardOperatorReplicas(operator) == 0:
+		return why + " " + opName + " is scaled to 0 replicas (the pause of earlier versions of this tool, or a change outside the tool); Revert to default scales it back up."
+	case sessionErr != nil:
+		return why + " Its Dashboard Dev session annotation cannot be read (" + sessionErr.Error() + "); Revert to default removes it."
+	case session != nil:
+		return why + " A Dashboard Dev session from before is recorded on " + opName + "; Revert to default ends it: it removes the opt-out, then names the oc annotate " + "platformmodules." + rhoai.PlatformGroup + " commands that ask " + pm + " to take the operator back."
+	case optedOut(operator) || controllerOwner(operator) == nil:
+		return why + " " + opName + " is opted out of management (opendatahub.io/managed: \"false\", or no owner). Revert to default removes the opt-out, then names the oc annotate " + "platformmodules." + rhoai.PlatformGroup + " commands that ask " + pm + " to take it back."
+	}
+	return why + " Update, Install a different build and Re-deploy still run."
 }
 
 // DeployMain deploys the latest main build of the given flavor ("" means
@@ -666,7 +812,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	}
 	opName := operator.Metadata.Name
 	logs = append(logs, fmt.Sprintf("Dashboard operator: Deployment %s (%s)", operator.Ref(), target.Operator.Via))
-	if why := deployRefusal(operator, ""); why != "" {
+	if why := deployRefusal(operator, "", target); why != "" {
 		return fail(why+" No changes were made.", "prerequisites")
 	}
 	session, _ := SessionOf(operator) // an unreadable session is refused above
@@ -684,7 +830,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 		if err != nil {
 			return fail("Cannot tell whether RHOAI was updated since the session started: "+err.Error()+". Click Revert to default, then deploy again. No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
 		}
-		if why := deployRefusal(operator, release); why != "" {
+		if why := deployRefusal(operator, release, target); why != "" {
 			return fail(why+" No changes were made.", "prerequisites")
 		}
 	}

@@ -296,6 +296,63 @@ func DataScienceClusterPath(c *kube.Client) (string, error) {
 	return fmt.Sprintf(DSCListFmt, read.Version) + "/" + name, nil
 }
 
+// PlatformModuleResource is the PlatformModule kind's resource in
+// PlatformGroup. From RHOAI 3.7 (opendatahub-operator PR 4362) the cluster
+// deploys each module's operator through one cluster-scoped PlatformModule
+// named after the module (live, 3.7.0-ea.1: oc api-resources lists
+// platformmodules, kind PlatformModule, at v1alpha2 next to platforms).
+const PlatformModuleResource = "platformmodules"
+
+// PlatformModulesServed reports, from API discovery (readable by every
+// authenticated user through system:discovery), whether a served version
+// of PlatformGroup serves PlatformModuleResource, so the cluster deploys
+// its module operators through PlatformModules. This holds whatever owns
+// one operator now: an operator that is opted out, unowned, or still owned
+// by the Platform during an upgrade does not change it. A group that is
+// not served gives false with no error. Any other read error is returned,
+// and so is a document that is found but does not read as one (a group
+// that lists no version, a version list without resources): the answer is
+// unknown then, not "no".
+func PlatformModulesServed(c *kube.Client) (bool, error) {
+	body, found, err := c.GetOptional("/apis/" + PlatformGroup)
+	if err != nil {
+		return false, fmt.Errorf("discover %s: %w", PlatformGroup, err)
+	}
+	if !found {
+		return false, nil
+	}
+	versions := ParseGroupVersions(body)
+	if len(versions) == 0 {
+		return false, fmt.Errorf("discover %s: the API group document lists no version", PlatformGroup)
+	}
+	for _, version := range versions {
+		body, found, err := c.GetOptional("/apis/" + PlatformGroup + "/" + version)
+		if err != nil {
+			return false, fmt.Errorf("discover %s/%s resources: %w", PlatformGroup, version, err)
+		}
+		if !found {
+			continue
+		}
+		var list struct {
+			Resources *[]struct {
+				Name string `json:"name"`
+			} `json:"resources"`
+		}
+		if err := json.Unmarshal(body, &list); err != nil {
+			return false, fmt.Errorf("parse %s/%s resources: %w", PlatformGroup, version, err)
+		}
+		if list.Resources == nil {
+			return false, fmt.Errorf("discover %s/%s: the document has no resources", PlatformGroup, version)
+		}
+		for _, r := range *list.Resources {
+			if r.Name == PlatformModuleResource {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // ComponentKind is one kind served by a module API group.
 type ComponentKind struct {
 	Group    string // e.g. "components.platform.opendatahub.io"

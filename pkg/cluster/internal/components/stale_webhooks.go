@@ -44,6 +44,20 @@ import (
 //       odh-observability-webhook, workbenches-operator-...): rhods-operator
 //       applies these for the whole platform. They are reported with that
 //       reason and never deleted automatically.
+//     - owned by a PlatformModule, or part-of=platformmodule (RHOAI 3.7 and
+//       later): the module's PlatformModule applies its operator's
+//       resources as their controller (rhods-operator rhoai-3.7
+//       internal/controller/platformmodules), and the deploy action labels
+//       what the chart leaves unlabelled with the lower-case kind of its
+//       instance (odh-platform-utilities framework/v0.6.0
+//       controller/actions/deploy action_deploy.go deploy,
+//       resolveFieldOwner). It applies them, whether the module CR exists
+//       or not, or removes them when the module is removed (its finalizer
+//       deletes them; garbage collection follows the owner reference); the
+//       app cannot read PlatformModules (that needs a permission it does
+//       not have), so it cannot tell which of the two is under way. These
+//       come before the module rule, are reported with that reason and
+//       never deleted automatically.
 //     - anything else: the producer is unknown, so the configuration is
 //       reported but never deleted automatically.
 //  3. No rhods-operator CSV is Pending, InstallReady, Installing or
@@ -259,6 +273,7 @@ type AdmissionConfig struct {
 			APIVersion string `json:"apiVersion"`
 			Kind       string `json:"kind"`
 			Name       string `json:"name"`
+			Controller bool   `json:"controller"`
 		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	Webhooks []struct {
@@ -492,11 +507,26 @@ func platformConfig(cfg AdmissionConfig) bool {
 		return true
 	}
 	for _, o := range cfg.Metadata.OwnerReferences {
-		if strings.HasPrefix(o.APIVersion, "config.opendatahub.io/") && o.Kind == "Platform" {
+		if strings.HasPrefix(o.APIVersion, rhoai.PlatformGroup+"/") && o.Kind == "Platform" {
 			return true
 		}
 	}
 	return false
+}
+
+// platformModuleConfig reports whether a PlatformModule applies the
+// configuration (see the top of the file) and names it ("PlatformModule
+// <name>", or "a PlatformModule" when only the label says so).
+func platformModuleConfig(cfg AdmissionConfig) (string, bool) {
+	for _, o := range cfg.Metadata.OwnerReferences {
+		if o.Controller && IsPlatformModuleRef(o.APIVersion, o.Kind) {
+			return PlatformModuleKind + " " + o.Name, true
+		}
+	}
+	if cfg.Metadata.Labels["platform.opendatahub.io/part-of"] == strings.ToLower(PlatformModuleKind) {
+		return "a " + PlatformModuleKind, true
+	}
+	return "", false
 }
 
 // evaluate returns nil when the configuration can still be served, or when
@@ -517,6 +547,7 @@ func (e *webhookEnv) evaluate(cfg AdmissionConfig) *WebhookVerdict {
 	v := &WebhookVerdict{Config: cfg, Down: down}
 	labels := cfg.Metadata.Labels
 	created, _ := ParseK8sTime(cfg.Metadata.CreationTimestamp)
+	pmOwner, pmApplied := platformModuleConfig(cfg)
 	switch {
 	case e.installCheckErr != nil:
 		v.Reason = fmt.Sprintf("the tool could not check whether an operator install is in progress: %v", e.installCheckErr)
@@ -540,6 +571,8 @@ func (e *webhookEnv) evaluate(cfg AdmissionConfig) *WebhookVerdict {
 		}
 	case platformConfig(cfg):
 		v.Reason = "rhods-operator applies it for the whole platform and re-applies it while RHOAI is installed; check the pods behind its Service"
+	case pmApplied:
+		v.Reason = pmOwner + " (which deploys a module's operator on this RHOAI version) applies it, or removes it when the module is removed; the tool cannot read PlatformModules. Check the pods behind its Service"
 	case configModule(cfg) != "":
 		module := configModule(cfg)
 		st := e.moduleCRExists(module)

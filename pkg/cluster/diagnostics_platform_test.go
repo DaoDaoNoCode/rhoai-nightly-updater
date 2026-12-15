@@ -319,3 +319,98 @@ func TestChannelHeadBehind(t *testing.T) {
 		t.Fatalf("newer head reported: %+v", p)
 	}
 }
+
+// On RHOAI 3.7 each module's PlatformModule applies its operator and stamps
+// platform.opendatahub.io/instance.name with its own name (live,
+// 3.7.0-ea.1: dashboard-operator instance.name=dashboard,
+// aihub-controller-manager instance.name=aihub, type "OpenShift AI
+// Self-Managed", version 3.7.0-ea.1), not "default". The fixes of an
+// opted-out or detached Deployment name that PlatformModule, not the
+// Platform, and make no claim about the Platform's resync; a
+// PlatformModule-owned Deployment is compared for version drift.
+func TestManagedConfig_PlatformModuleCluster(t *testing.T) {
+	session := jsonQuote(dashdev.SessionAnnotation + "-last-action")
+	f, c := newFakeAPI(t)
+	serveDSCI(f, "redhat-ods-applications")
+	servePlatformModulesAPI(f, true)
+	f.json("GET", dscV2List, http.StatusOK, `{"items":[{"metadata":{"name":"default-dsc"}}]}`)
+	f.json("GET", dscV2List+"/default-dsc", http.StatusOK, `{"status":{"release":{"name":"OpenShift AI Self-Managed","version":"3.7.0"}}}`)
+	pmOwner := func(module string) string {
+		return `"ownerReferences":[{"apiVersion":"config.opendatahub.io/v1alpha2","kind":"PlatformModule","name":"` + module + `","uid":"pm-` + module + `","controller":true}]`
+	}
+	stamp := func(module string) string {
+		return `"platform.opendatahub.io/version":"3.7.0-ea.1","platform.opendatahub.io/type":"OpenShift AI Self-Managed","platform.opendatahub.io/instance.name":"` + module + `"`
+	}
+	f.json("GET", "/apis/apps/v1/namespaces/redhat-ods-applications/deployments", http.StatusOK, `{"items":[
+		{"metadata":{"name":"trainer-operator-controller-manager","annotations":{"opendatahub.io/managed":"false",`+stamp("trainer")+`}},"spec":{"replicas":1},"status":{"replicas":1,"updatedReplicas":1,"readyReplicas":1}},
+		{"metadata":{"name":"dashboard-operator","uid":"op-uid","annotations":{`+session+`:"{}",`+stamp("dashboard")+`}},"spec":{"replicas":1},"status":{"replicas":1,"updatedReplicas":1,"readyReplicas":1}},
+		{"metadata":{"name":"aihub-controller-manager",`+pmOwner("aihub")+`,"annotations":{`+stamp("aihub")+`}},"spec":{"replicas":1},"status":{"replicas":1,"updatedReplicas":1,"readyReplicas":1}},
+		{"metadata":{"name":"ray-module-operator-controller-manager",`+pmOwner("ray")+`,"annotations":{`+stamp("trainer")+`}},"spec":{"replicas":1},"status":{"replicas":1,"updatedReplicas":1,"readyReplicas":1}}]}`)
+	f.json("GET", "/apis/apps/v1/namespaces/redhat-ods-operator/deployments", http.StatusOK, `{"items":[]}`)
+
+	resp := diagnostics.CheckManagedConfig(c)
+	ids := map[string]Problem{}
+	for _, p := range resp.Problems {
+		ids[p.ID] = p
+	}
+	noPlatformClaims := func(p Problem) {
+		t.Helper()
+		all := p.Title + " " + p.Description + " " + p.Fix + " " + p.TechnicalCmd
+		for _, bad := range []string{"platforms.config.opendatahub.io", "10 hours", "the Platform dropped"} {
+			if strings.Contains(all, bad) {
+				t.Fatalf("%s says %q: %+v", p.ID, bad, p)
+			}
+		}
+	}
+	un, ok := ids["deployment-unmanaged-trainer-operator-controller-manager"]
+	if !ok || !strings.Contains(un.Fix, "PlatformModule trainer") ||
+		!strings.Contains(un.TechnicalCmd, "oc annotate deployment trainer-operator-controller-manager -n redhat-ods-applications opendatahub.io/managed-") ||
+		!strings.Contains(un.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io trainer rhoai-nightly-updater/reconcile-requested=\"$(date") ||
+		!strings.Contains(un.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io trainer rhoai-nightly-updater/reconcile-requested-") {
+		t.Fatalf("unmanaged = %+v (problems %v)", un, resp.Problems)
+	}
+	noPlatformClaims(un)
+	det, ok := ids["deployment-detached-dashboard-operator"]
+	if !ok || !strings.Contains(det.Title, "PlatformModule") || !strings.Contains(det.Fix, "PlatformModule dashboard") ||
+		!strings.Contains(det.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-updater/reconcile-requested=") ||
+		!strings.Contains(det.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-updater/reconcile-requested-") {
+		t.Fatalf("detached = %+v (problems %v)", det, resp.Problems)
+	}
+	noPlatformClaims(det)
+	if _, ok := ids["deployment-version-drift-aihub-controller-manager"]; !ok {
+		t.Fatalf("a PlatformModule-owned Deployment is not compared: %v", resp.Problems)
+	}
+	// instance.name names another PlatformModule than its controller: not
+	// the platform's stamp to compare.
+	if _, ok := ids["deployment-version-drift-ray-module-operator-controller-manager"]; ok {
+		t.Fatalf("drift reported for a stamp of another instance: %v", resp.Problems)
+	}
+}
+
+// When discovery cannot tell which owner applies Deployments (503), the
+// fixes name both, each with its RHOAI versions, and claim neither.
+func TestManagedConfig_PlatformModuleDiscoveryFails(t *testing.T) {
+	f, c := newFakeAPI(t)
+	serveDSCI(f, "redhat-ods-applications")
+	f.status("GET", "/apis/config.opendatahub.io", 503, "ServiceUnavailable")
+	f.json("GET", dscV2List, http.StatusOK, `{"items":[{"metadata":{"name":"default-dsc"}}]}`)
+	f.json("GET", dscV2List+"/default-dsc", http.StatusOK, `{"status":{"release":{"name":"OpenShift AI Self-Managed","version":"3.7.0"}}}`)
+	f.json("GET", "/apis/apps/v1/namespaces/redhat-ods-applications/deployments", http.StatusOK, `{"items":[
+		{"metadata":{"name":"trainer-operator-controller-manager","annotations":{"opendatahub.io/managed":"false","platform.opendatahub.io/version":"3.7.0-ea.1","platform.opendatahub.io/instance.name":"trainer"}},"spec":{"replicas":1},"status":{"replicas":1,"updatedReplicas":1,"readyReplicas":1}}]}`)
+	f.json("GET", "/apis/apps/v1/namespaces/redhat-ods-operator/deployments", http.StatusOK, `{"items":[]}`)
+	resp := diagnostics.CheckManagedConfig(c)
+	var un *Problem
+	for i := range resp.Problems {
+		if resp.Problems[i].ID == "deployment-unmanaged-trainer-operator-controller-manager" {
+			un = &resp.Problems[i]
+		}
+	}
+	if un == nil || !strings.Contains(un.Fix, "PlatformModule trainer") || !strings.Contains(un.Fix, "the Platform") ||
+		!strings.Contains(un.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io trainer") || !strings.Contains(un.TechnicalCmd, "oc annotate platforms.config.opendatahub.io") ||
+		strings.Contains(un.Fix, "10 hours") {
+		t.Fatalf("unmanaged = %+v (problems %v)", un, resp.Problems)
+	}
+	if !strings.Contains(resp.Check.Detail, "could not tell") {
+		t.Fatalf("check = %+v", resp.Check)
+	}
+}
