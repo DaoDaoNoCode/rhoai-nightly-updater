@@ -365,6 +365,11 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 			return r.fail("check", "A hard reset is not possible: "+refusal+"."+ended, "prerequisites"), nil
 		}
 	}
+	// The dashboard's operator detached for a Dashboard Dev session on
+	// RHOAI 3.7 must be back with its PlatformModule now (fail closed).
+	if left := DashboardDevSessionLeft(ops); left != "" {
+		return r.fail("check", "A hard reset is not possible: "+left+"."+unchanged, "prerequisites"), nil
+	}
 	// Last, right before the delete, again: the revert can take minutes (a
 	// model made meanwhile would hang the teardown), and the delete is bound
 	// to the DSC as read now.

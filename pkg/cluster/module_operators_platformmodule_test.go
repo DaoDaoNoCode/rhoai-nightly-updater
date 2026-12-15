@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/diagnostics"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dsc"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
@@ -354,6 +355,54 @@ func TestHardResetOperatorsDetachedOperator(t *testing.T) {
 			}
 			if err != nil || len(ops) != 0 {
 				t.Fatalf("ops=%+v err=%v", ops, err)
+			}
+			assertWrites(t, f)
+		})
+	}
+}
+
+// On RHOAI 3.7 the dashboard's operator during a Dashboard Dev session is
+// detached too, but the hard reset ends that session first (Revert asks
+// PlatformModule dashboard to take it back), so the check before the
+// revert does not refuse it: it is marked, and the reset refuses only when
+// it is still detached after the revert.
+func TestHardResetOperatorsDashboardDevSessionOnPlatformModuleCluster(t *testing.T) {
+	for _, session := range []bool{false, true} {
+		t.Run(map[bool]string{false: "manual opt-out", true: "session"}[session], func(t *testing.T) {
+			f, c := newFakeAPI(t)
+			serveLive36Kinds(f)
+			serveInstalledOperatorOwningKueue(f)
+			w := newLive37ModuleOperatorWorld()
+			o := liveOperator("dashboard")
+			w.dropDeployment(o.Deployment)
+			ann := map[string]any{components.ManagedAnnotation: "false"}
+			if session {
+				ann[dashdev.SessionAnnotation] = `{"operatorUID":"dashboard-op-uid","owner":{"apiVersion":"config.opendatahub.io/v1alpha2","kind":"PlatformModule","name":"dashboard","uid":"pm-uid"}}`
+			}
+			d := platformDeployment(o.Deployment, o.ServiceAccount, "", "", "")
+			d["metadata"].(map[string]any)["annotations"] = ann
+			w.deployments = append(w.deployments, d)
+			w.serve(f)
+			servePlatformModulesAPI(f, true)
+			for _, m := range live36Operators {
+				f.obj(componentsV1+m.Plural, map[string]any{"items": []any{}})
+			}
+			f.obj(componentsV1+"kueues", map[string]any{"items": []any{}})
+			f.obj(componentsV1+"newmodules", map[string]any{"items": []any{}})
+			f.obj(componentsV1+o.Plural, map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "default-dashboard", "ownerReferences": []any{map[string]any{"apiVersion": "datasciencecluster.opendatahub.io/v2", "kind": "DataScienceCluster", "name": "default-dsc", "uid": "dsc-uid", "controller": true}}}}}})
+			f.obj("/apis/apps/v1/namespaces/"+liveAppsNS+"/deployments/"+o.Deployment, map[string]any{"metadata": map[string]any{"name": o.Deployment, "uid": "dashboard-op-uid", "annotations": ann}})
+			ops, refusal, err := dsc.HardResetOperators(c, "dsc-uid")
+			if !session {
+				if err != nil || len(ops) != 0 || !strings.Contains(refusal, "has no owner") {
+					t.Fatalf("ops=%+v refusal=%q err=%v", ops, refusal, err)
+				}
+				return
+			}
+			if err != nil || refusal != "" || len(ops) != 1 || !ops[0].DashboardDevSession {
+				t.Fatalf("ops=%+v refusal=%q err=%v", ops, refusal, err)
+			}
+			if left := dsc.DashboardDevSessionLeft(ops); !strings.Contains(left, "has no owner") {
+				t.Fatalf("left=%q", left)
 			}
 			assertWrites(t, f)
 		})
