@@ -389,7 +389,7 @@ func SessionOf(operator *Deployment) (*dashboardDevSession, error) {
 	if err := json.Unmarshal([]byte(raw), &s); err != nil {
 		return nil, fmt.Errorf("invalid Dashboard Dev recovery annotation: %w", err)
 	}
-	if s.OperatorUID != operator.Metadata.UID || (s.Owner == nil && s.Replicas <= 0) || (s.Owner != nil && !s.Owner.isPlatform()) {
+	if s.OperatorUID != operator.Metadata.UID || (s.Owner == nil && s.Replicas <= 0) || (s.Owner != nil && !s.Owner.isPlatform() && !s.Owner.isPlatformModule()) {
 		return nil, errors.New("the Dashboard Dev recovery annotation does not match this operator")
 	}
 	return &s, nil
@@ -500,7 +500,7 @@ func optedOutOf(pm string) string {
 // revertReturns says how Revert to default returns the operator.
 func revertReturns(pm string) string {
 	if pm != "" {
-		return "Revert to default removes the opt-out; when PlatformModule " + pm + " does not take it back by itself, Revert shows the oc annotate platformmodules." + rhoai.PlatformGroup + " commands to run."
+		return "Revert to default removes the opt-out and asks PlatformModule " + pm + " to reconcile once (an annotation it removes afterwards), so it takes the operator back."
 	}
 	return "Revert to default returns it to the Platform."
 }

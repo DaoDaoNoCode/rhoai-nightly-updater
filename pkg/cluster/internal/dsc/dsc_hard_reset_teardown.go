@@ -190,7 +190,7 @@ func HardResetOperators(c *kube.Client, dscUID string) ([]HardResetOperator, str
 			set, remove := components.PlatformModuleReconcileCommands(module, kube.NowRFC3339())
 			hint := ""
 			if module == "dashboard" {
-				hint = " For the dashboard, Revert to default on the Dashboard Dev page removes the opt-out and names these commands."
+				hint = " For the dashboard, Revert to default on the Dashboard Dev page does all of this."
 			}
 			refusals = append(refusals, fmt.Sprintf("%s %s: its operator %s has no owner (it is opted out with %s: \"false\", or was left so by Dashboard Dev). On this RHOAI version its PlatformModule does not delete an operator it does not own when the module goes, so the reset would wait for it until it timed out. Remove the opt-out with %s, then ask PlatformModule %s to take the operator back with %s, remove that request with %s once it owns the Deployment again, and retry.%s",
 				cr.Kind.Kind, cr.Name, op.Ref(), components.ManagedAnnotation, kube.ShellCommand("oc", "annotate", "deploy/"+op.Name, "-n", op.Namespace, components.ManagedAnnotation+"-"), module, set, remove, hint))

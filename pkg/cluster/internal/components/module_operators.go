@@ -129,8 +129,9 @@ const PlatformModuleKind = "PlatformModule"
 // ReconcileRequestedAnnotation on a Platform or PlatformModule asks it to
 // reconcile once: both reconcile on any change of their own annotations
 // (a PlatformModule through the framework's default predicate on
-// generation, labels and annotations). The tool sets it on the Platform
-// only; for a PlatformModule it names the commands.
+// generation, labels and annotations). Dashboard Dev sets it on either
+// (dashdev requestPlatformReconcile, requestPlatformModuleReconcile) and
+// removes it again; PlatformModuleReconcileCommands are the manual way.
 const ReconcileRequestedAnnotation = "rhoai-nightly-updater/reconcile-requested"
 
 // PlatformModuleReconcileCommands are the commands an admin runs to ask

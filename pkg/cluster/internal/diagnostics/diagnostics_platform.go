@@ -394,7 +394,7 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 						Description:     "Dashboard Dev opted this Deployment out of management before (opendatahub.io/managed=false), and its PlatformModule dropped its owner reference. Without a Dashboard Dev session or the opt-out, nothing returns it at a time you can tell: the PlatformModule takes it back only when it reconciles, after a change of the PlatformModule itself or of the module's CR, for example.",
 						Evidence:        []string{fmt.Sprintf("Deployment %s has no owner reference and Dashboard Dev annotations, but no Dashboard Dev session", target)},
 						AffectedObjects: []string{"Deployment " + target},
-						Fix:             fmt.Sprintf("Ask PlatformModule %s to reconcile once by changing an annotation on it, then remove that annotation once it owns the Deployment again (RUNBOOK.md, Dashboard Dev, manual revert). For the dashboard module's operator, Revert to default on the Dashboard Dev page names these commands. The tool does not change PlatformModules.", module),
+						Fix:             fmt.Sprintf("Ask PlatformModule %s to reconcile once by changing an annotation on it, then remove that annotation once it owns the Deployment again (RUNBOOK.md, Dashboard Dev, manual revert). For the dashboard module's operator, Revert to default on the Dashboard Dev page does this (it asks PlatformModule dashboard to reconcile once and removes the annotation afterwards).", module),
 						TechnicalCmd:    platformModuleCommands(module),
 					})
 					if pmErr != nil {
@@ -402,7 +402,7 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 						p := &out.Problems[len(out.Problems)-1]
 						p.Title = fmt.Sprintf("%s is detached from its Platform or PlatformModule", d.Metadata.Name)
 						p.Description = "Dashboard Dev opted this Deployment out of management before (opendatahub.io/managed=false), and whoever applied it (the Platform before RHOAI 3.7, its PlatformModule from 3.7) dropped its owner reference. Without a Dashboard Dev session or the opt-out, nothing returns it at a time you can tell."
-						p.Fix = fmt.Sprintf("Ask the Platform (before RHOAI 3.7) or PlatformModule %s (RHOAI 3.7 and later; the tool could not tell which applies here) to reconcile once by changing an annotation on it, then remove that annotation once it owns the Deployment again (RUNBOOK.md, Dashboard Dev, manual revert). For the dashboard module's operator, Revert to default on the Dashboard Dev page does this or names the commands.", module)
+						p.Fix = fmt.Sprintf("Ask the Platform (before RHOAI 3.7) or PlatformModule %s (RHOAI 3.7 and later; the tool could not tell which applies here) to reconcile once by changing an annotation on it, then remove that annotation once it owns the Deployment again (RUNBOOK.md, Dashboard Dev, manual revert). For the dashboard module's operator, Revert to default on the Dashboard Dev page does this once API discovery answers.", module)
 						p.TechnicalCmd = "# Before RHOAI 3.7 (then remove the annotation again):\n" + platformCommand + "\n# RHOAI 3.7 and later:\n" + platformModuleCommands(module)
 					}
 				} else {
