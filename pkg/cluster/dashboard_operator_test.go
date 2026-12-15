@@ -79,6 +79,10 @@ type dashboardDevFixture struct {
 	// PlatformModule is recorded and restores, as its reconcile would.
 	platformModule        bool
 	platformModulePatches []map[string]any
+	// platformModuleAdopts: the PlatformModule reconciles the operator as
+	// soon as its opt-out is gone, without being asked (it also reconciles
+	// on changes of the module's CR and its other watches).
+	platformModuleAdopts bool
 	// releaseScalesToZero: the release the Platform applies has the
 	// operator at 0 replicas.
 	releaseScalesToZero bool
@@ -186,19 +190,29 @@ const (
 	fixturePlatformModuleAPIVersion = "config.opendatahub.io/v1alpha2"
 )
 
-// toPlatformModule makes the fixture an RHOAI 3.7 cluster: PlatformModule
-// dashboard owns the operator (when something owns it), and another
-// module's operator in the namespace is owned by its PlatformModule too.
+// toPlatformModule makes the fixture an RHOAI 3.7 cluster
+// (toPlatformModuleCluster), and another module's operator in the
+// namespace is owned by its PlatformModule too.
 func (f *dashboardDevFixture) toPlatformModule() {
+	f.toPlatformModuleCluster()
+	var sibling dashdev.Deployment
+	json.Unmarshal([]byte(`{"metadata":{"name":"workbenches-operator","uid":"uid-workbenches-operator","ownerReferences":[{"apiVersion":"`+fixturePlatformModuleAPIVersion+`","kind":"PlatformModule","name":"workbenches","uid":"platformmodule-workbenches-uid","controller":true}]},"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","image":"workbenches-operator-image"}]}}},"status":{"replicas":1,"readyReplicas":1}}`), &sibling)
+	f.workloads["workbenches-operator"] = sibling
+}
+
+// toPlatformModuleCluster makes the fixture an RHOAI 3.7 cluster without
+// any other PlatformModule-owned Deployment (only the dashboard module
+// Managed, or mid-upgrade): API discovery lists platformmodules next to
+// platforms (live, 3.7.0-ea.1), and PlatformModule dashboard owns the
+// operator when something owns it.
+func (f *dashboardDevFixture) toPlatformModuleCluster() {
 	f.platformModule = true
+	f.discovery["/apis/config.opendatahub.io/v1alpha2"] = `{"kind":"APIResourceList","groupVersion":"config.opendatahub.io/v1alpha2","resources":[{"name":"platforms","kind":"Platform","namespaced":false},{"name":"platformmodules","kind":"PlatformModule","namespaced":false}]}`
 	if len(f.operator.Metadata.OwnerReferences) > 0 {
 		raw, _ := json.Marshal(f.owner())
 		f.operator.Metadata.OwnerReferences = nil
 		json.Unmarshal(raw, &f.operator.Metadata.OwnerReferences)
 	}
-	var sibling dashdev.Deployment
-	json.Unmarshal([]byte(`{"metadata":{"name":"workbenches-operator","uid":"uid-workbenches-operator","ownerReferences":[{"apiVersion":"`+fixturePlatformModuleAPIVersion+`","kind":"PlatformModule","name":"workbenches","uid":"platformmodule-workbenches-uid","controller":true}]},"spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"manager","image":"workbenches-operator-image"}]}}},"status":{"replicas":1,"readyReplicas":1}}`), &sibling)
-	f.workloads["workbenches-operator"] = sibling
 }
 
 // rollout is the operator restarting on its new template: it becomes ready
@@ -646,6 +660,9 @@ func (f *dashboardDevFixture) patchOperator(w http.ResponseWriter, r *http.Reque
 	}
 	if changed {
 		f.rollout()
+	}
+	if f.platformModule && f.platformModuleAdopts && f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "false" && len(f.operator.Metadata.OwnerReferences) == 0 {
+		f.restore()
 	}
 	if strategic && f.onEnvPatch != nil {
 		f.onEnvPatch(f)

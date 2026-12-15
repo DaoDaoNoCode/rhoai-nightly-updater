@@ -154,8 +154,12 @@ func moduleCRsOwnedBy(c *kube.Client, uid string) ([]ownedModuleCR, error) {
 // HardResetOperators returns the operator Deployments of the module CRs the
 // DSC owns. A module CR whose operator the tool cannot identify, or whose
 // operator the DSC itself owns (the collector would delete it with the DSC
-// while the CR still needs it), is a refusal. Kinds the RHOAI operator
-// reconciles itself (Kueue) have no Deployment to wait for.
+// while the CR still needs it), is a refusal. So is a detached operator
+// (no owner; components.ModuleOperator.Detached) on a cluster that deploys
+// its module operators through PlatformModules: its PlatformModule does
+// not delete it when the module goes, so the teardown would wait for it
+// until it timed out. Kinds the RHOAI operator reconciles itself (Kueue)
+// have no Deployment to wait for.
 func HardResetOperators(c *kube.Client, dscUID string) ([]HardResetOperator, string, error) {
 	owned, err := moduleCRsOwnedBy(c, dscUID)
 	if err != nil {
@@ -177,6 +181,16 @@ func HardResetOperators(c *kube.Client, dscUID string) ([]HardResetOperator, str
 			continue
 		case strings.HasPrefix(op.Owner, "DataScienceCluster "):
 			refusals = append(refusals, fmt.Sprintf("%s %s: its operator %s is owned by the DataScienceCluster, so deleting the DSC would garbage-collect it while %s still needs it to remove its finalizer", cr.Kind.Kind, cr.Name, op.Ref(), cr.Name))
+			continue
+		case op.Detached && op.PlatformModuleCluster:
+			module := cr.Kind.Module()
+			set, remove := components.PlatformModuleReconcileCommands(module, kube.NowRFC3339())
+			hint := ""
+			if module == "dashboard" {
+				hint = " For the dashboard, Revert to default on the Dashboard Dev page removes the opt-out and names these commands."
+			}
+			refusals = append(refusals, fmt.Sprintf("%s %s: its operator %s has no owner (it is opted out with %s: \"false\", or was left so by Dashboard Dev). On this RHOAI version its PlatformModule does not delete an operator it does not own when the module goes, so the reset would wait for it until it timed out. Remove the opt-out with %s, then ask PlatformModule %s to take the operator back with %s, remove that request with %s once it owns the Deployment again, and retry.%s",
+				cr.Kind.Kind, cr.Name, op.Ref(), components.ManagedAnnotation, kube.ShellCommand("oc", "annotate", "deploy/"+op.Name, "-n", op.Namespace, components.ManagedAnnotation+"-"), module, set, remove, hint))
 			continue
 		}
 		if seen[op.Ref()] {
@@ -337,7 +351,7 @@ func (s TeardownState) Stuck() string {
 		for _, o := range s.Operators {
 			names = append(names, "Deployment "+o.Namespace+"/"+o.Name+" ("+o.Module+")")
 		}
-		return "their module CRs are gone, but the platform has not removed these module operators yet: " + strings.Join(names, ", ") + ". The Platform controller deletes them once their CR is gone; check its conditions with: oc get platforms.config.opendatahub.io default -o yaml"
+		return "their module CRs are gone, but the platform has not removed these module operators yet: " + strings.Join(names, ", ") + ". The platform deletes them once their CR is gone: the Platform itself, or from RHOAI 3.7 each module's PlatformModule. Check their conditions with: oc get platforms.config.opendatahub.io default -o yaml (and on RHOAI 3.7: oc get platformmodules.config.opendatahub.io -o yaml)"
 	case s.Platform != "":
 		return "the Platform does not report its modules removed yet: " + s.Platform + ". Check it with: oc get platforms.config.opendatahub.io default -o yaml"
 	}

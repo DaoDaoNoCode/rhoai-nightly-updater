@@ -51,12 +51,13 @@ import (
 //       what the chart leaves unlabelled with the lower-case kind of its
 //       instance (odh-platform-utilities framework/v0.6.0
 //       controller/actions/deploy action_deploy.go deploy,
-//       resolveFieldOwner). It re-applies them while it exists, whether the
-//       module CR does or not, and they go with it (its finalizer deletes
-//       them; garbage collection follows the owner reference), so these come
-//       before the module rule, are reported with that reason and never
-//       deleted automatically. Reading PlatformModules needs a permission
-//       the app does not have.
+//       resolveFieldOwner). It applies them, whether the module CR exists
+//       or not, or removes them when the module is removed (its finalizer
+//       deletes them; garbage collection follows the owner reference); the
+//       app cannot read PlatformModules (that needs a permission it does
+//       not have), so it cannot tell which of the two is under way. These
+//       come before the module rule, are reported with that reason and
+//       never deleted automatically.
 //     - anything else: the producer is unknown, so the configuration is
 //       reported but never deleted automatically.
 //  3. No rhods-operator CSV is Pending, InstallReady, Installing or
@@ -506,7 +507,7 @@ func platformConfig(cfg AdmissionConfig) bool {
 		return true
 	}
 	for _, o := range cfg.Metadata.OwnerReferences {
-		if strings.HasPrefix(o.APIVersion, "config.opendatahub.io/") && o.Kind == "Platform" {
+		if strings.HasPrefix(o.APIVersion, rhoai.PlatformGroup+"/") && o.Kind == "Platform" {
 			return true
 		}
 	}
@@ -571,7 +572,7 @@ func (e *webhookEnv) evaluate(cfg AdmissionConfig) *WebhookVerdict {
 	case platformConfig(cfg):
 		v.Reason = "rhods-operator applies it for the whole platform and re-applies it while RHOAI is installed; check the pods behind its Service"
 	case pmApplied:
-		v.Reason = pmOwner + " (which deploys a module's operator on this RHOAI version) applies it and re-applies it while it exists; check the pods behind its Service"
+		v.Reason = pmOwner + " (which deploys a module's operator on this RHOAI version) applies it, or removes it when the module is removed; the tool cannot read PlatformModules. Check the pods behind its Service"
 	case configModule(cfg) != "":
 		module := configModule(cfg)
 		st := e.moduleCRExists(module)

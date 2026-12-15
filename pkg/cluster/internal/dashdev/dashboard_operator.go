@@ -465,11 +465,11 @@ func dashboardLastAction(operator *Deployment) *types.DashboardDevAction {
 // module (legacy flow, or RHOAI not installed) or the dashboard is removed,
 // and an error when it cannot tell.
 func OverrideSummary(c *kube.Client) (*types.DashboardOverride, error) {
-	_, operator, err := LoadOperator(c, false)
+	target, operator, err := LoadOperator(c, false)
 	if err != nil || operator == nil {
 		return nil, err
 	}
-	return dashboardOverrideFromOperator(operator, sessionReleaseNow(c, operator)), nil
+	return dashboardOverrideFromOperator(operator, sessionReleaseNow(c, operator), platformModuleCluster(target)), nil
 }
 
 // sessionReleaseNow is installedRelease while the operator has a session,
@@ -560,8 +560,10 @@ func dashboardCRDeleting(c *kube.Client) (bool, error) {
 }
 
 // dashboardOverrideFromOperator describes the operator's override.
-// releaseNow is the installed release (sessionReleaseNow), "" when unknown.
-func dashboardOverrideFromOperator(operator *Deployment, releaseNow string) *types.DashboardOverride {
+// releaseNow is the installed release (sessionReleaseNow), "" when unknown;
+// platformModules: the cluster deploys its module operators through
+// PlatformModules (platformModuleCluster).
+func dashboardOverrideFromOperator(operator *Deployment, releaseNow string, platformModules bool) *types.DashboardOverride {
 	o := &types.DashboardOverride{
 		OperatorName:      operator.Metadata.Name,
 		OperatorNamespace: operator.Metadata.Namespace,
@@ -600,7 +602,10 @@ func dashboardOverrideFromOperator(operator *Deployment, releaseNow string) *typ
 		}
 	}
 	o.Active = o.OperatorPaused || o.OptedOut || o.Detached || session != nil || err != nil
-	o.DeployBlockedReason = deployRefusal(operator, releaseNow)
+	if platformModules {
+		o.PlatformModule = platformModuleName(operator)
+	}
+	o.DeployBlockedReason = deployRefusal(operator, releaseNow, platformModules)
 	if o.Stale {
 		o.Warnings = append(o.Warnings, dashboardStaleWarning(o.OperatorName, session.ReleaseVersion, releaseNow))
 	}
@@ -631,7 +636,7 @@ func PopulateStateWithOperator(c *kube.Client, state *types.DashboardState, targ
 	state.OperatorNamespace = operator.Metadata.Namespace
 	state.OperatorPaused = dashboardOperatorReplicas(operator) == 0
 	state.Managed = !state.OperatorPaused && !optedOut(operator) && controllerOwner(operator) != nil
-	state.Override = dashboardOverrideFromOperator(operator, sessionReleaseNow(c, operator))
+	state.Override = dashboardOverrideFromOperator(operator, sessionReleaseNow(c, operator), platformModuleCluster(target))
 	session, err := SessionOf(operator)
 	if err != nil {
 		state.OperatorError = err.Error()

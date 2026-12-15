@@ -153,7 +153,9 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 	// 2. Return it to the Platform when it is opted out, detached, or a
 	// session says Dashboard Dev changed it. On RHOAI 3.7 and later its
 	// PlatformModule deploys it (platformModuleOwner): the tool cannot ask
-	// that to reconcile, so after the opt-out it names the commands.
+	// that to reconcile, so after the opt-out it waits for the release when
+	// the PlatformModule has already taken the operator back, and names the
+	// commands otherwise.
 	note := ""
 	if optedOut(operator) || controllerOwner(operator) == nil || session != nil {
 		// What steps 0 and 1 changed, for a stop below.
@@ -186,30 +188,50 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 			}
 			at := kube.NowRFC3339()
 			if owner.Kind == components.PlatformModuleKind {
-				return fail(fmt.Sprintf("On this RHOAI version %s deploys %s, not the Platform, and this version of the tool does not change PlatformModules, so it cannot ask it to put %s back. %s Ask %s by hand: %s. Then click Revert to default again: it checks that the release is back and ends the session.",
-					owner, name, name, before, owner, reconcileCommands(owner, at)), "prerequisites")
-			}
-			if err := requestPlatformReconcile(c, owner, at); err != nil {
-				return fail(fmt.Sprintf("Removed the opt-out from %s, but could not ask %s to reconcile: %v. The tool does not restore the values itself. Ask the Platform by hand: %s. The session stays until Revert to default sees the release.", name, owner, err, reconcileCommands(owner, at)), kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
-			}
-			logs = append(logs, fmt.Sprintf("%s: set %s=%s.", owner, ReconcileRequestedAnnotation, at))
-			if err := observe(c, owner.String()+" restoring "+name, func(c *kube.Client) (bool, string, error) {
-				return restoredCheck(c, ns, name, owner, session, needReady, &seen)
-			}); err != nil {
-				// The request is not left on the Platform (best effort);
-				// the next Revert sets it again.
-				removed := "removed the request annotation from " + owner.String()
-				if rerr := requestPlatformReconcile(c.WithContext(context.WithoutCancel(c.Context())), owner, nil); rerr != nil {
-					removed = fmt.Sprintf("could not remove the request annotation from %s (%v); remove it with %s", owner, rerr, kube.ShellCommand("oc", "annotate", "platforms."+rhoai.PlatformGroup, owner.Name, ReconcileRequestedAnnotation+"-"))
+				// The PlatformModule also reconciles on changes of the
+				// module's CR and its other watches (see the top of
+				// dashboard_optout.go), so it may already control the
+				// operator again: then the release is waited for as on the
+				// Platform path. Only an operator still without it needs
+				// the commands.
+				current, failed := read()
+				if failed != nil {
+					return failed
 				}
-				return fail(kube.SentenceStart(err.Error())+"; "+removed+". The session stays; Revert to default again asks the Platform once more.", "not_ready")
-			}
-			logs = append(logs, owner.String()+" owns "+name+" again; "+back("it and the dashboard"))
-			observed = true
-			if err := requestPlatformReconcile(c, owner, nil); err != nil {
-				note = fmt.Sprintf(" The request annotation stays on %s (%v); remove it with %s.", owner, err, kube.ShellCommand("oc", "annotate", "platforms."+rhoai.PlatformGroup, owner.Name, ReconcileRequestedAnnotation+"-"))
+				if optedOut(current) || !ownedBy(current, owner) {
+					return fail(fmt.Sprintf("On this RHOAI version %s deploys %s, not the Platform, and this version of the tool does not change PlatformModules, so it cannot ask it to put %s back. %s Ask %s by hand: %s. Then click Revert to default again: it checks that the release is back and ends the session.",
+						owner, name, name, before, owner, reconcileCommands(owner, at)), "prerequisites")
+				}
+				if err := observe(c, owner.String()+" restoring "+name, func(c *kube.Client) (bool, string, error) {
+					return restoredCheck(c, ns, name, owner, session, needReady, &seen)
+				}); err != nil {
+					return fail(kube.SentenceStart(strings.TrimPrefix(err.Error(), errObserveFailed.Error()+": "))+". "+before+" The session stays; Revert to default again checks once more.", "not_ready")
+				}
+				logs = append(logs, owner.String()+" owns "+name+" again; "+back("it and the dashboard"))
+				observed = true
 			} else {
-				logs = append(logs, fmt.Sprintf("%s: removed %s.", owner, ReconcileRequestedAnnotation))
+				if err := requestPlatformReconcile(c, owner, at); err != nil {
+					return fail(fmt.Sprintf("Removed the opt-out from %s, but could not ask %s to reconcile: %v. The tool does not restore the values itself. Ask the Platform by hand: %s. The session stays until Revert to default sees the release.", name, owner, err, reconcileCommands(owner, at)), kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
+				}
+				logs = append(logs, fmt.Sprintf("%s: set %s=%s.", owner, ReconcileRequestedAnnotation, at))
+				if err := observe(c, owner.String()+" restoring "+name, func(c *kube.Client) (bool, string, error) {
+					return restoredCheck(c, ns, name, owner, session, needReady, &seen)
+				}); err != nil {
+					// The request is not left on the Platform (best effort);
+					// the next Revert sets it again.
+					removed := "removed the request annotation from " + owner.String()
+					if rerr := requestPlatformReconcile(c.WithContext(context.WithoutCancel(c.Context())), owner, nil); rerr != nil {
+						removed = fmt.Sprintf("could not remove the request annotation from %s (%v); remove it with %s", owner, rerr, kube.ShellCommand("oc", "annotate", "platforms."+rhoai.PlatformGroup, owner.Name, ReconcileRequestedAnnotation+"-"))
+					}
+					return fail(kube.SentenceStart(err.Error())+"; "+removed+". The session stays; Revert to default again asks the Platform once more.", "not_ready")
+				}
+				logs = append(logs, owner.String()+" owns "+name+" again; "+back("it and the dashboard"))
+				observed = true
+				if err := requestPlatformReconcile(c, owner, nil); err != nil {
+					note = fmt.Sprintf(" The request annotation stays on %s (%v); remove it with %s.", owner, err, kube.ShellCommand("oc", "annotate", "platforms."+rhoai.PlatformGroup, owner.Name, ReconcileRequestedAnnotation+"-"))
+				} else {
+					logs = append(logs, fmt.Sprintf("%s: removed %s.", owner, ReconcileRequestedAnnotation))
+				}
 			}
 		}
 		if operator, failed = read(); failed != nil {
@@ -236,7 +258,7 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 			if len(pending) > 0 {
 				stays = "; this tool's record of the opt-out of " + strings.Join(pending, ", ") + " stays"
 			}
-			return fail("No Platform owns "+name+", so the tool cannot see the operator put the release images back"+stays+". Retry once the Platform owns "+name+".", "not_ready")
+			return fail("Neither a Platform nor a PlatformModule owns "+name+", so the tool cannot see the operator put the release images back"+stays+". Retry once one owns "+name+".", "not_ready")
 		}
 	}
 	// The records go only where this revert saw the release.
@@ -252,14 +274,19 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 	if len(failures) > 0 && session != nil {
 		keep = operator.Metadata.Annotations[SessionAnnotation]
 	}
-	detail := "Returned " + name + " to the Platform"
+	// Who manages it now: its PlatformModule on RHOAI 3.7 and later.
+	managedBy := "the Platform"
+	if o := controllerOwner(operator); o != nil && o.isPlatformModule() {
+		managedBy = o.String()
+	}
+	detail := "Returned " + name + " to " + managedBy
 	if err := annotateOperatorRetrying(c, operator, map[string]any{SessionAnnotation: keep, dashboardDevLastActionAnnotation: action(detail)}, nil); err != nil {
 		return fail("The release is back, but the session could not be removed from "+name+": "+err.Error()+". Retry Revert to default.", kube.ErrorCodeFromK8sErr(err))
 	}
-	message := name + " is managed by the Platform again, and the dashboard runs the installed release." + note
+	message := name + " is managed by " + managedBy + " again, and the dashboard runs the installed release." + note
 	if !needReady {
 		// Before an RHOAI operation only the specs are seen (restoredCheck).
-		message = "The Dashboard Dev session ended in the specs: " + name + " is managed by the Platform again, and the dashboard's Deployments name the installed release's images." + note
+		message = "The Dashboard Dev session ended in the specs: " + name + " is managed by " + managedBy + " again, and the dashboard's Deployments name the installed release's images." + note
 		if seen.notReady != "" {
 			message += " Not Ready yet: " + seen.notReady + "; until the release rolls out, their old pods may still serve the Dashboard Dev build."
 		}
@@ -350,7 +377,7 @@ func ActiveOperator(c *kube.Client) (active bool, operator string, err error) {
 		active, err := legacyDashboardDevActive(c, target.Namespace)
 		return active, "", err
 	}
-	if dashboardOverrideFromOperator(op, "").Active {
+	if dashboardOverrideFromOperator(op, "", platformModuleCluster(target)).Active {
 		return true, op.Ref(), nil
 	}
 	items, err := listDashboardNamespaceDeployments(c, op.Metadata.Namespace)

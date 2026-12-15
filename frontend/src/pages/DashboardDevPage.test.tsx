@@ -553,3 +553,31 @@ describe("Dashboard Dev deploy refused by the server's state (rc.2 D1)", () => {
     await settleApps();
   });
 });
+
+describe("Dashboard Dev on RHOAI 3.7, where a PlatformModule deploys the operator", () => {
+  it("the Revert dialog says it removes the opt-out, then shows the oc annotate commands to run, then Revert again", async () => {
+    stubApi({ "/api/dashboard/state": active({ override: { ...session, platformModule: "dashboard" } }) });
+    renderPage();
+    await settleApps();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Revert to default" }))[0]);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/The opt-out is removed from/)).toBeInTheDocument();
+    expect(within(dialog).getByText("oc annotate platformmodules.config.opendatahub.io")).toBeInTheDocument();
+    expect(within(dialog).getByText(/then click Revert to default again/)).toBeInTheDocument();
+    expect(within(dialog).getAllByText("dashboard").length).toBeGreaterThan(0);
+    expect(within(dialog).queryByText(/asked to reconcile once/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/The Platform puts/)).not.toBeInTheDocument();
+    await settleApps();
+  });
+
+  it("on RHOAI 3.6 the Revert dialog still asks the Platform", async () => {
+    stubApi({ "/api/dashboard/state": active() });
+    renderPage();
+    await settleApps();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Revert to default" }))[0]);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/asked to reconcile once/)).toBeInTheDocument();
+    expect(within(dialog).queryByText("oc annotate platformmodules.config.opendatahub.io")).not.toBeInTheDocument();
+    await settleApps();
+  });
+});

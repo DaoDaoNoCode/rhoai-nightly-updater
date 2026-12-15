@@ -13,9 +13,10 @@ import (
 // platform.opendatahub.io/part-of=<lower-case kind of its instance>, so
 // "platformmodule" (odh-platform-utilities framework/v0.6.0
 // controller/actions/deploy action_deploy.go deploy and resolveFieldOwner).
-// The PlatformModule re-applies them while it exists, whether the module's
-// CR does or not, and deleting it deletes them; so such a configuration is
-// reported with that producer and never deleted automatically.
+// The PlatformModule applies them whether the module's CR exists or not,
+// or removes them when the module is removed, and the tool cannot read
+// PlatformModules to tell which; so such a configuration is reported with
+// that producer and never deleted automatically.
 func TestStaleWebhookScan_PlatformModuleOwnedIsNeverDeletable(t *testing.T) {
 	gone := []string{"redhat-ods-applications/gone-ray-webhook"}
 	for _, tc := range []struct {
@@ -31,7 +32,7 @@ func TestStaleWebhookScan_PlatformModuleOwnedIsNeverDeletable(t *testing.T) {
 			f, c := newFakeAPI(t)
 			serveWebhooks(f, []whFixture{tc.cfg}, "Succeeded", nil, map[string]bool{"Ray": false})
 			v, ok := verdictsByName(components.ScanStaleWebhooks(c))["ray-pm-webhook"]
-			if !ok || v.Deletable || !strings.Contains(v.Reason, "PlatformModule") || !strings.Contains(v.Reason, "re-applies it") {
+			if !ok || v.Deletable || !strings.Contains(v.Reason, "PlatformModule") || !strings.Contains(v.Reason, "applies it, or removes it when the module is removed") {
 				t.Fatalf("verdict = %+v", v)
 			}
 			if tc.cfg.platformModule != "" && !strings.Contains(v.Reason, "PlatformModule ray") {

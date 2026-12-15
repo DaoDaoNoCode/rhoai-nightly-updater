@@ -115,3 +115,153 @@ func TestHardResetOperatorsPlatformModuleOwned(t *testing.T) {
 		t.Fatalf("ops=%+v refusal=%q err=%v", ops, refusal, err)
 	}
 }
+
+// servePlatformModulesAPI serves API discovery of config.opendatahub.io as
+// on RHOAI 3.7 (live, 3.7.0-ea.1: oc api-resources lists platformmodules,
+// cluster-scoped, kind PlatformModule, at v1alpha2 next to platforms), or
+// with platforms only (served false: RHOAI 3.6).
+func servePlatformModulesAPI(f *fakeAPI, served bool) {
+	f.json("GET", "/apis/config.opendatahub.io", 200,
+		`{"kind":"APIGroup","name":"config.opendatahub.io","versions":[{"groupVersion":"config.opendatahub.io/v1alpha2","version":"v1alpha2"}],"preferredVersion":{"groupVersion":"config.opendatahub.io/v1alpha2","version":"v1alpha2"}}`)
+	res := []any{map[string]any{"name": "platforms", "kind": "Platform", "namespaced": false}}
+	if served {
+		res = append(res, map[string]any{"name": "platformmodules", "kind": "PlatformModule", "namespaced": false})
+	}
+	f.obj("/apis/config.opendatahub.io/v1alpha2", map[string]any{"resources": res})
+}
+
+// Whether the cluster deploys its module operators through PlatformModules
+// comes from API discovery, not from other Deployments: on a 3.7 cluster
+// where only the dashboard module is Managed (or mid-upgrade), no other
+// Deployment has a PlatformModule controller, and the detached dashboard
+// operator is still on a PlatformModule cluster.
+func TestModuleOperatorFinderPlatformModuleClusterFromDiscovery(t *testing.T) {
+	for _, served := range []bool{false, true} {
+		t.Run(map[bool]string{false: "3.6", true: "3.7"}[served], func(t *testing.T) {
+			f, c := newFakeAPI(t)
+			serveLive36Kinds(f)
+			serveInstalledOperatorOwningKueue(f)
+			w := newLive36ModuleOperatorWorld()
+			o := liveOperator("dashboard")
+			w.dropDeployment(o.Deployment)
+			d := platformDeployment(o.Deployment, o.ServiceAccount, "", "", "")
+			d["metadata"].(map[string]any)["annotations"] = map[string]any{components.ManagedAnnotation: "false"}
+			w.deployments = append(w.deployments, d)
+			w.serve(f)
+			servePlatformModulesAPI(f, served)
+			op, why, err := components.NewModuleOperatorFinder(c, nil).Find("dashboard", "default-dashboard")
+			if err != nil || op == nil || !op.Detached || op.PlatformModuleCluster != served {
+				t.Fatalf("op %+v, why %q, err %v", op, why, err)
+			}
+		})
+	}
+}
+
+// A discovery read that fails is not "no PlatformModules": the finder
+// says it cannot tell (callers refuse), unless a Deployment with a
+// PlatformModule controller already shows it.
+func TestModuleOperatorFinderPlatformModuleDiscoveryFails(t *testing.T) {
+	for _, sibling := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no other sign", true: "a PlatformModule-owned sibling"}[sibling], func(t *testing.T) {
+			f, c := newFakeAPI(t)
+			serveLive36Kinds(f)
+			serveInstalledOperatorOwningKueue(f)
+			w := newLive36ModuleOperatorWorld()
+			if sibling {
+				o := liveOperator("workbenches")
+				w.dropDeployment(o.Deployment)
+				w.deployments = append(w.deployments, platformModuleDeployment(o.Deployment, o.ServiceAccount, o.Module, true))
+			}
+			w.serve(f)
+			f.status("GET", "/apis/config.opendatahub.io", 503, "ServiceUnavailable")
+			op, why, err := components.NewModuleOperatorFinder(c, nil).Find("dashboard", "default-dashboard")
+			if sibling {
+				if err != nil || op == nil || !op.PlatformModuleCluster {
+					t.Fatalf("op %+v, why %q, err %v", op, why, err)
+				}
+				return
+			}
+			if err == nil || op != nil || !strings.Contains(err.Error(), "config.opendatahub.io") {
+				t.Fatalf("op %+v, why %q, err %v", op, why, err)
+			}
+		})
+	}
+}
+
+// The owner is the controller reference first (metav1.GetControllerOf): a
+// stale Platform reference listed before the PlatformModule's controller
+// reference does not name the owner.
+func TestModuleOperatorFinderPrefersTheControllerReference(t *testing.T) {
+	f, c := newFakeAPI(t)
+	serveLive36Kinds(f)
+	serveInstalledOperatorOwningKueue(f)
+	w := newLive37ModuleOperatorWorld()
+	o := liveOperator("ray")
+	w.dropDeployment(o.Deployment)
+	d := platformModuleDeployment(o.Deployment, o.ServiceAccount, o.Module, true)
+	meta := d["metadata"].(map[string]any)
+	meta["ownerReferences"] = append([]any{map[string]any{"apiVersion": "config.opendatahub.io/v1alpha1", "kind": "Platform", "name": "default", "uid": "p1"}}, meta["ownerReferences"].([]any)...)
+	w.deployments = append(w.deployments, d)
+	w.serve(f)
+	op, why, err := components.NewModuleOperatorFinder(c, nil).Find("ray", "default-ray")
+	if err != nil || op == nil || op.Owner != "PlatformModule ray" {
+		t.Fatalf("op %+v, why %q, err %v", op, why, err)
+	}
+}
+
+// On a PlatformModule cluster an opted-out (or otherwise unowned) module
+// operator is never deleted by its PlatformModule when its module goes
+// (rhods-operator rhoai-3.7 platformmodules deletePlatformModuleResources
+// keeps objects with opendatahub.io/managed: "false" and skips objects it
+// is not the controller of), so the hard reset would delete the DSC and
+// then wait until it timed out: it refuses before any change and says how
+// to remove the opt-out. Where the Platform deploys the operators (3.6),
+// disabling the module still deletes it, and the reset waits for it.
+func TestHardResetOperatorsDetachedOperator(t *testing.T) {
+	for _, pmCluster := range []bool{false, true} {
+		t.Run(map[bool]string{false: "3.6", true: "3.7"}[pmCluster], func(t *testing.T) {
+			f, c := newFakeAPI(t)
+			serveLive36Kinds(f)
+			serveInstalledOperatorOwningKueue(f)
+			w := newLive36ModuleOperatorWorld()
+			if pmCluster {
+				w = newLive37ModuleOperatorWorld()
+			}
+			o := liveOperator("ray")
+			w.dropDeployment(o.Deployment)
+			d := platformDeployment(o.Deployment, o.ServiceAccount, "", "", "")
+			d["metadata"].(map[string]any)["annotations"] = map[string]any{components.ManagedAnnotation: "false"}
+			w.deployments = append(w.deployments, d)
+			w.serve(f)
+			servePlatformModulesAPI(f, pmCluster)
+			for _, m := range live36Operators {
+				f.obj(componentsV1+m.Plural, map[string]any{"items": []any{}})
+			}
+			f.obj(componentsV1+"kueues", map[string]any{"items": []any{}})
+			f.obj(componentsV1+"newmodules", map[string]any{"items": []any{}})
+			f.obj(componentsV1+o.Plural, map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "default-ray", "ownerReferences": []any{map[string]any{"apiVersion": "datasciencecluster.opendatahub.io/v2", "kind": "DataScienceCluster", "name": "default-dsc", "uid": "dsc-uid", "controller": true}}}}}})
+			f.obj("/apis/apps/v1/namespaces/"+liveAppsNS+"/deployments/"+o.Deployment, map[string]any{"metadata": map[string]any{"name": o.Deployment, "uid": "ray-op-uid"}})
+			ops, refusal, err := dsc.HardResetOperators(c, "dsc-uid")
+			if !pmCluster {
+				if err != nil || refusal != "" || len(ops) != 1 || ops[0].Name != o.Deployment {
+					t.Fatalf("ops=%+v refusal=%q err=%v", ops, refusal, err)
+				}
+				return
+			}
+			for _, want := range []string{
+				"Ray default-ray: its operator " + liveAppsNS + "/" + o.Deployment + " has no owner",
+				"opendatahub.io/managed",
+				"oc annotate deploy/" + o.Deployment + " -n " + liveAppsNS + " opendatahub.io/managed-",
+				"oc annotate platformmodules.config.opendatahub.io ray rhoai-nightly-updater/reconcile-requested=",
+			} {
+				if !strings.Contains(refusal, want) {
+					t.Fatalf("refusal lacks %q: %q (ops=%+v err=%v)", want, refusal, ops, err)
+				}
+			}
+			if err != nil || len(ops) != 0 {
+				t.Fatalf("ops=%+v err=%v", ops, err)
+			}
+			assertWrites(t, f)
+		})
+	}
+}
