@@ -231,8 +231,12 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 				logs = append(logs, owner.String()+" owns "+name+" again; "+back("it and the dashboard"))
 				observed = true
 			} else {
+				who := "the Platform"
+				if owner.Kind == components.PlatformModuleKind {
+					who = owner.String()
+				}
 				if err := requestOwnerReconcile(c, owner, at); err != nil {
-					return fail(fmt.Sprintf("Removed the opt-out from %s, but could not ask %s to reconcile: %v. The tool does not restore the values itself. Ask %s by hand: %s. The session stays until Revert to default sees the release.", name, owner, err, owner, reconcileCommands(owner, at)), kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
+					return fail(fmt.Sprintf("Removed the opt-out from %s, but could not ask %s to reconcile: %v. The tool does not restore the values itself. Ask %s by hand: %s. The session stays until Revert to default sees the release.", name, owner, err, who, reconcileCommands(owner, at)), kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
 				}
 				logs = append(logs, fmt.Sprintf("%s: set %s=%s.", owner, ReconcileRequestedAnnotation, at))
 				if err := observe(c, owner.String()+" restoring "+name, func(c *kube.Client) (bool, string, error) {
@@ -244,7 +248,7 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 					if rerr := requestOwnerReconcile(c.WithContext(context.WithoutCancel(c.Context())), owner, nil); rerr != nil {
 						removed = fmt.Sprintf("could not remove the request annotation from %s (%v); remove it with %s", owner, rerr, reconcileRemoveCommand(owner))
 					}
-					return fail(kube.SentenceStart(err.Error())+"; "+removed+". The session stays; Revert to default again asks "+owner.String()+" once more.", "not_ready")
+					return fail(kube.SentenceStart(err.Error())+"; "+removed+". The session stays; Revert to default again asks "+who+" once more.", "not_ready")
 				}
 				logs = append(logs, owner.String()+" owns "+name+" again; "+back("it and the dashboard"))
 				observed = true
