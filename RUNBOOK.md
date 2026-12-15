@@ -363,7 +363,7 @@ The card **Dashboard Dev session active: PR #5123** says who deployed which buil
 
 What **Deploy** changes, all on the dashboard module's operator Deployment (`dashboard-operator` on RHOAI 3.6 and later; the page names the Deployment the tool discovered):
 
-1. It records the operator's controller owner (it must be a Platform; the tool reads its API version and name from the owner reference) and sets `opendatahub.io/managed: "false"` together with the session annotation. This is the platform's documented opt-out: the Platform drops its owner reference and leaves the Deployment alone. Deploy waits until the owner reference is gone; nothing else changes before that.
+1. It records the operator's controller owner (it must be a Platform, on RHOAI 3.7 and later its PlatformModule (below); the tool reads its API version and name from the owner reference) and sets `opendatahub.io/managed: "false"` together with the session annotation. This is the platform's documented opt-out: the Platform drops its owner reference and leaves the Deployment alone. Deploy waits until the owner reference is gone; nothing else changes before that.
 2. It changes the values of the operator's existing `RELATED_IMAGE_*` variables of the dashboard and each module UI to the build (pinned by digest; a component without a build keeps its release value). It never adds a variable. With **Operator build: Operator of the same build**, the operator's own image becomes `quay.io/opendatahub/odh-dashboard-operator` of the same tag, resolved to its own digest.
 3. The operator restarts and rolls the dashboard out itself. Deploy waits until the operator is Ready with the values and every dashboard Deployment runs its image and is Ready (5 minutes each at most), and reports a Dashboard CR that is not Ready, with Revert.
 
@@ -371,10 +371,10 @@ Deploy refuses (nothing changed) while an RHOAI operation holds the cluster, whi
 
 What **Revert** changes: it removes the opt-out, then sets `rhoai-nightly-updater/reconcile-requested: <time>` on the recorded Platform (a metadata-only merge patch with your token), which makes the Platform reconcile once. The Platform puts the release image and variables back and owns the operator again; the operator then puts the release images back on the dashboard. Revert keeps the session until it sees all of that (operator owned, none of the build's values left, every dashboard Deployment Ready on the release images), then removes the annotation from the Platform (one more harmless reconcile) and the session. Without a session it asks the only Platform there is, and refuses when there are several. An operator left at 0 replicas by earlier versions of this tool (up to 5.0.0-alpha.3) is scaled back up first.
 
-**RHOAI 3.7 and later (PlatformModules).** There each module's operator is deployed by a cluster-scoped PlatformModule named after the module (`platformmodules.config.opendatahub.io`; `dashboard` for the dashboard's), not by the Platform. The tool finds this out from API discovery (`platformmodules` served in `config.opendatahub.io`), and it never writes to a PlatformModule. So on such a cluster:
+**RHOAI 3.7 and later (PlatformModules).** There each module's operator is deployed by a cluster-scoped PlatformModule named after the module (`platformmodules.config.opendatahub.io`; `dashboard` for the dashboard's), not by the Platform. The tool finds this out from API discovery (`platformmodules` served in `config.opendatahub.io`). Deploy and Revert then work as above with the PlatformModule in place of the Platform:
 
-- **Deploy** refuses before any change, whatever owns the operator: afterwards the tool could not ask the PlatformModule to take the operator back. Update, Install a different build and Re-deploy still run.
-- **Revert** removes the opt-out. When the PlatformModule then owns the operator again (it also reconciles by itself, for example after a change of the Dashboard CR), Revert waits for the release as above. Otherwise it stops and shows the commands to run (MANUAL ADMIN STEP):
+- **Deploy** records PlatformModule `dashboard` (the operator's controller owner) and sets the opt-out, then asks the PlatformModule to reconcile once (the same `rhoai-nightly-updater/reconcile-requested` annotation, a metadata-only merge patch with your token, bound to its UID). The PlatformModule then drops its owner reference; Deploy waits for that, removes the annotation and sets the images. It refuses before any change when the operator is still controlled by the Platform (an RHOAI update in progress), when the PlatformModule is missing or being deleted, and when API discovery does not answer.
+- **Revert** removes the opt-out. When the PlatformModule then owns the operator again (it also reconciles by itself, for example after a change of the Dashboard CR), Revert waits for the release as above. Otherwise it reads PlatformModule `dashboard`, asks it to reconcile once, waits for the release, and removes the annotation. When the tool cannot set the annotation (for example a 403 for a user who may not patch PlatformModules), Revert stops and shows the commands to run (MANUAL ADMIN STEP):
 
   ```bash
   oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-updater/reconcile-requested="$(date -u +%Y-%m-%dT%H:%M:%SZ)" --overwrite
@@ -382,7 +382,7 @@ What **Revert** changes: it removes the opt-out, then sets `rhoai-nightly-update
   oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-updater/reconcile-requested-
   ```
 
-  Then click **Revert to default** again: it checks that the release is back and ends the session. The commands follow the RHOAI 3.7 operator source (a change of a PlatformModule's annotations makes it reconcile); they have not been tried on a live cluster yet.
+  Then click **Revert to default** again: it checks that the release is back and ends the session. This follows the RHOAI 3.7 operator source (a change of a PlatformModule's annotations makes it reconcile); see [SECURITY.md](SECURITY.md#dashboard-dev-500) for the request.
 
 **A dev operator** runs with the installed release's CRDs and RBAC: the tool never changes either, so a build that needs new fields or permissions fails (Forbidden in its log, pruned fields). Objects it creates, for example the unowned ConfigMap `dashboard-namespaced-rbac-state`, stay after Revert; the tool never deletes them.
 
@@ -948,7 +948,7 @@ These follow the deadlock map in the RHOAI 3.6 operator notes (D1–D8). The too
 
 ### 11.1 Dashboard Dev: manual revert
 
-Use **Revert** on Dashboard Dev. When the UI is unavailable, or Revert could not ask the Platform to reconcile, revert by hand (MANUAL ADMIN STEP). On RHOAI 3.7 and later, where a PlatformModule deploys the operator, use the second block below instead. The tool does not assume names: the namespace is the DSCInitialization's `spec.applicationsNamespace`, and the operator is the Deployment there that carries Dashboard Dev's annotation (on RHOAI 3.6 and later `dashboard-operator`). The Platform is the one that owned the operator (`owner` in the session annotation, matched by UID); without a session, only when exactly one Platform exists.
+Use **Revert** on Dashboard Dev. When the UI is unavailable, or Revert could not ask the Platform (or on RHOAI 3.7 the PlatformModule) to reconcile, revert by hand (MANUAL ADMIN STEP). On RHOAI 3.7 and later, where a PlatformModule deploys the operator, use the second block below instead. The tool does not assume names: the namespace is the DSCInitialization's `spec.applicationsNamespace`, and the operator is the Deployment there that carries Dashboard Dev's annotation (on RHOAI 3.6 and later `dashboard-operator`). The Platform is the one that owned the operator (`owner` in the session annotation, matched by UID); without a session, only when exactly one Platform exists.
 
 ```bash
 NS=$(oc get dscinitializations -o jsonpath='{.items[0].spec.applicationsNamespace}')
@@ -978,7 +978,7 @@ oc annotate deploy/"$OP" -n "$NS" rhoai-nightly-updater.opendatahub.io/dashboard
 
 Removing the opt-out alone changes nothing: without its owner reference the Platform does not watch the Deployment, and its resync interval is 10 hours. The annotation on the Platform makes it reconcile at once (live: within seconds); removing it causes one more, harmless, reconcile. Objects a dev operator created (for example ConfigMap `dashboard-namespaced-rbac-state`) stay; delete them only if you know nothing uses them.
 
-**RHOAI 3.7 and later (PlatformModules).** Check first: `oc api-resources --api-group=config.opendatahub.io` lists `platformmodules`. The operator is then deployed by PlatformModule `dashboard` (named after the module), and the Platform does not apply it, so ask the PlatformModule instead. The tool performs no write on PlatformModules; these are the steps Revert names.
+**RHOAI 3.7 and later (PlatformModules).** Check first: `oc api-resources --api-group=config.opendatahub.io` lists `platformmodules`. The operator is then deployed by PlatformModule `dashboard` (named after the module), and the Platform does not apply it, so ask the PlatformModule instead. These are the steps Revert takes itself, and names when it cannot set the annotation.
 
 ```bash
 NS=$(oc get dscinitializations -o jsonpath='{.items[0].spec.applicationsNamespace}')
@@ -991,7 +991,7 @@ oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-update
 oc annotate deploy/"$OP" -n "$NS" rhoai-nightly-updater.opendatahub.io/dashboard-dev-
 ```
 
-The PlatformModule reconciles on a change of its own annotations, and also on other events (a change of the Dashboard CR, of the module CRDs, or of its gate ConfigMap), so it may take the operator back before you annotate it; that is harmless. This follows the RHOAI 3.7 operator source and has not been tried on a live cluster yet.
+The PlatformModule reconciles on a change of its own annotations, and also on other events (a change of the Dashboard CR, of the module CRDs, or of its gate ConfigMap), so it may take the operator back before you annotate it; that is harmless. This follows the RHOAI 3.7 operator source.
 
 ### 11.2 D3: stale CRD conversion webhook
 
