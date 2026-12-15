@@ -57,7 +57,10 @@ package dashdev
 // Platform (requestPlatformModuleReconcile). Both use the PlatformModule
 // named after the module (platformmodule_controller.go maps the module's
 // events to the one named after it): the operator's controller when that
-// is one, else PlatformModule dashboard read at the served version.
+// is one, else PlatformModule dashboard, read at the served version. Seen
+// live on RHOAI 3.7.0-ea.1 (2026-12-15): Deploy saw the owner reference
+// dropped in about 12 s, Revert the operator owned again in about a
+// minute, each removing its request.
 //
 // Values the tool relies on, all read at run time: the operator Deployment
 // (module finder), its controller owner and the Platform's API version and

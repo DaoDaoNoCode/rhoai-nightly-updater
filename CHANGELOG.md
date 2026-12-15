@@ -42,6 +42,8 @@ install shows "deployment is out of date" until it is redeployed.
   `config.opendatahub.io/platformmodules` (SECURITY.md, Dashboard Dev); the
   ServiceAccount gains nothing. The Dashboard Dev page, the session warnings
   and the Update, Install a different build and Re-deploy dialogs say this.
+  Seen live on RHOAI 3.7.0-ea.1 (2026-12-15): Deploy of the latest main build
+  (13 of 13 containers) and Revert back to the release, each request removed.
 
 - **Diagnostics: webhooks whose Service is gone.** A new check, Webhook Services,
   lists every validating and mutating admission webhook outside RHOAI (and
