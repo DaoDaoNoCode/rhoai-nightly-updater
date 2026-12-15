@@ -1157,8 +1157,8 @@ export interface DashboardOverride {
   /** The Platform the session recorded as the operator's owner. */
   platform?: string;
   /**
-   * The PlatformModule that deploys the operator on RHOAI 3.7 and later (absent before). The tool cannot ask it to
-   * reconcile: Deploy is refused, and Revert removes the opt-out and then names the commands to run.
+   * The PlatformModule that deploys the operator on RHOAI 3.7 and later (absent before). Deploy and Revert ask it to
+   * reconcile once (an annotation removed afterwards), as they ask the Platform before.
    */
   platformModule?: string;
   /** The overridden Deployment, discovered at run time (e.g. dashboard-operator on RHOAI 3.6). */

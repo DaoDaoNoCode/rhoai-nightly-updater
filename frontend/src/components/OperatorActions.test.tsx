@@ -210,11 +210,12 @@ describe("Dashboard Dev session wording on RHOAI 3.7 (PlatformModule)", () => {
     active: true, operatorPaused: false, optedOut: true, detached: true, sessionRecorded: true, stale: false,
     operatorName: "dashboard-operator", operatorNamespace: "redhat-ods-applications", platformModule: "dashboard",
   };
-  it("names the PlatformModule and the oc annotate commands Revert shows, not the Platform", () => {
+  it("names the PlatformModule and that Revert asks it to reconcile once, not the Platform", () => {
     render(<DashboardSessionAlert override={pmOverride}>The update ends that session first.</DashboardSessionAlert>);
     const text = document.body.textContent ?? "";
     expect(text).toContain("management by PlatformModule dashboard");
-    expect(text).toContain("oc annotate platformmodules.config.opendatahub.io");
+    expect(text).toContain("asks PlatformModule dashboard to reconcile once");
+    expect(text).not.toContain("oc annotate");
     expect(text).not.toContain("Platform management");
     expect(text).not.toContain("to the Platform");
   });
@@ -231,7 +232,8 @@ describe("Dashboard Dev session wording on RHOAI 3.7 (PlatformModule)", () => {
   it("the session panel's alerts name the PlatformModule", () => {
     const alerts = overrideAlerts({ ...pmOverride, sessionRecorded: false, sessionError: "bad annotation" });
     const bodies = alerts.map((a) => a.body).join(" ");
-    expect(bodies).toContain("PlatformModule dashboard");
+    expect(bodies).toContain("asks PlatformModule dashboard to reconcile once");
+    expect(bodies).not.toContain("oc annotate");
     expect(bodies).not.toContain("to the Platform");
   });
 });

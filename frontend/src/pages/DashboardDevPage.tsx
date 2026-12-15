@@ -335,7 +335,7 @@ export const DashboardDevPage: React.FC = () => {
     <>Deployment <code>{nsLabel}/rhods-dashboard</code> runs the {tagsFor(req)} image and is marked <code>opendatahub.io/managed: &quot;false&quot;</code> so the operator leaves it alone until you revert.</>,
   ] : [
     platformModule
-      ? <>{operatorDeployment} is opted out of management (<code>opendatahub.io/managed: &quot;false&quot;</code>); PlatformModule <code>{platformModule}</code> then leaves it alone until you revert.</>
+      ? <>{operatorDeployment} is opted out of management (<code>opendatahub.io/managed: &quot;false&quot;</code>), and PlatformModule <code>{platformModule}</code> is asked to reconcile once (annotation <code>rhoai-nightly-updater/reconcile-requested</code>, removed again afterwards) so it lets go of it; it then leaves it alone until you revert.</>
       : <>{operatorDeployment} is opted out of Platform management (<code>opendatahub.io/managed: &quot;false&quot;</code>); the Platform then leaves it alone until you revert.</>,
     <>Its image variables for all {containers || "the"} dashboard containers are set: those with a {tagsFor(req)} build get it (pinned by digest); the others keep their release image. {OperatorLabel} then rolls the dashboard out itself.</>,
     req.operatorBuild === "build"
@@ -648,8 +648,7 @@ export const DashboardDevPage: React.FC = () => {
         ] : [
           ...(override?.operatorPaused ? [<>{operatorDeployment} is scaled back up from 0 replicas, left by an older Dashboard Dev (to its saved count, or 1).</>] : []),
           ...(platformModule ? [
-            <>The opt-out is removed from {operatorTarget}.</>,
-            <>On this RHOAI version PlatformModule <code>{platformModule}</code> manages {operatorLabel}, and the tool cannot ask it to take {operatorLabel} back. If it has not done so by itself, Revert shows the <code>oc annotate platformmodules.config.opendatahub.io</code> commands to run; run them, then click Revert to default again.</>,
+            <>The opt-out is removed from {operatorTarget}, and PlatformModule <code>{platformModule}</code> is asked to reconcile once (annotation <code>rhoai-nightly-updater/reconcile-requested</code>, removed again afterwards), unless it has already taken {operatorLabel} back.</>,
             <>PlatformModule <code>{platformModule}</code> puts the release image and variables back on {operatorLabel} and owns it again; {operatorLabel} then puts the release images back on all {containers || "the"} dashboard containers.</>,
           ] : [
             <>The opt-out is removed from {operatorTarget}, and {override?.platform ? <>Platform <code>{override.platform}</code></> : "its Platform"} is asked to reconcile once (annotation <code>rhoai-nightly-updater/reconcile-requested</code>, removed again afterwards).</>,
