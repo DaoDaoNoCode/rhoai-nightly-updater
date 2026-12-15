@@ -314,21 +314,30 @@ const PlatformModuleResource = "platformmodules"
 // that lists no version, a version list without resources): the answer is
 // unknown then, not "no".
 func PlatformModulesServed(c *kube.Client) (bool, error) {
+	version, err := PlatformModuleVersion(c)
+	return version != "", err
+}
+
+// PlatformModuleVersion is the first served version of PlatformGroup (in
+// the group document's order, the preferred one first) that serves
+// PlatformModuleResource, "" when none does; errors as
+// PlatformModulesServed.
+func PlatformModuleVersion(c *kube.Client) (string, error) {
 	body, found, err := c.GetOptional("/apis/" + PlatformGroup)
 	if err != nil {
-		return false, fmt.Errorf("discover %s: %w", PlatformGroup, err)
+		return "", fmt.Errorf("discover %s: %w", PlatformGroup, err)
 	}
 	if !found {
-		return false, nil
+		return "", nil
 	}
 	versions := ParseGroupVersions(body)
 	if len(versions) == 0 {
-		return false, fmt.Errorf("discover %s: the API group document lists no version", PlatformGroup)
+		return "", fmt.Errorf("discover %s: the API group document lists no version", PlatformGroup)
 	}
 	for _, version := range versions {
 		body, found, err := c.GetOptional("/apis/" + PlatformGroup + "/" + version)
 		if err != nil {
-			return false, fmt.Errorf("discover %s/%s resources: %w", PlatformGroup, version, err)
+			return "", fmt.Errorf("discover %s/%s resources: %w", PlatformGroup, version, err)
 		}
 		if !found {
 			continue
@@ -339,18 +348,18 @@ func PlatformModulesServed(c *kube.Client) (bool, error) {
 			} `json:"resources"`
 		}
 		if err := json.Unmarshal(body, &list); err != nil {
-			return false, fmt.Errorf("parse %s/%s resources: %w", PlatformGroup, version, err)
+			return "", fmt.Errorf("parse %s/%s resources: %w", PlatformGroup, version, err)
 		}
 		if list.Resources == nil {
-			return false, fmt.Errorf("discover %s/%s: the document has no resources", PlatformGroup, version)
+			return "", fmt.Errorf("discover %s/%s: the document has no resources", PlatformGroup, version)
 		}
 		for _, r := range *list.Resources {
 			if r.Name == PlatformModuleResource {
-				return true, nil
+				return version, nil
 			}
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // ComponentKind is one kind served by a module API group.
