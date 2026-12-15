@@ -750,7 +750,11 @@ install shows "deployment is out of date" until it is redeployed.
   `config.opendatahub.io` serves `platformmodules`. So a cluster where only
   the dashboard module is Managed, or one being upgraded, where no other
   operator is owned by a PlatformModule yet, gets the 3.7 behaviour below too.
-  Discovery needs no new permission.
+  Discovery needs no new permission. When discovery fails, only what depends
+  on the answer refuses, with the reason: Dashboard Dev Deploy, Revert of an
+  operator without an owner, and the hard reset of a cluster with such an
+  operator. Update, Install a different build and Re-deploy still run, and
+  Diagnostics names both the Platform and the PlatformModule.
 - **A webhook configuration a PlatformModule applied could be offered for
   deletion once its module's CR was gone,** although the PlatformModule
   applies it again. Such a configuration is now reported with that owner and
@@ -764,11 +768,14 @@ install shows "deployment is out of date" until it is redeployed.
   release when the PlatformModule has taken the operator back.** The
   PlatformModule also reconciles by itself (for example after a change of the
   Dashboard CR). Revert stops with the cause when waiting cannot help (a
-  paused Deployment, for example). When the PlatformModule has not taken the
-  operator back, Revert names the `oc annotate
-  platformmodules.config.opendatahub.io` commands to run; Revert again then
-  ends the session once it sees the release. The Revert dialog on the
-  Dashboard Dev page says this on RHOAI 3.7.
+  paused Deployment, for example), and names the commands that ask the
+  PlatformModule to reconcile when the release does not arrive in time. When
+  the PlatformModule has not taken the operator back, Revert names the `oc
+  annotate platformmodules.config.opendatahub.io` commands to run; Revert
+  again then ends the session once it sees the release. The Revert dialog on
+  the Dashboard Dev page, the session warnings and the Update, Install a
+  different build and Re-deploy dialogs say this on RHOAI 3.7, naming the
+  PlatformModule instead of the Platform.
 - **The DataScienceCluster hard reset on RHOAI 3.7 refuses before any change
   when a module operator is opted out with no owner.** A PlatformModule does
   not delete such an operator when its module goes, so the reset would delete

@@ -83,6 +83,8 @@ type dashboardDevFixture struct {
 	// soon as its opt-out is gone, without being asked (it also reconciles
 	// on changes of the module's CR and its other watches).
 	platformModuleAdopts bool
+	// failGet answers a GET of these paths with the status.
+	failGet map[string]int
 	// releaseScalesToZero: the release the Platform applies has the
 	// operator at 0 replicas.
 	releaseScalesToZero bool
@@ -404,6 +406,10 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	if r.Method == "GET" {
 		f.reads = append(f.reads, r.URL.Path)
+		if code := f.failGet[r.URL.Path]; code != 0 {
+			writeStatus(w, code, http.StatusText(code))
+			return
+		}
 		if body, ok := f.discovery[r.URL.Path]; ok {
 			io.WriteString(w, body)
 			return

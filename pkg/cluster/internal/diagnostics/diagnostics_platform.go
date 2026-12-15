@@ -261,13 +261,25 @@ var moduleNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 // and later: its deploy action stamps platform.opendatahub.io/instance.name
 // with the PlatformModule's name (live, 3.7.0-ea.1: dashboard-operator
 // instance.name=dashboard), and the stamp stays when the opt-out drops the
-// owner reference. "<module>" when the stamp is missing or not a plain name.
+// owner reference. MODULE (a placeholder that pastes safely) when the stamp
+// is missing or not a plain name.
 func appliedModule(annotations map[string]string) string {
 	if m := annotations["platform.opendatahub.io/instance.name"]; moduleNamePattern.MatchString(m) {
 		return m
 	}
-	return "<module>"
+	return "MODULE"
 }
+
+// platformModuleCommands are the commands that set the reconcile request on
+// PlatformModule module and remove it afterwards, one per line.
+func platformModuleCommands(module string) string {
+	set, remove := components.PlatformModuleReconcileCommands(module, components.ReconcileRequestedNow)
+	return set + "\n" + remove
+}
+
+// platformCommand sets the reconcile request on the Platform (before RHOAI
+// 3.7); NAME is the Platform's name.
+const platformCommand = "oc annotate platforms.config.opendatahub.io NAME rhoai-nightly-updater/reconcile-requested=" + components.ReconcileRequestedNow + " --overwrite"
 
 // platformStamped reports whether the platform itself applied the
 // Deployment, so its version stamp is the platform's: the Platform (its
@@ -293,10 +305,9 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 	// its PlatformModule, before that the Platform (API discovery).
 	pmCluster, pmErr := rhoai.PlatformModulesServed(c)
 	if pmErr != nil {
-		details = append(details, fmt.Sprintf("could not tell whether RHOAI deploys its module operators through PlatformModules (%v), so the fixes below name the Platform", pmErr))
+		details = append(details, fmt.Sprintf("could not tell whether RHOAI deploys its module operators through PlatformModules (%v), so the fixes below name both the Platform and the PlatformModule", pmErr))
 		out.Check.Status = "warn"
 	}
-	pmResource := "platformmodules." + rhoai.PlatformGroup
 	namespaces, nsErr := components.RolloutNamespaces(c)
 	if nsErr != nil && !errors.Is(nsErr, rhoai.ErrNoDSCInitialization) {
 		details = append(details, fmt.Sprintf("could not tell the applications namespace, so its Deployments were not checked: %v", nsErr))
@@ -346,6 +357,10 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 				}
 				switch {
 				case len(d.Metadata.OwnerReferences) > 0 || ann["platform.opendatahub.io/version"] == "":
+				case pmErr != nil:
+					module := appliedModule(ann)
+					p.Fix = fmt.Sprintf("If nobody needs the manual change any more, remove the annotation, then ask whoever applied the Deployment to take it back: before RHOAI 3.7 annotate the Platform once, on RHOAI 3.7 and later PlatformModule %s (the tool could not tell which applies here). Remove that annotation once the Deployment is owned again. The tool does not do this automatically.", module)
+					p.TechnicalCmd = fmt.Sprintf("oc annotate deployment %s -n %s opendatahub.io/managed-\n# Before RHOAI 3.7 (then remove the annotation again):\n%s\n# RHOAI 3.7 and later:\n%s", d.Metadata.Name, ns, platformCommand, platformModuleCommands(module))
 				case pmCluster:
 					// Its PlatformModule applied it and dropped its owner. It
 					// reconciles on a change of its own annotations, and also
@@ -354,7 +369,7 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 					// can tell.
 					module := appliedModule(ann)
 					p.Fix = fmt.Sprintf("If nobody needs the manual change any more, remove the annotation, then annotate PlatformModule %s once so it takes the Deployment back now (it may also do so by itself when it reconciles for another reason, such as a change of the module's CR), and remove that annotation once the Deployment is owned again. The tool does not do this automatically.", module)
-					p.TechnicalCmd = fmt.Sprintf("oc annotate deployment %s -n %s opendatahub.io/managed- && oc annotate %s %s %s=$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ) --overwrite\noc annotate %s %s %s-", d.Metadata.Name, ns, pmResource, module, components.ReconcileRequestedAnnotation, pmResource, module, components.ReconcileRequestedAnnotation)
+					p.TechnicalCmd = fmt.Sprintf("oc annotate deployment %s -n %s opendatahub.io/managed- && %s", d.Metadata.Name, ns, platformModuleCommands(module))
 				default:
 					// The Platform applied it and dropped its owner: it no
 					// longer watches it, so removing the annotation alone
@@ -370,7 +385,7 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 				// alone changes nothing until it reconciles (a session lost,
 				// or the opt-out removed by hand).
 				out.Check.Status = "fail"
-				if pmCluster {
+				if pmCluster || pmErr != nil {
 					module := appliedModule(ann)
 					out.Problems = append(out.Problems, report.Problem{
 						ID:              "deployment-detached-" + d.Metadata.Name,
@@ -380,8 +395,16 @@ func CheckManagedConfig(c *kube.Client) CheckOutput {
 						Evidence:        []string{fmt.Sprintf("Deployment %s has no owner reference and Dashboard Dev annotations, but no Dashboard Dev session", target)},
 						AffectedObjects: []string{"Deployment " + target},
 						Fix:             fmt.Sprintf("Ask PlatformModule %s to reconcile once by changing an annotation on it, then remove that annotation once it owns the Deployment again (RUNBOOK.md, Dashboard Dev, manual revert). For the dashboard module's operator, Revert to default on the Dashboard Dev page names these commands. The tool does not change PlatformModules.", module),
-						TechnicalCmd:    fmt.Sprintf("oc annotate %s %s %s=<time> --overwrite\noc annotate %s %s %s-", pmResource, module, components.ReconcileRequestedAnnotation, pmResource, module, components.ReconcileRequestedAnnotation),
+						TechnicalCmd:    platformModuleCommands(module),
 					})
+					if pmErr != nil {
+						// Unknown topology: name both owners, claim neither.
+						p := &out.Problems[len(out.Problems)-1]
+						p.Title = fmt.Sprintf("%s is detached from its Platform or PlatformModule", d.Metadata.Name)
+						p.Description = "Dashboard Dev opted this Deployment out of management before (opendatahub.io/managed=false), and whoever applied it (the Platform before RHOAI 3.7, its PlatformModule from 3.7) dropped its owner reference. Without a Dashboard Dev session or the opt-out, nothing returns it at a time you can tell."
+						p.Fix = fmt.Sprintf("Ask the Platform (before RHOAI 3.7) or PlatformModule %s (RHOAI 3.7 and later; the tool could not tell which applies here) to reconcile once by changing an annotation on it, then remove that annotation once it owns the Deployment again (RUNBOOK.md, Dashboard Dev, manual revert). For the dashboard module's operator, Revert to default on the Dashboard Dev page does this or names the commands.", module)
+						p.TechnicalCmd = "# Before RHOAI 3.7 (then remove the annotation again):\n" + platformCommand + "\n# RHOAI 3.7 and later:\n" + platformModuleCommands(module)
+					}
 				} else {
 					out.Problems = append(out.Problems, report.Problem{
 						ID:              "deployment-detached-" + d.Metadata.Name,

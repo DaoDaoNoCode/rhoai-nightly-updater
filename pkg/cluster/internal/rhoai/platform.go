@@ -309,7 +309,10 @@ const PlatformModuleResource = "platformmodules"
 // its module operators through PlatformModules. This holds whatever owns
 // one operator now: an operator that is opted out, unowned, or still owned
 // by the Platform during an upgrade does not change it. A group that is
-// not served gives false with no error; any other read error is returned.
+// not served gives false with no error. Any other read error is returned,
+// and so is a document that is found but does not read as one (a group
+// that lists no version, a version list without resources): the answer is
+// unknown then, not "no".
 func PlatformModulesServed(c *kube.Client) (bool, error) {
 	body, found, err := c.GetOptional("/apis/" + PlatformGroup)
 	if err != nil {
@@ -318,7 +321,11 @@ func PlatformModulesServed(c *kube.Client) (bool, error) {
 	if !found {
 		return false, nil
 	}
-	for _, version := range ParseGroupVersions(body) {
+	versions := ParseGroupVersions(body)
+	if len(versions) == 0 {
+		return false, fmt.Errorf("discover %s: the API group document lists no version", PlatformGroup)
+	}
+	for _, version := range versions {
 		body, found, err := c.GetOptional("/apis/" + PlatformGroup + "/" + version)
 		if err != nil {
 			return false, fmt.Errorf("discover %s/%s resources: %w", PlatformGroup, version, err)
@@ -327,14 +334,17 @@ func PlatformModulesServed(c *kube.Client) (bool, error) {
 			continue
 		}
 		var list struct {
-			Resources []struct {
+			Resources *[]struct {
 				Name string `json:"name"`
 			} `json:"resources"`
 		}
 		if err := json.Unmarshal(body, &list); err != nil {
 			return false, fmt.Errorf("parse %s/%s resources: %w", PlatformGroup, version, err)
 		}
-		for _, r := range list.Resources {
+		if list.Resources == nil {
+			return false, fmt.Errorf("discover %s/%s: the document has no resources", PlatformGroup, version)
+		}
+		for _, r := range *list.Resources {
 			if r.Name == PlatformModuleResource {
 				return true, nil
 			}

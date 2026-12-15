@@ -108,6 +108,10 @@ type ModuleOperator struct {
 	// applications namespace with a PlatformModule controller. False for
 	// the RHOAI operator itself.
 	PlatformModuleCluster bool
+	// PlatformModuleClusterErr is why PlatformModuleCluster is unknown (API
+	// discovery failed and no Deployment showed it); PlatformModuleCluster
+	// is false then. Only decisions that depend on it refuse on it.
+	PlatformModuleClusterErr error
 }
 
 // ManagedAnnotation is the platform's opt-out: "false" makes the deploy
@@ -130,13 +134,19 @@ const PlatformModuleKind = "PlatformModule"
 const ReconcileRequestedAnnotation = "rhoai-nightly-updater/reconcile-requested"
 
 // PlatformModuleReconcileCommands are the commands an admin runs to ask
-// PlatformModule module to reconcile once (the request set at at), and to
-// remove the request afterwards.
+// PlatformModule module to reconcile once, and to remove the request
+// afterwards. at is the request's value as the shell gets it: a timestamp
+// the tool made, or a shell expression such as `"$(date ...)"`; it is put in
+// unquoted, so it must never come from the cluster.
 func PlatformModuleReconcileCommands(module, at string) (set, remove string) {
 	resource := "platformmodules." + rhoai.PlatformGroup
-	return kube.ShellCommand("oc", "annotate", resource, module, ReconcileRequestedAnnotation+"="+at, "--overwrite"),
+	return kube.ShellCommand("oc", "annotate", resource, module) + " " + ReconcileRequestedAnnotation + "=" + at + " --overwrite",
 		kube.ShellCommand("oc", "annotate", resource, module, ReconcileRequestedAnnotation+"-")
 }
+
+// ReconcileRequestedNow is the shell expression for the request's value in
+// commands shown to admins: the current time, in RFC 3339.
+const ReconcileRequestedNow = `"$(date -u +%Y-%m-%dT%H:%M:%SZ)"`
 
 // IsPlatformModuleRef reports whether an owner reference's apiVersion and
 // kind name a PlatformModule (config.opendatahub.io, any version).
@@ -428,15 +438,14 @@ func (f *ModuleOperatorFinder) Find(module, crName string) (op *ModuleOperator, 
 				f.appNS, strings.Join(holders, ", "), plural, plural, sub, kube.Verb(len(holders), "it", "them")), nil
 		case 1:
 			d := best[0]
-			pm, err := f.platformModuleCluster()
-			if err != nil {
-				return nil, "", err
-			}
+			// A discovery failure is carried, not returned: only the
+			// decisions that depend on it refuse.
+			pm, pmErr := f.platformModuleCluster()
 			if d.detached() {
-				return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Detached: true, PlatformModuleCluster: pm,
+				return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Detached: true, PlatformModuleCluster: pm, PlatformModuleClusterErr: pmErr,
 					Via: fmt.Sprintf("detached from the Platform (no owner; opt-out or Dashboard Dev annotation); its ServiceAccount %s may update %s and %s/%s", d.serviceAccount(), plural, plural, sub)}, "", nil
 			}
-			return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Owner: d.platformOwner(), PlatformModuleCluster: pm,
+			return &ModuleOperator{Namespace: f.appNS, Name: d.Metadata.Name, Owner: d.platformOwner(), PlatformModuleCluster: pm, PlatformModuleClusterErr: pmErr,
 				Via: fmt.Sprintf("owned by %s; its ServiceAccount %s may update %s and %s/%s", d.platformOwner(), d.serviceAccount(), plural, plural, sub)}, "", nil
 		default:
 			var names []string
@@ -465,8 +474,9 @@ func (f *ModuleOperatorFinder) Find(module, crName string) (op *ModuleOperator, 
 // platformModuleCluster is ModuleOperator.PlatformModuleCluster, read once
 // per finder: API discovery says so, or a Deployment of the applications
 // namespace has a PlatformModule controller. A discovery read that fails
-// is an error only when no such Deployment answers it (callers refuse, as
-// for any read error). f.mu must be held and load must have succeeded.
+// is an error only when no such Deployment answers it; Find carries it on
+// the operator (PlatformModuleClusterErr). f.mu must be held and load must
+// have succeeded.
 func (f *ModuleOperatorFinder) platformModuleCluster() (bool, error) {
 	if !f.pmLoaded {
 		f.pmLoaded = true

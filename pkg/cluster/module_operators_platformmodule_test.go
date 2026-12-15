@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/diagnostics"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dsc"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 )
 
 // platformModuleDeployment is a module operator as RHOAI 3.7 deploys it
@@ -157,9 +159,10 @@ func TestModuleOperatorFinderPlatformModuleClusterFromDiscovery(t *testing.T) {
 	}
 }
 
-// A discovery read that fails is not "no PlatformModules": the finder
-// says it cannot tell (callers refuse), unless a Deployment with a
-// PlatformModule controller already shows it.
+// A discovery read that fails does not fail Find (the operations that do
+// not depend on it go on): the operator carries the error, and only the
+// decisions that need the answer refuse. A Deployment with a PlatformModule
+// controller answers it anyway.
 func TestModuleOperatorFinderPlatformModuleDiscoveryFails(t *testing.T) {
 	for _, sibling := range []bool{false, true} {
 		t.Run(map[bool]string{false: "no other sign", true: "a PlatformModule-owned sibling"}[sibling], func(t *testing.T) {
@@ -175,14 +178,105 @@ func TestModuleOperatorFinderPlatformModuleDiscoveryFails(t *testing.T) {
 			w.serve(f)
 			f.status("GET", "/apis/config.opendatahub.io", 503, "ServiceUnavailable")
 			op, why, err := components.NewModuleOperatorFinder(c, nil).Find("dashboard", "default-dashboard")
-			if sibling {
-				if err != nil || op == nil || !op.PlatformModuleCluster {
-					t.Fatalf("op %+v, why %q, err %v", op, why, err)
+			if err != nil || op == nil || op.Owner != "Platform default" {
+				t.Fatalf("op %+v, why %q, err %v", op, why, err)
+			}
+			if sibling != op.PlatformModuleCluster || sibling != (op.PlatformModuleClusterErr == nil) {
+				t.Fatalf("flag %v, err %v", op.PlatformModuleCluster, op.PlatformModuleClusterErr)
+			}
+			if !sibling && !strings.Contains(op.PlatformModuleClusterErr.Error(), "config.opendatahub.io") {
+				t.Fatalf("err %v", op.PlatformModuleClusterErr)
+			}
+		})
+	}
+}
+
+// PlatformModulesServed answers from discovery, and says it cannot tell
+// (an error) when a document it found does not read as one.
+func TestPlatformModulesServed(t *testing.T) {
+	group := func(versions ...string) string {
+		var vs []any
+		for _, v := range versions {
+			vs = append(vs, map[string]any{"groupVersion": "config.opendatahub.io/" + v, "version": v})
+		}
+		b, _ := json.Marshal(map[string]any{"kind": "APIGroup", "name": "config.opendatahub.io", "versions": vs, "preferredVersion": map[string]any{"version": versions[0]}})
+		return string(b)
+	}
+	resources := func(names ...string) string {
+		var rs []any
+		for _, n := range names {
+			rs = append(rs, map[string]any{"name": n})
+		}
+		b, _ := json.Marshal(map[string]any{"kind": "APIResourceList", "resources": rs})
+		return string(b)
+	}
+	for _, tc := range []struct {
+		name    string
+		routes  map[string]string // path -> body ("" = 404)
+		served  bool
+		wantErr string
+	}{
+		{"served", map[string]string{"": group("v1alpha2"), "/v1alpha2": resources("platforms", "platformmodules")}, true, ""},
+		{"group not served", map[string]string{}, false, ""},
+		{"group without platformmodules", map[string]string{"": group("v1alpha2"), "/v1alpha2": resources("platforms")}, false, ""},
+		{"in an older version only", map[string]string{"": group("v1alpha2", "v1alpha1"), "/v1alpha2": resources("platforms"), "/v1alpha1": resources("platforms", "platformmodules")}, true, ""},
+		{"a listed version not served", map[string]string{"": group("v1alpha2", "v1alpha1"), "/v1alpha1": resources("platforms")}, false, ""},
+		{"group body not JSON", map[string]string{"": "<html>proxy</html>"}, false, "config.opendatahub.io"},
+		{"group lists no version", map[string]string{"": `{"kind":"APIGroup","name":"config.opendatahub.io","versions":[]}`}, false, "no version"},
+		{"version body not JSON", map[string]string{"": group("v1alpha2"), "/v1alpha2": "<html>proxy</html>"}, false, "config.opendatahub.io/v1alpha2"},
+		{"version body without resources", map[string]string{"": group("v1alpha2"), "/v1alpha2": `{"kind":"APIResourceList"}`}, false, "no resources"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFakeAPI(t)
+			for suffix, body := range tc.routes {
+				f.json("GET", "/apis/config.opendatahub.io"+suffix, 200, body)
+			}
+			served, err := rhoai.PlatformModulesServed(c)
+			switch {
+			case tc.wantErr == "" && (err != nil || served != tc.served):
+				t.Fatalf("served=%v err=%v", served, err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr) || served):
+				t.Fatalf("served=%v err=%v, want an error with %q", served, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// The hard reset with a detached operator when discovery fails: whether
+// its PlatformModule would delete it is unknown, so it refuses; an operator
+// its Platform owns does not need the answer.
+func TestHardResetOperatorsWhenPlatformModuleDiscoveryFails(t *testing.T) {
+	for _, detached := range []bool{false, true} {
+		t.Run(map[bool]string{false: "owned", true: "detached"}[detached], func(t *testing.T) {
+			f, c := newFakeAPI(t)
+			serveLive36Kinds(f)
+			serveInstalledOperatorOwningKueue(f)
+			w := newLive36ModuleOperatorWorld()
+			o := liveOperator("ray")
+			if detached {
+				w.dropDeployment(o.Deployment)
+				d := platformDeployment(o.Deployment, o.ServiceAccount, "", "", "")
+				d["metadata"].(map[string]any)["annotations"] = map[string]any{components.ManagedAnnotation: "false"}
+				w.deployments = append(w.deployments, d)
+			}
+			w.serve(f)
+			f.status("GET", "/apis/config.opendatahub.io", 503, "ServiceUnavailable")
+			for _, m := range live36Operators {
+				f.obj(componentsV1+m.Plural, map[string]any{"items": []any{}})
+			}
+			f.obj(componentsV1+"kueues", map[string]any{"items": []any{}})
+			f.obj(componentsV1+"newmodules", map[string]any{"items": []any{}})
+			f.obj(componentsV1+o.Plural, map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "default-ray", "ownerReferences": []any{map[string]any{"apiVersion": "datasciencecluster.opendatahub.io/v2", "kind": "DataScienceCluster", "name": "default-dsc", "uid": "dsc-uid", "controller": true}}}}}})
+			f.obj("/apis/apps/v1/namespaces/"+liveAppsNS+"/deployments/"+o.Deployment, map[string]any{"metadata": map[string]any{"name": o.Deployment, "uid": "ray-op-uid"}})
+			ops, refusal, err := dsc.HardResetOperators(c, "dsc-uid")
+			if !detached {
+				if err != nil || refusal != "" || len(ops) != 1 {
+					t.Fatalf("ops=%+v refusal=%q err=%v", ops, refusal, err)
 				}
 				return
 			}
-			if err == nil || op != nil || !strings.Contains(err.Error(), "config.opendatahub.io") {
-				t.Fatalf("op %+v, why %q, err %v", op, why, err)
+			if err != nil || len(ops) != 0 || !strings.Contains(refusal, "Ray default-ray: its operator "+liveAppsNS+"/"+o.Deployment+" has no owner, and the tool cannot tell whether") {
+				t.Fatalf("ops=%+v refusal=%q err=%v", ops, refusal, err)
 			}
 		})
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
@@ -160,7 +161,10 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 	if optedOut(operator) || controllerOwner(operator) == nil || session != nil {
 		// What steps 0 and 1 changed, for a stop below.
 		before := kube.NonEmpty(changedBefore(name, restored, scaledUp), "Nothing was changed.")
-		owner := platformModuleOwner(operator, target)
+		owner, pmErr := platformModuleOwner(operator, target)
+		if pmErr != nil {
+			return fail(kube.SentenceStart(pmErr.Error())+", so it does not know whether to ask the Platform or a PlatformModule to take "+name+" back. "+before+" Retry Revert to default once API discovery answers.", "prerequisites")
+		}
 		if owner == nil {
 			var why string
 			var err error
@@ -179,12 +183,12 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 			if optedOut(operator) {
 				if err := annotateOperatorRetrying(c, operator, map[string]any{ManagedAnnotation: nil, dashboardDevLastActionAnnotation: action("Returning " + name + " to " + owner.String())}, nil); err != nil {
 					if mayHaveApplied(err) {
-						before = strings.TrimSuffix("The opt-out may or may not be removed. "+changedBefore(name, restored, scaledUp), " ")
+						before = sentences("The opt-out may or may not be removed.", changedBefore(name, restored, scaledUp))
 					}
 					return fail("Failed to remove the opt-out from "+name+": "+err.Error()+". "+before+" Retry Revert to default: it checks again and continues.", kube.ErrorCodeFromK8sErr(err))
 				}
 				logs = append(logs, name+": removed "+ManagedAnnotation+".")
-				before = strings.TrimSuffix("Removed "+ManagedAnnotation+" from "+name+". "+changedBefore(name, restored, scaledUp), " ")
+				before = sentences("Removed "+ManagedAnnotation+" from "+name+".", changedBefore(name, restored, scaledUp))
 			}
 			at := kube.NowRFC3339()
 			if owner.Kind == components.PlatformModuleKind {
@@ -194,9 +198,9 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 				// operator again: then the release is waited for as on the
 				// Platform path. Only an operator still without it needs
 				// the commands.
-				current, failed := read()
-				if failed != nil {
-					return failed
+				current, readFailed := read()
+				if readFailed != nil {
+					return readFailed
 				}
 				if optedOut(current) || !ownedBy(current, owner) {
 					return fail(fmt.Sprintf("On this RHOAI version %s deploys %s, not the Platform, and this version of the tool does not change PlatformModules, so it cannot ask it to put %s back. %s Ask %s by hand: %s. Then click Revert to default again: it checks that the release is back and ends the session.",
@@ -205,7 +209,13 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 				if err := observe(c, owner.String()+" restoring "+name, func(c *kube.Client) (bool, string, error) {
 					return restoredCheck(c, ns, name, owner, session, needReady, &seen)
 				}); err != nil {
-					return fail(kube.SentenceStart(strings.TrimPrefix(err.Error(), errObserveFailed.Error()+": "))+". "+before+" The session stays; Revert to default again checks once more.", "not_ready")
+					// Waiting longer may not help where the PlatformModule
+					// has not reconciled yet: name the commands that ask it.
+					nudge := ""
+					if !errors.Is(err, errObserveFailed) {
+						nudge = " To ask " + owner.String() + " to reconcile now: " + reconcileCommands(owner, at) + "."
+					}
+					return fail(kube.SentenceStart(strings.TrimPrefix(err.Error(), errObserveFailed.Error()+": "))+". "+before+nudge+" The session stays; Revert to default again checks once more.", "not_ready")
 				}
 				logs = append(logs, owner.String()+" owns "+name+" again; "+back("it and the dashboard"))
 				observed = true
@@ -307,6 +317,11 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 	return &types.OperationResponse{Success: len(failures) == 0, Message: message, ErrorCode: code, Logs: logs}
 }
 
+// sentences joins the non-empty ones with spaces.
+func sentences(parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " ")
+}
+
 // revertOwner is the Platform Revert asks to reconcile: the one the session
 // recorded, else the operator's Platform controller, else the only Platform
 // there is. owner is nil, and why says why, when none of those is known.
@@ -377,7 +392,7 @@ func ActiveOperator(c *kube.Client) (active bool, operator string, err error) {
 		active, err := legacyDashboardDevActive(c, target.Namespace)
 		return active, "", err
 	}
-	if dashboardOverrideFromOperator(op, "", platformModuleCluster(target)).Active {
+	if dashboardOverrideFromOperator(op, "", target).Active {
 		return true, op.Ref(), nil
 	}
 	items, err := listDashboardNamespaceDeployments(c, op.Metadata.Namespace)

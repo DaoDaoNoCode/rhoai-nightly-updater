@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -295,5 +296,113 @@ func TestDashboardRevertUnderThePlatformModuleStopsOnAPausedOperator(t *testing.
 	}
 	if len(f.platformPatches) != 0 || len(f.platformModulePatches) != 0 {
 		t.Fatalf("platform patches=%v platformmodule patches=%v", f.platformPatches, f.platformModulePatches)
+	}
+}
+
+// A discovery read of config.opendatahub.io that fails (503) on a 3.6
+// cluster does not block what does not depend on it: no session is active,
+// and the RHOAI operations run. Deploy, which needs to know, refuses with
+// the reason.
+func TestDashboardDevDiscoveryFailureBlocksOnlyWhatDependsOnIt(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	f.failGet = map[string]int{"/apis/config.opendatahub.io": http.StatusServiceUnavailable}
+	if active, _, err := dashdev.ActiveOperator(c); err != nil || active {
+		t.Fatalf("active=%v err=%v", active, err)
+	}
+	if note, err := dashdev.RevertForOperationNote(c); err != nil || note != "" {
+		t.Fatalf("note=%q err=%v", note, err)
+	}
+	mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
+	result, err := dashdev.DeployBuild(c, "pr", 1, "")
+	if err != nil || result.Success || result.ErrorCode != "prerequisites" || !strings.Contains(result.Message, "Cannot tell whether this RHOAI version deploys") ||
+		!strings.Contains(result.Message, "No changes were made") {
+		t.Fatalf("deploy=%+v err=%v", result, err)
+	}
+	if len(f.writes) != 0 {
+		t.Fatalf("writes=%v", f.writes)
+	}
+	var state types.DashboardState
+	populateDashboardDevState(c, &state)
+	if state.OperatorError != "" || state.Override == nil || !strings.Contains(state.Override.DeployBlockedReason, "Cannot tell whether") {
+		t.Fatalf("state error=%q override=%+v", state.OperatorError, state.Override)
+	}
+	// An operator its Platform controls needs no answer: a corrupt session
+	// annotation is reverted as before.
+	f.operator.Metadata.Annotations[dashdev.SessionAnnotation] = "{"
+	if result, err := RevertDashboardImage(c); err != nil || !result.Success {
+		t.Fatalf("revert=%+v err=%v", result, err)
+	}
+	// An opted-out operator does: which owner to ask depends on it, so
+	// Revert refuses before any change.
+	f.writes = nil
+	f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
+	f.operator.Metadata.OwnerReferences = nil
+	result, err = RevertDashboardImage(c)
+	if err != nil || result.Success || !strings.Contains(result.Message, "Cannot tell whether this RHOAI version deploys") {
+		t.Fatalf("revert=%+v err=%v", result, err)
+	}
+	if len(f.writes) != 0 || len(f.platformPatches) != 0 || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "false" {
+		t.Fatalf("writes=%v platform patches=%v", f.writes, f.platformPatches)
+	}
+}
+
+// The same 503 in front of Update (the Dashboard Dev guard reads the
+// operator through the finder): Update runs.
+func TestUpdateRunsWhenPlatformModuleDiscoveryFails(t *testing.T) {
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+	f.dashboardOp = `{"metadata":{"ownerReferences":[{"apiVersion":"config.opendatahub.io/v1alpha2","kind":"Platform","name":"default","uid":"p1","controller":true}],"uid":"u1"},"spec":{"replicas":1},"status":{"replicas":1,"readyReplicas":1,"availableReplicas":1,"updatedReplicas":1}}`
+	f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+	f.intercept = func(_ *fakeOLM, w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/apis/config.opendatahub.io" {
+			return false
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"kind":"Status","status":"Failure","reason":"ServiceUnavailable","code":503}`))
+		return true
+	}
+	r, err := operator.UpdateStream(f.client(context.Background()), testNightlyImage, func(UpdateStepEvent) {})
+	if err != nil || r == nil || !r.Success || r.ErrorCode != "" {
+		t.Fatalf("err=%v result=%+v", err, r)
+	}
+}
+
+// When the PlatformModule has taken the operator back but the release does
+// not arrive in time (the bound passes; no cause waiting cannot change),
+// Revert names the commands that ask the PlatformModule to reconcile, so
+// an admin can nudge it instead of retrying for the same answer.
+func TestDashboardRevertUnderThePlatformModuleTimesOutWithTheCommands(t *testing.T) {
+	mockDashboardRegistry(t, nil)
+	f, c := newDashboardDevFixture(t)
+	if result, err := DeployDashboardMain(c); err != nil || !result.Success {
+		t.Fatalf("deploy=%+v err=%v", result, err)
+	}
+	f.toPlatformModuleCluster()
+	f.platformModuleAdopts = true
+	f.noRollout = true // the operator never becomes Ready on the release
+	result, err := RevertDashboardImage(c)
+	if err != nil || result.Success || result.ErrorCode != "not_ready" || !strings.Contains(result.Message, "did not happen within") ||
+		!strings.Contains(result.Message, "oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-updater/reconcile-requested=") {
+		t.Fatalf("revert=%+v err=%v", result, err)
+	}
+	if len(f.platformPatches) != 0 || len(f.platformModulePatches) != 0 {
+		t.Fatalf("platform patches=%v platformmodule patches=%v", f.platformPatches, f.platformModulePatches)
+	}
+}
+
+// On RHOAI 3.7 the override's warnings name the PlatformModule and what
+// Revert does there, not Platform management.
+func TestDashboardDevWarningsOnPlatformModuleCluster(t *testing.T) {
+	f, c := newDashboardDevFixture(t)
+	f.toPlatformModuleCluster()
+	f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
+	f.operator.Metadata.OwnerReferences = nil
+	var state types.DashboardState
+	populateDashboardDevState(c, &state)
+	if state.Override == nil || len(state.Override.Warnings) != 1 {
+		t.Fatalf("override=%+v", state.Override)
+	}
+	w := state.Override.Warnings[0]
+	if !strings.Contains(w, "PlatformModule dashboard") || !strings.Contains(w, "oc annotate platformmodules.config.opendatahub.io") || strings.Contains(w, "Platform management") {
+		t.Fatalf("warning=%q", w)
 	}
 }

@@ -55,6 +55,10 @@ export function overrideAlerts(o: DashboardOverride): { title: string; body: str
   const warnings = [...(o.warnings ?? [])];
   const take = (fallback: string) => warnings.shift() ?? fallback;
   const op = dashboardOperatorLabel(o.operatorName);
+  // How Revert returns the operator: through the Platform, or on RHOAI 3.7 and later its PlatformModule.
+  const returns = o.platformModule
+    ? `removes the opt-out; when PlatformModule ${o.platformModule} does not take ${op} back by itself, it shows the oc annotate platformmodules.config.opendatahub.io commands to run`
+    : `returns ${op} to the Platform`;
   const out: { title: string; body: string; variant: "danger" | "warning"; list?: string[] }[] = [];
   if (o.stale) {
     out.push({
@@ -73,7 +77,7 @@ export function overrideAlerts(o: DashboardOverride): { title: string; body: str
   } else if ((o.optedOut || o.detached) && !o.sessionRecorded) {
     out.push({
       title: `${op} was opted out outside Dashboard Dev`,
-      body: take("The dashboard does not follow RHOAI updates. Revert to default returns it to the Platform."),
+      body: take(`The dashboard does not follow RHOAI updates. Revert to default ${returns}.`),
       variant: "warning",
     });
   }
@@ -81,7 +85,7 @@ export function overrideAlerts(o: DashboardOverride): { title: string; body: str
   if (o.sessionError) {
     out.push({
       title: "The saved session cannot be read",
-      body: `${o.sessionError}. Revert to default still works: it returns ${op} to the Platform.`,
+      body: `${o.sessionError}. Revert to default still works: it ${returns}.`,
       variant: "warning",
     });
   }

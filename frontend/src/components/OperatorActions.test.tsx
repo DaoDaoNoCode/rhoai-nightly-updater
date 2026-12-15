@@ -1,7 +1,8 @@
 import React from "react";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useOperatorActions, type OperatorRequest } from "./OperatorActions";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { DashboardSessionAlert, useOperatorActions, type OperatorRequest } from "./OperatorActions";
+import { overrideAlerts } from "./DashboardSessionPanel";
 import { ReinstallPanel, isValidCustomImage } from "./ReinstallPanel";
 import { UpdateConfirmModal } from "./UpdatePanel";
 import { nightlyStatus, renderWithApp, settleApps } from "../test/providers";
@@ -201,5 +202,36 @@ describe("Reinstall downgrades", () => {
     expect(isValidCustomImage(IMAGE)).toBe(true);
     expect(isValidCustomImage("quay.io/rhoai/rhoai-fbc-fragment")).toBe(false);
     expect(isValidCustomImage("quay.io/attacker/rhoai-fbc-fragment:x")).toBe(false);
+  });
+});
+
+describe("Dashboard Dev session wording on RHOAI 3.7 (PlatformModule)", () => {
+  const pmOverride = {
+    active: true, operatorPaused: false, optedOut: true, detached: true, sessionRecorded: true, stale: false,
+    operatorName: "dashboard-operator", operatorNamespace: "redhat-ods-applications", platformModule: "dashboard",
+  };
+  it("names the PlatformModule and the oc annotate commands Revert shows, not the Platform", () => {
+    render(<DashboardSessionAlert override={pmOverride}>The update ends that session first.</DashboardSessionAlert>);
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("management by PlatformModule dashboard");
+    expect(text).toContain("oc annotate platformmodules.config.opendatahub.io");
+    expect(text).not.toContain("Platform management");
+    expect(text).not.toContain("to the Platform");
+  });
+  it("an opt-out outside the tool names the PlatformModule too", () => {
+    render(<DashboardSessionAlert override={{ ...pmOverride, sessionRecorded: false }}>The update ends that session first.</DashboardSessionAlert>);
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("opted out of management by PlatformModule dashboard outside this tool");
+    expect(text).not.toContain("Platform management");
+  });
+  it("keeps the Platform wording on RHOAI 3.6", () => {
+    render(<DashboardSessionAlert override={{ ...pmOverride, platformModule: undefined }}>The update ends that session first.</DashboardSessionAlert>);
+    expect(document.body.textContent).toContain("returns the dashboard operator to the Platform");
+  });
+  it("the session panel's alerts name the PlatformModule", () => {
+    const alerts = overrideAlerts({ ...pmOverride, sessionRecorded: false, sessionError: "bad annotation" });
+    const bodies = alerts.map((a) => a.body).join(" ");
+    expect(bodies).toContain("PlatformModule dashboard");
+    expect(bodies).not.toContain("to the Platform");
   });
 });

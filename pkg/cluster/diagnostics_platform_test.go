@@ -365,7 +365,7 @@ func TestManagedConfig_PlatformModuleCluster(t *testing.T) {
 	un, ok := ids["deployment-unmanaged-trainer-operator-controller-manager"]
 	if !ok || !strings.Contains(un.Fix, "PlatformModule trainer") ||
 		!strings.Contains(un.TechnicalCmd, "oc annotate deployment trainer-operator-controller-manager -n redhat-ods-applications opendatahub.io/managed-") ||
-		!strings.Contains(un.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io trainer rhoai-nightly-updater/reconcile-requested=$(date") ||
+		!strings.Contains(un.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io trainer rhoai-nightly-updater/reconcile-requested=\"$(date") ||
 		!strings.Contains(un.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io trainer rhoai-nightly-updater/reconcile-requested-") {
 		t.Fatalf("unmanaged = %+v (problems %v)", un, resp.Problems)
 	}
@@ -384,5 +384,33 @@ func TestManagedConfig_PlatformModuleCluster(t *testing.T) {
 	// the platform's stamp to compare.
 	if _, ok := ids["deployment-version-drift-ray-module-operator-controller-manager"]; ok {
 		t.Fatalf("drift reported for a stamp of another instance: %v", resp.Problems)
+	}
+}
+
+// When discovery cannot tell which owner applies Deployments (503), the
+// fixes name both, each with its RHOAI versions, and claim neither.
+func TestManagedConfig_PlatformModuleDiscoveryFails(t *testing.T) {
+	f, c := newFakeAPI(t)
+	serveDSCI(f, "redhat-ods-applications")
+	f.status("GET", "/apis/config.opendatahub.io", 503, "ServiceUnavailable")
+	f.json("GET", dscV2List, http.StatusOK, `{"items":[{"metadata":{"name":"default-dsc"}}]}`)
+	f.json("GET", dscV2List+"/default-dsc", http.StatusOK, `{"status":{"release":{"name":"OpenShift AI Self-Managed","version":"3.7.0"}}}`)
+	f.json("GET", "/apis/apps/v1/namespaces/redhat-ods-applications/deployments", http.StatusOK, `{"items":[
+		{"metadata":{"name":"trainer-operator-controller-manager","annotations":{"opendatahub.io/managed":"false","platform.opendatahub.io/version":"3.7.0-ea.1","platform.opendatahub.io/instance.name":"trainer"}},"spec":{"replicas":1},"status":{"replicas":1,"updatedReplicas":1,"readyReplicas":1}}]}`)
+	f.json("GET", "/apis/apps/v1/namespaces/redhat-ods-operator/deployments", http.StatusOK, `{"items":[]}`)
+	resp := diagnostics.CheckManagedConfig(c)
+	var un *Problem
+	for i := range resp.Problems {
+		if resp.Problems[i].ID == "deployment-unmanaged-trainer-operator-controller-manager" {
+			un = &resp.Problems[i]
+		}
+	}
+	if un == nil || !strings.Contains(un.Fix, "PlatformModule trainer") || !strings.Contains(un.Fix, "the Platform") ||
+		!strings.Contains(un.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io trainer") || !strings.Contains(un.TechnicalCmd, "oc annotate platforms.config.opendatahub.io") ||
+		strings.Contains(un.Fix, "10 hours") {
+		t.Fatalf("unmanaged = %+v (problems %v)", un, resp.Problems)
+	}
+	if !strings.Contains(resp.Check.Detail, "could not tell") {
+		t.Fatalf("check = %+v", resp.Check)
 	}
 }

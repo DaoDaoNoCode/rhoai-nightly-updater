@@ -163,21 +163,36 @@ func (o *dashboardDevOwner) resource() string {
 // (target.Operator.PlatformModuleCluster, from API discovery). nil
 // otherwise: earlier releases, or an operator the Platform or something
 // else controls. The one without a controller is known by kind and name
-// only (no UID).
-func platformModuleOwner(operator *Deployment, target Target) *dashboardDevOwner {
-	switch o := controllerOwner(operator); {
-	case o != nil && o.isPlatformModule():
-		return o
-	case o != nil || !platformModuleCluster(target):
-		return nil
+// only (no UID). err: the operator has no controller and the cluster's
+// topology is unknown (platformModuleCluster), so the caller refuses.
+func platformModuleOwner(operator *Deployment, target Target) (*dashboardDevOwner, error) {
+	o := controllerOwner(operator)
+	if o != nil {
+		if o.isPlatformModule() {
+			return o, nil
+		}
+		return nil, nil
 	}
-	return &dashboardDevOwner{Kind: components.PlatformModuleKind, Name: dashboardModule}
+	switch pm, err := platformModuleCluster(target); {
+	case err != nil:
+		return nil, err
+	case !pm:
+		return nil, nil
+	}
+	return &dashboardDevOwner{Kind: components.PlatformModuleKind, Name: dashboardModule}, nil
 }
 
 // platformModuleCluster: the cluster deploys its module operators through
-// PlatformModules (components.ModuleOperator.PlatformModuleCluster).
-func platformModuleCluster(target Target) bool {
-	return target.Operator != nil && target.Operator.PlatformModuleCluster
+// PlatformModules (components.ModuleOperator.PlatformModuleCluster); err
+// says why that is unknown (API discovery failed).
+func platformModuleCluster(target Target) (bool, error) {
+	if target.Operator == nil {
+		return false, nil
+	}
+	if err := target.Operator.PlatformModuleClusterErr; err != nil {
+		return false, fmt.Errorf("cannot tell whether this RHOAI version deploys each module's operator through a PlatformModule: %w", err)
+	}
+	return target.Operator.PlatformModuleCluster, nil
 }
 
 // platformModuleName is the PlatformModule that deploys the operator on a
@@ -299,6 +314,10 @@ func requestPlatformReconcile(c *kube.Client, owner *dashboardDevOwner, value an
 // (for a PlatformModule, of what the tool cannot do): set the request, then
 // remove it.
 func reconcileCommands(owner *dashboardDevOwner, at string) string {
+	if owner.Kind == components.PlatformModuleKind {
+		set, remove := components.PlatformModuleReconcileCommands(owner.Name, at)
+		return set + ", then, once it is restored, " + remove
+	}
 	resource := owner.resource()
 	return kube.ShellCommand("oc", "annotate", resource, owner.Name, ReconcileRequestedAnnotation+"="+at, "--overwrite") +
 		", then, once it is restored, " + kube.ShellCommand("oc", "annotate", resource, owner.Name, ReconcileRequestedAnnotation+"-")
@@ -681,11 +700,15 @@ func pausedText(ns, name string) string {
 // Deploy that is refused. release is the installed RHOAI release; ""
 // (unknown) skips the check that the session's release is still the
 // installed one, which Deploy then makes itself (fail closed).
-// platformModules: the cluster deploys its module operators through
+// target says whether the cluster deploys its module operators through
 // PlatformModules (platformModuleCluster), where Deploy always refuses
-// (platformModuleDeployRefusal).
-func deployRefusal(operator *Deployment, release string, platformModules bool) string {
-	if platformModules {
+// (platformModuleDeployRefusal); when that is unknown it refuses too, with
+// the reason.
+func deployRefusal(operator *Deployment, release string, target Target) string {
+	switch pm, err := platformModuleCluster(target); {
+	case err != nil:
+		return kube.SentenceStart(err.Error()) + ", and on one Dashboard Dev could not put the operator back. Retry once API discovery answers."
+	case pm:
 		return platformModuleDeployRefusal(operator)
 	}
 	opName := operator.Metadata.Name
@@ -789,7 +812,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	}
 	opName := operator.Metadata.Name
 	logs = append(logs, fmt.Sprintf("Dashboard operator: Deployment %s (%s)", operator.Ref(), target.Operator.Via))
-	if why := deployRefusal(operator, "", platformModuleCluster(target)); why != "" {
+	if why := deployRefusal(operator, "", target); why != "" {
 		return fail(why+" No changes were made.", "prerequisites")
 	}
 	session, _ := SessionOf(operator) // an unreadable session is refused above
@@ -807,7 +830,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 		if err != nil {
 			return fail("Cannot tell whether RHOAI was updated since the session started: "+err.Error()+". Click Revert to default, then deploy again. No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
 		}
-		if why := deployRefusal(operator, release, platformModuleCluster(target)); why != "" {
+		if why := deployRefusal(operator, release, target); why != "" {
 			return fail(why+" No changes were made.", "prerequisites")
 		}
 	}

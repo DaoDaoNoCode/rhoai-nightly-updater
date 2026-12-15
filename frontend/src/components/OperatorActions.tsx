@@ -21,7 +21,7 @@ import { useDashboardOverride } from "../state/AppInfo";
 import { formatRelativeTime } from "../utils";
 import { describeOutcomeError } from "../errors";
 import { sentence } from "../build";
-import { dashboardOperatorLabel } from "./dashboardOperator";
+import { dashboardOperatorLabel, optedOutOf } from "./dashboardOperator";
 
 export type ReinstallTargetType = "stable" | "nightly" | "custom";
 
@@ -43,7 +43,7 @@ export function describeDashboardSession(o: DashboardOverride | null): string {
   if (!o.sessionRecorded) {
     const op = dashboardOperatorLabel(o.operatorName);
     if (o.operatorPaused) return `${op}, at 0 replicas`;
-    if (o.optedOut || o.detached) return `${op}, opted out of Platform management outside this tool`;
+    if (o.optedOut || o.detached) return `${op}, opted out of ${optedOutOf(o)} outside this tool`;
     return `${op}, with a session that cannot be read`;
   }
   const what = o.mode === "pr" && o.prNumber ? `PR #${o.prNumber}` : o.mode === "main" ? "the main branch" : "a dashboard build";
@@ -55,10 +55,16 @@ export function describeDashboardSession(o: DashboardOverride | null): string {
 /**
  * What reverting the Dashboard Dev session does (B4 RevertForOperation:
  * return the dashboard module's operator to the Platform, which puts the
- * release images back).
+ * release images back). On RHOAI 3.7 and later a PlatformModule deploys the
+ * operator, and the tool cannot ask it to take the operator back.
  */
-export const REVERT_DASHBOARD_EXPLANATION =
-  "Reverting returns the dashboard operator to the Platform, which puts the release dashboard images back; the Dashboard Dev deployment ends. You can deploy it again afterwards.";
+export function revertDashboardExplanation(override: DashboardOverride | null | undefined): string {
+  const pm = override?.platformModule;
+  if (pm) {
+    return `Reverting removes the dashboard operator's opt-out; PlatformModule ${pm} then puts the release dashboard images back. When it does not take the operator back by itself, the revert stops and shows the oc annotate platformmodules.config.opendatahub.io commands to run, and nothing else starts.`;
+  }
+  return "Reverting returns the dashboard operator to the Platform, which puts the release dashboard images back; the Dashboard Dev deployment ends. You can deploy it again afterwards.";
+}
 
 /**
  * In an operator action's confirmation: a Dashboard Dev session opts the
@@ -67,7 +73,7 @@ export const REVERT_DASHBOARD_EXPLANATION =
  */
 export const DashboardSessionAlert: React.FC<{ override: DashboardOverride | null; children: string }> = ({ override, children }) => (
   <Alert variant="warning" isInline component="p" title="A Dashboard Dev session is active">
-    {dashboardOperatorLabel(override?.operatorName)} is opted out of Platform management ({describeDashboardSession(override)}). {children}{" "}{REVERT_DASHBOARD_EXPLANATION}
+    {dashboardOperatorLabel(override?.operatorName)} is opted out of {optedOutOf(override)} ({describeDashboardSession(override)}). {children}{" "}{revertDashboardExplanation(override)}
   </Alert>
 );
 
@@ -171,12 +177,12 @@ export function useOperatorActions(): {
           <Stack hasGutter>
             <StackItem>
               <Content component="p">
-                A Dashboard Dev session is active ({describeDashboardSession(override)}), so {dashboardOperatorLabel(override?.operatorName)} is opted out of Platform management.
+                A Dashboard Dev session is active ({describeDashboardSession(override)}), so {dashboardOperatorLabel(override?.operatorName)} is opted out of {optedOutOf(override)}.
                 The {action} would leave the dashboard on its Dashboard Dev builds while RHOAI moves on, so it did not start and nothing was changed.
               </Content>
             </StackItem>
             <StackItem>
-              <Content component="p">{REVERT_DASHBOARD_EXPLANATION}</Content>
+              <Content component="p">{revertDashboardExplanation(override)}</Content>
             </StackItem>
           </Stack>
         </ModalBody>

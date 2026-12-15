@@ -182,6 +182,9 @@ func HardResetOperators(c *kube.Client, dscUID string) ([]HardResetOperator, str
 		case strings.HasPrefix(op.Owner, "DataScienceCluster "):
 			refusals = append(refusals, fmt.Sprintf("%s %s: its operator %s is owned by the DataScienceCluster, so deleting the DSC would garbage-collect it while %s still needs it to remove its finalizer", cr.Kind.Kind, cr.Name, op.Ref(), cr.Name))
 			continue
+		case op.Detached && op.PlatformModuleClusterErr != nil:
+			refusals = append(refusals, fmt.Sprintf("%s %s: its operator %s has no owner, and the tool cannot tell whether this RHOAI version deploys module operators through PlatformModules (%v), which would not delete it when the module goes. Retry once API discovery answers", cr.Kind.Kind, cr.Name, op.Ref(), op.PlatformModuleClusterErr))
+			continue
 		case op.Detached && op.PlatformModuleCluster:
 			module := cr.Kind.Module()
 			set, remove := components.PlatformModuleReconcileCommands(module, kube.NowRFC3339())
