@@ -33,3 +33,12 @@ func SetRevertDashboardDevForTest(f func(*kube.Client) (string, error)) (restore
 	revertDashboardDev = f
 	return func() { revertDashboardDev = prev }
 }
+
+// SetHardResetOperatorsForTest replaces the hard reset's read of the module
+// operators and returns the function that puts it back.
+func SetHardResetOperatorsForTest(f func(*kube.Client, string) ([]HardResetOperator, string, error)) (restore func()) {
+	mustBeTest("SetHardResetOperatorsForTest")
+	prev := hardResetOperators
+	hardResetOperators = f
+	return func() { hardResetOperators = prev }
+}

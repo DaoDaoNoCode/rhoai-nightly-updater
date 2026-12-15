@@ -23,10 +23,16 @@ const fixturePlatformModulePath = "/apis/config.opendatahub.io/v1alpha2/platform
 // no request is left on it.
 func checkPlatformModuleRequests(t *testing.T, f *dashboardDevFixture, pairs int) {
 	t.Helper()
-	if len(f.platformModulePatches) != 2*pairs {
+	sets := 0
+	for _, patch := range f.platformModulePatches {
+		if patch["metadata"].(map[string]any)["annotations"].(map[string]any)[dashdev.ReconcileRequestedAnnotation] != nil {
+			sets++
+		}
+	}
+	if sets != pairs || len(f.platformModulePatches) < 2*pairs {
 		t.Fatalf("platformmodule patches = %v", f.platformModulePatches)
 	}
-	for i, patch := range f.platformModulePatches {
+	for i, patch := range f.platformModulePatches[:2*pairs] {
 		metadata, _ := patch["metadata"].(map[string]any)
 		if len(patch) != 1 || metadata["uid"] != fixturePlatformModuleUID || len(metadata) != 2 {
 			t.Fatalf("patch %d is not a metadata-only patch bound to the UID: %v", i, patch)
@@ -39,7 +45,7 @@ func checkPlatformModuleRequests(t *testing.T, f *dashboardDevFixture, pairs int
 	if _, left := f.platformModuleAnnotations[dashdev.ReconcileRequestedAnnotation]; left {
 		t.Fatal("the request annotation stays on the PlatformModule")
 	}
-	if n := countPaths(f.patchPaths, fixturePlatformModulePath); n != 2*pairs {
+	if n := countPaths(f.patchPaths, fixturePlatformModulePath); n != len(f.platformModulePatches) {
 		t.Fatalf("platformmodule patch paths = %v", f.patchPaths)
 	}
 	if len(f.platformPatches) != 0 {
@@ -119,6 +125,8 @@ func TestDashboardDevRedeployOnPlatformModuleClusterAsksOnce(t *testing.T) {
 			t.Fatalf("deploy=%+v err=%v", result, err)
 		}
 	}
+	// One request and its removal, then the second deploy's removal of a
+	// possible leftover (a no-op here).
 	checkPlatformModuleRequests(t, f, 1)
 }
 

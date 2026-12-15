@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
-	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
@@ -70,8 +69,8 @@ import (
 type HardResetOperator struct {
 	Module, Namespace, Name, UID string
 	// DashboardDevSession: the dashboard module's operator is detached on
-	// a PlatformModule cluster during a Dashboard Dev session, which the
-	// hard reset ends first (its Revert returns the operator to its
+	// a PlatformModule cluster (a Dashboard Dev session or opt-out), which
+	// the hard reset ends first (its Revert returns the operator to its
 	// PlatformModule); DashboardDevSessionLeft refuses when it is still so.
 	DashboardDevSession bool
 }
@@ -82,7 +81,7 @@ func DashboardDevSessionLeft(ops []HardResetOperator) string {
 	var out []string
 	for _, o := range ops {
 		if o.DashboardDevSession {
-			out = append(out, fmt.Sprintf("the %s module's operator %s/%s has no owner and a Dashboard Dev session; its PlatformModule does not delete it when the module goes, so the reset would wait for it until it timed out. Click Revert to default on the Dashboard Dev page, then retry", o.Module, o.Namespace, o.Name))
+			out = append(out, fmt.Sprintf("the %s module's operator %s/%s has no owner after the Dashboard Dev revert; its PlatformModule does not delete it when the module goes, so the reset would wait for it until it timed out. Click Revert to default on the Dashboard Dev page, then retry", o.Module, o.Namespace, o.Name))
 		}
 	}
 	return strings.Join(out, "; ")
@@ -224,13 +223,12 @@ func HardResetOperators(c *kube.Client, dscUID string) ([]HardResetOperator, str
 		if err := json.Unmarshal(body, &d); err != nil || d.Metadata.UID == "" {
 			return nil, "", fmt.Errorf("read Deployment %s: no uid", op.Ref())
 		}
-		// The dashboard's detached operator during a Dashboard Dev session:
-		// the reset ends the session first (DashboardDevSession).
+		// The dashboard's detached operator: the reset ends the Dashboard
+		// Dev override first (dashdev.Active reports any detached operator,
+		// with a session, a corrupt one, a legacy pause or none, and its
+		// Revert returns it to its PlatformModule), then reads again and
+		// refuses if it is still detached (DashboardDevSessionLeft).
 		session := op.Detached && op.PlatformModuleCluster
-		if session && !dashdev.LiveSession(d.Metadata.UID, d.Metadata.Annotations) {
-			refusals = append(refusals, detachedRefusal(cr, op))
-			continue
-		}
 		out = append(out, HardResetOperator{Module: cr.Kind.Module(), Namespace: op.Namespace, Name: op.Name, UID: d.Metadata.UID, DashboardDevSession: session})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Record() < out[j].Record() })

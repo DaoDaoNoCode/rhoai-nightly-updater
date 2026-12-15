@@ -91,6 +91,16 @@ type dashboardDevFixture struct {
 	// the opted-out operator only when asked to reconcile (its own
 	// annotation changes), not on the operator's change.
 	detachOnRequest bool
+	// platformModuleUID is the live PlatformModule's UID (default
+	// fixturePlatformModuleUID: another one is a recreated PlatformModule);
+	// platformModuleDeleting sets its deletionTimestamp.
+	platformModuleUID      string
+	platformModuleDeleting bool
+	// platformModulePatchStatus answers the real PlatformModule patches in
+	// order (0: applied); failPlatformModuleDryRun answers dry runs.
+	platformModulePatchStatus []int
+	failPlatformModuleDryRun  int
+	platformModuleDryRuns     int
 	// failGet answers a GET of these paths with the status.
 	failGet map[string]int
 	// releaseScalesToZero: the release the Platform applies has the
@@ -227,8 +237,18 @@ func (f *dashboardDevFixture) toPlatformModuleCluster() {
 
 // platformModuleObject is PlatformModule dashboard as the API returns it.
 func (f *dashboardDevFixture) platformModuleObject() map[string]any {
-	return map[string]any{"apiVersion": fixturePlatformModuleAPIVersion, "kind": "PlatformModule",
-		"metadata": map[string]any{"name": "dashboard", "uid": fixturePlatformModuleUID, "annotations": f.platformModuleAnnotations}}
+	meta := map[string]any{"name": "dashboard", "uid": f.livePlatformModuleUID(), "annotations": f.platformModuleAnnotations}
+	if f.platformModuleDeleting {
+		meta["deletionTimestamp"] = "2026-12-15T10:00:00Z"
+	}
+	return map[string]any{"apiVersion": fixturePlatformModuleAPIVersion, "kind": "PlatformModule", "metadata": meta}
+}
+
+func (f *dashboardDevFixture) livePlatformModuleUID() string {
+	if f.platformModuleUID != "" {
+		return f.platformModuleUID
+	}
+	return fixturePlatformModuleUID
 }
 
 // rollout is the operator restarting on its new template: it becomes ready
@@ -508,6 +528,16 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	var patch map[string]any
 	json.NewDecoder(r.Body).Decode(&patch)
+	if strings.Contains(r.URL.Path, "/platformmodules/") && r.URL.Query().Get("dryRun") == "All" {
+		// A dry run changes nothing: not a write.
+		f.platformModuleDryRuns++
+		if f.failPlatformModuleDryRun != 0 {
+			writeStatus(w, f.failPlatformModuleDryRun, http.StatusText(f.failPlatformModuleDryRun))
+			return
+		}
+		json.NewEncoder(w).Encode(f.platformModuleObject())
+		return
+	}
 	f.writes = append(f.writes, name)
 	f.patchPaths = append(f.patchPaths, r.URL.Path)
 	metadata, _ := patch["metadata"].(map[string]any)
@@ -547,11 +577,19 @@ func (f *dashboardDevFixture) serve(w http.ResponseWriter, r *http.Request) {
 			writeStatus(w, f.failPlatformModulePatch, http.StatusText(f.failPlatformModulePatch))
 			return
 		}
+		if len(f.platformModulePatchStatus) > 0 {
+			code := f.platformModulePatchStatus[0]
+			f.platformModulePatchStatus = f.platformModulePatchStatus[1:]
+			if code != 0 {
+				writeStatus(w, code, http.StatusText(code))
+				return
+			}
+		}
 		if !f.platformModule || r.URL.Path != "/apis/config.opendatahub.io/v1alpha2/platformmodules/dashboard" {
 			writeStatus(w, http.StatusNotFound, "NotFound")
 			return
 		}
-		if metadata["uid"] != nil && metadata["uid"] != fixturePlatformModuleUID {
+		if metadata["uid"] != nil && metadata["uid"] != f.livePlatformModuleUID() {
 			writeStatus(w, http.StatusUnprocessableEntity, "Invalid")
 			return
 		}

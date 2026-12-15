@@ -1,7 +1,6 @@
 package dashdev
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,12 +182,20 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 			if owner.Kind == components.PlatformModuleKind {
 				// The live PlatformModule (its UID binds the request),
 				// read before the first change here.
-				live, _, why, err := livePlatformModule(c, owner)
-				if err != nil {
+				live, deleting, why, err := livePlatformModule(c, operator)
+				switch {
+				case err != nil && forbidden(err):
+					byHand := reconcileCommands(owner, kube.NowRFC3339())
+					if optedOut(operator) {
+						byHand = optOutCommand(operator) + ", then " + byHand
+					}
+					return fail(platformModuleForbidden+" "+before+" A cluster-admin can return "+name+" by hand: "+byHand+".", kube.ErrorCodeFromK8sErr(err))
+				case err != nil:
 					return fail("Cannot read "+owner.String()+": "+err.Error()+". "+before+" Retry Revert to default.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
-				}
-				if live == nil {
+				case live == nil:
 					return fail(why+", so the tool cannot ask it to take "+name+" back. "+before+" Retry Revert to default once it exists.", "prerequisites")
+				case deleting:
+					return fail(live.String()+" is being deleted (the dashboard module removed, or RHOAI uninstalled), so it would not take "+name+" back. "+before+" Revert to default again checks once it is gone or recreated.", "prerequisites")
 				}
 				owner = live
 			}
@@ -236,7 +243,15 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 					who = owner.String()
 				}
 				if err := requestOwnerReconcile(c, owner, at); err != nil {
-					return fail(fmt.Sprintf("Removed the opt-out from %s, but could not ask %s to reconcile: %v. The tool does not restore the values itself. Ask %s by hand: %s. The session stays until Revert to default sees the release.", name, owner, err, who, reconcileCommands(owner, at)), kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
+					removed, perm := "", ""
+					if !kube.WriteRefused(err) {
+						// It may have been applied: not left behind.
+						removed = "; " + removeOwnerRequest(c, owner)
+					}
+					if forbidden(err) && owner.Kind == components.PlatformModuleKind {
+						perm = " " + platformModuleForbidden
+					}
+					return fail(fmt.Sprintf("Removed the opt-out from %s, but could not ask %s to reconcile: %v%s.%s The tool does not restore the values itself. Ask %s by hand: %s. The session stays until Revert to default sees the release.", name, owner, err, removed, perm, who, reconcileCommands(owner, at)), kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
 				}
 				logs = append(logs, fmt.Sprintf("%s: set %s=%s.", owner, ReconcileRequestedAnnotation, at))
 				if err := observe(c, owner.String()+" restoring "+name, func(c *kube.Client) (bool, string, error) {
@@ -244,10 +259,7 @@ func revertOperatorTo(c *kube.Client, target Target, needReady bool) *types.Oper
 				}); err != nil {
 					// The request is not left on the owner (best effort);
 					// the next Revert sets it again.
-					removed := "removed the request annotation from " + owner.String()
-					if rerr := requestOwnerReconcile(c.WithContext(context.WithoutCancel(c.Context())), owner, nil); rerr != nil {
-						removed = fmt.Sprintf("could not remove the request annotation from %s (%v); remove it with %s", owner, rerr, reconcileRemoveCommand(owner))
-					}
+					removed := removeOwnerRequest(c, owner)
 					return fail(kube.SentenceStart(err.Error())+"; "+removed+". The session stays; Revert to default again asks "+who+" once more.", "not_ready")
 				}
 				logs = append(logs, owner.String()+" owns "+name+" again; "+back("it and the dashboard"))

@@ -361,11 +361,12 @@ func TestHardResetOperatorsDetachedOperator(t *testing.T) {
 	}
 }
 
-// On RHOAI 3.7 the dashboard's operator during a Dashboard Dev session is
-// detached too, but the hard reset ends that session first (Revert asks
-// PlatformModule dashboard to take it back), so the check before the
-// revert does not refuse it: it is marked, and the reset refuses only when
-// it is still detached after the revert.
+// On RHOAI 3.7 the dashboard's operator during a Dashboard Dev session (or
+// opted out by hand) is detached too, but the hard reset ends that first
+// (Revert asks PlatformModule dashboard to take it back, as dashdev.Active
+// reports any detached operator), so the check before the revert does not
+// refuse it: it is marked, and the reset refuses only when it is still
+// detached after the revert.
 func TestHardResetOperatorsDashboardDevSessionOnPlatformModuleCluster(t *testing.T) {
 	for _, session := range []bool{false, true} {
 		t.Run(map[bool]string{false: "manual opt-out", true: "session"}[session], func(t *testing.T) {
@@ -392,16 +393,10 @@ func TestHardResetOperatorsDashboardDevSessionOnPlatformModuleCluster(t *testing
 			f.obj(componentsV1+o.Plural, map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "default-dashboard", "ownerReferences": []any{map[string]any{"apiVersion": "datasciencecluster.opendatahub.io/v2", "kind": "DataScienceCluster", "name": "default-dsc", "uid": "dsc-uid", "controller": true}}}}}})
 			f.obj("/apis/apps/v1/namespaces/"+liveAppsNS+"/deployments/"+o.Deployment, map[string]any{"metadata": map[string]any{"name": o.Deployment, "uid": "dashboard-op-uid", "annotations": ann}})
 			ops, refusal, err := dsc.HardResetOperators(c, "dsc-uid")
-			if !session {
-				if err != nil || len(ops) != 0 || !strings.Contains(refusal, "has no owner") {
-					t.Fatalf("ops=%+v refusal=%q err=%v", ops, refusal, err)
-				}
-				return
-			}
 			if err != nil || refusal != "" || len(ops) != 1 || !ops[0].DashboardDevSession {
 				t.Fatalf("ops=%+v refusal=%q err=%v", ops, refusal, err)
 			}
-			if left := dsc.DashboardDevSessionLeft(ops); !strings.Contains(left, "has no owner") {
+			if left := dsc.DashboardDevSessionLeft(ops); !strings.Contains(left, "has no owner after the Dashboard Dev revert") {
 				t.Fatalf("left=%q", left)
 			}
 			assertWrites(t, f)

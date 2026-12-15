@@ -609,7 +609,7 @@ func dashboardOverrideFromOperator(operator *Deployment, releaseNow string, targ
 		o.StaleReasons = dashboardStaleReasons(session, releaseNow)
 		o.Stale = len(o.StaleReasons) > 0
 		o.OperatorBuild = OperatorBuildInstalled
-		if session.Owner != nil {
+		if session.Owner != nil && session.Owner.isPlatform() {
 			o.Platform = session.Owner.Name
 		}
 		for _, b := range session.Bindings {

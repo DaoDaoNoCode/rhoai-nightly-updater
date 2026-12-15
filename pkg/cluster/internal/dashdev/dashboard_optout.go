@@ -74,6 +74,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -328,37 +330,74 @@ func requestOwnerReconcile(c *kube.Client, owner *dashboardDevOwner, value any) 
 	return requestPlatformReconcile(c, owner, value)
 }
 
-// livePlatformModule is the PlatformModule owner names (platformModuleOwner,
-// or a recorded owner), read with c's token (the user's on a change): at
-// the version of owner's apiVersion when it has one, else at the served
-// version (API discovery). It returns the live object's apiVersion, name
-// and UID; nil and why when it does not exist (or is not served).
-func livePlatformModule(c *kube.Client, owner *dashboardDevOwner) (live *dashboardDevOwner, deleting bool, why string, err error) {
-	_, version, _ := strings.Cut(owner.APIVersion, "/")
-	if version == "" {
-		if version, err = rhoai.PlatformModuleVersion(c); err != nil {
-			return nil, false, "", err
-		}
-		if version == "" {
-			return nil, false, "API discovery serves no " + rhoai.PlatformModuleResource + " in " + rhoai.PlatformGroup, nil
-		}
+// livePlatformModule is the operator's PlatformModule (platformModuleName: the
+// operator's controller when that is a PlatformModule, else the one named
+// after the module), read with c's token (the user's on a change) at the
+// version API discovery serves platformmodules at, whatever version an
+// owner reference or a session recorded (an RHOAI update may stop serving
+// it). It returns the live object's apiVersion, name and UID; nil and why
+// when it does not exist, is not served, or name cannot be one.
+func livePlatformModule(c *kube.Client, operator *Deployment) (live *dashboardDevOwner, deleting bool, why string, err error) {
+	owner := dashboardDevOwner{Kind: components.PlatformModuleKind, Name: platformModuleName(operator)}
+	name, what := owner.Name, owner.String()
+	if len(name) > 253 || !components.DNS1123Subdomain.MatchString(name) {
+		return nil, false, strconv.Quote(name) + " is not a valid PlatformModule name", nil
 	}
-	body, found, err := c.GetOptional(fmt.Sprintf(rhoai.PlatformModuleListFmt, version) + "/" + owner.Name)
+	version, err := rhoai.PlatformModuleVersion(c)
 	if err != nil {
-		return nil, false, "", fmt.Errorf("read %s: %w", owner, err)
+		return nil, false, "", err
+	}
+	if version == "" {
+		return nil, false, "API discovery serves no " + rhoai.PlatformModuleResource + " in " + rhoai.PlatformGroup, nil
+	}
+	body, found, err := c.GetOptional(fmt.Sprintf(rhoai.PlatformModuleListFmt, version) + "/" + name)
+	if err != nil {
+		return nil, false, "", fmt.Errorf("read %s: %w", what, err)
 	}
 	if !found {
-		return nil, false, owner.String() + " does not exist", nil
+		return nil, false, what + " does not exist", nil
 	}
 	var pm platformObject
 	if err := json.Unmarshal(body, &pm); err != nil {
-		return nil, false, "", fmt.Errorf("parse %s: %w", owner, err)
+		return nil, false, "", fmt.Errorf("parse %s: %w", what, err)
 	}
 	if pm.Metadata.UID == "" {
-		return nil, false, "", fmt.Errorf("parse %s: no metadata.uid", owner)
+		return nil, false, "", fmt.Errorf("parse %s: no metadata.uid", what)
 	}
 	return &dashboardDevOwner{APIVersion: rhoai.PlatformGroup + "/" + version, Kind: components.PlatformModuleKind, Name: pm.Metadata.Name, UID: pm.Metadata.UID},
 		pm.Metadata.DeletionTimestamp != "", "", nil
+}
+
+// forbidden reports a 403: the user lacks the permission, so a retry
+// cannot help.
+func forbidden(err error) bool { return kube.IsK8sError(err, http.StatusForbidden) }
+
+// platformModuleForbidden says that the user lacks the PlatformModule
+// permissions Dashboard Dev needs on RHOAI 3.7 and later.
+const platformModuleForbidden = "Your user may not read or patch PlatformModules: Dashboard Dev on this RHOAI version needs get and patch on platformmodules." + rhoai.PlatformGroup + ", which cluster-admins have."
+
+// dryRunPlatformModuleRequest sends requestPlatformModuleReconcile's patch
+// as a server-side dry run (dryRun=All): it checks the permission and the
+// UID precondition and changes nothing.
+func dryRunPlatformModuleRequest(c *kube.Client, owner *dashboardDevOwner, value any) error {
+	_, version, _ := strings.Cut(owner.APIVersion, "/")
+	data, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"uid": owner.UID, "annotations": map[string]any{ReconcileRequestedAnnotation: value}},
+	})
+	if err != nil {
+		return err
+	}
+	_, _, err = c.Do(http.MethodPatch, fmt.Sprintf(rhoai.PlatformModuleListFmt, version)+"/"+owner.Name, "application/merge-patch+json", data, url.Values{"dryRun": {"All"}})
+	return err
+}
+
+// removeOwnerRequest removes the reconcile request from owner, best effort
+// (also after the caller's context ended), and says what happened.
+func removeOwnerRequest(c *kube.Client, owner *dashboardDevOwner) string {
+	if err := requestOwnerReconcile(c.WithContext(context.WithoutCancel(c.Context())), owner, nil); err != nil {
+		return fmt.Sprintf("could not remove the request annotation from %s (%v); remove it with %s", owner, err, reconcileRemoveCommand(owner))
+	}
+	return "removed the request annotation from " + owner.String()
 }
 
 // removePlatformModuleRequest removes the reconcile request from the
@@ -366,9 +405,9 @@ func livePlatformModule(c *kube.Client, owner *dashboardDevOwner) (live *dashboa
 // ended), and says what happened.
 func removePlatformModuleRequest(c *kube.Client, owner *dashboardDevOwner) string {
 	if err := requestPlatformModuleReconcile(c.WithContext(context.WithoutCancel(c.Context())), owner, nil); err != nil {
-		return fmt.Sprintf("could not remove the request annotation from %s (%v); remove it with %s.", owner, err, reconcileRemoveCommand(owner))
+		return fmt.Sprintf("could not remove the request annotation from %s (%v); remove it with %s", owner, err, reconcileRemoveCommand(owner))
 	}
-	return "removed the request annotation from " + owner.String() + "."
+	return "removed the request annotation from " + owner.String()
 }
 
 // reconcileRemoveCommand is the manual removal of the reconcile request.
@@ -809,8 +848,8 @@ func deployRefusal(operator *Deployment, release string, target Target) string {
 		}
 		return ""
 	}
-	if pm && (session.Owner == nil || !session.Owner.isPlatformModule()) {
-		return "The Dashboard Dev session on " + opName + " was started when " + kube.NonEmpty(sessionOwnerText(session), "another owner") + " applied the operator, and this RHOAI version deploys it through " + returnTo + ". Click Revert to default, then deploy again."
+	if pm && !session.Owner.isPlatformModule() { // Owner is set: a legacy pause is refused above
+		return "The Dashboard Dev session on " + opName + " was started when " + session.Owner.String() + " applied the operator, and this RHOAI version deploys it through " + returnTo + ". Click Revert to default, then deploy again."
 	}
 	if session.ReleaseVersion == "" {
 		return "The session does not record the RHOAI release it started on, so an update since cannot be ruled out. Click Revert to default, then deploy again."
@@ -819,14 +858,6 @@ func deployRefusal(operator *Deployment, release string, target Target) string {
 		return kube.SentenceStart(strings.Join(reasons, "; ")) + " since the session started. Click Revert to default to apply the new release, then deploy again."
 	}
 	return ""
-}
-
-// sessionOwnerText names the owner a session recorded, "" when none.
-func sessionOwnerText(session *dashboardDevSession) string {
-	if session.Owner == nil {
-		return ""
-	}
-	return session.Owner.String()
 }
 
 // DeployMain deploys the latest main build of the given flavor ("" means
@@ -906,15 +937,21 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	pmCluster, _ := platformModuleCluster(target) // unknown: refused above
 	pmName := ""
 	if pmCluster {
-		pmName = owner.Name
-		live, deleting, why, err := livePlatformModule(c, owner)
+		// The PlatformModule by name (its controller, else the module's)
+		// at the served version; its UID must be the recorded owner's.
+		pmName = platformModuleName(operator)
+		live, deleting, why, err := livePlatformModule(c, operator)
 		switch {
+		case err != nil && forbidden(err):
+			return fail(platformModuleForbidden+" No changes were made.", kube.ErrorCodeFromK8sErr(err))
 		case err != nil:
-			return fail("Cannot read "+owner.String()+", which owns "+opName+": "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
-		case live == nil || live.UID != owner.UID:
-			return fail(kube.NonEmpty(why, owner.String()+" (uid "+owner.UID+"), which owns "+opName+", does not exist")+". No changes were made.", "prerequisites")
+			return fail("Cannot read "+components.PlatformModuleKind+" "+pmName+", which deploys "+opName+": "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
+		case live == nil:
+			return fail(why+". No changes were made.", "prerequisites")
+		case live.UID != owner.UID:
+			return fail(owner.String()+" (uid "+owner.UID+"), which owns "+opName+", was replaced: the live one has uid "+live.UID+". No changes were made.", "prerequisites")
 		case deleting:
-			return fail(owner.String()+" is being deleted (the dashboard module removed, or RHOAI uninstalled); it does not delete an opted-out "+opName+". No changes were made.", "prerequisites")
+			return fail(live.String()+" is being deleted (the dashboard module removed, or RHOAI uninstalled); it does not delete an opted-out "+opName+". No changes were made.", "prerequisites")
 		}
 		owner = live
 	} else {
@@ -1113,6 +1150,16 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	// Dashboard-owned workload (it carries the flow's record): the operator
 	// skips such a workload, so it would never run the build. Revert
 	// restores it too.
+	// The PlatformModule request below, as a dry run before the first
+	// write: a user who may not patch PlatformModules is refused here.
+	if pmCluster && controllerOwner(operator) != nil {
+		if err := dryRunPlatformModuleRequest(c, owner, now); err != nil {
+			if forbidden(err) {
+				return fail(platformModuleForbidden+" No changes were made.", kube.ErrorCodeFromK8sErr(err))
+			}
+			return fail("Cannot ask "+owner.String()+" to reconcile (a dry run of the request failed: "+err.Error()+"). No changes were made.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
+		}
+	}
 	restored, _, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, operator, false)
 	if len(failures) > 0 {
 		return fail(strings.TrimSuffix("Cannot restore the opendatahub.io/managed value that this tool's PR flow set on "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+". "+changedBefore(opName, restored, false), " "), "prerequisites")
@@ -1158,19 +1205,30 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	requested, requestNote := false, ""
 	if pmCluster && controllerOwner(operator) != nil {
 		if err := requestPlatformModuleReconcile(c, owner, now); err != nil {
-			removed := ""
-			if mayHaveApplied(err) {
-				removed = " " + removePlatformModuleRequest(c, owner)
+			removed, perm := "", ""
+			if !kube.WriteRefused(err) {
+				// It may have been applied: not left behind.
+				removed = "; " + removePlatformModuleRequest(c, owner)
 			}
-			return fail(fmt.Sprintf("Opted %s out of %s, but could not ask %s to reconcile: %v.%s No images were changed. Click Revert to default to remove the opt-out.", opName, optedOutOf(pmName), owner, err, removed), kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
+			if forbidden(err) {
+				perm = " " + platformModuleForbidden
+			}
+			return fail(fmt.Sprintf("Opted %s out of %s, but could not ask %s to reconcile: %v%s.%s No images were changed. Click Revert to default to remove the opt-out.", opName, optedOutOf(pmName), owner, err, removed, perm), kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
 		}
 		requested = true
 		logs = append(logs, fmt.Sprintf("%s: set %s=%s.", owner, ReconcileRequestedAnnotation, now))
+	} else if pmCluster {
+		// Already detached (a deploy during a session): a request an
+		// earlier deploy could not remove goes now (removing an absent
+		// annotation changes nothing, so it starts no reconcile).
+		if err := requestPlatformModuleReconcile(c, owner, nil); err != nil {
+			logs = append(logs, fmt.Sprintf("%s: could not check for a leftover %s (%v); remove it with %s.", owner, ReconcileRequestedAnnotation, err, reconcileRemoveCommand(owner)))
+		}
 	}
 	if err := detachedFromOwner(c, operator, owner); err != nil {
 		removed := ""
 		if requested {
-			removed = " " + kube.SentenceStart(removePlatformModuleRequest(c, owner))
+			removed = " " + kube.SentenceStart(removePlatformModuleRequest(c, owner)) + "."
 		}
 		return fail(err.Error()+"."+removed+" No images were changed. Click Revert to default to remove the opt-out.", "prerequisites")
 	}
@@ -1185,7 +1243,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	// 3. The values: existing env entries only, and the operator's image.
 	before := dashboardOperatorEnv(operator)
 	if err := patchOperatorEnv(c, operator, operatorChange{Env: envTargets, Before: before, Image: setImage, BeforeImage: operatorContainerImage(operator)}); err != nil {
-		message := fmt.Sprintf("Could not set the images on %s: %s. Retry the deploy to finish, or Revert to default.", opName, err.Error())
+		message := fmt.Sprintf("Could not set the images on %s: %s. Retry the deploy to finish, or Revert to default.", opName, err.Error()) + requestNote
 		record.Activity(c, types.ActivityEntry{Timestamp: now, User: user, Action: "deploy-dashboard-" + mode, Detail: message, Success: false})
 		return fail(message, "partial_failure")
 	}

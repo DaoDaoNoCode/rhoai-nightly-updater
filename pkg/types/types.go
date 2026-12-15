@@ -1181,7 +1181,8 @@ type DashboardOverride struct {
 	Detached bool `json:"detached"`
 	// OperatorBuild is "installed" or "build" (the operator runs the session's
 	// build, OperatorImage) during a session. Platform names the Platform the
-	// session recorded as the operator's owner.
+	// session recorded as the operator's owner (before RHOAI 3.7; on 3.7
+	// and later PlatformModule names the owner and Platform is empty).
 	OperatorBuild string `json:"operatorBuild,omitempty"`
 	OperatorImage string `json:"operatorImage,omitempty"`
 	Platform      string `json:"platform,omitempty"`

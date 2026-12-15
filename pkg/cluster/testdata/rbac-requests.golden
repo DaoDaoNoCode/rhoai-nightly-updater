@@ -360,7 +360,7 @@
 3 get batch/jobs ns=x name=*
 1 get batch/jobs ns=x name=x
 1 get components.platform.opendatahub.io/* ns= name=*
-2 get config.opendatahub.io/platformmodules ns= name=*
+1 get config.opendatahub.io/platformmodules ns= name=*
 1 get config.opendatahub.io/platforms ns= name=default
 1 get config.openshift.io/clusterversions ns= name=version
 1 get config.openshift.io/consoles ns= name=cluster
@@ -582,7 +582,7 @@
 12 patch apps/deployments ns=redhat-ai-gateway-infra name=postgres
 3 patch apps/deployments ns=seaweedfs name=seaweedfs
 3 patch components.platform.opendatahub.io/* ns= name=*
-1 patch config.opendatahub.io/platformmodules ns= name=*
+2 patch config.opendatahub.io/platformmodules ns= name=*
 1 patch config.opendatahub.io/platforms ns= name=*
 234 patch datasciencecluster.opendatahub.io/datascienceclusters ns= name=*
 47 patch datasciencepipelinesapplications.opendatahub.io/datasciencepipelinesapplications ns=* name=dspa
