@@ -754,6 +754,17 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Fixed
 
+- **Clusters installed by Jenkins or ods-ci, whose RHOAI Subscription is not
+  named rhods-operator, showed "No Subscription", and Update created a second
+  Subscription next to theirs.** The tool now finds RHOAI's Subscription in
+  `redhat-ods-operator` by its package (`spec.name: rhods-operator`), shows
+  its real name, and Update, Install a different build, Re-deploy and their
+  restore delete and create it again under that same name. A fresh install
+  still creates `rhods-operator`. With two or more Subscriptions of the
+  package, the Status page and Diagnostics name them, and those operations
+  refuse before any change until one is deleted. The gitops profile still
+  reads and writes only `rhods-operator`. The ServiceAccount reads the
+  Subscriptions through its existing `list`; no permission was added.
 - **On RHOAI 3.7 nightlies, Update, Install a different build and Re-deploy
   were refused ("cannot check for a Dashboard Dev session"), and Dashboard
   Dev, the module causes and the hard reset could not find the module
