@@ -59,18 +59,20 @@ function joinNames(names: string[]): string {
 export function subscriptionConflictReason(status: StatusResponse | null): string | null {
   const names = status?.subscription.conflicting ?? [];
   if (names.length < 2) return null;
-  return `Subscriptions ${joinNames(names)} both have RHOAI's package, so the tool cannot tell which one is RHOAI's. Delete the one you do not use first.`;
+  return `Subscriptions ${joinNames(names)} have RHOAI's package, so the tool cannot tell which one is RHOAI's. Keep one and delete the others first.`;
 }
 
 /**
- * The gitops profile only: a Subscription of RHOAI's package under another name
- * than rhods-operator, which the profile neither reads nor writes
- * (subscription.outsideProfile). null otherwise.
+ * The gitops profile only: other Subscriptions than rhods-operator that own
+ * RHOAI's InstallPlans (subscription.outsideProfile). OLM makes every
+ * Subscription of the namespace an owner, so their package is not known; the
+ * profile cannot read them, and its Update refuses while they own them.
+ * null otherwise.
  */
 export function subscriptionOutsideProfileReason(status: StatusResponse | null): string | null {
   const names = status?.subscription.outsideProfile ?? [];
   if (names.length === 0) return null;
-  return `Subscription ${joinNames(names)} installs RHOAI; the gitops profile manages only rhods-operator.`;
+  return `RHOAI's InstallPlans are also owned by Subscription ${joinNames(names)}, which the gitops profile cannot read; Update refuses while they are.`;
 }
 
 export function operatorInstalled(status: StatusResponse | null): boolean {

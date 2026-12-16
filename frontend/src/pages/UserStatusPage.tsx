@@ -151,9 +151,11 @@ const DSCCard: React.FC<{ dsc: ClusterSummary["dsc"] }> = ({ dsc }) => {
 export const UserStatusPage: React.FC = () => {
   const { summary, loading, error, lastRefreshed, refresh } = useSummary();
   useEffect(() => {
-    document.title = summary?.rhoai.installed
-      ? `${summary.rhoai.version || "RHOAI"} (${summary.rhoai.phase || "unknown"}) · RHOAI Nightly Updater`
-      : "RHOAI Nightly Updater";
+    document.title = summary?.rhoai.severalSubscriptions
+      ? "RHOAI (several Subscriptions) · RHOAI Nightly Updater"
+      : summary?.rhoai.installed
+        ? `${summary.rhoai.version || "RHOAI"} (${summary.rhoai.phase || "unknown"}) · RHOAI Nightly Updater`
+        : "RHOAI Nightly Updater";
   }, [summary]);
 
   return (

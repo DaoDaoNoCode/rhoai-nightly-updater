@@ -137,9 +137,9 @@ export interface SubscriptionInfo {
    */
   conflicting?: string[];
   /**
-   * The gitops profile only: Subscriptions of RHOAI's package under another
-   * name than rhods-operator, named by their InstallPlans. The profile does not
-   * read them, and its Update refuses while they exist.
+   * The gitops profile only: other Subscriptions than rhods-operator that own
+   * RHOAI's InstallPlans (their package is not known). The profile cannot read
+   * them, and its Update refuses while they own them.
    */
   outsideProfile?: string[];
 }
@@ -452,7 +452,7 @@ export interface SummaryBuild {
  * SummaryNightly.Problem): "" known (or not a nightly install),
  * "catalog_unreadable", "lookup_failed", "no_stream" (a custom catalog image).
  */
-export type NightlyProblem = "" | "catalog_unreadable" | "lookup_failed" | "no_stream";
+export type NightlyProblem = "" | "catalog_unreadable" | "lookup_failed" | "no_stream" | "subscription_unknown";
 
 /**
  * GET /api/summary: the short read-only cluster summary every signed-in

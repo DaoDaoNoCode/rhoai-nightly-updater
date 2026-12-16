@@ -51,7 +51,7 @@ import { isSessionExpired } from "../services/api";
 import { useClusterStatus, useOperation } from "../state/AppState";
 import { useClusterBusyHandler, useDashboardOverride, useGitOpsProfile, useMutationBlocker, useProfile, useVersion } from "../state/AppInfo";
 import { GITOPS_PROFILE_UNMANAGED_CATALOG, gitOpsPolicyProblem } from "../profile";
-import { STEP_SETS } from "../operationSteps";
+import { STEP_SETS, withSubscriptionName } from "../operationSteps";
 import { argoTrackingGroups, catalogManaged, gitOpsOperatorReason, operatorGitOpsApp, operatorManaged } from "../gitops";
 import { ArgoCDLeftOverNote, GitOpsNotice, GitOpsProfileNotice } from "../components/GitOpsNotice";
 
@@ -512,7 +512,7 @@ export const StatusPage: React.FC = () => {
               </Content>
             </StackItem>
             <StackItem>
-              <StepsPreview steps={REFRESH_PLAN} idPrefix="refresh-step" />
+              <StepsPreview steps={withSubscriptionName(REFRESH_PLAN, status?.subscription.name)} idPrefix="refresh-step" />
             </StackItem>
           </Stack>
         </ModalBody>

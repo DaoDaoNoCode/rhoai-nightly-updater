@@ -105,7 +105,7 @@ describe("InstalledBuildCard", () => {
     expect(screen.getByText("Several Subscriptions")).toBeInTheDocument();
     expect(screen.queryByText("No Subscription")).not.toBeInTheDocument();
     expect(screen.getByText("Several Subscriptions have RHOAI's package")).toBeInTheDocument();
-    expect(screen.getByText(/Subscriptions rhoai-operator-dev and rhods-operator both have RHOAI's package/)).toBeInTheDocument();
+    expect(screen.getByText(/Subscriptions rhoai-operator-dev and rhods-operator have RHOAI's package/)).toBeInTheDocument();
     expect(screen.getByText(/Update, Install a different build and Re-deploy delete and recreate that Subscription/)).toBeInTheDocument();
     // Neither Subscription's source counts, so the card offers the newest nightly, disabled.
     expect(screen.getByRole("button", { name: /^Switch to latest nightly/ })).toHaveAttribute("aria-disabled", "true");
@@ -118,9 +118,9 @@ describe("InstalledBuildCard", () => {
       nightly: undefined,
     });
     await renderCard(s, { latest: { tag: "rhoai-3.6", image: "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6@sha256:" + "c".repeat(64) } });
-    expect(screen.getByText("Subscription not managed here")).toBeInTheDocument();
+    expect(screen.getByText("Another Subscription")).toBeInTheDocument();
     expect(screen.queryByText("No Subscription")).not.toBeInTheDocument();
-    expect(screen.getByText(/Subscription rhoai-operator-dev installs RHOAI; the gitops profile manages only rhods-operator/)).toBeInTheDocument();
+    expect(screen.getByText(/RHOAI's InstallPlans are also owned by Subscription rhoai-operator-dev, which the gitops profile cannot read/)).toBeInTheDocument();
     expect(screen.queryByText(/Update or Reinstall recreates the Subscription/)).not.toBeInTheDocument();
   });
 

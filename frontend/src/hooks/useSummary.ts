@@ -94,6 +94,8 @@ export function nightlyProblemText(problem: NightlyProblem): string | null {
       return "Could not check for a newer build.";
     case "no_stream":
       return "A custom catalog image: there is no stream to compare with.";
+    case "subscription_unknown":
+      return "Several Subscriptions have RHOAI's package, so which build is installed is not known.";
     default:
       return null;
   }

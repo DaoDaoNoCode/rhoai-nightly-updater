@@ -136,7 +136,7 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
   if (!installed) verdict = <StatusLabel status="neutral">Not installed</StatusLabel>;
   else if (csv.phase === "Failed") verdict = <StatusLabel status="danger">Operator failed</StatusLabel>;
   else if (conflictReason) verdict = <StatusLabel status="danger">Several Subscriptions</StatusLabel>;
-  else if (outsideReason) verdict = <StatusLabel status="warning">Subscription not managed here</StatusLabel>;
+  else if (outsideReason) verdict = <StatusLabel status="warning">Another Subscription</StatusLabel>;
   else if (subscriptionMissing) verdict = <StatusLabel status="warning">No Subscription</StatusLabel>;
   else if (!onNightly) verdict = <TagLabel color="purple">Stable release</TagLabel>;
   else if (gitOpsApp && gitOpsState === "updating") verdict = <StatusLabel status="progress" icon={<Spinner size="sm" aria-hidden="true" />}>Catalog updating</StatusLabel>;
@@ -423,9 +423,10 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
           )}
           {outsideReason && (
             <StackItem>
-              <Alert variant="warning" isInline component="p" title="RHOAI's Subscription is not managed here" actionLinks={<OpenDiagnosticsLink />}>
-                {outsideReason} The gitops profile reads and writes only that name, so Update is off: define RHOAI&apos;s
-                Subscription in Git as rhods-operator, or use the full profile, which finds it under any name.
+              <Alert variant="warning" isInline component="p" title="Another Subscription owns RHOAI's InstallPlans" actionLinks={<OpenDiagnosticsLink />}>
+                {outsideReason} The gitops profile reads and writes only Subscription rhods-operator. Check them: if one
+                is RHOAI&apos;s Subscription, define it in Git as rhods-operator (or remove it where it is managed), or use the
+                full profile, which finds RHOAI&apos;s Subscription by its package under any name.
               </Alert>
             </StackItem>
           )}
