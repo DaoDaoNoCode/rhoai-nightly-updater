@@ -760,7 +760,8 @@ install shows "deployment is out of date" until it is redeployed.
   `redhat-ods-operator` by its package (`spec.name: rhods-operator`), shows
   its real name, and Update, Install a different build, Re-deploy and their
   restore delete and create it again under that same name, also after a
-  crash between the two (the record keeps the name). A fresh install still
+  crash between the two (the record keeps the name while the operation is
+  unfinished; an unreadable record refuses). A fresh install still
   creates `rhods-operator`. With two or more Subscriptions of the package
   the tool cannot tell which one is RHOAI's: the Status page, Diagnostics
   and recipes say so, and those operations refuse before any change until
