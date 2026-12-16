@@ -491,7 +491,7 @@ func checkRHOAI(c *kube.Client, s *State) (Check, error) {
 	installed := csv.Name != ""
 	switch {
 	case sub.Problem() != "":
-		return Check{Blocked: sub.Problem(), Fix: fixAt(types.RecipeFixOperatorHalfInstalled, pageStatus)}, nil
+		return Check{Blocked: sub.Problem(), Fix: fixAt(types.RecipeFixSeveralSubscriptions, pageStatus)}, nil
 	case !sub.Found && !installed:
 		// Not installed: install.
 	case csv.Phase == "Succeeded" && sub.Found:

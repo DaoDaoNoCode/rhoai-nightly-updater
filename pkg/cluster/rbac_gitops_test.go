@@ -386,13 +386,17 @@ func (pg *profileGraph) roots() []string {
 // gitOpsReach is what the gitops profile reaches: api.Register is replaced
 // by the handlers of api.gitOpsRoutes, api.StartMaaSPruneJob returns at
 // once in that profile (TestMaaSPruneJob_RunsAtStartAndEveryInterval), and
-// RHOAI's Subscription is read by its name there, never listed
-// (rhoai.Subscriptions).
+// RHOAI's Subscription is read by its name there, never listed: its entry
+// points mark their client (kube.Client.InGitOpsProfile), and
+// rhoai.Subscriptions, the list's only caller, reads by name for it.
 func (pg *profileGraph) gitOpsReach() map[string]bool {
 	return pg.graph.reach(append(pg.roots(), "var "+apiPkg+".gitOpsRoutes"), map[string]bool{apiPkg + ".Register": true, apiPkg + ".StartMaaSPruneJob": true,
-		// rhoai.Subscriptions calls SubscriptionByInstallName instead in that
-		// profile (TestSubscriptions_GitOpsProfileReadsByName).
-		rhoaiPkg + ".SubscriptionsByPackage": true})
+		// Its only caller, rhoai.Subscriptions, calls
+		// SubscriptionByInstallName instead for a client of the gitops
+		// profile's entry points (kube.Client.InGitOpsProfile;
+		// TestSubscriptionsByPackageHasOneCaller,
+		// TestGitOpsEntryPointsNeverListSubscriptions).
+		rhoaiPkg + ".subscriptionsByPackage": true})
 }
 
 // fullReach is what the full profile reaches.
@@ -686,5 +690,23 @@ func TestGitOpsProfileReachesNoCatalogWrite(t *testing.T) {
 		case r.Resource == "installplans" && r.Verb == "create":
 			t.Errorf("the gitops profile reaches %s (%s)", r.key(), r.Site)
 		}
+	}
+}
+
+// The gitops reach leaves out rhoai.subscriptionsByPackage (gitOpsReach):
+// that holds only while rhoai.Subscriptions, which reads by name for a
+// client of the gitops profile, is the only function that names it. A new
+// caller would list Subscriptions in the gitops profile, whose RBAC does not
+// grant it.
+func TestSubscriptionsByPackageHasOneCaller(t *testing.T) {
+	pg := loadProfileGraph(t)
+	var callers []string
+	for from, tos := range pg.graph {
+		if tos[rhoaiPkg+".subscriptionsByPackage"] && from != rhoaiPkg+".subscriptionsByPackage" {
+			callers = append(callers, from)
+		}
+	}
+	if len(callers) != 1 || callers[0] != rhoaiPkg+".Subscriptions" {
+		t.Fatalf("rhoai.subscriptionsByPackage is named by %v; only rhoai.Subscriptions may call it", callers)
 	}
 }

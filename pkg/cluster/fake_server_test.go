@@ -266,8 +266,10 @@ func (a fakeAddr) String() string { return string(a) }
 // subscriptionListFromNamed makes a fake that serves Subscription
 // rhods-operator by name serve it in the list of its namespace too, as the
 // API server does: the full profile finds RHOAI's Subscription by its
-// package from that list (rhoai.SubscriptionsByPackage), and most fakes were
-// written for the read by name. The list the fake answers itself is kept
+// package from that list (rhoai.Subscriptions), and most fakes were
+// written for the read by name. Only the shared fake servers do it; a test
+// harness of its own answers the list itself where it needs it
+// (legacyClusterRoute, componentsAPIWith). The list the fake answers itself is kept
 // (an error stays the error) and gets the named object when it lacks it:
 // fakes answer an unknown list with 404, an empty list or a generic object.
 func subscriptionListFromNamed(h http.Handler) http.Handler {
@@ -341,7 +343,7 @@ func copyRecorded(w http.ResponseWriter, rec *httptest.ResponseRecorder) {
 
 // rhoaiSubscriptionList is the list of the Subscriptions in RHOAI's
 // namespace, which the full profile reads to find RHOAI's Subscription by
-// its package (rhoai.SubscriptionsByPackage).
+// its package (rhoai.Subscriptions).
 var rhoaiSubscriptionList = rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, "")
 
 // subscriptionListOf turns the answer to a GET of Subscription rhods-operator

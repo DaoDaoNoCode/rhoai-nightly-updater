@@ -512,7 +512,7 @@ func defaultPRBuilds(ctx context.Context, c *kube.Client, basicAuth string) ([]B
 	sub, err := rhoai.FindSubscription(c)
 	if problem := sub.Problem(); err == nil && problem != "" {
 		// Not marked: which Subscription's build is installed is not known.
-		slog.Warn("the installed nightly build is not marked", "reason", problem)
+		slog.Debug("the installed nightly build is not marked", "reason", problem)
 	}
 	if err == nil && sub.Found && sub.Info.Source == rhoai.CatalogName {
 		if cs, err := rhoai.GetCatalogSource(c); err == nil && cs.Exists && IsNightlyStreamImage(cs.Image) {

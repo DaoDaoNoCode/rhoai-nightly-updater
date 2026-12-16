@@ -275,6 +275,9 @@ const (
 	RecipeFixDashboardDevActive = "dashboard_dev_active"
 	// The RHOAI operator is half installed: the Status page.
 	RecipeFixOperatorHalfInstalled = "operator_half_installed"
+	// Two or more Subscriptions have RHOAI's package: the Status page (keep
+	// one, delete the others).
+	RecipeFixSeveralSubscriptions = "several_subscriptions"
 	// There is no DataScienceCluster and the recipe creates none: the
 	// Components page.
 	RecipeFixDSCMissing = "dsc_missing"

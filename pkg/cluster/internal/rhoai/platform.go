@@ -2,12 +2,11 @@ package rhoai
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
@@ -64,36 +63,26 @@ const (
 	ServicesAPIGroup  = "services.platform.opendatahub.io"
 )
 
-// gitOpsProfile is set when the server runs the gitops profile (pkg/api
-// SetProfile, from PROFILE). Its ServiceAccount may get Subscription
-// InstallSubName only and list none (deploy/rbac-gitops.yaml), so
-// Subscriptions reads that one by name there.
-var gitOpsProfile atomic.Bool
-
-// SetGitOpsProfile records whether the server runs the gitops profile.
-func SetGitOpsProfile(on bool) { gitOpsProfile.Store(on) }
-
-// GitOpsProfile reports whether the server runs the gitops profile.
-func GitOpsProfile() bool { return gitOpsProfile.Load() }
-
 // SubscriptionFinder returns RHOAI's Subscriptions in SubNS, each as the
 // API server answered it.
 type SubscriptionFinder func(c *kube.Client) ([]json.RawMessage, error)
 
-// Subscriptions returns RHOAI's Subscriptions as the server's profile may
-// read them: by package in the full profile (SubscriptionsByPackage), by
-// the name InstallSubName in the gitops profile (SubscriptionByInstallName).
-// The gitops profile's RBAC scan does not follow SubscriptionsByPackage
-// (pkg/cluster/rbac_gitops_test.go gitOpsReach), as it never calls it:
-// TestSubscriptions_GitOpsProfileReadsByName.
+// Subscriptions returns RHOAI's Subscriptions as the client's profile may
+// read them: by the name InstallSubName for a client of the gitops
+// profile's entry points (kube.Client.InGitOpsProfile;
+// SubscriptionByInstallName), by package otherwise (subscriptionsByPackage).
+// It is subscriptionsByPackage's only caller, so the gitops profile's RBAC
+// scan leaves that one out (pkg/cluster/rbac_gitops_test.go gitOpsReach,
+// TestSubscriptionsByPackageHasOneCaller); the profile's entry points never
+// list (TestGitOpsEntryPointsNeverListSubscriptions).
 func Subscriptions(c *kube.Client) ([]json.RawMessage, error) {
-	if GitOpsProfile() {
+	if c.GitOpsProfile() {
 		return SubscriptionByInstallName(c)
 	}
-	return SubscriptionsByPackage(c)
+	return subscriptionsByPackage(c)
 }
 
-// SubscriptionsByPackage lists the Subscriptions of SubNS and returns those
+// subscriptionsByPackage lists the Subscriptions of SubNS and returns those
 // of RHOAI's package, whatever their names. A Subscription's spec.name is
 // the package it installs (operator-framework/api
 // pkg/operators/v1alpha1/subscription_types.go, SubscriptionSpec: Package
@@ -105,7 +94,7 @@ func Subscriptions(c *kube.Client) ([]json.RawMessage, error) {
 // spec.name alone tells RHOAI's Subscriptions; no other field is guessed
 // from. The full profile's ServiceAccount may list Subscriptions but get
 // only rhods-operator by name (deploy/template.yaml).
-func SubscriptionsByPackage(c *kube.Client) ([]json.RawMessage, error) {
+func subscriptionsByPackage(c *kube.Client) ([]json.RawMessage, error) {
 	var list struct {
 		Items []json.RawMessage `json:"items"`
 	}
@@ -143,8 +132,8 @@ func SubscriptionByInstallName(c *kube.Client) ([]json.RawMessage, error) {
 	return []json.RawMessage{body}, nil
 }
 
-// FindSubscription is RHOAI's Subscription as the server's profile finds it
-// (Subscriptions): by its package in the full profile.
+// FindSubscription is RHOAI's Subscription as the client's profile finds it
+// (Subscriptions): by its package outside the gitops profile.
 func FindSubscription(c *kube.Client) (SubscriptionDetails, error) {
 	return ReadSubscriptionWith(c, Subscriptions)
 }
@@ -254,9 +243,34 @@ func (d SubscriptionDetails) Problem() string {
 	if len(d.Info.Conflicting) < 2 {
 		return ""
 	}
-	return fmt.Sprintf("Subscriptions %s in %s both have spec.name %s, so the tool cannot tell which one is RHOAI's Subscription to change. "+
-		"Nothing was changed. Keep the one you use and delete the other (oc delete subscription <name> -n %s; the running operator stays), then try again.",
+	return fmt.Sprintf("Subscriptions %s in %s have spec.name %s, so the tool cannot tell which one is RHOAI's Subscription to change. "+
+		"Nothing was changed. Keep the one you use and delete the others (oc delete subscription <name> -n %s; the running operator stays), then try again.",
 		kube.JoinTitles(d.Info.Conflicting), SubNS, Package, SubNS)
+}
+
+// SeveralSubscriptionsError is SubscriptionDetails.Problem as an error.
+type SeveralSubscriptionsError struct{ Message string }
+
+func (e *SeveralSubscriptionsError) Error() string { return e.Message }
+
+// Err is Problem as an error (*SeveralSubscriptionsError), nil when there is
+// one Subscription of the package or none.
+func (d SubscriptionDetails) Err() error {
+	if p := d.Problem(); p != "" {
+		return &SeveralSubscriptionsError{Message: p}
+	}
+	return nil
+}
+
+// dns1123Subdomain is the form of a Kubernetes object name (k8s.io/apimachinery
+// pkg/util/validation IsDNS1123Subdomain: lower-case alphanumerics, '-' and
+// '.', starting and ending alphanumeric, at most 253 characters), which a
+// Subscription's metadata.name has.
+var dns1123Subdomain = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+// ValidObjectName reports whether name can be a Kubernetes object's name.
+func ValidObjectName(name string) bool {
+	return len(name) <= 253 && dns1123Subdomain.MatchString(name)
 }
 
 // NameToChange is the name of the Subscription an operation deletes and
@@ -297,8 +311,8 @@ func GetCSV(c *kube.Client) (types.CSVInfo, error) {
 	if err != nil {
 		return types.CSVInfo{}, err
 	}
-	if problem := sub.Problem(); problem != "" {
-		return types.CSVInfo{}, errors.New(problem)
+	if err := sub.Err(); err != nil {
+		return types.CSVInfo{}, err
 	}
 	return CSVForInstalledName(c, sub.InstalledCSV)
 }
@@ -697,13 +711,16 @@ func RouteHost(c *kube.Client, namespace, name string) string {
 
 // InstallPlanOwners are the names of the Subscriptions that own an
 // InstallPlan of RHOAI's package in SubNS (one that installs a CSV named
-// Package.<version>), sorted. OLM makes each InstallPlan it creates owned by
-// the Subscriptions it resolved it for (operator-lifecycle-manager
-// pkg/controller/operators/catalog/operator.go createInstallPlan,
-// ownerutil.AddNonBlockingOwner(ip, sub)), so this names RHOAI's
-// Subscriptions where they cannot be listed (the gitops profile). OLM keeps
-// only the newest InstallPlans of a namespace (maxInstallPlanCount, 5, in
-// the same file), and a Subscription with none left is not named.
+// Package.<version>), sorted. OLM resolves a namespace with all of its
+// Subscriptions, whatever their packages (operator-lifecycle-manager
+// a762df3a pkg/controller/operators/catalog/operator.go
+// syncResolvingNamespace, o.listSubscriptions(namespace), line 1252), and
+// makes each InstallPlan it creates owned by every one of them
+// (createInstallPlan, ownerutil.AddNonBlockingOwner(ip, sub), lines
+// 1825-1826). So an owner is a Subscription of the namespace, not
+// necessarily one of RHOAI's package: callers that can read Subscriptions
+// check that, the gitops profile cannot. OLM keeps only the newest
+// InstallPlans of a namespace (maxInstallPlanCount, 5, line 100).
 func InstallPlanOwners(c *kube.Client) ([]string, error) {
 	var list struct {
 		Items []struct {

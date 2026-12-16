@@ -50,6 +50,7 @@ import (
 // pkg/cluster/rbac_coverage_test.go derives the RBAC this function reaches
 // and compares it with deploy/rbac-gitops.yaml.
 func UpdateStream(c *kube.Client, image string, emit func(types.UpdateStepEvent)) (result *types.OperationResponse, opErr error) {
+	c = c.InGitOpsProfile() // RHOAI's Subscription by its name only (rhoai.Subscriptions)
 	logs := []string{}
 	tracker := &operator.StepTracker{Emit: emit}
 	emit = tracker.Send
@@ -230,6 +231,7 @@ func gitOpsWriteProblem(c *kube.Client) func(newSub, restoreSub map[string]any) 
 // and the server-side dry-run apply of the catalog, which the profile's
 // RBAC does not grant.
 func UpdateDryRun(c *kube.Client, image string) (*types.OperationResponse, error) {
+	c = c.InGitOpsProfile() // RHOAI's Subscription by its name only (rhoai.Subscriptions)
 	logs := []string{fmt.Sprintf("Target image: %s", image), "[DRY-RUN] Profile: gitops"}
 	fail := func(msg, code string) (*types.OperationResponse, error) {
 		logs = append(logs, "[DRY-RUN] FAILED: "+msg)

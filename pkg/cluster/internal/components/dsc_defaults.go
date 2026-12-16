@@ -3,7 +3,6 @@ package components
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -136,8 +135,8 @@ func ReadInstalledOperator(c *kube.Client) (*InstalledOperator, error) {
 	if err != nil {
 		return nil, err
 	}
-	if problem := sub.Problem(); problem != "" {
-		return nil, errors.New(problem)
+	if err := sub.Err(); err != nil {
+		return nil, err
 	}
 	if sub.InstalledCSV != "" {
 		op, err := readCSVForDefaults(c, sub.InstalledCSV)

@@ -70,7 +70,7 @@ func TestBookkeepingUsesTheServiceAccount(t *testing.T) {
 	if err := record.WriteSnapshotKey(c, "k", "m", "v"); err != nil {
 		t.Fatal(err)
 	}
-	if err := record.SaveSubscriptionSnapshot(c, map[string]any{"spec": map[string]any{"channel": "x"}}); err != nil {
+	if err := record.SaveSubscriptionSnapshot(c, map[string]any{"spec": map[string]any{"channel": "x"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := record.LoadSubscriptionSnapshot(c); err != nil {

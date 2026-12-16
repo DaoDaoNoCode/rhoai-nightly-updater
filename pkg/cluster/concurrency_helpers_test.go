@@ -21,8 +21,7 @@ type handlerTransport struct{ h http.Handler }
 
 func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	rec := httptest.NewRecorder()
-	// As the shared fake servers do (startFakeServer).
-	subscriptionListFromNamed(t.h).ServeHTTP(rec, r)
+	t.h.ServeHTTP(rec, r)
 	resp := rec.Result()
 	resp.Request = r
 	return resp, nil

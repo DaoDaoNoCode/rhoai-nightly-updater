@@ -153,7 +153,7 @@ var gitOpsRoutes = map[string]http.HandlerFunc{
 	"GET /api/activity":         withGitOpsAdmin(HandleActivity),
 	"GET /api/update-check":     withGitOpsAdmin(HandleUpdateCheckGitOps),
 	"GET /api/components":       withGitOpsAdmin(HandleComponentsGitOps),
-	"GET /api/components/dsc":   withGitOpsAdmin(HandleDSCManager),
+	"GET /api/components/dsc":   withGitOpsAdmin(HandleDSCManagerGitOps),
 	"GET /api/diagnostics":      withGitOpsAdmin(HandleDiagnosticsGitOps),
 	"GET /api/user/permissions": HandleUserPermissions,
 	"POST /api/update/stream":   HandleUpdateStreamGitOps,

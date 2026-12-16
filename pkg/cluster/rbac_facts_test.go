@@ -275,6 +275,9 @@ var wantFactsRequests = []string{
 	"get mlflow.opendatahub.io/mlflows name=mlflow",
 	// Whether RHOAI is a nightly build (its Subscription's catalog): the
 	// model's image plan.
+	// rhoai.Subscriptions names both of its readers; the facts client
+	// (full profile) takes the list (below), never this by-name read, which
+	// is for a client of the gitops profile's entry points.
 	"get operators.coreos.com/subscriptions name=rhods-operator",
 	"get route.openshift.io/routes name=rhods-dashboard",
 	// The CPU preset (its name is the controller's prefix + the suffix).

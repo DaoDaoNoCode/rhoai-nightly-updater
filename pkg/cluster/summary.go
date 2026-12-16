@@ -57,7 +57,13 @@ func GetSummary(c *Client) (*types.Summary, error) {
 	if sub.Found {
 		s.RHOAI.Channel, s.RHOAI.Version, s.RHOAI.Phase = sub.Info.Channel, csv.Version, csv.Phase
 	}
-	s.Nightly = summaryNightly(csErr, func() *types.NightlyStatus { return registry.NightlyStatus(c.Context(), quayAuth, sub.Info, cs) })
+	if s.RHOAI.SeveralSubscriptions {
+		// Neither Subscription's source is RHOAI's, so the nightly part is
+		// not known rather than "not a nightly install".
+		s.Nightly = types.SummaryNightly{Problem: types.NightlyProblemSubscriptionUnknown}
+	} else {
+		s.Nightly = summaryNightly(csErr, func() *types.NightlyStatus { return registry.NightlyStatus(c.Context(), quayAuth, sub.Info, cs) })
+	}
 	if dsc.Object != nil {
 		s.DSC.Exists = true
 		s.DSC.Ready = dscReady(dsc.Object)

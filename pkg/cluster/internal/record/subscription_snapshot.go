@@ -2,6 +2,7 @@ package record
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -35,14 +36,25 @@ type SubscriptionSnapshot struct {
 	// none after a crash creates it again under its own name (Jenkins /
 	// ods-ci installs name it otherwise than rhods-operator). "" in records
 	// written before 5.0.0.
-	Name         string         `json:"name,omitempty"`
+	Name string `json:"name,omitempty"`
+	// Pending: written before an operation that deletes and creates the
+	// Subscription again (CaptureRecovery), and cleared by the record of
+	// the live Subscription when the operation ends (LiveSubscription). An
+	// operation that finds no Subscription uses Name only while Pending is
+	// set: an operation stopped between the delete and the create. A
+	// Subscription an administrator deleted after an operation ended comes
+	// back as rhods-operator.
+	Pending      bool           `json:"pending,omitempty"`
 	Spec         map[string]any `json:"spec"`
 	InstalledCSV string         `json:"installedCSV,omitempty"`
 }
 
-// SaveSubscriptionSnapshot records the spec and installed CSV of sub (a
-// Subscription object).
-func SaveSubscriptionSnapshot(c *kube.Client, sub map[string]any) error {
+// ErrSnapshotDamaged: the recorded Subscription cannot be parsed.
+var ErrSnapshotDamaged = errors.New("the recorded operator Subscription cannot be parsed")
+
+// SaveSubscriptionSnapshot records the name, spec and installed CSV of sub
+// (a Subscription object); pending as SubscriptionSnapshot.Pending.
+func SaveSubscriptionSnapshot(c *kube.Client, sub map[string]any, pending bool) error {
 	spec, _ := sub["spec"].(map[string]any)
 	if spec == nil {
 		return fmt.Errorf("the Subscription has no spec")
@@ -51,7 +63,7 @@ func SaveSubscriptionSnapshot(c *kube.Client, sub map[string]any) error {
 	installed, _ := status["installedCSV"].(string)
 	meta, _ := sub["metadata"].(map[string]any)
 	name, _ := meta["name"].(string)
-	data, err := json.Marshal(SubscriptionSnapshot{RecordedAt: kube.NowRFC3339(), Name: name, Spec: spec, InstalledCSV: installed})
+	data, err := json.Marshal(SubscriptionSnapshot{RecordedAt: kube.NowRFC3339(), Name: name, Pending: pending, Spec: spec, InstalledCSV: installed})
 	if err != nil {
 		return err
 	}
@@ -78,7 +90,7 @@ func LoadSubscriptionSnapshot(c *kube.Client) (*SubscriptionSnapshot, error) {
 	found, err := c.Bookkeeping().GetIntoOptional(rhoai.NamespacedPath("v1", "configmaps", GetActivityNamespace(), SnapshotConfigMapName), &cm)
 	if err != nil {
 		if kube.IsDecodeError(err) {
-			return nil, fmt.Errorf("parse the snapshot ConfigMap: %w", err)
+			return nil, fmt.Errorf("%w: parse the snapshot ConfigMap: %w", ErrSnapshotDamaged, err)
 		}
 		return nil, fmt.Errorf("read the recorded operator Subscription: %w", err)
 	}
@@ -91,7 +103,7 @@ func LoadSubscriptionSnapshot(c *kube.Client) (*SubscriptionSnapshot, error) {
 	}
 	var snap SubscriptionSnapshot
 	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
-		return nil, fmt.Errorf("parse the recorded operator Subscription: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrSnapshotDamaged, err)
 	}
 	if snap.Spec == nil {
 		return nil, nil
@@ -100,9 +112,10 @@ func LoadSubscriptionSnapshot(c *kube.Client) (*SubscriptionSnapshot, error) {
 }
 
 // LiveSubscription records the Subscription at path (the one the operation
-// wrote) after a successful operation, on its own short context (the
-// operation's may have ended; see postOperationContext). Errors are only
-// logged.
+// worked on) when an operation ends, on its own short context (the
+// operation's may have ended; see postOperationContext), not pending: the
+// operation is over. When there is none (a failed operation whose restore
+// left none), the pending record stays. Errors are only logged.
 func LiveSubscription(c *kube.Client, path string) {
 	ctx, cancel := PostOperationContext(c, subscriptionRecordTimeout)
 	defer cancel()
@@ -116,7 +129,7 @@ func LiveSubscription(c *kube.Client, path string) {
 	if err := json.Unmarshal(body, &sub); err != nil {
 		return
 	}
-	if err := SaveSubscriptionSnapshot(c, sub); err != nil {
+	if err := SaveSubscriptionSnapshot(c, sub, false); err != nil {
 		slog.Warn("could not record the operator Subscription", "error", err)
 	}
 }

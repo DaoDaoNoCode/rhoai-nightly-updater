@@ -516,9 +516,6 @@ func updateVerifyTarget(c *kube.Client, image string, chk *updateChecks, logs *[
 	if recoveryErr != nil {
 		return fail(recoveryErr.Error()+". Nothing was changed.", kube.ErrorCodeOr(recoveryErr, "prerequisites"))
 	}
-	if blocked := ForeignSubscriptionRefusal(c, chk.sub.NameToChange()); blocked != "" {
-		return fail(blocked, "prerequisites")
-	}
 	if revertDashboard {
 		emit(types.UpdateStepEvent{Step: "validate_prerequisites", Status: "running", Message: "Ending the Dashboard Dev session"})
 		note, err := dashdev.RevertForOperationNote(c)
@@ -1309,9 +1306,6 @@ func reinstallCaptureRecovery(c *kube.Client, rs *reinstallChecks, logs *[]strin
 	if recoveryErr != nil {
 		return fail(recoveryErr.Error()+". Nothing was changed.", kube.ErrorCodeOr(recoveryErr, "prerequisites"))
 	}
-	if blocked := ForeignSubscriptionRefusal(c, rs.sub.NameToChange()); blocked != "" {
-		return fail(blocked, "prerequisites")
-	}
 	if revertDashboard {
 		emit(types.UpdateStepEvent{Step: "validate_target", Status: "running", Message: "Ending the Dashboard Dev session"})
 		note, err := dashdev.RevertForOperationNote(c)
@@ -1832,9 +1826,6 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 	// OpenShift procedure for installing a specific Operator version). With
 	// Automatic approval OLM would upgrade right after any pin, so Refresh
 	// only runs when the channel head is the installed CSV.
-	if blocked := ForeignSubscriptionRefusal(c, found.NameToChange()); blocked != "" {
-		return fail(blocked, "prerequisites")
-	}
 	manual := false
 	if spec, ok := captured.SubscriptionBase()["spec"].(map[string]any); ok {
 		manual = spec["installPlanApproval"] == "Manual"
@@ -2326,15 +2317,16 @@ func TestPullSecret(c *kube.Client) (*types.OperationResponse, error) {
 
 // subscriptionToChange finds RHOAI's Subscription by its package
 // (rhoai.FindSubscription) for an operation that deletes it and creates it
-// again. When there is none, the Subscription this tool recorded before an
-// earlier operation (record.SubscriptionSnapshot) gives its name, if it was
-// of RHOAI's package: a crash between the delete and the create left none,
-// and the Subscription comes back under the name the cluster's tools know
-// it by (RecordedName). A record that cannot be read leaves the name
-// rhods-operator, as CaptureRecovery goes on without the record. problem is
-// set when the operation must refuse before its first write: two or more
-// Subscriptions of the package, or a read that failed (err, for the error
-// code).
+// again. Two or more of the package: problem (the operation refuses before
+// its first write). When there is none and the record of RHOAI's
+// Subscription (record.SubscriptionSnapshot) is pending, an operation
+// stopped between the delete and the create: the Subscription comes back
+// under the recorded name (RecordedName), if the record is of RHOAI's
+// package, the name is a valid object name and no object of another
+// package holds it (an object of RHOAI's package there would have been
+// found). A record that cannot be read refuses (fail closed); no record, or
+// one that is not pending, is a fresh install (rhods-operator). err is a
+// read that failed, for the error code.
 func subscriptionToChange(c *kube.Client) (sub rhoai.SubscriptionDetails, problem string, err error) {
 	sub, err = rhoai.FindSubscription(c)
 	if err != nil {
@@ -2343,12 +2335,29 @@ func subscriptionToChange(c *kube.Client) (sub rhoai.SubscriptionDetails, proble
 	if problem := sub.Problem(); problem != "" || sub.Found {
 		return sub, problem, nil
 	}
-	rec, recErr := record.LoadSubscriptionSnapshot(c)
+	rec, err := record.LoadSubscriptionSnapshot(c)
 	switch {
-	case recErr != nil:
-		slog.Warn("could not read the recorded operator Subscription", "error", recErr)
-	case rec != nil && rec.Name != "" && rec.Spec["name"] == rhoai.Package:
-		sub.RecordedName = rec.Name
+	case err != nil:
+		return sub, RecordedSubscriptionProblem(err) + ". Nothing was changed.", err
+	case rec == nil || !rec.Pending || rec.Name == "" || rec.Spec["name"] != rhoai.Package:
+		return sub, "", nil
+	case !rhoai.ValidObjectName(rec.Name):
+		return sub, fmt.Sprintf("The recorded operator Subscription has the name %q, which is not a valid Kubernetes object name. Nothing was changed. Remove the record (key %s of ConfigMap %s in %s) and try again.",
+			rec.Name, record.SubscriptionSnapshotKey, record.SnapshotConfigMapName, record.GetActivityNamespace()), nil
 	}
+	var other struct {
+		Spec struct {
+			Name string `json:"name"`
+		} `json:"spec"`
+	}
+	found, err := c.GetIntoOptional(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rec.Name), &other)
+	switch {
+	case err != nil:
+		return sub, fmt.Sprintf("Cannot read Subscription %s in %s, the recorded name of RHOAI's Subscription: %v. Nothing was changed.", rec.Name, rhoai.SubNS, err), err
+	case found:
+		return sub, fmt.Sprintf("Subscription %s in %s, the recorded name of RHOAI's Subscription, now has spec.name %q, not %s, so the tool leaves it alone. Nothing was changed. Delete it or the record (key %s of ConfigMap %s in %s) first.",
+			rec.Name, rhoai.SubNS, other.Spec.Name, rhoai.Package, record.SubscriptionSnapshotKey, record.SnapshotConfigMapName, record.GetActivityNamespace()), nil
+	}
+	sub.RecordedName = rec.Name
 	return sub, "", nil
 }

@@ -256,9 +256,9 @@ func clusterIsNightly(c *kube.Client) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if problem := sub.Problem(); problem != "" {
-		// Not guessed from either Subscription's source.
-		return false, errors.New(problem)
+	if err := sub.Err(); err != nil {
+		// Not guessed from any of the Subscriptions' sources.
+		return false, err
 	}
 	return sub.Info.Source == rhoai.CatalogName, nil
 }
@@ -305,6 +305,12 @@ func PlanModelImage(c *kube.Client, presetImage string, wantReleased bool, exist
 		return ImagePlan{Kind: "preset"}, nil
 	}
 	nightly, err := clusterIsNightly(c)
+	var several *rhoai.SeveralSubscriptionsError
+	if errors.As(err, &several) {
+		// The user sees why the image is not planned (a read that fails
+		// keeps the preset, as before).
+		return ImagePlan{}, err
+	}
 	if err != nil || !nightly {
 		return ImagePlan{Kind: "preset"}, nil
 	}

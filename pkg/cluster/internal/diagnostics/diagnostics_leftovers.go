@@ -600,7 +600,7 @@ func installedCSVOwnsCRD(c *kube.Client, crd string) (string, bool, error) {
 		return "", false, err
 	}
 	if len(sub.Conflicting) > 1 {
-		return "", false, fmt.Errorf("subscriptions %s both have the operator's package, so the installed CSV is not known", kube.JoinTitles(sub.Conflicting))
+		return "", false, fmt.Errorf("subscriptions %s have the operator's package, so the installed CSV is not known", kube.JoinTitles(sub.Conflicting))
 	}
 	name := sub.InstalledCSV
 	if name == "" {

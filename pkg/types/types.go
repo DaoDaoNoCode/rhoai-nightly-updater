@@ -176,10 +176,11 @@ type SubscriptionInfo struct {
 	// the Subscription (Name, Source and Channel are empty), and every
 	// operation that changes it refuses.
 	Conflicting []string `json:"conflicting,omitempty"`
-	// OutsideProfile names, in the gitops profile only, the Subscriptions of
-	// RHOAI's package under another name than rhods-operator, found from the
-	// InstallPlans OLM makes them own: the profile reads and writes only
-	// rhods-operator, so they are not read (and Update refuses).
+	// OutsideProfile names, in the gitops profile only and when there is no
+	// rhods-operator, the other Subscriptions that own RHOAI's InstallPlans.
+	// OLM makes every Subscription of the namespace an owner, so their
+	// package is not known; the profile reads and writes only rhods-operator,
+	// so they are not read (and its Update refuses).
 	OutsideProfile []string `json:"outsideProfile,omitempty"`
 }
 

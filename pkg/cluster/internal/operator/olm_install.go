@@ -907,9 +907,9 @@ func (t *StepTracker) Finish(c *kube.Client, result **types.OperationResponse, o
 	}
 	if recovery != nil {
 		recovery.Restore(c, r, t.Send)
-		if r.Success {
-			record.LiveSubscription(c, subscriptionPath(recovery))
-		}
+		// The operation is over: the record shows the Subscription there now
+		// and is no longer pending (none there: it stays pending).
+		record.LiveSubscription(c, subscriptionPath(recovery))
 	}
 	if recordOutcome != nil {
 		reason := ""
@@ -1068,24 +1068,17 @@ func upgradeGateMessage(gates []string, hedge string) string {
 		" (oc get configmap odh-upgrade-acks -n " + rhoai.SubNS + " shows them); a gate the operator cannot resolve usually means it is older than the resources it found. Check the Components page."
 }
 
-// ForeignSubscriptionRefusal reports another Subscription of the
-// rhods-operator package in the operator namespace than subName, the one the
-// operation deletes and creates again, found through the InstallPlans OLM
-// makes the Subscriptions own (rhoai.InstallPlanOwners). With another
-// Subscription of the package next to subName the tool cannot tell which
-// one is RHOAI's, and the other one would make OLM install the operator
-// again after the operation removed its CSV.
-//
-// The full profile lists the Subscriptions anyway
-// (rhoai.SubscriptionDetails.Problem refused two before), so an owner named
-// here counts only while it exists in that list: an InstallPlan whose owner
-// was deleted is removed by the garbage collector (an ownerReference that
-// does not block deletion, ownerutil.AddNonBlockingOwner), and naming such
-// an owner would send the user after a Subscription that is gone. The
-// gitops profile's ServiceAccount can neither list nor get another
-// Subscription, so the owners are named as the InstallPlans give them. It
-// returns "" when there is none; a failed lookup refuses, since nothing was
-// changed yet.
+// ForeignSubscriptionRefusal is the gitops profile's check that no other
+// Subscription than subName (rhods-operator, the only one the profile reads
+// and writes) owns RHOAI's InstallPlans (rhoai.InstallPlanOwners). OLM makes
+// every Subscription of the namespace an owner, whatever its package, and
+// the profile's ServiceAccount can neither list nor get another
+// Subscription, so it cannot tell whether that one is a second Subscription
+// of RHOAI's package, which would make OLM install the operator again after
+// Update removed its CSV: it refuses. The full profile lists the
+// Subscriptions instead (rhoai.SubscriptionDetails.Problem). It returns ""
+// when there is none; a failed lookup refuses, since nothing was changed
+// yet.
 func ForeignSubscriptionRefusal(c *kube.Client, subName string) string {
 	owners, err := rhoai.InstallPlanOwners(c)
 	if err != nil {
@@ -1098,24 +1091,7 @@ func ForeignSubscriptionRefusal(c *kube.Client, subName string) string {
 	if len(found) == 0 {
 		return ""
 	}
-	if !rhoai.GitOpsProfile() {
-		sub, err := rhoai.FindSubscription(c)
-		if err != nil {
-			return fmt.Sprintf("Cannot check for other Subscriptions of %s in %s (%v). Nothing was changed.", rhoai.Package, rhoai.SubNS, err)
-		}
-		if problem := sub.Problem(); problem != "" {
-			return problem
-		}
-		live := []string{}
-		if sub.Found {
-			live = append(live, sub.Info.Name)
-		}
-		found = slices.DeleteFunc(found, func(n string) bool { return !slices.Contains(live, n) })
-		if len(found) == 0 {
-			return ""
-		}
-	}
-	return fmt.Sprintf("InstallPlans in %s are owned by Subscription %s, of the %s package, and this operation changes Subscription %s. With two Subscriptions of the package the tool cannot tell which one is RHOAI's, and the other one would make OLM install the operator again after the operation removed it. "+
-		"Nothing was changed. If the operator is managed elsewhere (for example by GitOps), make changes there, or delete that Subscription first.",
-		rhoai.SubNS, strings.Join(found, ", "), rhoai.Package, subName)
+	return fmt.Sprintf("RHOAI's InstallPlans in %s are also owned by Subscription %s, and this operation changes Subscription %s. The tool cannot read that Subscription here, so it cannot tell whether it is another Subscription of the %s package, which would make OLM install the operator again after the operation removed it. "+
+		"Nothing was changed. If it is RHOAI's Subscription, make changes where it is managed (for example in Git), or delete it first.",
+		rhoai.SubNS, kube.JoinTitles(found), subName, rhoai.Package)
 }

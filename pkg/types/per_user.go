@@ -55,6 +55,9 @@ const (
 	NightlyProblemCatalogUnreadable = "catalog_unreadable"
 	NightlyProblemLookupFailed      = "lookup_failed"
 	NightlyProblemNoStream          = "no_stream"
+	// Two or more Subscriptions have RHOAI's package, so which catalog RHOAI
+	// comes from is not known (SummaryRHOAI.SeveralSubscriptions).
+	NightlyProblemSubscriptionUnknown = "subscription_unknown"
 )
 
 // SummaryBuild is a nightly build: its stream tag ("rhoai-3.6") and build

@@ -14,6 +14,7 @@ import (
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/argo"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/operator"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 )
 
 const jenkinsSubPath = "/apis/operators.coreos.com/v1alpha1/namespaces/redhat-ods-operator/subscriptions/rhoai-operator-dev"
@@ -113,7 +114,6 @@ func TestArgoCDTrackingUnderTheSubscriptionsName(t *testing.T) {
 // cluster whose Subscription has another name it names that one from its
 // InstallPlans and gives no advice the profile cannot follow.
 func TestGitOpsProfile_OnAJenkinsCluster(t *testing.T) {
-	useGitOpsProfile(t)
 	f := jenkinsInstalled(t)
 	ownedByJenkins(f)
 	c := f.client(context.Background())
@@ -130,12 +130,14 @@ func TestGitOpsProfile_OnAJenkinsCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := findProblem(r, "subscription-outside-profile")
-	if p == nil || !strings.Contains(p.Description, "Subscription rhoai-operator-dev in redhat-ods-operator installs the rhods-operator package") {
+	if p == nil || !strings.Contains(p.Description, "the InstallPlans of RHOAI's operator there are also owned by Subscription rhoai-operator-dev") || strings.Contains(p.Description, "installs") {
 		t.Fatalf("problem = %+v", p)
 	}
 	for _, p := range r.Problems {
-		if strings.HasPrefix(p.ID, "subscription-") && strings.Contains(p.Fix, "Use Update") {
-			t.Errorf("%s advises Update, which the profile cannot run here: %q", p.ID, p.Fix)
+		for _, advice := range []string{"Use Update", "Re-deploy operator to", "Refresh operator", "Install a different build (Recovery"} {
+			if strings.Contains(p.Fix, advice) {
+				t.Errorf("%s advises %q, which the gitops profile cannot follow here: %q", p.ID, advice, p.Fix)
+			}
 		}
 	}
 	f.mu.Lock()
@@ -148,13 +150,12 @@ func TestGitOpsProfile_OnAJenkinsCluster(t *testing.T) {
 }
 
 func TestGitOpsProfileUpdate_RefusesAJenkinsSubscription(t *testing.T) {
-	useGitOpsProfile(t)
 	f := servesGitOpsPolicy(t, gitOpsFake(t))
 	f.sub["metadata"].(map[string]any)["name"] = jenkinsSubName
 	f.sub["metadata"].(map[string]any)["annotations"] = map[string]any{}
 	ownedByJenkins(f)
 	r, err := UpdateStreamGitOpsProfile(f.client(context.Background()), gitOpsImage, func(UpdateStepEvent) {})
-	if err != nil || r.Success || !strings.Contains(r.Message, "owned by Subscription rhoai-operator-dev") || !strings.Contains(r.Message, "Nothing was changed") {
+	if err != nil || r.Success || !strings.Contains(r.Message, "also owned by Subscription rhoai-operator-dev") || !strings.Contains(r.Message, "Nothing was changed") {
 		t.Fatalf("result=%+v err=%v", r, err)
 	}
 	if w := f.writes(); len(w) != 0 {
@@ -212,10 +213,9 @@ func TestFindSubscription_ListsTheNamespaceAndFiltersByPackage(t *testing.T) {
 // The gitops profile never lists Subscriptions: rhoai.Subscriptions reads
 // rhods-operator by name there (rbac_gitops_test.go gitOpsReach relies on it).
 func TestSubscriptions_GitOpsProfileReadsByName(t *testing.T) {
-	useGitOpsProfile(t)
 	f, c := newFakeAPI(t)
 	f.json("GET", rhoai.InstallSubscriptionPath(), 200, `{"metadata":{"name":"rhods-operator"},"spec":{"name":"rhods-operator"}}`)
-	sub, err := rhoai.FindSubscription(c)
+	sub, err := rhoai.FindSubscription(c.InGitOpsProfile())
 	if err != nil || !sub.Found || sub.Info.Name != "rhods-operator" {
 		t.Fatalf("sub = %+v, %v", sub, err)
 	}
@@ -224,22 +224,153 @@ func TestSubscriptions_GitOpsProfileReadsByName(t *testing.T) {
 	}
 }
 
-// An InstallPlan whose owner Subscription is gone (the garbage collector
-// removes it later: the ownerReference does not block deletion,
-// ownerutil.AddNonBlockingOwner) does not make the full profile name a
-// Subscription that does not exist.
-func TestForeignSubscriptionRefusal_IgnoresAGoneOwner(t *testing.T) {
+// OLM makes every Subscription of a namespace an owner of its InstallPlans
+// (catalog/operator.go createInstallPlan), so an owner says nothing of its
+// package; the full profile lists the Subscriptions instead and is not
+// stopped by an owner that is gone or of another package.
+func TestFullProfile_IgnoresInstallPlanOwners(t *testing.T) {
 	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
-	f.installPlans["install-gone"] = map[string]any{
-		"metadata": map[string]any{"ownerReferences": []any{map[string]any{"kind": "Subscription", "name": "deleted-sub"}}},
-		"spec":     map[string]any{"clusterServiceVersionNames": []string{"rhods-operator.3.5.0"}},
+	f.installPlans["install-old"]["metadata"].(map[string]any)["ownerReferences"] = []any{
+		map[string]any{"kind": "Subscription", "name": "rhods-operator"},
+		map[string]any{"kind": "Subscription", "name": "deleted-sub"},
 	}
-	if got := operator.ForeignSubscriptionRefusal(f.client(context.Background()), rhoai.InstallSubName); got != "" {
-		t.Fatalf("refusal = %q", got)
+	f.otherSubs = []map[string]any{unrelatedSubscription("some-other-operator")}
+	f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+	if r, err := RefreshOperator(f.client(context.Background())); err != nil || !r.Success {
+		t.Fatalf("result = %+v, %v", r, err)
 	}
-	// It does name one that exists.
-	f.otherSubs = []map[string]any{packageSubscription("deleted-sub")}
-	if got := operator.ForeignSubscriptionRefusal(f.client(context.Background()), rhoai.InstallSubName); !strings.Contains(got, "deleted-sub") {
-		t.Fatalf("refusal = %q", got)
+}
+
+// Every entry point of the gitops profile reads RHOAI's Subscription by its
+// name only: none lists the Subscriptions, which its RBAC does not grant.
+func TestGitOpsEntryPointsNeverListSubscriptions(t *testing.T) {
+	f := servesGitOpsPolicy(t, gitOpsFake(t))
+	ownedByJenkins(f)
+	c := f.client(context.Background())
+	_, _ = GetStatusGitOps(c)
+	_, _ = GetComponentsGitOps(c)
+	_, _ = DiagnoseClusterGitOps(c)
+	_, _ = GetDSCManagerGitOps(c)
+	_, _ = UpdateDryRunGitOpsProfile(c, gitOpsImage)
+	_, _ = UpdateStreamGitOpsProfile(c, gitOpsImage, func(UpdateStepEvent) {})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, req := range f.requests {
+		if req.Method == "GET" && req.Path == rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, "") {
+			t.Fatal("a gitops entry point listed the Subscriptions")
+		}
+	}
+}
+
+// rhods-operator exists and RHOAI's InstallPlans are also owned by another
+// Subscription: the gitops profile says so before its Update refuses.
+func TestGitOpsProfile_AnotherInstallPlanOwner(t *testing.T) {
+	f := servesGitOpsPolicy(t, gitOpsFake(t))
+	f.sub["metadata"].(map[string]any)["annotations"] = map[string]any{}
+	f.installPlans["install-old"]["metadata"].(map[string]any)["ownerReferences"] = []any{
+		map[string]any{"kind": "Subscription", "name": "rhods-operator"},
+		map[string]any{"kind": "Subscription", "name": "second-sub"},
+	}
+	c := f.client(context.Background())
+	st, err := GetStatusGitOps(c)
+	if err != nil || !strings.Contains(subscriptionJSON(t, st.Subscription), `"outsideProfile":["second-sub"]`) {
+		t.Fatalf("status = %s, %v", subscriptionJSON(t, st.Subscription), err)
+	}
+	r, _ := DiagnoseClusterGitOps(c)
+	if p := findProblem(r, "subscription-other-owners"); p == nil || !strings.Contains(p.Description, "does not say second-sub's package") {
+		t.Fatalf("problem = %+v", p)
+	}
+	res, err := UpdateStreamGitOpsProfile(c, gitOpsImage, func(UpdateStepEvent) {})
+	if err != nil || res.Success || !strings.Contains(res.Message, "also owned by Subscription second-sub") || len(subscriptionWrites(f)) != 0 {
+		t.Fatalf("update = %+v, writes %v", res, f.writes())
+	}
+}
+
+// A Subscription an administrator deleted after an operation ended (the
+// record is no longer pending) comes back as rhods-operator, not under the
+// recorded name.
+func TestOperations_AfterADeliberateDeleteUseTheInstallName(t *testing.T) {
+	f := jenkinsInstalled(t)
+	f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+	c := f.client(context.Background())
+	if r, err := RefreshOperator(c); err != nil || !r.Success {
+		t.Fatalf("refresh = %+v, %v", r, err)
+	}
+	f.mu.Lock()
+	if !strings.Contains(f.recordedSub, `"name":"rhoai-operator-dev"`) || strings.Contains(f.recordedSub, `"pending":true`) {
+		t.Errorf("recorded after the operation = %s", f.recordedSub)
+	}
+	f.sub = nil // the administrator deletes it
+	f.mu.Unlock()
+	if r, err := operator.UpdateStream(c, testNightlyImage, func(UpdateStepEvent) {}); err != nil || !r.Success {
+		t.Fatalf("update = %+v, %v", r, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if nameOf(f.sub) != "rhods-operator" {
+		t.Fatalf("created %v", f.sub["metadata"])
+	}
+}
+
+// A record that cannot be read, or that names what cannot be RHOAI's
+// Subscription, refuses before any change when no Subscription exists.
+func TestOperations_RefuseAnUnusableRecord(t *testing.T) {
+	t.Setenv("STABLE_SOURCE", "redhat-operators")
+	t.Setenv("STABLE_CHANNEL", "")
+	for _, tc := range []struct {
+		name, record, want string
+		other              map[string]any
+	}{
+		{name: "damaged", record: `{not json`, want: "The record is damaged: remove that key"},
+		{name: "invalid name", record: `{"recordedAt":"2026-12-01T00:00:00Z","name":"Bad/Name","pending":true,"spec":{"name":"rhods-operator","source":"rhoai-catalog-dev","channel":"stable-3.x"}}`, want: "not a valid Kubernetes object name"},
+		{name: "another package holds the name", record: `{"recordedAt":"2026-12-01T00:00:00Z","name":"rhoai-operator-dev","pending":true,"spec":{"name":"rhods-operator","source":"rhoai-catalog-dev","channel":"stable-3.x"}}`,
+			other: unrelatedSubscription(jenkinsSubName), want: `now has spec.name "some-other-operator"`},
+	} {
+		for _, op := range []string{"update", "install stable"} {
+			t.Run(tc.name+"/"+op, func(t *testing.T) {
+				f := newFakeOLM(t)
+				f.stableChans = `[{"name":"stable-3.x","currentCSV":"rhods-operator.3.6.0","currentCSVDesc":{"version":"3.6.0"}}]`
+				f.recordedSub = tc.record
+				if tc.other != nil {
+					f.otherSubs = []map[string]any{tc.other}
+				}
+				c := f.client(context.Background())
+				var msg string
+				var ok bool
+				if op == "update" {
+					r, _ := operator.UpdateStream(c, testNightlyImage, func(UpdateStepEvent) {})
+					msg, ok = r.Message, r.Success
+				} else {
+					r, _ := Reinstall(c, "stable", "", "")
+					msg, ok = r.Message, r.Success
+				}
+				if ok || !strings.Contains(msg, tc.want) || !strings.Contains(msg, "Nothing was changed") {
+					t.Fatalf("message = %q", msg)
+				}
+				if w := f.writes(); len(w) != 0 {
+					t.Fatalf("writes: %v", w)
+				}
+			})
+		}
+	}
+}
+
+// The summary does not read several Subscriptions as "not a nightly install".
+func TestGetSummary_SeveralSubscriptions(t *testing.T) {
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+	f.otherSubs = []map[string]any{packageSubscription(jenkinsSubName)}
+	s, err := GetSummary(f.client(context.Background()))
+	if err != nil || !s.RHOAI.Installed || !s.RHOAI.SeveralSubscriptions || s.Nightly.Problem != "subscription_unknown" || s.RHOAI.Version != "" {
+		t.Fatalf("summary = %+v, %v", s, err)
+	}
+}
+
+// A model's image plan says why it cannot tell whether RHOAI is a nightly.
+func TestPlanModelImage_SeveralSubscriptions(t *testing.T) {
+	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
+	f.otherSubs = []map[string]any{packageSubscription(jenkinsSubName)}
+	_, err := serving.PlanModelImage(f.client(context.Background()), "registry.redhat.io/rhaiis/vllm-cpu-rhel9:3.2", false, nil, true)
+	if err == nil || !strings.Contains(err.Error(), "rhoai-operator-dev and rhods-operator") {
+		t.Fatalf("err = %v", err)
 	}
 }

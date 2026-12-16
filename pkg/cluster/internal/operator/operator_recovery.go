@@ -306,18 +306,39 @@ func CaptureRecovery(c *kube.Client, subName string) (*Recovery, error) {
 			*resource.target = obj
 		}
 	}
+	if spec, _ := r.Subscription["spec"].(map[string]any); spec["name"] != nil && spec["name"] != rhoai.Package {
+		// An object of another package under the name (a name taken from
+		// the record): never deleted and recreated as RHOAI's.
+		return nil, fmt.Errorf("subscription %s in %s has spec.name %v, not %s, so it is not RHOAI's Subscription and is left alone", subscriptionName(r), rhoai.SubNS, spec["name"], rhoai.Package)
+	}
 	if r.Subscription != nil {
-		// Recorded so a later operation can recreate it after a crash left
-		// no Subscription. Failing to record it never blocks the operation.
-		if err := record.SaveSubscriptionSnapshot(c, r.Subscription); err != nil {
+		// Recorded, as pending, so a later operation can recreate it under
+		// its name after a crash left no Subscription. Failing to record it
+		// never blocks the operation.
+		if err := record.SaveSubscriptionSnapshot(c, r.Subscription, true); err != nil {
 			slog.Warn("could not record the operator Subscription", "error", err)
 		}
 	} else if rec, err := record.LoadSubscriptionSnapshot(c); err != nil {
-		slog.Warn("could not read the recorded operator Subscription", "error", err)
+		// Its settings would be lost: refuse (fail closed).
+		return nil, errors.New(RecordedSubscriptionProblem(err))
 	} else {
 		r.recorded = rec
 	}
 	return r, nil
+}
+
+// RecordedSubscriptionProblem refuses an operation whose record of RHOAI's
+// Subscription (record.SubscriptionSnapshot) cannot be read, and says how
+// to remove a damaged one; the caller adds "Nothing was changed".
+func RecordedSubscriptionProblem(err error) string {
+	ns := record.GetActivityNamespace()
+	msg := fmt.Sprintf("Cannot read the recorded operator Subscription (ConfigMap %s, key %s, in %s): %v",
+		record.SnapshotConfigMapName, record.SubscriptionSnapshotKey, ns, err)
+	if errors.Is(err, record.ErrSnapshotDamaged) {
+		msg += fmt.Sprintf(". The record is damaged: remove that key (oc patch configmap %s -n %s --type json -p '[{\"op\":\"remove\",\"path\":\"/data/%s\"}]') and try again; the operation then works without the recorded name and settings",
+			record.SnapshotConfigMapName, ns, record.SubscriptionSnapshotKey)
+	}
+	return msg
 }
 
 // SubscriptionBase is the Subscription whose settings (spec.config, approval

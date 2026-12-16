@@ -14,6 +14,7 @@ import (
 // dsc_hard_reset.go). Tests replace these.
 var (
 	getDSCManager          = cluster.GetDSCManager
+	getDSCManagerGitOps    = cluster.GetDSCManagerGitOps
 	planDSCChange          = cluster.PlanDSCChange
 	setDSCManagementState  = cluster.SetDSCManagementState
 	fixDSC                 = cluster.FixDSC
@@ -34,7 +35,17 @@ var (
 // HandleDSCManager returns the component tree of the DataScienceCluster,
 // compared with the release default.
 var HandleDSCManager = withAuth(func(c *cluster.Client, w http.ResponseWriter, r *http.Request) {
-	m, err := getDSCManager(c)
+	serveDSCManager(w, getDSCManager, c)
+})
+
+// HandleDSCManagerGitOps is HandleDSCManager in the gitops profile, which
+// reads RHOAI's Subscription by its name only (cluster.GetDSCManagerGitOps).
+var HandleDSCManagerGitOps = withAuth(func(c *cluster.Client, w http.ResponseWriter, r *http.Request) {
+	serveDSCManager(w, getDSCManagerGitOps, c)
+})
+
+func serveDSCManager(w http.ResponseWriter, get func(*cluster.Client) (*types.DSCManager, error), c *cluster.Client) {
+	m, err := get(c)
 	if err != nil {
 		slog.Error("dsc manager error", "error", err)
 		code, errorCode := cluster.HTTPStatusForError(err)
@@ -42,7 +53,7 @@ var HandleDSCManager = withAuth(func(c *cluster.Client, w http.ResponseWriter, r
 		return
 	}
 	writeJSON(w, m, "dsc-manager")
-})
+}
 
 // HandleDSCPlan returns what a change would do, computed from a fresh read:
 // ?action=toggle&path=kserve.nim&to=Removed[&withParent=true], action=fix,

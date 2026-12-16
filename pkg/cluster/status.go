@@ -50,7 +50,7 @@ func GetStatus(c *Client) (*types.StatusResponse, error) {
 // pkg/cluster/gitops_offline_test.go checks that nothing it reaches sends a
 // request to another host than the API server.
 func GetStatusGitOps(c *Client) (*types.StatusResponse, error) {
-	return getStatus(c, statusRegistryReads{})
+	return getStatus(c.InGitOpsProfile(), statusRegistryReads{})
 }
 
 // gitOpsNightlyStatus is the installed nightly build without Quay: the
@@ -120,9 +120,11 @@ func getStatus(c *Client, reads statusRegistryReads) (*types.StatusResponse, err
 			addErr(fmt.Sprintf("csv: %v", err))
 			return
 		}
-		if !sub.Found && len(sub.Info.Conflicting) == 0 && rhoai.GitOpsProfile() {
-			// The gitops profile reads only rhods-operator: name one of
-			// another name from its InstallPlans (rhoai.InstallPlanOwners).
+		if c.GitOpsProfile() {
+			// The gitops profile reads only rhods-operator: name the other
+			// Subscriptions that own RHOAI's InstallPlans, whether
+			// rhods-operator exists or not, as its Update refuses on them
+			// (rhoai.InstallPlanOwners; their package is not known).
 			if owners, err := rhoai.InstallPlanOwners(c); err != nil {
 				addErr(fmt.Sprintf("installplan owners: %v", err))
 			} else {

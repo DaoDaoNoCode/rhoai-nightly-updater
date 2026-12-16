@@ -1088,7 +1088,7 @@ func TestOperationsRefuseBeforeEndingDashboardDev(t *testing.T) {
 			case "refresh":
 				r, _ = RefreshOperatorStreamWithOptions(c, opts, func(UpdateStepEvent) {})
 			}
-			if r == nil || r.Success || !strings.Contains(r.Message, "Subscriptions rhoai-gitops and rhods-operator in redhat-ods-operator both have spec.name rhods-operator") {
+			if r == nil || r.Success || !strings.Contains(r.Message, "Subscriptions rhoai-gitops and rhods-operator in redhat-ods-operator have spec.name rhods-operator") {
 				t.Fatalf("result = %+v", r)
 			}
 			for _, w := range f.writes() {
@@ -1244,7 +1244,7 @@ func TestOperationsRefuseAForeignSubscription(t *testing.T) {
 			case "refresh":
 				r, _ = RefreshOperator(c)
 			}
-			if r.Success || !strings.Contains(r.Message, "Subscriptions rhoai-gitops and rhods-operator in redhat-ods-operator both have spec.name rhods-operator") {
+			if r.Success || !strings.Contains(r.Message, "Subscriptions rhoai-gitops and rhods-operator in redhat-ods-operator have spec.name rhods-operator") {
 				t.Fatalf("result = %+v", r)
 			}
 			for _, w := range f.writes() {

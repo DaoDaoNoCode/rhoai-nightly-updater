@@ -22,7 +22,7 @@ func TestDashboardPartialDeployAndRevertReportActualFailures(t *testing.T) {
 	for _, action := range []string{"deploy", "revert"} {
 		t.Run(action, func(t *testing.T) {
 			var mainPatched, moduleAttempted bool
-			srv := httptest.NewServer(subscriptionListFromNamed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if legacyClusterRoute(w, r) {
 					return
 				}
@@ -48,7 +48,7 @@ func TestDashboardPartialDeployAndRevertReportActualFailures(t *testing.T) {
 					return
 				}
 				io.WriteString(w, `{}`)
-			})))
+			}))
 			defer srv.Close()
 			c := newTestClient(testClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client(), Ctx: context.Background()})
 			result, err := DeployPRImage(c, 123)

@@ -32,7 +32,7 @@ type componentRegistryReads struct {
 // CSV's alm-examples only. The operator build comes from the installed CSV
 // as in both profiles (OperatorImage, OperatorBuilt).
 func GetComponentsGitOps(c *Client) (*types.ComponentsResponse, error) {
-	return getComponents(c, componentRegistryReads{}, false)
+	return getComponents(c.InGitOpsProfile(), componentRegistryReads{}, false)
 }
 
 func getComponents(c *Client, reads componentRegistryReads, includeLabels bool) (*types.ComponentsResponse, error) {
