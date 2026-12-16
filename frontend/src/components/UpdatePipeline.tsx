@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Card,
@@ -18,7 +18,7 @@ import CheckCircleIcon from "@patternfly/react-icons/dist/esm/icons/check-circle
 import ExclamationCircleIcon from "@patternfly/react-icons/dist/esm/icons/exclamation-circle-icon";
 import MinusCircleIcon from "@patternfly/react-icons/dist/esm/icons/minus-circle-icon";
 import type { UpdateStep } from "../types";
-import { GITOPS_UPDATE_STEPS, PIPELINE_TITLES, RESTORE_STEP, STEP_SETS, type OperationKind, type PipelineStepDef } from "../operationSteps";
+import { GITOPS_UPDATE_STEPS, PIPELINE_TITLES, RESTORE_STEP, STEP_SETS, withSubscriptionName, type OperationKind, type PipelineStepDef } from "../operationSteps";
 import { formatElapsed } from "../utils";
 import { TagLabel } from "./StatusLabel";
 import { InlineItems } from "./InlineItems";
@@ -39,6 +39,8 @@ export interface UpdatePipelineProps {
   gitOps?: boolean;
   /** The heading's name (default: the operation type's, PIPELINE_TITLES); "Install" for a first install. */
   title?: string;
+  /** RHOAI's Subscription, named in the steps (withSubscriptionName); unnamed when unknown. */
+  subscriptionName?: string;
 }
 
 function formatStepDuration(ms: number): string {
@@ -95,8 +97,8 @@ function stepDuration(defs: PipelineStepDef[], index: number, events: UpdateStep
 }
 
 /** The pipeline's steps, plus the restore step once the backend runs it. */
-export function pipelineStepsFor(kind: OperationKind, events: UpdateStep[], gitOps = false): PipelineStepDef[] {
-  const defs = kind === "update" && gitOps ? GITOPS_UPDATE_STEPS : STEP_SETS[kind];
+export function pipelineStepsFor(kind: OperationKind, events: UpdateStep[], gitOps = false, subscriptionName?: string): PipelineStepDef[] {
+  const defs = withSubscriptionName(kind === "update" && gitOps ? GITOPS_UPDATE_STEPS : STEP_SETS[kind], subscriptionName);
   return events.some((e) => e.step === RESTORE_STEP.id) ? [...defs, RESTORE_STEP] : defs;
 }
 
@@ -123,8 +125,9 @@ export const UpdatePipeline: React.FC<UpdatePipelineProps> = ({
   startedBy,
   gitOps = false,
   title,
+  subscriptionName,
 }) => {
-  const pipelineSteps = pipelineStepsFor(operationType, events, gitOps);
+  const pipelineSteps = useMemo(() => pipelineStepsFor(operationType, events, gitOps, subscriptionName), [operationType, events, gitOps, subscriptionName]);
   const pipelineTitle = title ?? PIPELINE_TITLES[operationType];
 
   // Tick the elapsed timer while the pipeline is active.

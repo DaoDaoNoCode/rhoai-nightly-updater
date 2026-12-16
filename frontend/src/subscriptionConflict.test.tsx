@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { UpdatePanel } from "./components/UpdatePanel";
+import { UpdateConfirmModal, UpdatePanel } from "./components/UpdatePanel";
+import { InstalledBuildCard } from "./components/StatusCards";
+import { pipelineStepsFor } from "./components/UpdatePipeline";
 import { ReinstallPanel } from "./components/ReinstallPanel";
 import { STEP_SETS, withSubscriptionName } from "./operationSteps";
 import { StatusPage } from "./pages/StatusPage";
@@ -74,5 +76,28 @@ describe("The confirmation steps name RHOAI's Subscription", () => {
     expect(labels).toContain("Recreate Subscription rhoai-operator-dev");
     expect(withSubscriptionName(STEP_SETS.update, "rhoai-operator-dev").map((s) => s.label)).toContain("Create Subscription rhoai-operator-dev");
     expect(withSubscriptionName(STEP_SETS.refresh, "")).toBe(STEP_SETS.refresh);
+  });
+});
+
+describe("Dialogs and links opened before a conflict", () => {
+  it("turns off the Update confirmation's primary button", async () => {
+    renderWithApp(<UpdateConfirmModal target={{ image: "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6" }} status={conflicting} onConfirm={vi.fn()} onClose={vi.fn()} />);
+    await settleApps();
+    const dialog = await screen.findByRole("dialog");
+    const primary = within(dialog).getAllByRole("button").filter((b) => b.className.includes("pf-m-primary"));
+    expect(primary).toHaveLength(1);
+    expect(primary[0]).toHaveAttribute("aria-disabled", "true");
+    await settleApps();
+  });
+
+  it("offers no Re-deploy link in the Failed alert", async () => {
+    const failed = nightlyStatus({ ...conflicting, csv: { name: "rhods-operator.3.6.0", version: "3.6.0", phase: "Failed" } });
+    await renderWithApp(<InstalledBuildCard status={failed} latest={null} latestLoading={false} prerequisitesMet onUpdate={vi.fn()} onChooseBuild={vi.fn()} onPreview={vi.fn()} onRedeploy={vi.fn()} blocker={null} />).settled();
+    expect(screen.getByText("The operator is Failed")).toBeInTheDocument();
+    expect(screen.queryByText("Re-deploy the same version")).not.toBeInTheDocument();
+  });
+
+  it("names the Subscription in the progress view's steps", () => {
+    expect(pipelineStepsFor("refresh", [], false, "rhoai-operator-dev").map((s) => s.label)).toContain("Remove Subscription rhoai-operator-dev");
   });
 });

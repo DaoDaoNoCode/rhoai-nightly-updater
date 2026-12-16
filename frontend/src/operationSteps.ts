@@ -115,7 +115,7 @@ export const RESTORE_STEP: PipelineStepDef = {
  */
 export function withSubscriptionName(steps: PipelineStepDef[], name: string | undefined): PipelineStepDef[] {
   if (!name) return steps;
-  const named = (text: string) => text.replace(/\bthe (operator )?Subscription\b/, `Subscription ${name}`);
+  const named = (text: string) => text.replace(/\bthe (operator )?Subscription\b/, () => `Subscription ${name}`);
   return steps.map((s) => ({ ...s, label: named(s.label), description: typeof s.description === "string" ? named(s.description) : s.description }));
 }
 

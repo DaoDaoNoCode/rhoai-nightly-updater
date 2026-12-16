@@ -257,7 +257,7 @@ export const UpdateConfirmModal: React.FC<UpdateConfirmModalProps> = ({ target, 
         <TooltipButton
           variant="primary"
           onClick={() => onConfirm(dashboardActive ? { revertDashboardDev: true } : {})}
-          disabledReason={blocker}
+          disabledReason={blocker ?? subscriptionConflictReason(status) ?? subscriptionOutsideProfileReason(status)}
         >
           {confirmLabel}
         </TooltipButton>

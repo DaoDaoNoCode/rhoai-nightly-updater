@@ -72,7 +72,7 @@ export function subscriptionConflictReason(status: StatusResponse | null): strin
 export function subscriptionOutsideProfileReason(status: StatusResponse | null): string | null {
   const names = status?.subscription.outsideProfile ?? [];
   if (names.length === 0) return null;
-  return `RHOAI's InstallPlans are also owned by Subscription ${joinNames(names)}, which the gitops profile cannot read; Update refuses while they are.`;
+  return `RHOAI's InstallPlans are also owned by Subscription ${joinNames(names)}, which the gitops profile cannot read; Update refuses while it owns them.`;
 }
 
 export function operatorInstalled(status: StatusResponse | null): boolean {

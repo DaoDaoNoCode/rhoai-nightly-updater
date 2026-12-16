@@ -517,7 +517,7 @@ export const StatusPage: React.FC = () => {
           </Stack>
         </ModalBody>
         <ModalFooter>
-          <TooltipButton variant="primary" onClick={confirmRefresh} disabledReason={blocker}>
+          <TooltipButton variant="primary" onClick={confirmRefresh} disabledReason={blocker ?? subscriptionConflictReason(status)}>
             {override?.active ? "Revert Dashboard Dev and re-deploy" : "Re-deploy"}
           </TooltipButton>
           <Button variant="link" onClick={() => setRefreshConfirmOpen(false)}>Cancel</Button>

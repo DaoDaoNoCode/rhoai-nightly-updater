@@ -382,7 +382,7 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
                 title="The operator is Failed"
                 actionLinks={
                   <>
-                    {!gitOpsApp && !gitOpsProfile && <AlertActionLink onClick={onRedeploy}>Re-deploy the same version</AlertActionLink>}
+                    {!gitOpsApp && !gitOpsProfile && !conflictReason && <AlertActionLink onClick={onRedeploy}>Re-deploy the same version</AlertActionLink>}
                     <OpenDiagnosticsLink />
                     {safeConsoleURL && (
                       <AlertActionLink
