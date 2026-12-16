@@ -2951,6 +2951,10 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Security
 
+- Go 1.27.5 (CI, the image build and the GitHub workflows): fixes the
+  standard-library advisories GO-2026-7038 (encoding/json), GO-2026-7049 and
+  GO-2026-7051 (net/http) and GO-2026-7052 (net/http HTTP/2) that govulncheck
+  reports with 1.27.4.
 - **Model setup takes a model off a gateway that does not check tokens.**
   When a model set up through a gateway also answered a request without a
   token, setup failed but left it reachable by anyone. Setup now asks again

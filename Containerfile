@@ -22,8 +22,8 @@ RUN if [ "$RUN_CHECKS" = false ]; then echo "RUN_CHECKS=false: frontend checks s
     else npm run typecheck && npm run lint && npm test; fi
 RUN NODE_OPTIONS="--max-old-space-size=2048" npm run build
 
-# golang:1.27.4-alpine
-FROM ${DOCKER_HUB}/library/golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS backend
+# golang:1.27.5-alpine
+FROM ${DOCKER_HUB}/library/golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS backend
 ARG GIT_SHA=unknown
 ARG VERSION=dev
 ARG BUILD_DATE=unknown
