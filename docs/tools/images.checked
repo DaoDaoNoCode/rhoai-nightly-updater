@@ -1,17 +1,17 @@
 # Written by docs/tools/screenshots.sh: each docs image and the commit it was last
 # captured at (make docs-stale). Commit it with the images; do not edit it by hand.
-environment-maas.png f348510cabc4245af7c47c1f20316851cf23a721
-environment-mlflow.png f348510cabc4245af7c47c1f20316851cf23a721
-environment-models.png f348510cabc4245af7c47c1f20316851cf23a721
-environment-pipelines.png f348510cabc4245af7c47c1f20316851cf23a721
-environment-playground.png f348510cabc4245af7c47c1f20316851cf23a721
-environment-storage.png f348510cabc4245af7c47c1f20316851cf23a721
-page-build-explorer.png 5bf591e5d7f520a5907c970db5ac4d26874b9bce
-page-components.png 5bf591e5d7f520a5907c970db5ac4d26874b9bce
-page-dashboard-dev.png 5bf591e5d7f520a5907c970db5ac4d26874b9bce
-page-diagnostics.png 5bf591e5d7f520a5907c970db5ac4d26874b9bce
-page-status.png 5bf591e5d7f520a5907c970db5ac4d26874b9bce
-page-test-resources.png 5bf591e5d7f520a5907c970db5ac4d26874b9bce
-page-user-environment.png 5bf591e5d7f520a5907c970db5ac4d26874b9bce
-page-user-status.png 5bf591e5d7f520a5907c970db5ac4d26874b9bce
-status-cluster-setup.png 5bf591e5d7f520a5907c970db5ac4d26874b9bce
+environment-maas.png 568d662338381125c0fa43225293961dd9baf657
+environment-mlflow.png 568d662338381125c0fa43225293961dd9baf657
+environment-models.png 568d662338381125c0fa43225293961dd9baf657
+environment-pipelines.png 568d662338381125c0fa43225293961dd9baf657
+environment-playground.png 568d662338381125c0fa43225293961dd9baf657
+environment-storage.png 568d662338381125c0fa43225293961dd9baf657
+page-build-explorer.png 568d662338381125c0fa43225293961dd9baf657
+page-components.png 568d662338381125c0fa43225293961dd9baf657
+page-dashboard-dev.png 568d662338381125c0fa43225293961dd9baf657
+page-diagnostics.png 568d662338381125c0fa43225293961dd9baf657
+page-status.png 568d662338381125c0fa43225293961dd9baf657
+page-test-resources.png 568d662338381125c0fa43225293961dd9baf657
+page-user-environment.png 568d662338381125c0fa43225293961dd9baf657
+page-user-status.png 568d662338381125c0fa43225293961dd9baf657
+status-cluster-setup.png 568d662338381125c0fa43225293961dd9baf657
