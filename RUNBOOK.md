@@ -278,7 +278,7 @@ What the Status page shows when the operator is broken:
 - The recommendation under it, with **Re-deploy the same version**, **Open Diagnostics** and **View in console**.
 - **Update to latest**: a new build is the usual fix; Update removes the failed version first.
 
-**The operator has no Subscription**: usually an interrupted Update or Install a different build. Update or Install a different build recreates the Subscription with the settings recorded before the last operation.
+**The operator has no Subscription**: usually an interrupted Update or Install a different build. Update or Install a different build recreates the Subscription with the settings recorded before the last operation (as before 5.0.0). Its name is the recorded one only while that record is pending, that is when the last operation stopped between deleting the Subscription and creating it again; otherwise (for example a Subscription you deleted yourself) it is created as `rhods-operator`.
 
 **Recovery** on the Status page (**Re-deploy the operator**, **Install a different build**): **Re-deploy operator** installs the same version again; **Choose a build** removes the operator and installs the target you choose (stable, a nightly, an exact build).
 
