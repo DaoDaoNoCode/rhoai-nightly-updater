@@ -14,12 +14,14 @@ import (
 
 const SnapshotConfigMapName = "rhoai-nightly-updater-snapshot"
 
-// The operator Subscription recorded before each Update, Reinstall and
-// Refresh, and after each successful one, in the snapshot ConfigMap. Those
-// operations delete the Subscription before they recreate it; if the pod
-// is killed in between, the cluster has no Subscription and its source,
-// channel, approval mode and spec.config would be lost. Refresh and
-// Reinstall read the record when no Subscription exists.
+// The operator Subscription recorded, in the snapshot ConfigMap, by each
+// Update, Reinstall and Refresh right before it deletes the Subscription
+// (pending: operator recordBeforeDelete), and when the operation ends (not
+// pending: StepTracker.Finish, LiveSubscription). Those operations delete
+// the Subscription before they recreate it; if the pod is killed in
+// between, the cluster has no Subscription and its name, source, channel,
+// approval mode and spec.config would be lost. The operations read the
+// record when no Subscription exists.
 //
 // It is written by server-side apply under its own field manager, so
 // SaveDeploymentSnapshot (manager rhoai-nightly-updater, which applies only
@@ -37,9 +39,10 @@ type SubscriptionSnapshot struct {
 	// ods-ci installs name it otherwise than rhods-operator). "" in records
 	// written before 5.0.0.
 	Name string `json:"name,omitempty"`
-	// Pending: written before an operation that deletes and creates the
-	// Subscription again (CaptureRecovery), and cleared by the record of
-	// the live Subscription when the operation ends (LiveSubscription). An
+	// Pending: written right before an operation deletes the Subscription
+	// (operator recordBeforeDelete), and cleared by the record of the live
+	// Subscription when the operation ends (LiveSubscription, from
+	// StepTracker.Finish). An
 	// operation that finds no Subscription uses Name only while Pending is
 	// set: an operation stopped between the delete and the create. A
 	// Subscription an administrator deleted after an operation ended comes

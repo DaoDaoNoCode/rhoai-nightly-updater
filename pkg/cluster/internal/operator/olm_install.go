@@ -910,7 +910,9 @@ func (t *StepTracker) Finish(c *kube.Client, result **types.OperationResponse, o
 		// The operation is over: the record shows the Subscription there now
 		// and is no longer pending (none there: it stays pending). Not when
 		// another pod took the lock over: its operation may be between its
-		// delete and its create, and its pending record must stay.
+		// delete and its create, and its pending record must stay. This is a
+		// second check: LiveSubscription's context (PostOperationContext) is
+		// already cancelled then, so its read fails before any write.
 		if !record.OperationLockLost(c) {
 			record.LiveSubscription(c, subscriptionPath(recovery))
 		}

@@ -215,6 +215,14 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 		}
 	}
 
+	// The last refusal is above: the Subscription is recorded, pending,
+	// before the first deletion (the old InstallPlan and CSV), so every
+	// later delete of the Subscription, the restore's included, leaves it
+	// recorded under its name.
+	if err := recordBeforeDelete(c, recovery.Subscription); err != nil {
+		return fail(sentence(err)+" "+recovery.notChanged("The operator was not changed."), kube.ErrorCodeOr(err, "prerequisites"))
+	}
+
 	// --- Step 6: delete_csv ---
 	emit(types.UpdateStepEvent{Step: "delete_csv", Status: "running", Message: "Deleting old CSV and InstallPlan"})
 	if line, err := recovery.deleteReviewedInstallPlan(c); err != nil {
@@ -308,13 +316,6 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 	newSub["spec"].(map[string]any)["startingCSV"] = target.HeadCSV
 	*logs = append(*logs, fmt.Sprintf("The new Subscription pins startingCSV %s: OLM installs exactly that CSV, or reports that the catalog does not have it", target.HeadCSV))
 	argo.KeepTracking(base, newSub)
-	if found {
-		// The old CSV is already gone; the restore that follows a failure
-		// here puts the previous operator back as after any later failure.
-		if err := recordBeforeDelete(c, live); err != nil {
-			return fail(sentence(err)+" Update stopped before it recreated the Subscription.", kube.ErrorCodeOr(err, "prerequisites"))
-		}
-	}
 	recovery.SubscriptionChanged = true
 	if found {
 		// Delete exactly the object just validated: a replacement with

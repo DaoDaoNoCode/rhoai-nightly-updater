@@ -490,3 +490,66 @@ func TestOperations_AnOlderRecordGivesNoName(t *testing.T) {
 		t.Fatalf("created %v", f.sub["metadata"])
 	}
 }
+
+// Update when Argo CD manages the Subscription (operator.UpdateUnderGitOps)
+// records it pending under its own name before its first deletion (the old
+// InstallPlan and CSV), so the Subscription's delete, and a restore's,
+// leave it recorded; a record that cannot be written refuses before any
+// deletion.
+func TestUpdateUnderArgoCD_RecordsPendingBeforeTheDeletions(t *testing.T) {
+	setup := func(t *testing.T) *fakeOLM {
+		f := gitOpsFake(t)
+		meta := f.sub["metadata"].(map[string]any)
+		meta["name"] = jenkinsSubName
+		meta["annotations"] = trackingID("Subscription", rhoai.SubNS, jenkinsSubName)
+		f.argo = argoManagingAll(argo.SubscriptionObject(jenkinsSubName), argo.CatalogObject, argo.DSCObject("default-dsc"))
+		return f
+	}
+	isDeletion := func(r *http.Request) bool {
+		return r.Method == http.MethodDelete && (strings.Contains(r.URL.Path, "/clusterserviceversions/") || strings.Contains(r.URL.Path, "/installplans/") || r.URL.Path == jenkinsSubPath)
+	}
+	t.Run("recorded", func(t *testing.T) {
+		f := setup(t)
+		var atDeletions []string
+		f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+			if isDeletion(r) {
+				atDeletions = append(atDeletions, r.URL.Path+" "+f.recordedSub)
+			}
+			return false
+		}
+		r, err := operator.UpdateStream(f.client(context.Background()), gitOpsImage, func(UpdateStepEvent) {})
+		if err != nil || !r.Success {
+			t.Fatalf("result = %+v, %v", r, err)
+		}
+		sawSub := false
+		for _, d := range atDeletions {
+			if !strings.Contains(d, `"name":"rhoai-operator-dev"`) || !strings.Contains(d, `"pending":true`) {
+				t.Errorf("record at %s", d)
+			}
+			sawSub = sawSub || strings.HasPrefix(d, jenkinsSubPath+" ")
+		}
+		if len(atDeletions) < 2 || !sawSub {
+			t.Fatalf("deletions seen: %v", atDeletions)
+		}
+	})
+	t.Run("record write fails", func(t *testing.T) {
+		f := setup(t)
+		f.intercept = func(_ *fakeOLM, w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/configmaps/"+record.SnapshotConfigMapName) && r.URL.Query().Get("fieldManager") == record.SubscriptionSnapshotManager {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"kind":"Status","status":"Failure","message":"etcd down","code":500}`))
+				return true
+			}
+			return false
+		}
+		r, _ := operator.UpdateStream(f.client(context.Background()), gitOpsImage, func(UpdateStepEvent) {})
+		if r.Success || !strings.Contains(r.Message, "Cannot record the operator Subscription before removing it: ") || strings.Contains(r.Message, "removing it: record the operator Subscription") || !strings.Contains(r.Message, "The operator was not changed.") {
+			t.Fatalf("result = %+v", r)
+		}
+		for _, w := range f.writes() {
+			if strings.HasPrefix(w, "DELETE ") && !strings.Contains(w, "-verify-") { // the verification catalog is the tool's own
+				t.Fatalf("deleted before the refusal: %v", f.writes())
+			}
+		}
+	})
+}

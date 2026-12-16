@@ -523,6 +523,7 @@ func updateVerifyTarget(c *kube.Client, image string, chk *updateChecks, logs *[
 			return fail("Could not end the Dashboard Dev session, so the update was not started: "+err.Error(), ErrorCodeDashboardDevActive)
 		}
 		*logs = append(*logs, "OK: "+kube.NonEmpty(note, "No Dashboard Dev override was left to end"))
+		captured.dashboardDevEnded = true
 	}
 	emit(types.UpdateStepEvent{Step: "validate_prerequisites", Status: "success", Message: "Prerequisites validated"})
 	chk.target, chk.captured = target, captured
@@ -556,7 +557,7 @@ func updateApplyCatalog(c *kube.Client, image string, recovery *Recovery, logs *
 			return fail("Cannot remove the current Subscription: it has no UID to guard its deletion", "conflict")
 		}
 		if err := recordBeforeDelete(c, recovery.Subscription); err != nil {
-			return fail(sentence(err)+" The operator and the catalog were not changed.", kube.ErrorCodeOr(err, "prerequisites"))
+			return fail(sentence(err)+" "+recovery.notChanged("The operator and the catalog were not changed."), kube.ErrorCodeOr(err, "prerequisites"))
 		}
 		recovery.SubscriptionChanged = true
 		if _, err := kube.DeleteWithUID(c, subscriptionPath(recovery), uid); kube.IsK8sConflict(err) {
@@ -1316,6 +1317,7 @@ func reinstallCaptureRecovery(c *kube.Client, rs *reinstallChecks, logs *[]strin
 			return fail("Could not end the Dashboard Dev session, so the install was not started: "+err.Error(), ErrorCodeDashboardDevActive)
 		}
 		*logs = append(*logs, "OK: "+kube.NonEmpty(note, "No Dashboard Dev override was left to end"))
+		captured.dashboardDevEnded = true
 	}
 	emit(types.UpdateStepEvent{Step: "validate_target", Status: "success", Message: validated, Detail: crdWarning})
 	rs.captured = captured
@@ -1329,7 +1331,7 @@ func reinstallRemoveOperator(c *kube.Client, csv types.CSVInfo, recovery *Recove
 	// The first change of the removal: the Subscription is recorded, pending,
 	// before anything is deleted.
 	if err := recordBeforeDelete(c, recovery.Subscription); err != nil {
-		return fail(sentence(err)+" The operator and the catalog were not changed.", kube.ErrorCodeOr(err, "prerequisites"))
+		return fail(sentence(err)+" "+recovery.notChanged("The operator and the catalog were not changed."), kube.ErrorCodeOr(err, "prerequisites"))
 	}
 
 	// --- Step 3: delete_catalog_source ---
@@ -1856,6 +1858,7 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 			return fail("Could not end the Dashboard Dev session, so the refresh was not started: "+err.Error(), ErrorCodeDashboardDevActive)
 		}
 		logs = append(logs, "OK: "+kube.NonEmpty(note, "No Dashboard Dev override was left to end"))
+		captured.dashboardDevEnded = true
 	}
 	recovery = captured
 	emit(types.UpdateStepEvent{Step: "get_subscription", Status: "success", Message: fmt.Sprintf("Subscription: %s/%s", sub.Source, sub.Channel), Detail: sub.Channel})
@@ -1866,7 +1869,7 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 	// Subscription afterwards would garbage-collect that plan mid-install.
 	emit(types.UpdateStepEvent{Step: "delete_subscription", Status: "running", Message: "Deleting Subscription"})
 	if err := recordBeforeDelete(c, recovery.Subscription); err != nil {
-		return fail(sentence(err)+" The operator was not changed.", kube.ErrorCodeOr(err, "prerequisites"))
+		return fail(sentence(err)+" "+recovery.notChanged("The operator was not changed."), kube.ErrorCodeOr(err, "prerequisites"))
 	}
 	if _, subDelErr := c.DeleteIfExists(subscriptionPath(recovery)); subDelErr != nil {
 		return fail(fmt.Sprintf("Failed to delete Subscription: %v", subDelErr), kube.ErrorCodeFromK8sErr(subDelErr))

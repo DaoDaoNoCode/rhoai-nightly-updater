@@ -26,6 +26,9 @@ const RestoreStepName = "restore_previous_operator"
 type Recovery struct {
 	Subscription map[string]any
 	catalog      map[string]any
+	// dashboardDevEnded: the operation ended a Dashboard Dev session, as the
+	// caller asked, before its first change of the operator (notChanged).
+	dashboardDevEnded bool
 	// subName is the name of RHOAI's Subscription the operation works on
 	// (useSubscription): the one found by its package before the
 	// operation, kept when it is deleted and created again, or
@@ -337,9 +340,24 @@ func recordBeforeDelete(c *kube.Client, sub map[string]any) error {
 		return nil
 	}
 	if err := record.SaveSubscriptionSnapshot(c, sub, true); err != nil {
+		// SaveSubscriptionSnapshot's error already says "record the operator
+		// Subscription": only its cause is kept.
+		if cause := errors.Unwrap(err); cause != nil {
+			err = cause
+		}
 		return fmt.Errorf("cannot record the operator Subscription before removing it: %w", err)
 	}
 	return nil
+}
+
+// notChanged is what a refusal before the operation's first change of the
+// operator says was not changed (what), and that the Dashboard Dev session
+// the caller asked to end was ended already, when it was.
+func (r *Recovery) notChanged(what string) string {
+	if r != nil && r.dashboardDevEnded {
+		return what + " The Dashboard Dev session was already ended, as you asked."
+	}
+	return what
 }
 
 // RecordedSubscriptionProblem refuses an operation whose record of RHOAI's
