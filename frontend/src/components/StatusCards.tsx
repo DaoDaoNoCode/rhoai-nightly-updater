@@ -31,7 +31,7 @@ import SearchIcon from "@patternfly/react-icons/dist/esm/icons/search-icon";
 import { OpenDiagnosticsLink } from "./NavigationActions";
 import type { LatestNightlyResponse, NightlyBuild, OperationResponse, StatusResponse } from "../types";
 import { isOnNightly, tagLine } from "../build";
-import { SETUP_FIRST_REASON, operatorInstalled, prerequisitesMet as setupComplete, pullSecretReady } from "../utils";
+import { SETUP_FIRST_REASON, operatorInstalled, prerequisitesMet as setupComplete, pullSecretReady, subscriptionConflictReason, subscriptionOutsideProfileReason } from "../utils";
 import { BuildSummary } from "./BuildSummary";
 import { nodePullState, PullSecretSetup } from "./PullSecretCard";
 import { CardList, CardListItem } from "./CardList";
@@ -116,19 +116,18 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
   const previewBuild = catalogBuild ?? target;
   const csvMissing = !csv.name || csv.phase === "Not Found";
   const setupReason = !prerequisitesMet ? SETUP_FIRST_REASON : null;
-  // Two or more Subscriptions of RHOAI's package: OLM installs only one
-  // operator of a package in a namespace, and every operation refuses until
-  // one is deleted (the backend says the same).
-  const conflicting = status.subscription.conflicting ?? [];
-  const conflictNames = conflicting.length > 1 ? `${conflicting.slice(0, -1).join(", ")} and ${conflicting[conflicting.length - 1]}` : "";
-  const conflictReason = conflictNames
-    ? `Subscriptions ${conflictNames} install the same operator. Delete the one you do not use first.`
-    : null;
-  const actionReason = blocker ?? setupReason ?? conflictReason;
+  // Two or more Subscriptions of RHOAI's package: the tool cannot tell which
+  // one is RHOAI's, and every operation refuses until one is deleted (the
+  // backend says the same). In the gitops profile, a Subscription of another
+  // name than rhods-operator, which the profile does not manage.
+  const conflictReason = subscriptionConflictReason(status);
+  const conflictNames = (status.subscription.conflicting ?? []).join(", ");
+  const outsideReason = subscriptionOutsideProfileReason(status);
+  const actionReason = blocker ?? setupReason ?? conflictReason ?? outsideReason;
   // An operator version is installed but its Subscription is gone (for
   // example after an interrupted Update or Reinstall): neither nightly nor
   // stable, and OLM no longer updates or repairs it.
-  const subscriptionMissing = installed && !status.subscription.source && !conflictReason;
+  const subscriptionMissing = installed && !status.subscription.source && !conflictReason && !outsideReason;
   const csvInstalling = INSTALLING_PHASES.has(csv.phase);
 
   // The verdict never contradicts the operator row: a Failed or not yet
@@ -137,6 +136,7 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
   if (!installed) verdict = <StatusLabel status="neutral">Not installed</StatusLabel>;
   else if (csv.phase === "Failed") verdict = <StatusLabel status="danger">Operator failed</StatusLabel>;
   else if (conflictReason) verdict = <StatusLabel status="danger">Several Subscriptions</StatusLabel>;
+  else if (outsideReason) verdict = <StatusLabel status="warning">Subscription not managed here</StatusLabel>;
   else if (subscriptionMissing) verdict = <StatusLabel status="warning">No Subscription</StatusLabel>;
   else if (!onNightly) verdict = <TagLabel color="purple">Stable release</TagLabel>;
   else if (gitOpsApp && gitOpsState === "updating") verdict = <StatusLabel status="progress" icon={<Spinner size="sm" aria-hidden="true" />}>Catalog updating</StatusLabel>;
@@ -412,13 +412,20 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
                 variant="danger"
                 isInline
                 component="p"
-                title="Several Subscriptions install the operator"
+                title="Several Subscriptions have RHOAI's package"
                 actionLinks={<OpenDiagnosticsLink />}
               >
-                Subscriptions {conflictNames} in {status.subscription.namespace || "the operator namespace"} install the same operator.
-                OLM installs only one operator of a package in a namespace, so it does not update or repair it, and Update and
-                Install a different build refuse to run because they cannot tell which one to change. Keep the one you use and
-                delete the other; the running operator stays in place.
+                {conflictReason} Update, Install a different build and Re-deploy delete and recreate that Subscription, so they
+                are off until only one is left in {status.subscription.namespace || "the operator namespace"}. Deleting a
+                Subscription leaves the running operator in place.
+              </Alert>
+            </StackItem>
+          )}
+          {outsideReason && (
+            <StackItem>
+              <Alert variant="warning" isInline component="p" title="RHOAI's Subscription is not managed here" actionLinks={<OpenDiagnosticsLink />}>
+                {outsideReason} The gitops profile reads and writes only that name, so Update is off: define RHOAI&apos;s
+                Subscription in Git as rhods-operator, or use the full profile, which finds it under any name.
               </Alert>
             </StackItem>
           )}

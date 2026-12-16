@@ -136,6 +136,12 @@ export interface SubscriptionInfo {
    * empty), and every operation that changes it refuses.
    */
   conflicting?: string[];
+  /**
+   * The gitops profile only: Subscriptions of RHOAI's package under another
+   * name than rhods-operator, named by their InstallPlans. The profile does not
+   * read them, and its Update refuses while they exist.
+   */
+  outsideProfile?: string[];
 }
 
 /**
@@ -461,6 +467,8 @@ export interface ClusterSummary {
     channel: string;
     /** The operator CSV's phase ("Succeeded", "Installing", "Failed"...). */
     phase: string;
+    /** Two or more Subscriptions have RHOAI's package: none of them is known as RHOAI's. */
+    severalSubscriptions?: boolean;
   };
   nightly: {
     /** The installed nightly build; null when RHOAI was not installed from a nightly build, or when that could not be read (problem). */

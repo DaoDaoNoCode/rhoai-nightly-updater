@@ -31,6 +31,7 @@ import { nightlyProblemText, useSummary } from "../hooks/useSummary";
 const INSTALLING_PHASES = new Set(["Pending", "InstallReady", "Installing", "Replacing", "Upgrading"]);
 
 function phaseLabel(rhoai: ClusterSummary["rhoai"]): React.ReactNode {
+  if (rhoai.severalSubscriptions) return <StatusLabel status="danger">Several Subscriptions</StatusLabel>;
   if (!rhoai.installed) return <StatusLabel status="neutral">Not installed</StatusLabel>;
   const phase = rhoai.phase || "Unknown";
   const kind: StatusKind = phase === "Succeeded" ? "success" : phase === "Failed" ? "danger" : INSTALLING_PHASES.has(phase) ? "progress" : "warning";

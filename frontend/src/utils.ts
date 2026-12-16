@@ -46,6 +46,33 @@ export function prerequisitesMet(status: StatusResponse | null, gitOpsProfile = 
   return pullSecretReady(status, gitOpsProfile) && !!status?.imageMirror.exists;
 }
 
+/** "a", "a and b", "a, b and c". */
+function joinNames(names: string[]): string {
+  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * Why Update, Install a different build and Re-deploy are disabled: two or
+ * more Subscriptions have RHOAI's package (subscription.conflicting), so the
+ * tool cannot tell which one is RHOAI's to delete and recreate. null otherwise.
+ */
+export function subscriptionConflictReason(status: StatusResponse | null): string | null {
+  const names = status?.subscription.conflicting ?? [];
+  if (names.length < 2) return null;
+  return `Subscriptions ${joinNames(names)} both have RHOAI's package, so the tool cannot tell which one is RHOAI's. Delete the one you do not use first.`;
+}
+
+/**
+ * The gitops profile only: a Subscription of RHOAI's package under another name
+ * than rhods-operator, which the profile neither reads nor writes
+ * (subscription.outsideProfile). null otherwise.
+ */
+export function subscriptionOutsideProfileReason(status: StatusResponse | null): string | null {
+  const names = status?.subscription.outsideProfile ?? [];
+  if (names.length === 0) return null;
+  return `Subscription ${joinNames(names)} installs RHOAI; the gitops profile manages only rhods-operator.`;
+}
+
 export function operatorInstalled(status: StatusResponse | null): boolean {
   return !!(status?.subscription.source || (status?.csv.phase && status.csv.phase !== "Not Found"));
 }

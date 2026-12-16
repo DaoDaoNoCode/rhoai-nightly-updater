@@ -104,11 +104,24 @@ describe("InstalledBuildCard", () => {
     await renderCard(s);
     expect(screen.getByText("Several Subscriptions")).toBeInTheDocument();
     expect(screen.queryByText("No Subscription")).not.toBeInTheDocument();
-    expect(screen.getByText("Several Subscriptions install the operator")).toBeInTheDocument();
-    expect(screen.getByText(/Subscriptions rhoai-operator-dev and rhods-operator in redhat-ods-operator install the same operator/)).toBeInTheDocument();
-    for (const b of screen.getAllByRole("button").filter((el) => /Update|nightly/.test(el.textContent ?? ""))) {
-      expect(b).toHaveAttribute("aria-disabled", "true");
-    }
+    expect(screen.getByText("Several Subscriptions have RHOAI's package")).toBeInTheDocument();
+    expect(screen.getByText(/Subscriptions rhoai-operator-dev and rhods-operator both have RHOAI's package/)).toBeInTheDocument();
+    expect(screen.getByText(/Update, Install a different build and Re-deploy delete and recreate that Subscription/)).toBeInTheDocument();
+    // Neither Subscription's source counts, so the card offers the newest nightly, disabled.
+    expect(screen.getByRole("button", { name: /^Switch to latest nightly/ })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("in the gitops profile names a Subscription of another name and turns Update off", async () => {
+    const s = nightlyStatus({
+      subscription: { name: "", namespace: "redhat-ods-operator", source: "", channel: "", state: "Not Installed", outsideProfile: ["rhoai-operator-dev"] },
+      csv: { name: "rhods-operator.3.6.0", version: "3.6.0", phase: "Succeeded" },
+      nightly: undefined,
+    });
+    await renderCard(s, { latest: { tag: "rhoai-3.6", image: "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6@sha256:" + "c".repeat(64) } });
+    expect(screen.getByText("Subscription not managed here")).toBeInTheDocument();
+    expect(screen.queryByText("No Subscription")).not.toBeInTheDocument();
+    expect(screen.getByText(/Subscription rhoai-operator-dev installs RHOAI; the gitops profile manages only rhods-operator/)).toBeInTheDocument();
+    expect(screen.queryByText(/Update or Reinstall recreates the Subscription/)).not.toBeInTheDocument();
   });
 
   it("says the Subscription is missing instead of calling it a stable release", async () => {

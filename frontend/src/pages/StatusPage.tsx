@@ -29,7 +29,7 @@ import {
 } from "@patternfly/react-core";
 import type { LatestNightlyResponse, NightlyBuild, NightlyTag, OperationResponse } from "../types";
 import { createDSC, fetchLatestNightly, fetchNightlyTags, getDSCPreview, toApiError, trackFeature } from "../services/api";
-import { nodePullUnverified, prerequisitesMet as checkPrereqs, operatorInstalled, pullSecretReady } from "../utils";
+import { nodePullUnverified, prerequisitesMet as checkPrereqs, operatorInstalled, pullSecretReady, subscriptionConflictReason } from "../utils";
 import { ClusterSetupCard, InstalledBuildCard } from "../components/StatusCards";
 import { RecipeEntryCard } from "../components/recipes/RecipeEntry";
 import { UpdateConfirmModal, UpdatePanel } from "../components/UpdatePanel";
@@ -426,7 +426,7 @@ export const StatusPage: React.FC = () => {
                       variant="secondary"
                       onClick={() => setRefreshConfirmOpen(true)}
                       isLoading={!!refreshRun && !refreshRun.outcome}
-                      disabledReason={blocker ?? gitOpsOperatorReason(status, "Re-deploy")}
+                      disabledReason={blocker ?? subscriptionConflictReason(status) ?? gitOpsOperatorReason(status, "Re-deploy")}
                     >
                       Re-deploy operator
                     </TooltipButton>
@@ -446,7 +446,7 @@ export const StatusPage: React.FC = () => {
                       onClick={() => setReinstallExpanded(!reinstallExpanded)}
                       aria-expanded={reinstallExpanded}
                       aria-controls="recovery-reinstall-content"
-                      disabledReason={gitOpsOperatorReason(status, "Install a different build")}
+                      disabledReason={subscriptionConflictReason(status) ?? gitOpsOperatorReason(status, "Install a different build")}
                     >
                       {reinstallExpanded ? "Hide build options" : "Choose a build"}
                     </TooltipButton>
