@@ -590,25 +590,19 @@ func crdCurrent(c *kube.Client, crd map[string]any, name string) (bool, string) 
 }
 
 // installedCSVOwnsCRD reports whether the installed RHOAI CSV lists the CRD
-// among its owned CRDs. Both profiles run it, so the CSV is the one
-// Subscription rhods-operator names (the name their ServiceAccount may
-// get), else, for a Subscription of another name (rhoai.FindSubscription),
-// the RHOAI CSV from the list (rhoai.GetCSV).
+// among its owned CRDs: the installed CSV RHOAI's Subscription names
+// (readSubscriptionState). Without one, or with several Subscriptions of
+// the package, it is an error: the caller then cannot call the CRD current
+// (fail closed).
 func installedCSVOwnsCRD(c *kube.Client, crd string) (string, bool, error) {
-	sub, err := readSubscriptionState(c, rhoai.SubscriptionByInstallName)
+	sub, err := readSubscriptionState(c)
 	if err != nil {
 		return "", false, err
 	}
-	name := sub.InstalledCSV
-	if !sub.Exists {
-		installed, err := rhoai.GetCSV(c)
-		if err != nil {
-			return "", false, err
-		}
-		if installed.Phase != "Not Found" {
-			name = installed.Name
-		}
+	if len(sub.Conflicting) > 1 {
+		return "", false, fmt.Errorf("subscriptions %s both have the operator's package, so the installed CSV is not known", kube.JoinTitles(sub.Conflicting))
 	}
+	name := sub.InstalledCSV
 	if name == "" {
 		return "", false, fmt.Errorf("the Subscription names no installed CSV")
 	}

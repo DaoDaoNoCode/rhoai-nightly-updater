@@ -256,6 +256,10 @@ func clusterIsNightly(c *kube.Client) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if problem := sub.Problem(); problem != "" {
+		// Not guessed from either Subscription's source.
+		return false, errors.New(problem)
+	}
 	return sub.Info.Source == rhoai.CatalogName, nil
 }
 

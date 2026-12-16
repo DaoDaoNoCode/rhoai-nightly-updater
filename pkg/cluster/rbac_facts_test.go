@@ -275,6 +275,7 @@ var wantFactsRequests = []string{
 	"get mlflow.opendatahub.io/mlflows name=mlflow",
 	// Whether RHOAI is a nightly build (its Subscription's catalog): the
 	// model's image plan.
+	"get operators.coreos.com/subscriptions name=rhods-operator",
 	"get route.openshift.io/routes name=rhods-dashboard",
 	// The CPU preset (its name is the controller's prefix + the suffix).
 	"get serving.kserve.io/llminferenceserviceconfigs name=*",

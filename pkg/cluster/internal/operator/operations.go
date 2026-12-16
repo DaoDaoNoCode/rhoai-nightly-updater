@@ -1120,6 +1120,8 @@ func reinstallCheckRequest(c *kube.Client, targetType, image string, opts Operat
 	}
 	sub, problem, subErr := subscriptionToChange(c)
 	if problem != "" {
+		// A refusal (several Subscriptions) records no activity, as the
+		// other refusals before the first change; a failed read does.
 		rs.recordActivity = subErr != nil
 		return fail(problem, kube.ErrorCodeOr(subErr, "prerequisites"))
 	}
@@ -1729,6 +1731,8 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 
 	found, problem, err := subscriptionToChange(c)
 	if problem != "" {
+		// As in Install a different build: a refusal records no activity,
+		// a failed read does.
 		recordActivity = err != nil
 		return fail(problem, kube.ErrorCodeOr(err, "prerequisites"))
 	}
@@ -2322,13 +2326,29 @@ func TestPullSecret(c *kube.Client) (*types.OperationResponse, error) {
 
 // subscriptionToChange finds RHOAI's Subscription by its package
 // (rhoai.FindSubscription) for an operation that deletes it and creates it
-// again. problem is set when the operation must refuse before its first
-// write: two or more Subscriptions of the package, or a read that failed
-// (err, for the error code).
+// again. When there is none, the Subscription this tool recorded before an
+// earlier operation (record.SubscriptionSnapshot) gives its name, if it was
+// of RHOAI's package: a crash between the delete and the create left none,
+// and the Subscription comes back under the name the cluster's tools know
+// it by (RecordedName). A record that cannot be read leaves the name
+// rhods-operator, as CaptureRecovery goes on without the record. problem is
+// set when the operation must refuse before its first write: two or more
+// Subscriptions of the package, or a read that failed (err, for the error
+// code).
 func subscriptionToChange(c *kube.Client) (sub rhoai.SubscriptionDetails, problem string, err error) {
 	sub, err = rhoai.FindSubscription(c)
 	if err != nil {
 		return sub, fmt.Sprintf("Cannot read the operator Subscriptions in %s: %v. Nothing was changed.", rhoai.SubNS, err), err
 	}
-	return sub, sub.Problem(), nil
+	if problem := sub.Problem(); problem != "" || sub.Found {
+		return sub, problem, nil
+	}
+	rec, recErr := record.LoadSubscriptionSnapshot(c)
+	switch {
+	case recErr != nil:
+		slog.Warn("could not read the recorded operator Subscription", "error", recErr)
+	case rec != nil && rec.Name != "" && rec.Spec["name"] == rhoai.Package:
+		sub.RecordedName = rec.Name
+	}
+	return sub, "", nil
 }

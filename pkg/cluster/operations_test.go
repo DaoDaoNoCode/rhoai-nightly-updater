@@ -531,7 +531,7 @@ func wrapPkgManifestList(singleBody string) string {
 		status = map[string]any{}
 		obj["status"] = status
 	}
-	status["packageName"] = rhoai.InstallSubName
+	status["packageName"] = rhoai.Package
 	status["catalogSource"] = rhoai.CatalogName
 	status["catalogSourceNamespace"] = rhoai.CatalogNS
 	wrapped := map[string]any{"items": []any{obj}}
@@ -1204,7 +1204,7 @@ func buildRefreshMocks() (map[string]mockResponse, map[string]string) {
 		opDeployListPath:       {body: string(emptyDeployList)},
 		// The channel still installs the installed CSV, so Refresh does not
 		// become an upgrade.
-		"/apis/packages.operators.coreos.com/v1/namespaces/" + rhoai.CatalogNS + "/packagemanifests": {body: `{"items":[{"metadata":{"name":"` + rhoai.InstallSubName + `"},"status":{"packageName":"` + rhoai.InstallSubName + `","catalogSource":"` + rhoai.CatalogName + `","catalogSourceNamespace":"` + rhoai.CatalogNS + `","channels":[{"name":"fast","currentCSV":"rhods-operator.v3.5.0"}]}}]}`},
+		"/apis/packages.operators.coreos.com/v1/namespaces/" + rhoai.CatalogNS + "/packagemanifests": {body: `{"items":[{"metadata":{"name":"` + rhoai.Package + `"},"status":{"packageName":"` + rhoai.Package + `","catalogSource":"` + rhoai.CatalogName + `","catalogSourceNamespace":"` + rhoai.CatalogNS + `","channels":[{"name":"fast","currentCSV":"rhods-operator.v3.5.0"}]}}]}`},
 	}
 
 	return responses, paths
@@ -1354,7 +1354,7 @@ func TestRefreshOperator_RetriesSubscriptionCreation(t *testing.T) {
 			"DELETE " + subPath:        {body: `{"kind":"Status","status":"Success"}`},
 			"GET " + appDeployListPath: {body: string(emptyDeployList)},
 			"GET " + opDeployListPath:  {body: string(emptyDeployList)},
-			"GET /apis/packages.operators.coreos.com/v1/namespaces/" + rhoai.CatalogNS + "/packagemanifests": {body: `{"items":[{"metadata":{"name":"` + rhoai.InstallSubName + `"},"status":{"packageName":"` + rhoai.InstallSubName + `","catalogSource":"` + rhoai.CatalogName + `","catalogSourceNamespace":"` + rhoai.CatalogNS + `","channels":[{"name":"fast","currentCSV":"rhods-operator.v3.5.0"}]}}]}`},
+			"GET /apis/packages.operators.coreos.com/v1/namespaces/" + rhoai.CatalogNS + "/packagemanifests": {body: `{"items":[{"metadata":{"name":"` + rhoai.Package + `"},"status":{"packageName":"` + rhoai.Package + `","catalogSource":"` + rhoai.CatalogName + `","catalogSourceNamespace":"` + rhoai.CatalogNS + `","channels":[{"name":"fast","currentCSV":"rhods-operator.v3.5.0"}]}}]}`},
 		}
 		resp, ok := responses[key]
 		if !ok {

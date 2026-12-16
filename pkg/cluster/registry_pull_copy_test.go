@@ -448,7 +448,6 @@ func TestGetStatus_RegistryCopyOnlyOnHCPWithTheUsersClient(t *testing.T) {
 			}
 			var calledWith *Client
 			status, err := getStatus(c, statusRegistryReads{
-				subscriptions: rhoai.SubscriptionsByPackage,
 				pullSecret: func(*Client) (types.PullSecretInfo, string, error) {
 					return types.PullSecretInfo{Exists: true, Valid: true}, copyNewAuth, nil
 				},

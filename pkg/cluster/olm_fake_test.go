@@ -379,7 +379,7 @@ func (f *fakeOLM) serve(w http.ResponseWriter, r *http.Request) {
 				meta = map[string]any{}
 			}
 			meta["name"] = name
-			items = append(items, map[string]any{"metadata": meta, "spec": ip["spec"]})
+			items = append(items, map[string]any{"metadata": meta, "spec": ip["spec"], "status": ip["status"]})
 		}
 		writeJSON(w, map[string]any{"items": items})
 	default:

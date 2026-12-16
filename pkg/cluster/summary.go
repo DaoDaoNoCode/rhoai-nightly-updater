@@ -52,7 +52,8 @@ func GetSummary(c *Client) (*types.Summary, error) {
 	}
 
 	s := &types.Summary{DSC: types.SummaryDSC{Components: []types.SummaryComponent{}}}
-	s.RHOAI.Installed = sub.Found
+	s.RHOAI.Installed = sub.Found || sub.Problem() != ""
+	s.RHOAI.SeveralSubscriptions = sub.Problem() != ""
 	if sub.Found {
 		s.RHOAI.Channel, s.RHOAI.Version, s.RHOAI.Phase = sub.Info.Channel, csv.Version, csv.Phase
 	}

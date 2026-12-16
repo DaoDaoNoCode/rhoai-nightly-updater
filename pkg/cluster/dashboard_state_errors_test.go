@@ -24,7 +24,7 @@ func legacyAnnotationServer(t *testing.T, initial map[string]string) (*Client, f
 	var mu sync.Mutex
 	annotations := map[string]string{}
 	maps.Copy(annotations, initial)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(subscriptionListFromNamed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -58,7 +58,7 @@ func legacyAnnotationServer(t *testing.T, initial map[string]string) (*Client, f
 			w.WriteHeader(http.StatusNotFound)
 			io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"NotFound","code":404}`)
 		}
-	}))
+	})))
 	t.Cleanup(srv.Close)
 	return newTestClient(testClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client(), Ctx: context.Background()}), func() map[string]string {
 		mu.Lock()
@@ -142,10 +142,10 @@ func TestDashboardStateErrorMapping(t *testing.T) {
 		{"unavailable", http.StatusServiceUnavailable, http.StatusBadGateway, "upstream_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(subscriptionListFromNamed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
 				_, _ = fmt.Fprintf(w, `{"kind":"Status","status":"Failure","code":%d}`, tc.status)
-			}))
+			})))
 			defer srv.Close()
 			c := newTestClient(testClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client(), Ctx: context.Background()})
 			_, err := GetDashboardState(c)
@@ -174,12 +174,12 @@ func TestDashboardStateErrorMapping(t *testing.T) {
 	})
 	t.Run("timeout", func(t *testing.T) {
 		release := make(chan struct{})
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewServer(subscriptionListFromNamed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-release:
 			case <-r.Context().Done():
 			}
-		}))
+		})))
 		defer srv.Close()
 		defer close(release)
 		c := newTestClient(testClientOptions{BaseURL: srv.URL, HTTPClient: &http.Client{Timeout: 50 * time.Millisecond}, Ctx: context.Background()})
@@ -189,9 +189,9 @@ func TestDashboardStateErrorMapping(t *testing.T) {
 		}
 	})
 	t.Run("parse-error", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewServer(subscriptionListFromNamed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, `not json`)
-		}))
+		})))
 		defer srv.Close()
 		c := newTestClient(testClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client(), Ctx: context.Background()})
 		_, err := GetDashboardState(c)

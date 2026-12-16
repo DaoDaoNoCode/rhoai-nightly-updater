@@ -184,7 +184,7 @@ func TestRestore_KeepsACSVTheAttemptDidNotInstall(t *testing.T) {
 // creates, on the stable catalog.
 func adminSubscription() map[string]any {
 	return map[string]any{"metadata": map[string]any{"name": rhoai.InstallSubName, "uid": "admin-sub", "resourceVersion": "a1"},
-		"spec": map[string]any{"channel": "stable", "source": "redhat-operators", "sourceNamespace": rhoai.CatalogNS, "name": rhoai.InstallSubName}}
+		"spec": map[string]any{"channel": "stable", "source": "redhat-operators", "sourceNamespace": rhoai.CatalogNS, "name": rhoai.Package}}
 }
 
 // The restore puts the previous Subscription back only where it deleted

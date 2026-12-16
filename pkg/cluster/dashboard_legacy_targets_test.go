@@ -21,7 +21,7 @@ func legacyDashboardServer(t *testing.T, deployments map[string][]string) (*Clie
 	t.Helper()
 	var mu sync.Mutex
 	patched := map[string][]string{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(subscriptionListFromNamed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if legacyClusterRoute(w, r) {
 			return
 		}
@@ -76,7 +76,7 @@ func legacyDashboardServer(t *testing.T, deployments map[string][]string) (*Clie
 			return
 		}
 		io.WriteString(w, `{}`)
-	}))
+	})))
 	t.Cleanup(srv.Close)
 	return newTestClient(testClientOptions{BaseURL: srv.URL, HTTPClient: srv.Client(), Ctx: context.Background()}), func() map[string][]string {
 		mu.Lock()

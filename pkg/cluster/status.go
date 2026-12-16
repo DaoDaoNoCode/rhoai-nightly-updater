@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,16 +27,11 @@ import (
 // leaves out: the pull secret (a Secret, checked with Quay), the newest
 // nightly of the installed stream (from Quay), and the control plane
 // topology, which only the pull secret's node part uses. nil fields are
-// skipped, except subscriptions.
+// skipped.
 type statusRegistryReads struct {
-	// subscriptions finds RHOAI's Subscription: by its package in the full
-	// profile (rhoai.SubscriptionsByPackage, with the ServiceAccount's
-	// list), by its name in the gitops profile, whose ServiceAccount may get
-	// rhods-operator only and list none (rhoai.SubscriptionByInstallName).
-	subscriptions rhoai.SubscriptionFinder
-	pullSecret    func(c *Client) (types.PullSecretInfo, string, error)
-	nightly       func(ctx context.Context, basicAuth string, sub types.SubscriptionInfo, cs types.CatalogSourceInfo) *types.NightlyStatus
-	controlPlane  func(c *Client) string
+	pullSecret   func(c *Client) (types.PullSecretInfo, string, error)
+	nightly      func(ctx context.Context, basicAuth string, sub types.SubscriptionInfo, cs types.CatalogSourceInfo) *types.NightlyStatus
+	controlPlane func(c *Client) string
 	// registryCopy reads the internal registry's copy of the credential
 	// with the signed-in user's client (ROSA HCP only).
 	registryCopy func(u *Client) *types.RegistryPullCopyInfo
@@ -44,7 +40,7 @@ type statusRegistryReads struct {
 // GetStatus aggregates cluster, operator, and RHOAI status into a single response.
 // All K8s API calls run in parallel since none depend on each other.
 func GetStatus(c *Client) (*types.StatusResponse, error) {
-	return getStatus(c, statusRegistryReads{subscriptions: rhoai.SubscriptionsByPackage, pullSecret: registry.ReadPullSecret, nightly: registry.NightlyStatus, controlPlane: rhoai.CachedControlPlane, registryCopy: registry.ReadRegistryPullCopy})
+	return getStatus(c, statusRegistryReads{pullSecret: registry.ReadPullSecret, nightly: registry.NightlyStatus, controlPlane: rhoai.CachedControlPlane, registryCopy: registry.ReadRegistryPullCopy})
 }
 
 // GetStatusGitOps is GetStatus in the gitops profile, which reads no Secret
@@ -54,7 +50,7 @@ func GetStatus(c *Client) (*types.StatusResponse, error) {
 // pkg/cluster/gitops_offline_test.go checks that nothing it reaches sends a
 // request to another host than the API server.
 func GetStatusGitOps(c *Client) (*types.StatusResponse, error) {
-	return getStatus(c, statusRegistryReads{subscriptions: rhoai.SubscriptionByInstallName})
+	return getStatus(c, statusRegistryReads{})
 }
 
 // gitOpsNightlyStatus is the installed nightly build without Quay: the
@@ -118,11 +114,20 @@ func getStatus(c *Client, reads statusRegistryReads) (*types.StatusResponse, err
 	// The Subscription names the installed CSV, so the CSV is read by name
 	// after it instead of listing every CSV in the namespace.
 	run(func() {
-		sub, err := rhoai.ReadSubscriptionWith(c, reads.subscriptions)
+		sub, err := rhoai.FindSubscription(c)
 		if err != nil {
 			addErr(fmt.Sprintf("subscription: %v", err))
 			addErr(fmt.Sprintf("csv: %v", err))
 			return
+		}
+		if !sub.Found && len(sub.Info.Conflicting) == 0 && rhoai.GitOpsProfile() {
+			// The gitops profile reads only rhods-operator: name one of
+			// another name from its InstallPlans (rhoai.InstallPlanOwners).
+			if owners, err := rhoai.InstallPlanOwners(c); err != nil {
+				addErr(fmt.Sprintf("installplan owners: %v", err))
+			} else {
+				sub.Info.OutsideProfile = slices.DeleteFunc(owners, func(n string) bool { return n == rhoai.InstallSubName })
+			}
 		}
 		mu.Lock()
 		status.Subscription = sub.Info

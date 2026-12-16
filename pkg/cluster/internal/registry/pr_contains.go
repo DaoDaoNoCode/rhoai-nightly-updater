@@ -509,7 +509,12 @@ func buildLister(c *kube.Client, basicAuth string, images []string) func(context
 func defaultPRBuilds(ctx context.Context, c *kube.Client, basicAuth string) ([]Build, error) {
 	var builds []Build
 	installedDigest := ""
-	if sub, err := rhoai.GetSubscription(c); err == nil && sub.Source == rhoai.CatalogName {
+	sub, err := rhoai.FindSubscription(c)
+	if problem := sub.Problem(); err == nil && problem != "" {
+		// Not marked: which Subscription's build is installed is not known.
+		slog.Warn("the installed nightly build is not marked", "reason", problem)
+	}
+	if err == nil && sub.Found && sub.Info.Source == rhoai.CatalogName {
 		if cs, err := rhoai.GetCatalogSource(c); err == nil && cs.Exists && IsNightlyStreamImage(cs.Image) {
 			if _, digest, ok := RepoAndDigest(cs.Image); ok {
 				installedDigest = digest

@@ -1074,6 +1074,9 @@ func TestOperationsRefuseBeforeEndingDashboardDev(t *testing.T) {
 				"metadata": map[string]any{"ownerReferences": []any{map[string]any{"kind": "Subscription", "name": "rhoai-gitops"}}},
 				"spec":     map[string]any{"clusterServiceVersionNames": []string{"rhods-operator.3.6.0"}},
 			}
+			// The full profile lists the Subscriptions: the InstallPlans'
+			// owner is there too.
+			f.otherSubs = []map[string]any{packageSubscription("rhoai-gitops")}
 			c := f.client(context.Background())
 			opts := OperationOptions{RevertDashboardDev: true}
 			var r *types.OperationResponse
@@ -1085,7 +1088,7 @@ func TestOperationsRefuseBeforeEndingDashboardDev(t *testing.T) {
 			case "refresh":
 				r, _ = RefreshOperatorStreamWithOptions(c, opts, func(UpdateStepEvent) {})
 			}
-			if r == nil || r.Success || !strings.Contains(r.Message, "Another Subscription (rhoai-gitops)") {
+			if r == nil || r.Success || !strings.Contains(r.Message, "Subscriptions rhoai-gitops and rhods-operator in redhat-ods-operator both have spec.name rhods-operator") {
 				t.Fatalf("result = %+v", r)
 			}
 			for _, w := range f.writes() {
@@ -1228,6 +1231,9 @@ func TestOperationsRefuseAForeignSubscription(t *testing.T) {
 				"metadata": map[string]any{"ownerReferences": []any{map[string]any{"kind": "Subscription", "name": "rhoai-gitops"}}},
 				"spec":     map[string]any{"clusterServiceVersionNames": []string{"rhods-operator.3.6.0"}},
 			}
+			// The full profile lists the Subscriptions: the InstallPlans'
+			// owner is there too.
+			f.otherSubs = []map[string]any{packageSubscription("rhoai-gitops")}
 			c := f.client(context.Background())
 			var r *types.OperationResponse
 			switch op {
@@ -1238,7 +1244,7 @@ func TestOperationsRefuseAForeignSubscription(t *testing.T) {
 			case "refresh":
 				r, _ = RefreshOperator(c)
 			}
-			if r.Success || !strings.Contains(r.Message, "Another Subscription (rhoai-gitops)") {
+			if r.Success || !strings.Contains(r.Message, "Subscriptions rhoai-gitops and rhods-operator in redhat-ods-operator both have spec.name rhods-operator") {
 				t.Fatalf("result = %+v", r)
 			}
 			for _, w := range f.writes() {

@@ -384,10 +384,15 @@ func (pg *profileGraph) roots() []string {
 }
 
 // gitOpsReach is what the gitops profile reaches: api.Register is replaced
-// by the handlers of api.gitOpsRoutes, and api.StartMaaSPruneJob returns at
-// once in that profile (TestMaaSPruneJob_RunsAtStartAndEveryInterval).
+// by the handlers of api.gitOpsRoutes, api.StartMaaSPruneJob returns at
+// once in that profile (TestMaaSPruneJob_RunsAtStartAndEveryInterval), and
+// RHOAI's Subscription is read by its name there, never listed
+// (rhoai.Subscriptions).
 func (pg *profileGraph) gitOpsReach() map[string]bool {
-	return pg.graph.reach(append(pg.roots(), "var "+apiPkg+".gitOpsRoutes"), map[string]bool{apiPkg + ".Register": true, apiPkg + ".StartMaaSPruneJob": true})
+	return pg.graph.reach(append(pg.roots(), "var "+apiPkg+".gitOpsRoutes"), map[string]bool{apiPkg + ".Register": true, apiPkg + ".StartMaaSPruneJob": true,
+		// rhoai.Subscriptions calls SubscriptionByInstallName instead in that
+		// profile (TestSubscriptions_GitOpsProfileReadsByName).
+		rhoaiPkg + ".SubscriptionsByPackage": true})
 }
 
 // fullReach is what the full profile reaches.
@@ -650,7 +655,7 @@ func TestGitOpsAdmissionPolicyMatchesTheCode(t *testing.T) {
 	all := strings.Join(exprs, "\n") + fmt.Sprint(spec["variables"])
 	for _, want := range []string{
 		"request.name == '" + rhoai.InstallSubName + "'",
-		"object.spec.name == '" + rhoai.InstallSubName + "'",
+		"object.spec.name == '" + rhoai.Package + "'",
 		"object.spec.source == '" + rhoai.CatalogName + "'",
 		"object.spec.sourceNamespace == '${MARKETPLACE_NAMESPACE}'",
 		"request.namespace == '${OPERATOR_NAMESPACE}'",

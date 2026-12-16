@@ -3,6 +3,7 @@ package components
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -123,36 +124,32 @@ func readCSVForDefaults(c *kube.Client, name string) (*InstalledOperator, error)
 	return op, nil
 }
 
-// ReadInstalledOperator reads the installed RHOAI CSV. The installedCSV of
-// Subscription rhoai.InstallSubName is preferred over old CSVs remaining
-// during an upgrade; both profiles read it, and their ServiceAccount may get
-// that one only. A Subscription of another name (rhoai.FindSubscription) is
-// not read: the CSV is then found from the list (rhoai.GetCSV).
+// ReadInstalledOperator reads the installed RHOAI CSV: the installedCSV of
+// RHOAI's Subscription (rhoai.FindSubscription: by its package in the full
+// profile, by its name in the gitops profile), which is preferred over old
+// CSVs remaining during an upgrade. With two or more Subscriptions of the
+// package it refuses (rhoai.SubscriptionDetails.Problem); with none, or one
+// that names no installed CSV yet, the CSV is found from the list
+// (rhoai.CSVForInstalledName).
 func ReadInstalledOperator(c *kube.Client) (*InstalledOperator, error) {
-	body, _, err := c.Get(rhoai.InstallSubscriptionPath())
-	if err == nil {
-		var sub struct {
-			Status struct {
-				InstalledCSV string `json:"installedCSV"`
-			} `json:"status"`
-		}
-		if err := json.Unmarshal(body, &sub); err != nil {
-			return nil, err
-		}
-		if sub.Status.InstalledCSV != "" {
-			op, err := readCSVForDefaults(c, sub.Status.InstalledCSV)
-			if err != nil {
-				return nil, fmt.Errorf("reading installed CSV: %w", err)
-			}
-			if op.Version == "" {
-				return nil, fmt.Errorf("installed CSV has no operator version")
-			}
-			return op, nil
-		}
-	} else if !kube.IsK8sNotFound(err) {
+	sub, err := rhoai.FindSubscription(c)
+	if err != nil {
 		return nil, err
 	}
-	csv, err := rhoai.GetCSV(c)
+	if problem := sub.Problem(); problem != "" {
+		return nil, errors.New(problem)
+	}
+	if sub.InstalledCSV != "" {
+		op, err := readCSVForDefaults(c, sub.InstalledCSV)
+		if err != nil {
+			return nil, fmt.Errorf("reading installed CSV: %w", err)
+		}
+		if op.Version == "" {
+			return nil, fmt.Errorf("installed CSV has no operator version")
+		}
+		return op, nil
+	}
+	csv, err := rhoai.CSVForInstalledName(c, "")
 	if err != nil {
 		return nil, err
 	}

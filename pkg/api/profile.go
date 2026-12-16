@@ -46,6 +46,9 @@ var activeProfile = ProfileFull
 // Register.
 func SetProfile(p Profile) {
 	activeProfile = p
+	// The gitops profile's ServiceAccount may read RHOAI's Subscription by
+	// its name only (cluster.SetGitOpsProfile).
+	cluster.SetGitOpsProfile(p == ProfileGitOps)
 }
 
 // gitOpsAdminMessage explains a 403 for a read in the gitops profile.

@@ -25,6 +25,10 @@ type SummaryRHOAI struct {
 	Version string `json:"version"`
 	Channel string `json:"channel"`
 	Phase   string `json:"phase"`
+	// SeveralSubscriptions: two or more Subscriptions of RHOAI's package
+	// exist, so none of them is known as RHOAI's (Installed is then true,
+	// Version, Channel and Phase empty). A fixed fact: no Subscription name.
+	SeveralSubscriptions bool `json:"severalSubscriptions,omitempty"`
 }
 
 // SummaryNightly is the installed nightly build and the newest one of its

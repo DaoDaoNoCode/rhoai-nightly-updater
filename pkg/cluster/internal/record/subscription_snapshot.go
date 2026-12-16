@@ -30,7 +30,12 @@ const (
 )
 
 type SubscriptionSnapshot struct {
-	RecordedAt   string         `json:"recordedAt"`
+	RecordedAt string `json:"recordedAt"`
+	// Name is the Subscription's metadata.name, so an operation that finds
+	// none after a crash creates it again under its own name (Jenkins /
+	// ods-ci installs name it otherwise than rhods-operator). "" in records
+	// written before 5.0.0.
+	Name         string         `json:"name,omitempty"`
 	Spec         map[string]any `json:"spec"`
 	InstalledCSV string         `json:"installedCSV,omitempty"`
 }
@@ -44,7 +49,9 @@ func SaveSubscriptionSnapshot(c *kube.Client, sub map[string]any) error {
 	}
 	status, _ := sub["status"].(map[string]any)
 	installed, _ := status["installedCSV"].(string)
-	data, err := json.Marshal(SubscriptionSnapshot{RecordedAt: kube.NowRFC3339(), Spec: spec, InstalledCSV: installed})
+	meta, _ := sub["metadata"].(map[string]any)
+	name, _ := meta["name"].(string)
+	data, err := json.Marshal(SubscriptionSnapshot{RecordedAt: kube.NowRFC3339(), Name: name, Spec: spec, InstalledCSV: installed})
 	if err != nil {
 		return err
 	}

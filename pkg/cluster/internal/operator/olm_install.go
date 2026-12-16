@@ -1068,62 +1068,54 @@ func upgradeGateMessage(gates []string, hedge string) string {
 		" (oc get configmap odh-upgrade-acks -n " + rhoai.SubNS + " shows them); a gate the operator cannot resolve usually means it is older than the resources it found. Check the Components page."
 }
 
-// ForeignSubscriptionRefusal reports another Subscription for the
-// rhods-operator package in the operator namespace than subName, the one
-// the operation changes (for example one created by GitOps under a
-// different name). Creating subName next to another one for the same
-// package makes OLM fail resolution, and the other one would reinstall the
-// operator behind the tool's back. The full profile finds them by listing
-// the Subscriptions (rhoai.SubscriptionDetails.Problem); the gitops profile's
-// ServiceAccount cannot list them, so they are also found through the
-// InstallPlans OLM creates for them: each carries an ownerReference to its
-// Subscription (live: install-wpkpm is owned by Subscription/rhods-operator).
-// It returns "" when there is none; a failed lookup refuses, since nothing
-// was changed yet.
+// ForeignSubscriptionRefusal reports another Subscription of the
+// rhods-operator package in the operator namespace than subName, the one the
+// operation deletes and creates again, found through the InstallPlans OLM
+// makes the Subscriptions own (rhoai.InstallPlanOwners). With another
+// Subscription of the package next to subName the tool cannot tell which
+// one is RHOAI's, and the other one would make OLM install the operator
+// again after the operation removed its CSV.
+//
+// The full profile lists the Subscriptions anyway
+// (rhoai.SubscriptionDetails.Problem refused two before), so an owner named
+// here counts only while it exists in that list: an InstallPlan whose owner
+// was deleted is removed by the garbage collector (an ownerReference that
+// does not block deletion, ownerutil.AddNonBlockingOwner), and naming such
+// an owner would send the user after a Subscription that is gone. The
+// gitops profile's ServiceAccount can neither list nor get another
+// Subscription, so the owners are named as the InstallPlans give them. It
+// returns "" when there is none; a failed lookup refuses, since nothing was
+// changed yet.
 func ForeignSubscriptionRefusal(c *kube.Client, subName string) string {
-	var list struct {
-		Items []struct {
-			Metadata struct {
-				Name            string `json:"name"`
-				OwnerReferences []struct {
-					Kind string `json:"kind"`
-					Name string `json:"name"`
-				} `json:"ownerReferences"`
-			} `json:"metadata"`
-			Spec struct {
-				CSVNames []string `json:"clusterServiceVersionNames"`
-			} `json:"spec"`
-		} `json:"items"`
-	}
-	exists, err := c.GetIntoOptional(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, ""), &list)
+	owners, err := rhoai.InstallPlanOwners(c)
 	if err != nil {
 		if kube.IsDecodeError(err) {
 			return fmt.Sprintf("Cannot check for other Subscriptions of %s (parse InstallPlans: %v). Nothing was changed.", rhoai.Package, err)
 		}
 		return fmt.Sprintf("Cannot check for other Subscriptions of %s in %s (list InstallPlans: %v). Nothing was changed.", rhoai.Package, rhoai.SubNS, err)
 	}
-	if !exists {
-		return ""
-	}
-	var found []string
-	for _, ip := range list.Items {
-		forRHOAI := false
-		for _, csv := range ip.Spec.CSVNames {
-			forRHOAI = forRHOAI || strings.HasPrefix(csv, rhoai.Package+".")
-		}
-		if !forRHOAI {
-			continue
-		}
-		for _, o := range ip.Metadata.OwnerReferences {
-			if o.Kind == "Subscription" && o.Name != subName && !slices.Contains(found, o.Name) {
-				found = append(found, o.Name)
-			}
-		}
-	}
+	found := slices.DeleteFunc(owners, func(n string) bool { return n == subName })
 	if len(found) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Another Subscription (%s) in %s installs the %s package. The tool manages only the Subscription named %s; creating it next to another one makes OLM fail to resolve, and the other one would reinstall the operator. "+
+	if !rhoai.GitOpsProfile() {
+		sub, err := rhoai.FindSubscription(c)
+		if err != nil {
+			return fmt.Sprintf("Cannot check for other Subscriptions of %s in %s (%v). Nothing was changed.", rhoai.Package, rhoai.SubNS, err)
+		}
+		if problem := sub.Problem(); problem != "" {
+			return problem
+		}
+		live := []string{}
+		if sub.Found {
+			live = append(live, sub.Info.Name)
+		}
+		found = slices.DeleteFunc(found, func(n string) bool { return !slices.Contains(live, n) })
+		if len(found) == 0 {
+			return ""
+		}
+	}
+	return fmt.Sprintf("InstallPlans in %s are owned by Subscription %s, of the %s package, and this operation changes Subscription %s. With two Subscriptions of the package the tool cannot tell which one is RHOAI's, and the other one would make OLM install the operator again after the operation removed it. "+
 		"Nothing was changed. If the operator is managed elsewhere (for example by GitOps), make changes there, or delete that Subscription first.",
-		strings.Join(found, ", "), rhoai.SubNS, rhoai.Package, subName)
+		rhoai.SubNS, strings.Join(found, ", "), rhoai.Package, subName)
 }

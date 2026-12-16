@@ -25,7 +25,7 @@ func stableManifestJSON(source, defaultChannel string, channels []map[string]any
 		"items": []any{map[string]any{
 			"metadata": map[string]string{"name": rhoai.InstallSubName},
 			"status": map[string]any{
-				"packageName": rhoai.InstallSubName, "catalogSource": source, "catalogSourceNamespace": rhoai.CatalogNS,
+				"packageName": rhoai.Package, "catalogSource": source, "catalogSourceNamespace": rhoai.CatalogNS,
 				"defaultChannel": defaultChannel, "channels": channels,
 			},
 		}},
