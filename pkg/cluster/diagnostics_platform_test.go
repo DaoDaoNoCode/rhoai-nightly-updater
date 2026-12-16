@@ -372,6 +372,7 @@ func TestManagedConfig_PlatformModuleCluster(t *testing.T) {
 	noPlatformClaims(un)
 	det, ok := ids["deployment-detached-dashboard-operator"]
 	if !ok || !strings.Contains(det.Title, "PlatformModule") || !strings.Contains(det.Fix, "PlatformModule dashboard") ||
+		!strings.Contains(det.Fix, "Revert to default on the Dashboard Dev page does this") || strings.Contains(det.Fix, "does not change PlatformModules") ||
 		!strings.Contains(det.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-updater/reconcile-requested=") ||
 		!strings.Contains(det.TechnicalCmd, "oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-updater/reconcile-requested-") {
 		t.Fatalf("detached = %+v (problems %v)", det, resp.Problems)

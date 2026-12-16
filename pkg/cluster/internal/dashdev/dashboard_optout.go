@@ -34,32 +34,40 @@ package dashdev
 // reference from an opted-out object and skips it, and re-adopts the same
 // Deployment by name once the opt-out is gone (SetControllerReference and a
 // forced server-side apply; odh-platform-utilities framework/v0.6.0
-// controller/actions/deploy action_deploy.go run, deploy). The unowned
-// operator does not trigger that reconcile, but other events do
-// (rhods-operator rhoai-3.7 internal/controller/platformmodules
-// platformmodule_controller.go): a change of the PlatformModule's
-// generation, labels or annotations (the framework's default predicate),
-// and changes of the module's CR (watched with its status), of the module
-// CRDs and of the gate ConfigMap. So setting ReconcileRequestedAnnotation on
-// the PlatformModule asks it to reconcile once, as on the Platform, and the
-// PlatformModule may also take the operator back by itself, at a time
-// nobody can tell. The Platform no longer applies operators
-// (internal/controller/modules modules_controller.go applies the
-// PlatformModules), and the app has no permission to patch PlatformModules.
-// So on such a cluster (API discovery serves platformmodules) Deploy
-// refuses whatever owns the operator (platformModuleDeployRefusal), and
-// Revert removes the opt-out; when the PlatformModule then owns the operator
-// it waits for the release as on the Platform path, otherwise it names the
-// commands that ask the PlatformModule to reconcile (platformModuleOwner);
-// it ends the session once it sees the release under the PlatformModule.
-// Those commands come from the source above; they have not been seen to
-// work on a live cluster yet.
+// controller/actions/deploy action_deploy.go run, deploy). It reconciles
+// on a change of its own generation, labels or annotations (the
+// framework's default predicate; rhods-operator rhoai-3.7
+// internal/controller/platformmodules platformmodule_controller.go
+// ReconcilerFor), so ReconcileRequestedAnnotation on it asks it to
+// reconcile once, as on the Platform. It also watches the Deployments it
+// owns (WithDynamicOwnership; framework/v0.6.0
+// controller/actions/dynamicownership action_dynamic_ownership.go run:
+// EnqueueRequestForOwner with OnlyControllerOwner and, for Deployments,
+// predicates.DefaultDeploymentPredicate, which includes
+// AnnotationChangedPredicate), so the opt-out on the operator it still
+// owns enqueues it too; an opted-out operator only by its deletion (that
+// watch has the Deleted predicate). Deploy does not rely on the owned
+// watch (it is registered dynamically, after a reconcile has seen the
+// operator): after the opt-out it asks the PlatformModule to reconcile,
+// waits until it dropped its owner reference, and removes the request.
+// Revert removes the opt-out; when the PlatformModule has already taken the
+// operator back by itself (it also reconciles on changes of the module's
+// CR, of the module CRDs and of the gate ConfigMap) it waits for the
+// release, otherwise it asks the PlatformModule to reconcile as it asks the
+// Platform (requestPlatformModuleReconcile). Both use the PlatformModule
+// named after the module (platformmodule_controller.go maps the module's
+// events to the one named after it): the operator's controller when that
+// is one, else PlatformModule dashboard, read at the served version. Seen
+// live on RHOAI 3.7.0-ea.1 (2026-12-15): Deploy saw the owner reference
+// dropped in about 12 s, Revert the operator owned again in about a
+// minute, each removing its request.
 //
 // Values the tool relies on, all read at run time: the operator Deployment
 // (module finder), its controller owner and the Platform's API version and
 // name (from that owner reference; listed when no session recorded it), the
-// served Platform version and whether platformmodules is served (API
-// discovery), and the release env values (the
+// served Platform version, whether platformmodules is served and at which
+// version (API discovery), the PlatformModule's UID (its owner reference,
+// else a read by name), and the release env values (the
 // operator's env when the session starts).
 
 import (
@@ -69,6 +77,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -217,12 +227,6 @@ func controllerOwner(d *Deployment) *dashboardDevOwner {
 
 func optedOut(d *Deployment) bool { return d.Metadata.Annotations[ManagedAnnotation] == "false" }
 
-// ownedByPlatform: the Platform with uid is d's controller.
-func ownedByPlatform(d *Deployment, uid string) bool {
-	o := controllerOwner(d)
-	return o != nil && o.isPlatform() && o.UID == uid
-}
-
 // ownedBy: want, a Platform or a PlatformModule, is d's controller. A want
 // without a UID (platformModuleOwner) matches by kind and name.
 func ownedBy(d *Deployment, want *dashboardDevOwner) bool {
@@ -310,9 +314,112 @@ func requestPlatformReconcile(c *kube.Client, owner *dashboardDevOwner, value an
 	})
 }
 
+// requestPlatformModuleReconcile is requestPlatformReconcile for a
+// PlatformModule owner (with its UID; livePlatformModule): the same
+// metadata-only merge patch at the version of its apiVersion.
+func requestPlatformModuleReconcile(c *kube.Client, owner *dashboardDevOwner, value any) error {
+	_, version, _ := strings.Cut(owner.APIVersion, "/")
+	return c.PatchJSON(fmt.Sprintf(rhoai.PlatformModuleListFmt, version)+"/"+owner.Name, map[string]any{
+		"metadata": map[string]any{"uid": owner.UID, "annotations": map[string]any{ReconcileRequestedAnnotation: value}},
+	})
+}
+
+// requestOwnerReconcile is requestPlatformReconcile or
+// requestPlatformModuleReconcile, by the owner's kind.
+func requestOwnerReconcile(c *kube.Client, owner *dashboardDevOwner, value any) error {
+	if owner.Kind == components.PlatformModuleKind {
+		return requestPlatformModuleReconcile(c, owner, value)
+	}
+	return requestPlatformReconcile(c, owner, value)
+}
+
+// livePlatformModule is the operator's PlatformModule (platformModuleName: the
+// operator's controller when that is a PlatformModule, else the one named
+// after the module), read with c's token (the user's on a change) at the
+// version API discovery serves platformmodules at, whatever version an
+// owner reference or a session recorded (an RHOAI update may stop serving
+// it). It returns the live object's apiVersion, name and UID; nil and why
+// when it does not exist, is not served, or name cannot be one.
+func livePlatformModule(c *kube.Client, operator *Deployment) (live *dashboardDevOwner, deleting bool, why string, err error) {
+	owner := dashboardDevOwner{Kind: components.PlatformModuleKind, Name: platformModuleName(operator)}
+	name, what := owner.Name, owner.String()
+	if len(name) > 253 || !components.DNS1123Subdomain.MatchString(name) {
+		return nil, false, strconv.Quote(name) + " is not a valid PlatformModule name", nil
+	}
+	version, err := rhoai.PlatformModuleVersion(c)
+	if err != nil {
+		return nil, false, "", err
+	}
+	if version == "" {
+		return nil, false, "API discovery serves no " + rhoai.PlatformModuleResource + " in " + rhoai.PlatformGroup, nil
+	}
+	body, found, err := c.GetOptional(fmt.Sprintf(rhoai.PlatformModuleListFmt, version) + "/" + name)
+	if err != nil {
+		return nil, false, "", fmt.Errorf("read %s: %w", what, err)
+	}
+	if !found {
+		return nil, false, what + " does not exist", nil
+	}
+	var pm platformObject
+	if err := json.Unmarshal(body, &pm); err != nil {
+		return nil, false, "", fmt.Errorf("parse %s: %w", what, err)
+	}
+	if pm.Metadata.UID == "" {
+		return nil, false, "", fmt.Errorf("parse %s: no metadata.uid", what)
+	}
+	return &dashboardDevOwner{APIVersion: rhoai.PlatformGroup + "/" + version, Kind: components.PlatformModuleKind, Name: pm.Metadata.Name, UID: pm.Metadata.UID},
+		pm.Metadata.DeletionTimestamp != "", "", nil
+}
+
+// forbidden reports a 403: the user lacks the permission, so a retry
+// cannot help.
+func forbidden(err error) bool { return kube.IsK8sError(err, http.StatusForbidden) }
+
+// platformModuleForbidden says that the user lacks the PlatformModule
+// permissions Dashboard Dev needs on RHOAI 3.7 and later.
+const platformModuleForbidden = "Your user may not read or patch PlatformModules: Dashboard Dev on this RHOAI version needs get and patch on platformmodules." + rhoai.PlatformGroup + ", which cluster-admins have."
+
+// dryRunPlatformModuleRequest sends requestPlatformModuleReconcile's patch
+// as a server-side dry run (dryRun=All): it checks the permission and the
+// UID precondition and changes nothing.
+func dryRunPlatformModuleRequest(c *kube.Client, owner *dashboardDevOwner, value any) error {
+	_, version, _ := strings.Cut(owner.APIVersion, "/")
+	data, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"uid": owner.UID, "annotations": map[string]any{ReconcileRequestedAnnotation: value}},
+	})
+	if err != nil {
+		return err
+	}
+	_, _, err = c.Do(http.MethodPatch, fmt.Sprintf(rhoai.PlatformModuleListFmt, version)+"/"+owner.Name, "application/merge-patch+json", data, url.Values{"dryRun": {"All"}})
+	return err
+}
+
+// removeOwnerRequest removes the reconcile request from owner, best effort
+// (also after the caller's context ended), and says what happened.
+func removeOwnerRequest(c *kube.Client, owner *dashboardDevOwner) string {
+	if err := requestOwnerReconcile(c.WithContext(context.WithoutCancel(c.Context())), owner, nil); err != nil {
+		return fmt.Sprintf("could not remove the request annotation from %s (%v); remove it with %s", owner, err, reconcileRemoveCommand(owner))
+	}
+	return "removed the request annotation from " + owner.String()
+}
+
+// removePlatformModuleRequest removes the reconcile request from the
+// PlatformModule owner, best effort (also after the caller's context
+// ended), and says what happened.
+func removePlatformModuleRequest(c *kube.Client, owner *dashboardDevOwner) string {
+	if err := requestPlatformModuleReconcile(c.WithContext(context.WithoutCancel(c.Context())), owner, nil); err != nil {
+		return fmt.Sprintf("could not remove the request annotation from %s (%v); remove it with %s", owner, err, reconcileRemoveCommand(owner))
+	}
+	return "removed the request annotation from " + owner.String()
+}
+
+// reconcileRemoveCommand is the manual removal of the reconcile request.
+func reconcileRemoveCommand(owner *dashboardDevOwner) string {
+	return kube.ShellCommand("oc", "annotate", owner.resource(), owner.Name, ReconcileRequestedAnnotation+"-")
+}
+
 // reconcileCommands are the manual equivalent of requestPlatformReconcile
-// (for a PlatformModule, of what the tool cannot do): set the request, then
-// remove it.
+// and requestPlatformModuleReconcile: set the request, then remove it.
 func reconcileCommands(owner *dashboardDevOwner, at string) string {
 	if owner.Kind == components.PlatformModuleKind {
 		set, remove := components.PlatformModuleReconcileCommands(owner.Name, at)
@@ -544,10 +651,15 @@ func observe(c *kube.Client, what string, check func(c *kube.Client) (done bool,
 	}
 }
 
-// detachedFromPlatform waits until the Platform dropped its owner reference
-// from the opted-out operator.
-func detachedFromPlatform(c *kube.Client, operator *Deployment) error {
-	return observe(c, "the Platform dropping its owner reference from "+operator.Metadata.Name, func(c *kube.Client) (bool, string, error) {
+// detachedFromOwner waits until owner (the Platform, or the PlatformModule
+// on RHOAI 3.7 and later) dropped its owner reference from the opted-out
+// operator.
+func detachedFromOwner(c *kube.Client, operator *Deployment, owner *dashboardDevOwner) error {
+	who := "the Platform"
+	if owner.Kind == components.PlatformModuleKind {
+		who = owner.String()
+	}
+	return observe(c, who+" dropping its owner reference from "+operator.Metadata.Name, func(c *kube.Client) (bool, string, error) {
 		current, err := readDashboardOperatorAt(c, operator.Metadata.Namespace, operator.Metadata.Name)
 		switch {
 		case err != nil:
@@ -701,15 +813,21 @@ func pausedText(ns, name string) string {
 // (unknown) skips the check that the session's release is still the
 // installed one, which Deploy then makes itself (fail closed).
 // target says whether the cluster deploys its module operators through
-// PlatformModules (platformModuleCluster), where Deploy always refuses
-// (platformModuleDeployRefusal); when that is unknown it refuses too, with
-// the reason.
+// PlatformModules (platformModuleCluster): there the operator's owner must
+// be its PlatformModule (on earlier releases a Platform); when that is
+// unknown Deploy refuses, with the reason.
 func deployRefusal(operator *Deployment, release string, target Target) string {
-	switch pm, err := platformModuleCluster(target); {
-	case err != nil:
-		return kube.SentenceStart(err.Error()) + ", and on one Dashboard Dev could not put the operator back. Retry once API discovery answers."
-	case pm:
-		return platformModuleDeployRefusal(operator)
+	pm, err := platformModuleCluster(target)
+	if err != nil {
+		return kube.SentenceStart(err.Error()) + ", and on one Dashboard Dev puts the operator back through its PlatformModule. Retry once API discovery answers."
+	}
+	pmName := ""
+	if pm {
+		pmName = platformModuleName(operator)
+	}
+	returnTo := "the Platform"
+	if pm {
+		returnTo = components.PlatformModuleKind + " " + pmName
 	}
 	opName := operator.Metadata.Name
 	if dashboardOperatorReplicas(operator) == 0 {
@@ -717,7 +835,7 @@ func deployRefusal(operator *Deployment, release string, target Target) string {
 	}
 	session, err := SessionOf(operator)
 	if err != nil {
-		return err.Error() + ". Click Revert to default to return the operator to the Platform, then deploy again."
+		return err.Error() + ". Click Revert to default to return the operator to " + returnTo + ", then deploy again."
 	}
 	if session != nil && session.legacyPause() {
 		return "The Dashboard Dev session on " + opName + " was started by an older version that paused the operator. Click Revert to default, then deploy again."
@@ -725,11 +843,16 @@ func deployRefusal(operator *Deployment, release string, target Target) string {
 	if session == nil {
 		switch owner := controllerOwner(operator); {
 		case optedOut(operator) || owner == nil:
-			return opName + " is already opted out of Platform management outside Dashboard Dev (opendatahub.io/managed: \"false\", or no owner). Click Revert to default to return it to the Platform, then deploy again."
-		case !owner.isPlatform():
+			return opName + " is already opted out of " + optedOutOf(pmName) + " outside Dashboard Dev (opendatahub.io/managed: \"false\", or no owner). Click Revert to default to return it to " + returnTo + ", then deploy again."
+		case pm && !owner.isPlatformModule():
+			return opName + " is controlled by " + owner.String() + " (" + owner.APIVersion + "), but this RHOAI version deploys it through " + returnTo + " (an RHOAI update may still be in progress), so the tool cannot tell how it is restored. Deploy again once " + returnTo + " owns it."
+		case !pm && !owner.isPlatform():
 			return opName + " is controlled by " + owner.String() + " (" + owner.APIVersion + "), not by a Platform, so the tool cannot tell how it is restored."
 		}
 		return ""
+	}
+	if pm && !session.Owner.isPlatformModule() { // Owner is set: a legacy pause is refused above
+		return "The Dashboard Dev session on " + opName + " was started when " + session.Owner.String() + " applied the operator, and this RHOAI version deploys it through " + returnTo + ". Click Revert to default, then deploy again."
 	}
 	if session.ReleaseVersion == "" {
 		return "The session does not record the RHOAI release it started on, so an update since cannot be ruled out. Click Revert to default, then deploy again."
@@ -738,28 +861,6 @@ func deployRefusal(operator *Deployment, release string, target Target) string {
 		return kube.SentenceStart(strings.Join(reasons, "; ")) + " since the session started. Click Revert to default to apply the new release, then deploy again."
 	}
 	return ""
-}
-
-// platformModuleDeployRefusal is deployRefusal on a cluster that deploys
-// its module operators through PlatformModules, whatever owns the
-// operator now: after a deploy only its PlatformModule could put it back,
-// and the tool cannot ask a PlatformModule to (see the top of the file).
-// It says what Revert to default does from the operator's state.
-func platformModuleDeployRefusal(operator *Deployment) string {
-	opName, pm := operator.Metadata.Name, components.PlatformModuleKind+" "+platformModuleName(operator)
-	why := "Dashboard Dev Deploy isn't supported yet on this RHOAI version. It deploys each module's operator through a PlatformModule (" + opName + " through " + pm + "), and the tool cannot ask a PlatformModule to put the operator back after a deploy."
-	session, sessionErr := SessionOf(operator)
-	switch {
-	case dashboardOperatorReplicas(operator) == 0:
-		return why + " " + opName + " is scaled to 0 replicas (the pause of earlier versions of this tool, or a change outside the tool); Revert to default scales it back up."
-	case sessionErr != nil:
-		return why + " Its Dashboard Dev session annotation cannot be read (" + sessionErr.Error() + "); Revert to default removes it."
-	case session != nil:
-		return why + " A Dashboard Dev session from before is recorded on " + opName + "; Revert to default ends it: it removes the opt-out, then names the oc annotate " + "platformmodules." + rhoai.PlatformGroup + " commands that ask " + pm + " to take the operator back."
-	case optedOut(operator) || controllerOwner(operator) == nil:
-		return why + " " + opName + " is opted out of management (opendatahub.io/managed: \"false\", or no owner). Revert to default removes the opt-out, then names the oc annotate " + "platformmodules." + rhoai.PlatformGroup + " commands that ask " + pm + " to take it back."
-	}
-	return why + " Update, Install a different build and Re-deploy still run."
 }
 
 // DeployMain deploys the latest main build of the given flavor ("" means
@@ -834,15 +935,39 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 			return fail(why+" No changes were made.", "prerequisites")
 		}
 	}
-	platforms, _, err := listPlatforms(c)
-	if err != nil {
-		return fail("Cannot read the Platform that owns "+opName+": "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
-	}
-	switch platform := findPlatform(platforms, owner); {
-	case platform == nil:
-		return fail(owner.String()+" (uid "+owner.UID+"), which owns "+opName+", does not exist. No changes were made.", "prerequisites")
-	case platform.Metadata.DeletionTimestamp != "":
-		return fail(owner.String()+" is being deleted (RHOAI uninstall in progress); an opted-out "+opName+" would not be deleted with it. No changes were made.", "prerequisites")
+	// On RHOAI 3.7 and later the owner is the operator's PlatformModule
+	// (deployRefusal), read by the name and version of its owner reference.
+	pmCluster, _ := platformModuleCluster(target) // unknown: refused above
+	pmName := ""
+	if pmCluster {
+		// The PlatformModule by name (its controller, else the module's)
+		// at the served version; its UID must be the recorded owner's.
+		pmName = platformModuleName(operator)
+		live, deleting, why, err := livePlatformModule(c, operator)
+		switch {
+		case err != nil && forbidden(err):
+			return fail(platformModuleForbidden+" No changes were made.", kube.ErrorCodeFromK8sErr(err))
+		case err != nil:
+			return fail("Cannot read "+components.PlatformModuleKind+" "+pmName+", which deploys "+opName+": "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
+		case live == nil:
+			return fail(why+". No changes were made.", "prerequisites")
+		case live.UID != owner.UID:
+			return fail(owner.String()+" (uid "+owner.UID+"), which owns "+opName+", was replaced: the live one has uid "+live.UID+". No changes were made.", "prerequisites")
+		case deleting:
+			return fail(live.String()+" is being deleted (the dashboard module removed, or RHOAI uninstalled); it does not delete an opted-out "+opName+". No changes were made.", "prerequisites")
+		}
+		owner = live
+	} else {
+		platforms, _, err := listPlatforms(c)
+		if err != nil {
+			return fail("Cannot read the Platform that owns "+opName+": "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
+		}
+		switch platform := findPlatform(platforms, owner); {
+		case platform == nil:
+			return fail(owner.String()+" (uid "+owner.UID+"), which owns "+opName+", does not exist. No changes were made.", "prerequisites")
+		case platform.Metadata.DeletionTimestamp != "":
+			return fail(owner.String()+" is being deleted (RHOAI uninstall in progress); an opted-out "+opName+" would not be deleted with it. No changes were made.", "prerequisites")
+		}
 	}
 	if deleting, err := dashboardCRDeleting(c); err != nil {
 		return fail("Cannot check whether the Dashboard is being deleted: "+err.Error()+". No changes were made.", kube.ErrorCodeOr(err, "prerequisites"))
@@ -1028,6 +1153,16 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	// Dashboard-owned workload (it carries the flow's record): the operator
 	// skips such a workload, so it would never run the build. Revert
 	// restores it too.
+	// The PlatformModule request below, as a dry run before the first
+	// write: a user who may not patch PlatformModules is refused here.
+	if pmCluster && controllerOwner(operator) != nil {
+		if err := dryRunPlatformModuleRequest(c, owner, now); err != nil {
+			if forbidden(err) {
+				return fail(platformModuleForbidden+" No changes were made.", kube.ErrorCodeFromK8sErr(err))
+			}
+			return fail("Cannot ask "+owner.String()+" to reconcile (a dry run of the request failed: "+err.Error()+"). No changes were made.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
+		}
+	}
 	restored, _, _, failures := restoreWorkloadManagedAnnotations(c, operator.Metadata.Namespace, operator, false)
 	if len(failures) > 0 {
 		return fail(strings.TrimSuffix("Cannot restore the opendatahub.io/managed value that this tool's PR flow set on "+strings.Join(failures, "; ")+". Click Revert to default first. No changes were made to "+opName+". "+changedBefore(opName, restored, false), " "), "prerequisites")
@@ -1040,13 +1175,13 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	unchanged := func(current *Deployment) error {
 		// A retry after a conflict re-checks what the deploy was decided on.
 		if current.Metadata.Annotations[SessionAnnotation] != operator.Metadata.Annotations[SessionAnnotation] ||
-			(newSession && (optedOut(current) || !ownedByPlatform(current, owner.UID))) {
+			(newSession && (optedOut(current) || !ownedBy(current, owner))) {
 			return fmt.Errorf("%s changed during the deployment", opName)
 		}
 		return nil
 	}
 	if err := annotateOperatorRetrying(c, operator, map[string]any{ManagedAnnotation: "false", SessionAnnotation: string(raw), dashboardDevLastActionAnnotation: string(action)}, unchanged); err != nil {
-		message := "Could not opt " + opName + " out of Platform management: " + err.Error() + "."
+		message := "Could not opt " + opName + " out of " + optedOutOf(pmName) + ": " + err.Error() + "."
 		before := changedBefore(opName, restored, false)
 		switch {
 		case mayHaveApplied(err):
@@ -1066,16 +1201,52 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	} else {
 		logs = append(logs, opName+": session updated.")
 	}
-	// 2. The Platform drops its owner reference: from then on it leaves the
-	// operator alone, and the values below stick.
-	if err := detachedFromPlatform(c, operator); err != nil {
-		return fail(err.Error()+". No images were changed. Click Revert to default to remove the opt-out.", "prerequisites")
+	// 2. The owner drops its owner reference: from then on it leaves the
+	// operator alone, and the values below stick. A PlatformModule is asked
+	// to reconcile for it (see the top of the file), once: a deploy during
+	// a session finds the operator detached already.
+	requested, requestNote := false, ""
+	if pmCluster && controllerOwner(operator) != nil {
+		if err := requestPlatformModuleReconcile(c, owner, now); err != nil {
+			removed, perm := "", ""
+			if !kube.WriteRefused(err) {
+				// It may have been applied: not left behind.
+				removed = "; " + removePlatformModuleRequest(c, owner)
+			}
+			if forbidden(err) {
+				perm = " " + platformModuleForbidden
+			}
+			return fail(fmt.Sprintf("Opted %s out of %s, but could not ask %s to reconcile: %v%s.%s No images were changed. Click Revert to default to remove the opt-out.", opName, optedOutOf(pmName), owner, err, removed, perm), kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites"))
+		}
+		requested = true
+		logs = append(logs, fmt.Sprintf("%s: set %s=%s.", owner, ReconcileRequestedAnnotation, now))
+	} else if pmCluster {
+		// Already detached (a deploy during a session): a request an
+		// earlier deploy could not remove goes now (removing an absent
+		// annotation changes nothing, so it starts no reconcile).
+		if err := requestPlatformModuleReconcile(c, owner, nil); err != nil {
+			logs = append(logs, fmt.Sprintf("%s: could not check for a leftover %s (%v); remove it with %s.", owner, ReconcileRequestedAnnotation, err, reconcileRemoveCommand(owner)))
+		}
+	}
+	if err := detachedFromOwner(c, operator, owner); err != nil {
+		removed := ""
+		if requested {
+			removed = " " + kube.SentenceStart(removePlatformModuleRequest(c, owner)) + "."
+		}
+		return fail(err.Error()+"."+removed+" No images were changed. Click Revert to default to remove the opt-out.", "prerequisites")
 	}
 	logs = append(logs, owner.String()+" dropped its owner reference from "+opName+".")
+	if requested {
+		if err := requestPlatformModuleReconcile(c, owner, nil); err != nil {
+			requestNote = fmt.Sprintf(" The request annotation stays on %s (%v); remove it with %s.", owner, err, reconcileRemoveCommand(owner))
+		} else {
+			logs = append(logs, fmt.Sprintf("%s: removed %s.", owner, ReconcileRequestedAnnotation))
+		}
+	}
 	// 3. The values: existing env entries only, and the operator's image.
 	before := dashboardOperatorEnv(operator)
 	if err := patchOperatorEnv(c, operator, operatorChange{Env: envTargets, Before: before, Image: setImage, BeforeImage: operatorContainerImage(operator)}); err != nil {
-		message := fmt.Sprintf("Could not set the images on %s: %s. Retry the deploy to finish, or Revert to default.", opName, err.Error())
+		message := fmt.Sprintf("Could not set the images on %s: %s. Retry the deploy to finish, or Revert to default.", opName, err.Error()) + requestNote
 		record.Activity(c, types.ActivityEntry{Timestamp: now, User: user, Action: "deploy-dashboard-" + mode, Detail: message, Success: false})
 		return fail(message, "partial_failure")
 	}
@@ -1099,7 +1270,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 	if built < len(images) {
 		message += fmt.Sprintf("; the other %d have no build for it and run the release image", len(images)-built)
 	}
-	message += "; " + operatorNote + ". " + opName + " is opted out of Platform management and does not follow RHOAI updates; revert after testing."
+	message += "; " + operatorNote + ". " + opName + " is opted out of " + optedOutOf(pmName) + " and does not follow RHOAI updates; revert after testing."
 	if len(optedOutNote) > 0 {
 		message += " " + strings.Join(optedOutNote, ", ") + " stay opted out of management (" + ManagedAnnotation + ": \"false\", not set by this tool) and keep their images."
 	}
@@ -1118,6 +1289,7 @@ func DeployBuildOperator(c *kube.Client, mode string, pr int, flavor, operatorBu
 			slog.Warn("cannot record the end of the Dashboard Dev deploy", "error", err)
 		}
 	}
+	message += requestNote
 	logs = append(logs, message)
 	record.Activity(c, types.ActivityEntry{Timestamp: now, User: user, Action: "deploy-dashboard-" + mode, Detail: message, Success: success})
 	return &types.OperationResponse{Success: success, Message: message, Logs: logs, ErrorCode: code}, nil

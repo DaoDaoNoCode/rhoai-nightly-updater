@@ -274,6 +274,10 @@ func finishHelp(yamlText string) string {
 // changes anything (dashdev.RevertForOperationNote; tests replace it).
 var revertDashboardDev = dashdev.RevertForOperationNote
 
+// hardResetOperators reads the module operators the reset waits for
+// (HardResetOperators; tests replace it).
+var hardResetOperators = HardResetOperators
+
 // operatorErrorCodeDashboardDevActive is operator.ErrorCodeDashboardDevActive
 // (that package is a layer above).
 const operatorErrorCodeDashboardDevActive = "dashboard_dev_active"
@@ -329,7 +333,7 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 	}
 	// The module operators whose removal (the platform's phase 2) the reset
 	// waits for after their module CRs are gone.
-	ops, refusal, err := HardResetOperators(c, v.uid)
+	ops, refusal, err := hardResetOperators(c, v.uid)
 	if err != nil {
 		return r.fail("check", "Cannot read the module CRs the DataScienceCluster owns and their operators: "+err.Error()+". Nothing was changed.", kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites")), nil
 	}
@@ -357,13 +361,18 @@ func HardReset(c *kube.Client, req types.DSCPlanRequest, emit func(types.UpdateS
 		// what the teardown waits for, so the operators are read again.
 		const ended = " Only the Dashboard Dev session was ended; the DataScienceCluster was not changed."
 		unchanged = ended
-		ops, refusal, err = HardResetOperators(c, v.uid)
+		ops, refusal, err = hardResetOperators(c, v.uid)
 		if err != nil {
 			return r.fail("check", "Cannot read the module CRs the DataScienceCluster owns and their operators: "+err.Error()+"."+ended, kube.NonEmpty(kube.ErrorCodeFromK8sErr(err), "prerequisites")), nil
 		}
 		if refusal != "" {
 			return r.fail("check", "A hard reset is not possible: "+refusal+"."+ended, "prerequisites"), nil
 		}
+	}
+	// The dashboard's operator detached for a Dashboard Dev session on
+	// RHOAI 3.7 must be back with its PlatformModule now (fail closed).
+	if left := DashboardDevSessionLeft(ops); left != "" {
+		return r.fail("check", "A hard reset is not possible: "+left+"."+unchanged, "prerequisites"), nil
 	}
 	// Last, right before the delete, again: the revert can take minutes (a
 	// model made meanwhile would hang the teardown), and the delete is bound

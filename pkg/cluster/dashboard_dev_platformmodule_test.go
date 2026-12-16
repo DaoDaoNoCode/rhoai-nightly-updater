@@ -2,7 +2,6 @@ package cluster
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -59,78 +58,6 @@ func TestOperationsRunWithPlatformModuleOwnedDashboardOperator(t *testing.T) {
 	}
 }
 
-// Deploy refuses before any change on a PlatformModule cluster, whatever
-// owns the operator, and the page says why: the tool cannot ask a
-// PlatformModule to restore the operator (that would be a new write). The
-// cluster is known by API discovery, so a Platform-owned operator during an
-// upgrade to 3.7 is refused too. Where the operator is already opted out,
-// the reason says that Revert to default removes the opt-out and names the
-// commands.
-func TestDashboardDevDeployRefusesOnPlatformModuleCluster(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		setup func(*dashboardDevFixture)
-		// session: a Dashboard Dev session started before RHOAI moved to
-		// 3.7 (outside the tool).
-		session bool
-		active  bool
-		want    []string
-	}{
-		{"owned by its PlatformModule", func(f *dashboardDevFixture) {}, false, false, []string{"Update, Install a different build and Re-deploy still run"}},
-		{"still owned by the Platform", func(f *dashboardDevFixture) {
-			pm := f.platform["metadata"].(map[string]any)
-			raw, _ := json.Marshal([]any{map[string]any{"apiVersion": f.platform["apiVersion"], "kind": "Platform", "name": pm["name"], "uid": pm["uid"], "controller": true}})
-			f.operator.Metadata.OwnerReferences = nil
-			json.Unmarshal(raw, &f.operator.Metadata.OwnerReferences)
-		}, false, false, nil},
-		{"opted out", func(f *dashboardDevFixture) {
-			f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
-			f.operator.Metadata.OwnerReferences = nil
-		}, false, true, []string{"Revert to default removes the opt-out", "oc annotate platformmodules.config.opendatahub.io"}},
-		{"no owner", func(f *dashboardDevFixture) { f.operator.Metadata.OwnerReferences = nil }, false, true, []string{"Revert to default removes the opt-out", "oc annotate platformmodules.config.opendatahub.io"}},
-		{"a session from before", func(f *dashboardDevFixture) {}, true, true, []string{"Revert to default ends it"}},
-		{"scaled to 0", func(f *dashboardDevFixture) {
-			zero := 0
-			f.operator.Spec.Replicas = &zero
-		}, false, true, []string{"Revert to default scales it back up"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, c := newDashboardDevFixture(t)
-			if tc.session {
-				mockDashboardRegistry(t, nil)
-				if result, err := DeployDashboardMain(c); err != nil || !result.Success {
-					t.Fatalf("deploy=%+v err=%v", result, err)
-				}
-				f.writes = nil
-				dashdev.TargetCache.Purge() // the deploy's discovery was of the 3.6 cluster
-			}
-			f.toPlatformModuleCluster()
-			tc.setup(f)
-			mockDashboardTags(t, allFixtureTags("odh-pr-1")...)
-			result, err := dashdev.DeployBuild(c, "pr", 1, "")
-			if err != nil || result.Success || result.ErrorCode != "prerequisites" ||
-				!strings.Contains(result.Message, "Dashboard Dev Deploy isn't supported yet on this RHOAI version") ||
-				!strings.Contains(result.Message, "PlatformModule dashboard") || !strings.Contains(result.Message, "No changes were made") {
-				t.Fatalf("deploy=%+v err=%v", result, err)
-			}
-			for _, w := range tc.want {
-				if !strings.Contains(result.Message, w) {
-					t.Fatalf("deploy message lacks %q: %s", w, result.Message)
-				}
-			}
-			if len(f.writes) != 0 || len(f.platformPatches) != 0 {
-				t.Fatalf("writes=%v platform patches=%v", f.writes, f.platformPatches)
-			}
-			var state types.DashboardState
-			populateDashboardDevState(c, &state)
-			if state.Override == nil || state.Override.Active != tc.active || state.Override.PlatformModule != "dashboard" ||
-				!strings.Contains(state.Override.DeployBlockedReason, "isn't supported yet") {
-				t.Fatalf("override=%+v", state.Override)
-			}
-		})
-	}
-}
-
 // RHOAI 3.6 (no platformmodules served): the override names no
 // PlatformModule, and Deploy is not refused for it.
 func TestDashboardDevOverrideNamesNoPlatformModuleOn36(t *testing.T) {
@@ -139,69 +66,6 @@ func TestDashboardDevOverrideNamesNoPlatformModuleOn36(t *testing.T) {
 	populateDashboardDevState(c, &state)
 	if state.Override == nil || state.Override.PlatformModule != "" || state.Override.DeployBlockedReason != "" {
 		t.Fatalf("override=%+v", state.Override)
-	}
-}
-
-// A session started before RHOAI moved to 3.7 (outside the tool): Revert
-// removes the opt-out, asks neither the Platform (on 3.7 it does not apply
-// the operator) nor the PlatformModule (no permission), and names the
-// commands. Once the PlatformModule has restored the operator, Revert sees
-// the release and ends the session.
-func TestDashboardRevertOnPlatformModuleClusterNamesTheCommands(t *testing.T) {
-	mockDashboardRegistry(t, nil)
-	f, c := newDashboardDevFixture(t)
-	if result, err := DeployDashboardMain(c); err != nil || !result.Success {
-		t.Fatalf("deploy=%+v err=%v", result, err)
-	}
-	f.toPlatformModule()
-	result, err := RevertDashboardImage(c)
-	if err != nil || result.Success ||
-		!strings.Contains(result.Message, "oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-updater/reconcile-requested=") ||
-		!strings.Contains(result.Message, "oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-updater/reconcile-requested-") {
-		t.Fatalf("revert=%+v err=%v", result, err)
-	}
-	if _, ok := f.operator.Metadata.Annotations[dashdev.ManagedAnnotation]; ok {
-		t.Fatal("the opt-out stays, so the PlatformModule would skip the operator")
-	}
-	if _, ok := f.operator.Metadata.Annotations[dashdev.SessionAnnotation]; !ok {
-		t.Fatal("the session went before the release was seen")
-	}
-	if len(f.platformPatches) != 0 || len(f.platformModulePatches) != 0 {
-		t.Fatalf("platform patches=%v platformmodule patches=%v", f.platformPatches, f.platformModulePatches)
-	}
-	if active, err := dashdev.Active(c); err != nil || !active {
-		t.Fatalf("active=%v err=%v", active, err)
-	}
-	// The admin runs the commands: PlatformModule dashboard reconciles.
-	f.restore()
-	result, err = RevertDashboardImage(c)
-	if err != nil || !result.Success || !f.owned() || len(f.changedEnv()) != 0 {
-		t.Fatalf("revert=%+v err=%v env=%v", result, err, f.changedEnv())
-	}
-	if _, ok := f.operator.Metadata.Annotations[dashdev.SessionAnnotation]; ok {
-		t.Fatal("session retained after the release was seen")
-	}
-	if len(f.platformPatches) != 0 || len(f.platformModulePatches) != 0 {
-		t.Fatalf("platform patches=%v platformmodule patches=%v", f.platformPatches, f.platformModulePatches)
-	}
-	if active, err := dashdev.Active(c); err != nil || active {
-		t.Fatalf("active=%v err=%v", active, err)
-	}
-}
-
-// An opt-out set by hand on 3.7, after the PlatformModule dropped its owner
-// reference: the same commands, and nothing patched but the opt-out.
-func TestDashboardRevertOfAManualOptOutOnPlatformModuleCluster(t *testing.T) {
-	f, c := newDashboardDevFixture(t)
-	f.toPlatformModule()
-	f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
-	f.operator.Metadata.OwnerReferences = nil
-	result, err := RevertDashboardImage(c)
-	if err != nil || result.Success || !strings.Contains(result.Message, "oc annotate platformmodules.config.opendatahub.io dashboard") {
-		t.Fatalf("revert=%+v err=%v", result, err)
-	}
-	if len(f.platformPatches) != 0 || len(f.platformModulePatches) != 0 || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "" {
-		t.Fatalf("platform patches=%v platformmodule patches=%v annotations=%v", f.platformPatches, f.platformModulePatches, f.operator.Metadata.Annotations)
 	}
 }
 
@@ -221,28 +85,6 @@ func TestDashboardRevertCorruptSessionOnPlatformModuleOwnedOperator(t *testing.T
 	}
 	if _, ok := f.operator.Metadata.Annotations[dashdev.SessionAnnotation]; ok || len(f.platformPatches) != 0 || len(f.platformModulePatches) != 0 {
 		t.Fatalf("annotations=%v platform patches=%v", f.operator.Metadata.Annotations, f.platformPatches)
-	}
-}
-
-// Only the dashboard module is Managed, or the other modules are still
-// Platform-owned mid-upgrade: no other Deployment shows a PlatformModule
-// controller, but API discovery serves platformmodules. Revert of a
-// detached operator takes the PlatformModule path: it removes the opt-out
-// and names the commands for PlatformModule dashboard, and never patches
-// the Platform (which no longer applies the operator, so waiting for it
-// would only time out).
-func TestDashboardRevertOnPlatformModuleClusterWithoutPlatformModuleSiblings(t *testing.T) {
-	f, c := newDashboardDevFixture(t)
-	f.toPlatformModuleCluster()
-	f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] = "false"
-	f.operator.Metadata.OwnerReferences = nil
-	result, err := RevertDashboardImage(c)
-	if err != nil || result.Success || result.ErrorCode != "prerequisites" ||
-		!strings.Contains(result.Message, "oc annotate platformmodules.config.opendatahub.io dashboard rhoai-nightly-updater/reconcile-requested=") {
-		t.Fatalf("revert=%+v err=%v", result, err)
-	}
-	if len(f.platformPatches) != 0 || len(f.platformModulePatches) != 0 || f.operator.Metadata.Annotations[dashdev.ManagedAnnotation] != "" {
-		t.Fatalf("platform patches=%v platformmodule patches=%v annotations=%v", f.platformPatches, f.platformModulePatches, f.operator.Metadata.Annotations)
 	}
 }
 
@@ -402,7 +244,7 @@ func TestDashboardDevWarningsOnPlatformModuleCluster(t *testing.T) {
 		t.Fatalf("override=%+v", state.Override)
 	}
 	w := state.Override.Warnings[0]
-	if !strings.Contains(w, "PlatformModule dashboard") || !strings.Contains(w, "oc annotate platformmodules.config.opendatahub.io") || strings.Contains(w, "Platform management") {
+	if !strings.Contains(w, "PlatformModule dashboard") || !strings.Contains(w, "asks PlatformModule dashboard to reconcile once") || strings.Contains(w, "Platform management") {
 		t.Fatalf("warning=%q", w)
 	}
 }

@@ -34,6 +34,8 @@ const (
 	// The collections, %s for the version.
 	DSCListFmt      = "/apis/datasciencecluster.opendatahub.io/%s/datascienceclusters"
 	PlatformListFmt = "/apis/config.opendatahub.io/%s/platforms"
+	// PlatformModules (RHOAI 3.7 and later; PlatformModuleResource).
+	PlatformModuleListFmt = "/apis/config.opendatahub.io/%s/platformmodules"
 )
 
 // The versions read before discovery, used when discovery fails or the

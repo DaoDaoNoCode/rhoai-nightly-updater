@@ -1181,15 +1181,16 @@ type DashboardOverride struct {
 	Detached bool `json:"detached"`
 	// OperatorBuild is "installed" or "build" (the operator runs the session's
 	// build, OperatorImage) during a session. Platform names the Platform the
-	// session recorded as the operator's owner.
+	// session recorded as the operator's owner (before RHOAI 3.7; on 3.7
+	// and later PlatformModule names the owner and Platform is empty).
 	OperatorBuild string `json:"operatorBuild,omitempty"`
 	OperatorImage string `json:"operatorImage,omitempty"`
 	Platform      string `json:"platform,omitempty"`
 	// PlatformModule names the PlatformModule that deploys the operator
 	// when the cluster deploys its module operators through PlatformModules
-	// (RHOAI 3.7 and later; "" before). The tool cannot ask a
-	// PlatformModule to reconcile, so Deploy is refused there, and Revert
-	// removes the opt-out and then names the commands to run.
+	// (RHOAI 3.7 and later; "" before). Deploy and Revert ask it to
+	// reconcile once there (an annotation they remove afterwards), as they
+	// ask the Platform before.
 	PlatformModule string `json:"platformModule,omitempty"`
 	// OperatorName and OperatorNamespace name the overridden Deployment: the
 	// dashboard module's operator, discovered at run time.

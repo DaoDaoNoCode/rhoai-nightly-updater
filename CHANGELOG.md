@@ -27,6 +27,24 @@ install shows "deployment is out of date" until it is redeployed.
 
 ### Added
 
+- **Dashboard Dev Deploy and Revert on RHOAI 3.7.** RHOAI 3.7 deploys the
+  dashboard module's operator through PlatformModule `dashboard` instead of
+  the Platform. Deploy now opts the operator out, asks the PlatformModule to
+  reconcile once (annotation `rhoai-nightly-updater/reconcile-requested`,
+  removed again once it has let go of the operator) and then sets the build.
+  Revert to default removes the opt-out and, unless the PlatformModule has
+  already taken the operator back by itself, asks it to reconcile once the
+  same way, waits for the release and removes the annotation. When the tool
+  cannot set the annotation, Revert names the `oc annotate
+  platformmodules.config.opendatahub.io` commands to run. Update, Install a
+  different build, Re-deploy and the hard reset end a 3.7 session through the
+  same Revert. New requests with the signed-in user's token: get and patch
+  `config.opendatahub.io/platformmodules` (SECURITY.md, Dashboard Dev); the
+  ServiceAccount gains nothing. The Dashboard Dev page, the session warnings
+  and the Update, Install a different build and Re-deploy dialogs say this.
+  Seen live on RHOAI 3.7.0-ea.1 (2026-12-15): Deploy of the latest main build
+  (13 of 13 containers) and Revert back to the release, each request removed.
+
 - **Diagnostics: webhooks whose Service is gone.** A new check, Webhook Services,
   lists every validating and mutating admission webhook outside RHOAI (and
   RHOAI's own while an RHOAI install is in progress) whose Service does not
@@ -759,28 +777,14 @@ install shows "deployment is out of date" until it is redeployed.
   deletion once its module's CR was gone,** although the PlatformModule
   applies it again. Such a configuration is now reported with that owner and
   never deleted automatically.
-- **Dashboard Dev Deploy on RHOAI 3.7 refuses before any change, whatever owns
-  the operator,** and says why: the tool cannot yet ask a PlatformModule to
-  put the operator back. When the operator is already opted out, the reason
-  says that Revert to default removes the opt-out and names the commands to
-  run.
-- **Revert to default on RHOAI 3.7 removes the opt-out, then waits for the
-  release when the PlatformModule has taken the operator back.** The
-  PlatformModule also reconciles by itself (for example after a change of the
-  Dashboard CR). Revert stops with the cause when waiting cannot help (a
-  paused Deployment, for example), and names the commands that ask the
-  PlatformModule to reconcile when the release does not arrive in time. When
-  the PlatformModule has not taken the operator back, Revert names the `oc
-  annotate platformmodules.config.opendatahub.io` commands to run; Revert
-  again then ends the session once it sees the release. The Revert dialog on
-  the Dashboard Dev page, the session warnings and the Update, Install a
-  different build and Re-deploy dialogs say this on RHOAI 3.7, naming the
-  PlatformModule instead of the Platform.
 - **The DataScienceCluster hard reset on RHOAI 3.7 refuses before any change
   when a module operator is opted out with no owner.** A PlatformModule does
   not delete such an operator when its module goes, so the reset would delete
   the DSC and then wait until it timed out. The message names the operator and
   the commands that remove the opt-out and return it to its PlatformModule.
+  The dashboard's operator during a Dashboard Dev session is not refused: the
+  reset ends the session first, and refuses only if the operator is still
+  without an owner afterwards.
 - **Diagnostics told admins on RHOAI 3.7 to annotate the Platform for an
   opted-out or detached Deployment.** The fixes there now name the
   Deployment's PlatformModule (from its

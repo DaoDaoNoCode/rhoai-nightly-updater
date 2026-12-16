@@ -56,12 +56,12 @@ export function describeDashboardSession(o: DashboardOverride | null): string {
  * What reverting the Dashboard Dev session does (B4 RevertForOperation:
  * return the dashboard module's operator to the Platform, which puts the
  * release images back). On RHOAI 3.7 and later a PlatformModule deploys the
- * operator, and the tool cannot ask it to take the operator back.
+ * operator, and Revert asks it to reconcile once in the same way.
  */
 export function revertDashboardExplanation(override: DashboardOverride | null | undefined): string {
   const pm = override?.platformModule;
   if (pm) {
-    return `Reverting removes the dashboard operator's opt-out; PlatformModule ${pm} then puts the release dashboard images back. When it does not take the operator back by itself, the revert stops and shows the oc annotate platformmodules.config.opendatahub.io commands to run, and nothing else starts.`;
+    return `Reverting removes the dashboard operator's opt-out and asks PlatformModule ${pm} to reconcile once (an annotation that is removed afterwards), so it takes the operator back and puts the release dashboard images back; the Dashboard Dev deployment ends. You can deploy it again afterwards.`;
   }
   return "Reverting returns the dashboard operator to the Platform, which puts the release dashboard images back; the Dashboard Dev deployment ends. You can deploy it again afterwards.";
 }

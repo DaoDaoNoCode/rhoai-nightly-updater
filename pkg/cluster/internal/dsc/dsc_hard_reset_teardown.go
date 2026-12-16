@@ -68,6 +68,23 @@ import (
 // owned, as it was before the delete.
 type HardResetOperator struct {
 	Module, Namespace, Name, UID string
+	// DashboardDevSession: the dashboard module's operator is detached on
+	// a PlatformModule cluster (a Dashboard Dev session or opt-out), which
+	// the hard reset ends first (its Revert returns the operator to its
+	// PlatformModule); DashboardDevSessionLeft refuses when it is still so.
+	DashboardDevSession bool
+}
+
+// DashboardDevSessionLeft is the refusal for an operator of ops still
+// marked DashboardDevSession, "" when none is.
+func DashboardDevSessionLeft(ops []HardResetOperator) string {
+	var out []string
+	for _, o := range ops {
+		if o.DashboardDevSession {
+			out = append(out, fmt.Sprintf("the %s module's operator %s/%s has no owner after the Dashboard Dev revert; its PlatformModule does not delete it when the module goes, so the reset would wait for it until it timed out. Click Revert to default on the Dashboard Dev page, then retry", o.Module, o.Namespace, o.Name))
+		}
+	}
+	return strings.Join(out, "; ")
 }
 
 // Record is o as the hard-reset record stores it: namespace/name/uid.
@@ -185,15 +202,8 @@ func HardResetOperators(c *kube.Client, dscUID string) ([]HardResetOperator, str
 		case op.Detached && op.PlatformModuleClusterErr != nil:
 			refusals = append(refusals, fmt.Sprintf("%s %s: its operator %s has no owner, and the tool cannot tell whether this RHOAI version deploys module operators through PlatformModules (%v), which would not delete it when the module goes. Retry once API discovery answers", cr.Kind.Kind, cr.Name, op.Ref(), op.PlatformModuleClusterErr))
 			continue
-		case op.Detached && op.PlatformModuleCluster:
-			module := cr.Kind.Module()
-			set, remove := components.PlatformModuleReconcileCommands(module, kube.NowRFC3339())
-			hint := ""
-			if module == "dashboard" {
-				hint = " For the dashboard, Revert to default on the Dashboard Dev page removes the opt-out and names these commands."
-			}
-			refusals = append(refusals, fmt.Sprintf("%s %s: its operator %s has no owner (it is opted out with %s: \"false\", or was left so by Dashboard Dev). On this RHOAI version its PlatformModule does not delete an operator it does not own when the module goes, so the reset would wait for it until it timed out. Remove the opt-out with %s, then ask PlatformModule %s to take the operator back with %s, remove that request with %s once it owns the Deployment again, and retry.%s",
-				cr.Kind.Kind, cr.Name, op.Ref(), components.ManagedAnnotation, kube.ShellCommand("oc", "annotate", "deploy/"+op.Name, "-n", op.Namespace, components.ManagedAnnotation+"-"), module, set, remove, hint))
+		case op.Detached && op.PlatformModuleCluster && cr.Kind.Module() != "dashboard":
+			refusals = append(refusals, detachedRefusal(cr, op))
 			continue
 		}
 		if seen[op.Ref()] {
@@ -205,12 +215,21 @@ func HardResetOperators(c *kube.Client, dscUID string) ([]HardResetOperator, str
 			return nil, "", fmt.Errorf("read Deployment %s: %w", op.Ref(), err)
 		}
 		var d struct {
-			Metadata kube.ObjectMeta `json:"metadata"`
+			Metadata struct {
+				UID         string            `json:"uid"`
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
 		}
 		if err := json.Unmarshal(body, &d); err != nil || d.Metadata.UID == "" {
 			return nil, "", fmt.Errorf("read Deployment %s: no uid", op.Ref())
 		}
-		out = append(out, HardResetOperator{Module: cr.Kind.Module(), Namespace: op.Namespace, Name: op.Name, UID: d.Metadata.UID})
+		// The dashboard's detached operator: the reset ends the Dashboard
+		// Dev override first (dashdev.Active reports any detached operator,
+		// with a session, a corrupt one, a legacy pause or none, and its
+		// Revert returns it to its PlatformModule), then reads again and
+		// refuses if it is still detached (DashboardDevSessionLeft).
+		session := op.Detached && op.PlatformModuleCluster
+		out = append(out, HardResetOperator{Module: cr.Kind.Module(), Namespace: op.Namespace, Name: op.Name, UID: d.Metadata.UID, DashboardDevSession: session})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Record() < out[j].Record() })
 	return out, strings.Join(refusals, "; "), nil
@@ -701,4 +720,18 @@ func (r *ownerResolver) path(group, version, kind, name string) (string, string)
 		}
 	}
 	return "", "no served resource has kind " + kind
+}
+
+// detachedRefusal is the hard reset's refusal for a module operator
+// without an owner on a PlatformModule cluster: its PlatformModule does not
+// delete it when the module goes.
+func detachedRefusal(cr ownedModuleCR, op *components.ModuleOperator) string {
+	module := cr.Kind.Module()
+	set, remove := components.PlatformModuleReconcileCommands(module, kube.NowRFC3339())
+	hint := ""
+	if module == "dashboard" {
+		hint = " For the dashboard, Revert to default on the Dashboard Dev page does all of this."
+	}
+	return fmt.Sprintf("%s %s: its operator %s has no owner (it is opted out with %s: \"false\", or was left so by Dashboard Dev). On this RHOAI version its PlatformModule does not delete an operator it does not own when the module goes, so the reset would wait for it until it timed out. Remove the opt-out with %s, then ask PlatformModule %s to take the operator back with %s, remove that request with %s once it owns the Deployment again, and retry.%s",
+		cr.Kind.Kind, cr.Name, op.Ref(), components.ManagedAnnotation, kube.ShellCommand("oc", "annotate", "deploy/"+op.Name, "-n", op.Namespace, components.ManagedAnnotation+"-"), module, set, remove, hint)
 }

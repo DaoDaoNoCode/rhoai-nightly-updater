@@ -57,7 +57,7 @@ export function overrideAlerts(o: DashboardOverride): { title: string; body: str
   const op = dashboardOperatorLabel(o.operatorName);
   // How Revert returns the operator: through the Platform, or on RHOAI 3.7 and later its PlatformModule.
   const returns = o.platformModule
-    ? `removes the opt-out; when PlatformModule ${o.platformModule} does not take ${op} back by itself, it shows the oc annotate platformmodules.config.opendatahub.io commands to run`
+    ? `removes the opt-out and asks PlatformModule ${o.platformModule} to reconcile once (an annotation that is removed afterwards), so it takes ${op} back`
     : `returns ${op} to the Platform`;
   const out: { title: string; body: string; variant: "danger" | "warning"; list?: string[] }[] = [];
   if (o.stale) {
