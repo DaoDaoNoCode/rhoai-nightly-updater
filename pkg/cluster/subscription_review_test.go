@@ -7,12 +7,14 @@ package cluster
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/argo"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/operator"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/serving"
 )
@@ -55,7 +57,8 @@ func TestOperations_AfterACrashKeepTheRecordedName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := jenkinsInstalled(t)
 			c := f.client(context.Background())
-			if _, err := operator.CaptureRecovery(c, jenkinsSubName); err != nil { // an operation starts and records it
+			// What an operation records right before it deletes the Subscription.
+			if err := record.SaveSubscriptionSnapshot(c, f.sub, true); err != nil {
 				t.Fatal(err)
 			}
 			f.mu.Lock()
@@ -326,7 +329,7 @@ func TestOperations_RefuseAnUnusableRecord(t *testing.T) {
 		{name: "another package holds the name", record: `{"recordedAt":"2026-12-01T00:00:00Z","name":"rhoai-operator-dev","pending":true,"spec":{"name":"rhods-operator","source":"rhoai-catalog-dev","channel":"stable-3.x"}}`,
 			other: unrelatedSubscription(jenkinsSubName), want: `now has spec.name "some-other-operator"`},
 	} {
-		for _, op := range []string{"update", "install stable"} {
+		for _, op := range []string{"update", "install stable", "re-deploy"} {
 			t.Run(tc.name+"/"+op, func(t *testing.T) {
 				f := newFakeOLM(t)
 				f.stableChans = `[{"name":"stable-3.x","currentCSV":"rhods-operator.3.6.0","currentCSVDesc":{"version":"3.6.0"}}]`
@@ -337,11 +340,15 @@ func TestOperations_RefuseAnUnusableRecord(t *testing.T) {
 				c := f.client(context.Background())
 				var msg string
 				var ok bool
-				if op == "update" {
+				switch op {
+				case "update":
 					r, _ := operator.UpdateStream(c, testNightlyImage, func(UpdateStepEvent) {})
 					msg, ok = r.Message, r.Success
-				} else {
+				case "install stable":
 					r, _ := Reinstall(c, "stable", "", "")
+					msg, ok = r.Message, r.Success
+				default:
+					r, _ := RefreshOperator(c)
 					msg, ok = r.Message, r.Success
 				}
 				if ok || !strings.Contains(msg, tc.want) || !strings.Contains(msg, "Nothing was changed") {
@@ -372,5 +379,114 @@ func TestPlanModelImage_SeveralSubscriptions(t *testing.T) {
 	_, err := serving.PlanModelImage(f.client(context.Background()), "registry.redhat.io/rhaiis/vllm-cpu-rhel9:3.2", false, nil, true)
 	if err == nil || !strings.Contains(err.Error(), "rhoai-operator-dev and rhods-operator") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A refused Re-deploy (the channel head moved, a routine refusal) leaves the
+// record as it was: an administrator who deletes the Subscription then gets
+// rhods-operator from the next Update, not the old name.
+func TestOperations_ARefusalLeavesTheRecordNotPending(t *testing.T) {
+	f := jenkinsInstalled(t)
+	f.channels = `[{"name":"stable-3.x","currentCSV":"rhods-operator.3.6.1"}]`
+	c := f.client(context.Background())
+	if r, _ := RefreshOperator(c); r.Success || !strings.Contains(r.Message, "now installs rhods-operator.3.6.1") {
+		t.Fatalf("refresh = %+v", r)
+	}
+	f.mu.Lock()
+	if strings.Contains(f.recordedSub, `"pending":true`) {
+		t.Errorf("the refusal marked the record pending: %s", f.recordedSub)
+	}
+	f.sub = nil // the administrator deletes it
+	f.onSubscribe = olmInstalls("rhods-operator.3.6.1")
+	f.mu.Unlock()
+	if r, err := operator.UpdateStream(c, testNightlyImage, func(UpdateStepEvent) {}); err != nil || !r.Success {
+		t.Fatalf("update = %+v, %v", r, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if nameOf(f.sub) != "rhods-operator" {
+		t.Fatalf("created %v", f.sub["metadata"])
+	}
+}
+
+// Each operation records the Subscription, pending and under its name, right
+// before it deletes it; a record that cannot be written refuses before the
+// delete.
+func TestOperations_RecordPendingRightBeforeTheDelete(t *testing.T) {
+	t.Setenv("STABLE_SOURCE", "redhat-operators")
+	t.Setenv("STABLE_CHANNEL", "")
+	for _, op := range []string{"update", "install stable", "re-deploy"} {
+		run := func(c *Client) (bool, string) {
+			switch op {
+			case "update":
+				r, _ := operator.UpdateStream(c, testNightlyImage, func(UpdateStepEvent) {})
+				return r.Success, r.Message
+			case "install stable":
+				r, _ := Reinstall(c, "stable", "", "")
+				return r.Success, r.Message
+			}
+			r, _ := RefreshOperator(c)
+			return r.Success, r.Message
+		}
+		t.Run(op, func(t *testing.T) {
+			f := jenkinsInstalled(t)
+			f.csvs["rhods-operator.3.6.0"]["status"] = map[string]any{"phase": "Failed"}
+			f.stableChans = `[{"name":"stable-3.x","currentCSV":"rhods-operator.3.6.0","currentCSVDesc":{"version":"3.6.0"}}]`
+			f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+			atDelete := ""
+			f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodDelete && r.URL.Path == jenkinsSubPath && atDelete == "" {
+					atDelete = f.recordedSub
+				}
+				return false
+			}
+			if ok, msg := run(f.client(context.Background())); !ok {
+				t.Fatalf("result: %s", msg)
+			}
+			if !strings.Contains(atDelete, `"name":"rhoai-operator-dev"`) || !strings.Contains(atDelete, `"pending":true`) {
+				t.Fatalf("record at the delete = %s", atDelete)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if strings.Contains(f.recordedSub, `"pending":true`) {
+				t.Fatalf("still pending after the operation: %s", f.recordedSub)
+			}
+		})
+		t.Run(op+"/record write fails", func(t *testing.T) {
+			f := jenkinsInstalled(t)
+			f.csvs["rhods-operator.3.6.0"]["status"] = map[string]any{"phase": "Failed"}
+			f.stableChans = `[{"name":"stable-3.x","currentCSV":"rhods-operator.3.6.0","currentCSVDesc":{"version":"3.6.0"}}]`
+			f.intercept = func(_ *fakeOLM, w http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/configmaps/"+record.SnapshotConfigMapName) && r.URL.Query().Get("fieldManager") == record.SubscriptionSnapshotManager {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"kind":"Status","status":"Failure","message":"etcd down","code":500}`))
+					return true
+				}
+				return false
+			}
+			ok, msg := run(f.client(context.Background()))
+			if ok || !strings.Contains(msg, "Cannot record the operator Subscription before removing it") {
+				t.Fatalf("result: %v %s", ok, msg)
+			}
+			if w := subscriptionWrites(f); len(w) != 0 {
+				t.Fatalf("Subscription writes: %v", w)
+			}
+		})
+	}
+}
+
+// A record written before this branch (no pending flag) does not give a
+// fresh install its name.
+func TestOperations_AnOlderRecordGivesNoName(t *testing.T) {
+	f := newFakeOLM(t)
+	f.recordedSub = `{"recordedAt":"2026-12-01T00:00:00Z","name":"rhoai-operator-dev","spec":{"name":"rhods-operator","source":"rhoai-catalog-dev","channel":"stable-3.x"}}`
+	f.onSubscribe = olmInstalls("rhods-operator.3.6.0")
+	if r, err := operator.UpdateStream(f.client(context.Background()), testNightlyImage, func(UpdateStepEvent) {}); err != nil || !r.Success {
+		t.Fatalf("update = %+v, %v", r, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if nameOf(f.sub) != "rhods-operator" {
+		t.Fatalf("created %v", f.sub["metadata"])
 	}
 }

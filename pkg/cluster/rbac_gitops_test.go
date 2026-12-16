@@ -710,3 +710,24 @@ func TestSubscriptionsByPackageHasOneCaller(t *testing.T) {
 		t.Fatalf("rhoai.subscriptionsByPackage is named by %v; only rhoai.Subscriptions may call it", callers)
 	}
 }
+
+// Every way the gitops profile reaches rhoai.Subscriptions goes through one
+// of its entry points that mark their client (kube.Client.InGitOpsProfile),
+// so the profile never takes the list's branch: without the functions that
+// name InGitOpsProfile, the gitops reach must not contain it.
+func TestGitOpsReachesSubscriptionsOnlyThroughMarkedEntryPoints(t *testing.T) {
+	pg := loadProfileGraph(t)
+	marked := map[string]bool{apiPkg + ".Register": true, apiPkg + ".StartMaaSPruneJob": true}
+	for from, tos := range pg.graph {
+		if tos[kubePkg+".Client.InGitOpsProfile"] {
+			marked[from] = true
+		}
+	}
+	if len(marked) < 4 {
+		t.Fatalf("too few functions mark the gitops client: %v", marked)
+	}
+	reach := pg.graph.reach(append(pg.roots(), "var "+apiPkg+".gitOpsRoutes"), marked)
+	if reach[rhoaiPkg+".Subscriptions"] {
+		t.Fatal("the gitops profile reaches rhoai.Subscriptions without a marked entry point")
+	}
+}

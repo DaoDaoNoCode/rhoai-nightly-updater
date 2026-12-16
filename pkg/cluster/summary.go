@@ -58,8 +58,10 @@ func GetSummary(c *Client) (*types.Summary, error) {
 		s.RHOAI.Channel, s.RHOAI.Version, s.RHOAI.Phase = sub.Info.Channel, csv.Version, csv.Phase
 	}
 	if s.RHOAI.SeveralSubscriptions {
-		// Neither Subscription's source is RHOAI's, so the nightly part is
-		// not known rather than "not a nightly install".
+		// None of the Subscriptions' sources is known as RHOAI's, so the
+		// nightly part is not known rather than "not a nightly install".
+		// This comes before an unreadable catalog (csErr): with several
+		// Subscriptions the catalog would not tell the build either.
 		s.Nightly = types.SummaryNightly{Problem: types.NightlyProblemSubscriptionUnknown}
 	} else {
 		s.Nightly = summaryNightly(csErr, func() *types.NightlyStatus { return registry.NightlyStatus(c.Context(), quayAuth, sub.Info, cs) })

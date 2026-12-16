@@ -40,7 +40,8 @@ func (c *Client) SetFacts(f *Client) { c.facts = f }
 // Facts returns the client of the cluster facts: a copy of the client set
 // with SetFacts, else of c itself (a ServiceAccount client of a read or a
 // background job reads them with its own token anyway), with c's context,
-// user, status-read mark and retry rule. The copy is read-only: it sends
+// user, status-read mark, gitops-profile mark (InGitOpsProfile) and retry
+// rule. The copy is read-only: it sends
 // only GET and HEAD (any other request fails with ErrFactsReadOnly before
 // it is sent), its BearerToken is empty, and it carries no bookkeeper,
 // signed-in user or facts client of its own.
@@ -51,7 +52,7 @@ func (c *Client) SetFacts(f *Client) { c.facts = f }
 // (ErrNoFactsClient, rhoai.DiscoverNamespaces).
 func (c *Client) Facts() *Client {
 	f := *c.factsSource()
-	f.ctx, f.statusRead, f.noRetry = c.ctx, c.statusRead, c.noRetry
+	f.ctx, f.statusRead, f.noRetry, f.gitOpsProfile = c.ctx, c.statusRead, c.noRetry, c.gitOpsProfile
 	f.bookkeeper, f.signedInUser, f.facts = nil, nil, nil
 	f.readOnly = true
 	if f.username == "" {

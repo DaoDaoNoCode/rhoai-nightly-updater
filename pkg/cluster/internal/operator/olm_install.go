@@ -908,8 +908,12 @@ func (t *StepTracker) Finish(c *kube.Client, result **types.OperationResponse, o
 	if recovery != nil {
 		recovery.Restore(c, r, t.Send)
 		// The operation is over: the record shows the Subscription there now
-		// and is no longer pending (none there: it stays pending).
-		record.LiveSubscription(c, subscriptionPath(recovery))
+		// and is no longer pending (none there: it stays pending). Not when
+		// another pod took the lock over: its operation may be between its
+		// delete and its create, and its pending record must stay.
+		if !record.OperationLockLost(c) {
+			record.LiveSubscription(c, subscriptionPath(recovery))
+		}
 	}
 	if recordOutcome != nil {
 		reason := ""

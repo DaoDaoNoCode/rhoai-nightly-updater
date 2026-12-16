@@ -311,20 +311,35 @@ func CaptureRecovery(c *kube.Client, subName string) (*Recovery, error) {
 		// the record): never deleted and recreated as RHOAI's.
 		return nil, fmt.Errorf("subscription %s in %s has spec.name %v, not %s, so it is not RHOAI's Subscription and is left alone", subscriptionName(r), rhoai.SubNS, spec["name"], rhoai.Package)
 	}
-	if r.Subscription != nil {
-		// Recorded, as pending, so a later operation can recreate it under
-		// its name after a crash left no Subscription. Failing to record it
-		// never blocks the operation.
-		if err := record.SaveSubscriptionSnapshot(c, r.Subscription, true); err != nil {
-			slog.Warn("could not record the operator Subscription", "error", err)
+	// The live Subscription is recorded, pending, only right before an
+	// operation deletes it (recordBeforeDelete): a refusal after this point
+	// leaves the record as it was.
+	if r.Subscription == nil {
+		rec, err := record.LoadSubscriptionSnapshot(c)
+		if err != nil {
+			// Its settings would be lost: refuse (fail closed).
+			return nil, errors.New(RecordedSubscriptionProblem(err))
 		}
-	} else if rec, err := record.LoadSubscriptionSnapshot(c); err != nil {
-		// Its settings would be lost: refuse (fail closed).
-		return nil, errors.New(RecordedSubscriptionProblem(err))
-	} else {
 		r.recorded = rec
 	}
 	return r, nil
+}
+
+// recordBeforeDelete records sub, RHOAI's Subscription that the operation
+// deletes next, as pending (record.SubscriptionSnapshot.Pending): if the
+// operation stops before it creates it again, the next one does so under
+// the same name. It runs right before the delete, so an operation refused
+// earlier never marks the record. A failure is returned for the operation
+// to refuse with: without the record a crash would lose the name and
+// settings. sub nil (no Subscription to delete) records nothing.
+func recordBeforeDelete(c *kube.Client, sub map[string]any) error {
+	if sub == nil {
+		return nil
+	}
+	if err := record.SaveSubscriptionSnapshot(c, sub, true); err != nil {
+		return fmt.Errorf("cannot record the operator Subscription before removing it: %w", err)
+	}
+	return nil
 }
 
 // RecordedSubscriptionProblem refuses an operation whose record of RHOAI's

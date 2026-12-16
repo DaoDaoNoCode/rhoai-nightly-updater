@@ -619,6 +619,14 @@ func TestLostLockSkipsTheRestore(t *testing.T) {
 			if writesAtLoss < 0 {
 				t.Fatal("the Subscription was never applied")
 			}
+			// The other pod may be between its delete and its create: the
+			// pending record is not overwritten.
+			f.mu.Lock()
+			pending := strings.Contains(f.recordedSub, `"pending":true`)
+			f.mu.Unlock()
+			if !pending {
+				t.Errorf("the record after the lost lock = %s", f.recordedSub)
+			}
 			if n := len(f.subscriptionApplies()); n != tc.wantApplies {
 				t.Fatalf("%d Subscription applies reached the API server, want %d", n, tc.wantApplies)
 			}
@@ -1009,7 +1017,8 @@ func TestRefresh_AfterACrashUsesTheRecordedSubscription(t *testing.T) {
 	config := map[string]any{"nodeSelector": map[string]any{"node-role.kubernetes.io/infra": ""}}
 	f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"config": config})
 	c := f.client(context.Background())
-	if _, err := operator.CaptureRecovery(c, rhoai.InstallSubName); err != nil { // an operation starts and records it
+	// What an operation records right before it deletes the Subscription.
+	if err := record.SaveSubscriptionSnapshot(c, f.sub, true); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()

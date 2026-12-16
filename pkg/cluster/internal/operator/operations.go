@@ -549,13 +549,16 @@ func saveSnapshotStep(c *kube.Client, logs *[]string, emit func(types.UpdateStep
 func updateApplyCatalog(c *kube.Client, image string, recovery *Recovery, logs *[]string, emit func(types.UpdateStepEvent), fail func(msg, code string) (*types.OperationResponse, error)) (*types.OperationResponse, error) {
 	emit(types.UpdateStepEvent{Step: "apply_catalog_source", Status: "running", Message: "Applying CatalogSource"})
 	if recovery.Subscription != nil {
-		recovery.SubscriptionChanged = true
 		// Delete exactly the Subscription recorded before the first change:
 		// a replacement with another UID is left alone.
 		uid := objectUID(recovery.Subscription)
 		if uid == "" {
 			return fail("Cannot remove the current Subscription: it has no UID to guard its deletion", "conflict")
 		}
+		if err := recordBeforeDelete(c, recovery.Subscription); err != nil {
+			return fail(sentence(err)+" The operator and the catalog were not changed.", kube.ErrorCodeOr(err, "prerequisites"))
+		}
+		recovery.SubscriptionChanged = true
 		if _, err := kube.DeleteWithUID(c, subscriptionPath(recovery), uid); kube.IsK8sConflict(err) {
 			recovery.subscriptionReplaced = true
 			return fail("The Subscription was replaced by someone else while Update ran, so it was left unchanged. Check it before running Update again.", "conflict")
@@ -1323,6 +1326,12 @@ func reinstallCaptureRecovery(c *kube.Client, rs *reinstallChecks, logs *[]strin
 // delete_catalog_source, delete_subscription and delete_csv steps. It
 // returns a nil response to go on.
 func reinstallRemoveOperator(c *kube.Client, csv types.CSVInfo, recovery *Recovery, logs *[]string, emit func(types.UpdateStepEvent), fail func(msg, code string) (*types.OperationResponse, error)) (*types.OperationResponse, error) {
+	// The first change of the removal: the Subscription is recorded, pending,
+	// before anything is deleted.
+	if err := recordBeforeDelete(c, recovery.Subscription); err != nil {
+		return fail(sentence(err)+" The operator and the catalog were not changed.", kube.ErrorCodeOr(err, "prerequisites"))
+	}
+
 	// --- Step 3: delete_catalog_source ---
 	emit(types.UpdateStepEvent{Step: "delete_catalog_source", Status: "running", Message: "Removing nightly CatalogSource"})
 	csPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName)
@@ -1856,6 +1865,9 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 	// new InstallPlan as soon as the CSV disappears, and deleting the
 	// Subscription afterwards would garbage-collect that plan mid-install.
 	emit(types.UpdateStepEvent{Step: "delete_subscription", Status: "running", Message: "Deleting Subscription"})
+	if err := recordBeforeDelete(c, recovery.Subscription); err != nil {
+		return fail(sentence(err)+" The operator was not changed.", kube.ErrorCodeOr(err, "prerequisites"))
+	}
 	if _, subDelErr := c.DeleteIfExists(subscriptionPath(recovery)); subDelErr != nil {
 		return fail(fmt.Sprintf("Failed to delete Subscription: %v", subDelErr), kube.ErrorCodeFromK8sErr(subDelErr))
 	}
@@ -2360,4 +2372,14 @@ func subscriptionToChange(c *kube.Client) (sub rhoai.SubscriptionDetails, proble
 	}
 	sub.RecordedName = rec.Name
 	return sub, "", nil
+}
+
+// sentence is err's text as the start of a message: its first letter upper
+// case.
+func sentence(err error) string {
+	msg := err.Error()
+	if msg == "" {
+		return msg
+	}
+	return strings.ToUpper(msg[:1]) + msg[1:] + "."
 }

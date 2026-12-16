@@ -302,8 +302,12 @@ func (c *Client) StatusRead() bool { return c.statusRead }
 // profile: the profile's entry points (its status, components, DSC view,
 // Diagnostics and Update) call it on the client they are given, so
 // whatever reaches RHOAI's Subscription from them reads it as that
-// profile's RBAC allows (rhoai.Subscriptions). Copies made from it
-// (WithContext and the like) keep the mark.
+// profile's RBAC allows (rhoai.Subscriptions). The copies of the same
+// identity keep the mark: WithContext, NoRetryWhen, MetadataOnly,
+// MetadataOnlyObject (shallow copies) and Facts (the ServiceAccount's reads,
+// under the same RBAC). Bookkeeping drops it: it writes only the updater's
+// own records, never reads a Subscription. SignedInUser drops it: it acts
+// with the user's token, which the user's RBAC checks, not the profile's.
 func (c *Client) InGitOpsProfile() *Client {
 	cp := *c
 	cp.gitOpsProfile = true

@@ -120,10 +120,13 @@ func LiveSubscription(c *kube.Client, path string) {
 	ctx, cancel := PostOperationContext(c, subscriptionRecordTimeout)
 	defer cancel()
 	c = c.WithContext(ctx)
-	body, _, err := c.Get(path)
+	body, found, err := c.GetOptional(path)
 	if err != nil {
 		slog.Warn("could not read the operator Subscription to record it", "error", err)
 		return
+	}
+	if !found {
+		return // none left (a failed operation's restore): the record stays
 	}
 	var sub map[string]any
 	if err := json.Unmarshal(body, &sub); err != nil {
