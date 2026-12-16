@@ -323,7 +323,8 @@ oc get nodes
 | Diagnostics: "Objects the operator cannot update" | Upgrade leftovers; see §11.6 |
 | Diagnostics: "Left over from an earlier release" | Stored field types or a changed selector; Fix, see §11.6 |
 | "cannot read the installed CSV version" | Use Install a different build and confirm |
-| "Subscriptions ... install the same package" (Status: **Several Subscriptions**) | Two or more Subscriptions in `redhat-ods-operator` have `spec.name: rhods-operator`; OLM installs only one operator of a package in a namespace. Delete the extra one yourself (`oc delete subscription <name> -n redhat-ods-operator`; the running operator stays); the tool refuses to guess which one is right |
+| "Subscriptions ... both have spec.name rhods-operator" (Status: **Several Subscriptions**) | Two or more Subscriptions in `redhat-ods-operator` have `spec.name: rhods-operator`, so the tool cannot tell which one is RHOAI's, and Update, Install a different build and Re-deploy refuse. Diagnostics shows any `ResolutionFailed` condition OLM reports on them. Delete the extra one yourself (`oc delete subscription <name> -n redhat-ods-operator`; the running operator stays) |
+| Status (gitops profile): **Subscription not managed here** | RHOAI's Subscription has another name than `rhods-operator` (named from its InstallPlans); the gitops profile reads and writes only `rhods-operator`. Define it in Git as `rhods-operator`, or use the full profile |
 | Namespace has 2+ OperatorGroups / a non-global one | Keep one global OperatorGroup in `redhat-ods-operator` |
 | Re-deploy refuses: "channel head moved" (Automatic approval) | Use Update (it changes the version) |
 | `BundleUnpackFailed` keeps recurring | See §11.5 |
