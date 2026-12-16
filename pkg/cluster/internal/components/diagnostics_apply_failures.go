@@ -415,7 +415,7 @@ func ScanApplyReporters(c *kube.Client, keep func(ApplyFailure) bool) ReporterSc
 // how to restart it, from the module's operator (ModuleOperatorFinder); ""
 // command when the operator is not known.
 func restartGuidance(operators *ModuleOperatorFinder, r ApplyReporter) (who, cmd string) {
-	ns, name := rhoai.SubNS, rhoai.SubName // the DataScienceCluster and the Platform
+	ns, name := rhoai.SubNS, rhoai.OperatorDeployment // the DataScienceCluster and the Platform
 	rhoai := true
 	if r.Module != "" {
 		op, _, err := operators.Find(r.Module, r.Name)

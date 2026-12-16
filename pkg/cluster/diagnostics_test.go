@@ -45,7 +45,7 @@ func buildHealthySubscription() string {
 	sub := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1",
 		"kind":       "Subscription",
-		"metadata":   map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS},
+		"metadata":   map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS},
 		"spec":       map[string]any{"source": rhoai.CatalogName, "channel": "fast"},
 		"status":     map[string]any{"state": "AtLatestKnown"},
 	}
@@ -168,7 +168,7 @@ func diagnosticPaths() map[string]string {
 	return map[string]string{
 		"catalogSource": fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/catalogsources/%s", rhoai.CatalogNS, rhoai.CatalogName),
 		"csvList":       fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions", rhoai.SubNS),
-		"subscription":  fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName),
+		"subscription":  fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName),
 		"pullSecret":    "/api/v1/namespaces/kube-system/secrets/additional-pull-secret",
 		"idms":          "/apis/config.openshift.io/v1/imagedigestmirrorsets",
 		"vwh":           "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations",
@@ -361,7 +361,7 @@ func TestDiagnostics_NoCSVAgeUsesWallClock(t *testing.T) {
 			paths := diagnosticPaths()
 			responses[paths["csvList"]] = mockResponse{body: `{"items":[]}`}
 			sub, _ := json.Marshal(map[string]any{
-				"metadata": map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS},
+				"metadata": map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS},
 				"spec":     map[string]any{"source": rhoai.CatalogName, "channel": "fast"},
 				"status":   map[string]any{"state": "UpgradePending", "lastUpdated": changed.Format(time.RFC3339)},
 			})

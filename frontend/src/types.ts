@@ -130,6 +130,18 @@ export interface SubscriptionInfo {
   managedBy?: string;
   /** What Argo CD said about the Subscription's tracking annotation. */
   argoCD?: ArgoCDTracking;
+  /**
+   * The Subscriptions of RHOAI's package when there are two or more (sorted).
+   * None of them is then the Subscription (name, source and channel are
+   * empty), and every operation that changes it refuses.
+   */
+  conflicting?: string[];
+  /**
+   * The gitops profile only: other Subscriptions than rhods-operator that own
+   * RHOAI's InstallPlans (their package is not known). The profile cannot read
+   * them, and its Update refuses while they own them.
+   */
+  outsideProfile?: string[];
 }
 
 /**
@@ -440,7 +452,7 @@ export interface SummaryBuild {
  * SummaryNightly.Problem): "" known (or not a nightly install),
  * "catalog_unreadable", "lookup_failed", "no_stream" (a custom catalog image).
  */
-export type NightlyProblem = "" | "catalog_unreadable" | "lookup_failed" | "no_stream";
+export type NightlyProblem = "" | "catalog_unreadable" | "lookup_failed" | "no_stream" | "subscription_unknown";
 
 /**
  * GET /api/summary: the short read-only cluster summary every signed-in
@@ -455,6 +467,8 @@ export interface ClusterSummary {
     channel: string;
     /** The operator CSV's phase ("Succeeded", "Installing", "Failed"...). */
     phase: string;
+    /** Two or more Subscriptions have RHOAI's package: none of them is known as RHOAI's. */
+    severalSubscriptions?: boolean;
   };
   nightly: {
     /** The installed nightly build; null when RHOAI was not installed from a nightly build, or when that could not be read (problem). */

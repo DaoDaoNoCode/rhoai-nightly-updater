@@ -590,13 +590,20 @@ func crdCurrent(c *kube.Client, crd map[string]any, name string) (bool, string) 
 }
 
 // installedCSVOwnsCRD reports whether the installed RHOAI CSV lists the CRD
-// among its owned CRDs.
+// among its owned CRDs: the installed CSV RHOAI's Subscription names
+// (readSubscriptionState). Without one, or with several Subscriptions of
+// the package, it is an error: the caller then cannot call the CRD current
+// (fail closed).
 func installedCSVOwnsCRD(c *kube.Client, crd string) (string, bool, error) {
 	sub, err := readSubscriptionState(c)
 	if err != nil {
 		return "", false, err
 	}
-	if sub.InstalledCSV == "" {
+	if len(sub.Conflicting) > 1 {
+		return "", false, fmt.Errorf("subscriptions %s have the operator's package, so the installed CSV is not known", kube.JoinTitles(sub.Conflicting))
+	}
+	name := sub.InstalledCSV
+	if name == "" {
 		return "", false, fmt.Errorf("the Subscription names no installed CSV")
 	}
 	var csv struct {
@@ -608,18 +615,18 @@ func installedCSVOwnsCRD(c *kube.Client, crd string) (string, bool, error) {
 			} `json:"customresourcedefinitions"`
 		} `json:"spec"`
 	}
-	if err := c.GetInto(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, sub.InstalledCSV), &csv); err != nil {
+	if err := c.GetInto(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, name), &csv); err != nil {
 		if kube.IsDecodeError(err) {
-			return sub.InstalledCSV, false, fmt.Errorf("parse CSV %s: %w", sub.InstalledCSV, err)
+			return name, false, fmt.Errorf("parse CSV %s: %w", name, err)
 		}
-		return sub.InstalledCSV, false, err
+		return name, false, err
 	}
 	for _, o := range csv.Spec.CRDs.Owned {
 		if o.Name == crd {
-			return sub.InstalledCSV, true, nil
+			return name, true, nil
 		}
 	}
-	return sub.InstalledCSV, false, nil
+	return name, false, nil
 }
 
 // patchOps is the JSON Patch of the fix: the object's UID and

@@ -114,7 +114,7 @@ describe("Update confirmation", () => {
     const steps = within(dialog).getAllByRole("listitem").map((li) => li.querySelector(".pf-v6-c-progress-stepper__step-title")?.textContent);
     expect(steps).toEqual([
       "Check prerequisites", "Save snapshot", "Replace the nightly catalog", "Wait for the catalog", "Detect the channel",
-      "Remove the old operator version", "Create the Subscription", "Wait for the operator install",
+      "Remove the old operator version", "Create Subscription rhods-operator", "Wait for the operator install",
     ]);
     expect(within(dialog).getAllByRole("button").filter((b) => b.className.includes("pf-m-primary"))).toHaveLength(1);
     await settleApps();

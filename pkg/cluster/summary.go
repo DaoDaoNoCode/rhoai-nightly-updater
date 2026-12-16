@@ -33,7 +33,7 @@ func GetSummary(c *Client) (*types.Summary, error) {
 		dscErr   error
 	)
 	wg.Go(func() {
-		if sub, subErr = rhoai.ReadSubscription(c); subErr == nil && sub.Found {
+		if sub, subErr = rhoai.FindSubscription(c); subErr == nil && sub.Found {
 			csv, csvErr = rhoai.CSVForInstalledName(c, sub.InstalledCSV)
 		}
 	})
@@ -52,11 +52,20 @@ func GetSummary(c *Client) (*types.Summary, error) {
 	}
 
 	s := &types.Summary{DSC: types.SummaryDSC{Components: []types.SummaryComponent{}}}
-	s.RHOAI.Installed = sub.Found
+	s.RHOAI.Installed = sub.Found || sub.Problem() != ""
+	s.RHOAI.SeveralSubscriptions = sub.Problem() != ""
 	if sub.Found {
 		s.RHOAI.Channel, s.RHOAI.Version, s.RHOAI.Phase = sub.Info.Channel, csv.Version, csv.Phase
 	}
-	s.Nightly = summaryNightly(csErr, func() *types.NightlyStatus { return registry.NightlyStatus(c.Context(), quayAuth, sub.Info, cs) })
+	if s.RHOAI.SeveralSubscriptions {
+		// None of the Subscriptions' sources is known as RHOAI's, so the
+		// nightly part is not known rather than "not a nightly install".
+		// This comes before an unreadable catalog (csErr): with several
+		// Subscriptions the catalog would not tell the build either.
+		s.Nightly = types.SummaryNightly{Problem: types.NightlyProblemSubscriptionUnknown}
+	} else {
+		s.Nightly = summaryNightly(csErr, func() *types.NightlyStatus { return registry.NightlyStatus(c.Context(), quayAuth, sub.Info, cs) })
+	}
 	if dsc.Object != nil {
 		s.DSC.Exists = true
 		s.DSC.Ready = dscReady(dsc.Object)

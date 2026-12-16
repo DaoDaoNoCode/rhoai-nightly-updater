@@ -150,41 +150,34 @@ type OperatorGitOps struct {
 	// catalogACM: no Argo CD application manages the catalog, and an ACM
 	// policy enforces its spec (acmEnforcesSpec). Argo CD wins when both do.
 	CatalogACM      bool
-	SubscriptionApp string // Argo CD application managing the rhods-operator Subscription
+	SubscriptionApp string // Argo CD application managing RHOAI's Subscription
 	// What Argo CD said about each tracking annotation (argocd.go);
 	// catalogApp and subscriptionApp are their managedBy.
 	CatalogArgo, SubscriptionArgo Tracking
 }
 
 // ReadOperatorGitOps reads which Argo CD applications manage the nightly
-// CatalogSource and the operator Subscription (Argo CD's answer, argocd.go),
-// and whether an ACM policy enforces the
-// catalog (from the managedFields of the same GET). A missing object is not
-// managed.
-func ReadOperatorGitOps(c *kube.Client) (OperatorGitOps, error) {
+// CatalogSource and RHOAI's Subscription (Argo CD's answer, argocd.go),
+// and whether an ACM policy enforces the catalog (from the managedFields of
+// the same GET). sub is the Subscription as the caller found it (by its
+// package in the full profile, rhoai.FindSubscription; by its name in the
+// gitops profile), so it is asked about under its own name. A missing
+// object is not managed.
+func ReadOperatorGitOps(c *kube.Client, sub rhoai.SubscriptionDetails) (OperatorGitOps, error) {
 	var g OperatorGitOps
 	argoCD := NewCheck(c)
-	for _, r := range []struct {
-		path      string
-		obj       Object
-		tracking  *Tracking
-		app       *string
-		isCatalog bool
-	}{
-		{rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName), CatalogObject, &g.CatalogArgo, &g.CatalogApp, true},
-		{rhoai.SubscriptionPath(), SubscriptionObject, &g.SubscriptionArgo, &g.SubscriptionApp, false},
-	} {
-		meta, found, err := kube.ReadObjectMeta(c, r.path)
-		if err != nil {
-			return OperatorGitOps{}, err
-		}
-		if found {
-			*r.tracking = argoCD.Object(meta.Annotations, meta.Labels, r.obj)
-			*r.app = r.tracking.ManagedBy()
-			if r.isCatalog {
-				g.CatalogACM = g.CatalogApp == "" && ACMEnforcesSpec(meta)
-			}
-		}
+	meta, found, err := kube.ReadObjectMeta(c, rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName))
+	if err != nil {
+		return OperatorGitOps{}, err
+	}
+	if found {
+		g.CatalogArgo = argoCD.Object(meta.Annotations, meta.Labels, CatalogObject)
+		g.CatalogApp = g.CatalogArgo.ManagedBy()
+		g.CatalogACM = g.CatalogApp == "" && ACMEnforcesSpec(meta)
+	}
+	if sub.Found {
+		g.SubscriptionArgo = argoCD.Object(sub.Meta.Annotations, sub.Meta.Labels, SubscriptionObject(sub.Info.Name))
+		g.SubscriptionApp = g.SubscriptionArgo.ManagedBy()
 	}
 	return g, nil
 }

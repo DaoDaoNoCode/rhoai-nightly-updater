@@ -31,6 +31,7 @@ import { nightlyProblemText, useSummary } from "../hooks/useSummary";
 const INSTALLING_PHASES = new Set(["Pending", "InstallReady", "Installing", "Replacing", "Upgrading"]);
 
 function phaseLabel(rhoai: ClusterSummary["rhoai"]): React.ReactNode {
+  if (rhoai.severalSubscriptions) return <StatusLabel status="danger">Several Subscriptions</StatusLabel>;
   if (!rhoai.installed) return <StatusLabel status="neutral">Not installed</StatusLabel>;
   const phase = rhoai.phase || "Unknown";
   const kind: StatusKind = phase === "Succeeded" ? "success" : phase === "Failed" ? "danger" : INSTALLING_PHASES.has(phase) ? "progress" : "warning";
@@ -150,9 +151,11 @@ const DSCCard: React.FC<{ dsc: ClusterSummary["dsc"] }> = ({ dsc }) => {
 export const UserStatusPage: React.FC = () => {
   const { summary, loading, error, lastRefreshed, refresh } = useSummary();
   useEffect(() => {
-    document.title = summary?.rhoai.installed
-      ? `${summary.rhoai.version || "RHOAI"} (${summary.rhoai.phase || "unknown"}) · RHOAI Nightly Updater`
-      : "RHOAI Nightly Updater";
+    document.title = summary?.rhoai.severalSubscriptions
+      ? "RHOAI (several Subscriptions) · RHOAI Nightly Updater"
+      : summary?.rhoai.installed
+        ? `${summary.rhoai.version || "RHOAI"} (${summary.rhoai.phase || "unknown"}) · RHOAI Nightly Updater`
+        : "RHOAI Nightly Updater";
   }, [summary]);
 
   return (

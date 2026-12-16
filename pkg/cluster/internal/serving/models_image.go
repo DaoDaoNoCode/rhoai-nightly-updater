@@ -252,8 +252,12 @@ func PickReleasedImage(body []byte, repository string) (ReleasedImage, error) {
 // catalog (the Subscription's source), whose presets name images that are
 // not published yet.
 func clusterIsNightly(c *kube.Client) (bool, error) {
-	sub, err := rhoai.ReadSubscription(c)
+	sub, err := rhoai.FindSubscription(c)
 	if err != nil {
+		return false, err
+	}
+	if err := sub.Err(); err != nil {
+		// Not guessed from any of the Subscriptions' sources.
 		return false, err
 	}
 	return sub.Info.Source == rhoai.CatalogName, nil
@@ -301,6 +305,12 @@ func PlanModelImage(c *kube.Client, presetImage string, wantReleased bool, exist
 		return ImagePlan{Kind: "preset"}, nil
 	}
 	nightly, err := clusterIsNightly(c)
+	var several *rhoai.SeveralSubscriptionsError
+	if errors.As(err, &several) {
+		// The user sees why the image is not planned (a read that fails
+		// keeps the preset, as before).
+		return ImagePlan{}, err
+	}
 	if err != nil || !nightly {
 		return ImagePlan{Kind: "preset"}, nil
 	}

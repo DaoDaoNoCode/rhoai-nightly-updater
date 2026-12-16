@@ -8,12 +8,14 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/catalog"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/dashdev"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 )
@@ -26,7 +28,11 @@ type fakeOLM struct {
 	t  *testing.T
 	mu sync.Mutex
 
-	sub          map[string]any // nil = no Subscription
+	sub map[string]any // nil = no Subscription
+	// otherSubs are other Subscriptions in RHOAI's namespace: listed with
+	// sub, read and deleted by name. One whose spec.name is rhods-operator
+	// is a second Subscription of RHOAI's package.
+	otherSubs    []map[string]any
 	csvs         map[string]map[string]any
 	installPlans map[string]map[string]any
 	catalog      map[string]any // nil = no nightly catalog
@@ -98,9 +104,9 @@ func (f *fakeOLM) installed(csv string, spec map[string]any) *fakeOLM {
 	if spec == nil {
 		spec = map[string]any{}
 	}
-	full := map[string]any{"channel": "stable-3.x", "installPlanApproval": "Automatic", "name": rhoai.SubName, "source": rhoai.CatalogName, "sourceNamespace": rhoai.CatalogNS}
+	full := map[string]any{"channel": "stable-3.x", "installPlanApproval": "Automatic", "name": rhoai.Package, "source": rhoai.CatalogName, "sourceNamespace": rhoai.CatalogNS}
 	maps.Copy(full, spec)
-	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.SubName, "uid": "uid-sub-installed"}, "spec": full,
+	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.InstallSubName, "uid": "uid-sub-installed"}, "spec": full,
 		"status": map[string]any{"state": "AtLatestKnown", "currentCSV": csv, "installedCSV": csv, "installPlanRef": map[string]any{"name": "install-old", "uid": "uid-install-old"}}}
 	f.addCSV(csv, "Succeeded")
 	f.installPlans["install-old"] = map[string]any{"metadata": map[string]any{"name": "install-old", "uid": "uid-install-old"},
@@ -120,7 +126,7 @@ func (f *fakeOLM) addCSV(name, phase string) {
 	}
 	f.csvs[name] = map[string]any{
 		"metadata": meta,
-		"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": strings.TrimPrefix(name, rhoai.SubName+".")},
+		"spec":     map[string]any{"displayName": "Red Hat OpenShift AI", "version": strings.TrimPrefix(name, rhoai.Package+".")},
 		"status":   map[string]any{"phase": phase},
 	}
 }
@@ -232,6 +238,8 @@ func (f *fakeOLM) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"items":[]}`)
 	case strings.HasSuffix(p, "/namespaces/"+rhoai.SubNS+"/subscriptions") && r.Method == http.MethodPost:
 		f.createSubscription(w, body)
+	case strings.HasSuffix(p, "/namespaces/"+rhoai.SubNS+"/subscriptions") && r.Method == http.MethodGet:
+		f.listSubscriptions(w)
 	case strings.Contains(p, "/catalogsources/"):
 		f.serveCatalog(w, r, last, body)
 	case strings.HasSuffix(p, "/packagemanifests"):
@@ -243,7 +251,7 @@ func (f *fakeOLM) serve(w http.ResponseWriter, r *http.Request) {
 		if source == catalog.StableSource() && f.stableChans != "" {
 			channels = f.stableChans
 		}
-		_, _ = fmt.Fprintf(w, `{"items":[{"metadata":{"name":%q},"status":{"packageName":%q,"catalogSource":%q,"catalogSourceNamespace":%q,"defaultChannel":"stable-3.x","channels":%s}}]}`, rhoai.SubName, rhoai.SubName, source, rhoai.CatalogNS, channels)
+		_, _ = fmt.Fprintf(w, `{"items":[{"metadata":{"name":%q},"status":{"packageName":%q,"catalogSource":%q,"catalogSourceNamespace":%q,"defaultChannel":"stable-3.x","channels":%s}}]}`, rhoai.Package, rhoai.Package, source, rhoai.CatalogNS, channels)
 	case strings.HasSuffix(p, "/namespaces/"+rhoai.CatalogNS+"/pods") && f.gitOpsPods && r.URL.Query().Get("labelSelector") == "olm.catalogSource="+rhoai.CatalogName:
 		image := ""
 		if f.catalog != nil {
@@ -258,8 +266,12 @@ func (f *fakeOLM) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, f.unpackPods)
 	case strings.HasSuffix(p, "/namespaces/"+rhoai.CatalogNS+"/pods"):
 		_, _ = io.WriteString(w, f.catalogPods)
-	case strings.HasSuffix(p, "/subscriptions/"+rhoai.SubName):
-		f.serveSubscription(w, r, body)
+	case strings.HasPrefix(p, rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, "")+"/"):
+		if f.sub == nil && f.otherSub(last) == nil || f.sub != nil && last == f.subName() {
+			f.serveSubscription(w, r, body, last)
+			return
+		}
+		f.serveOtherSubscription(w, r, body, last)
 	case strings.HasSuffix(p, "/clusterserviceversions"):
 		var items []any
 		for _, csv := range f.csvs {
@@ -367,7 +379,7 @@ func (f *fakeOLM) serve(w http.ResponseWriter, r *http.Request) {
 				meta = map[string]any{}
 			}
 			meta["name"] = name
-			items = append(items, map[string]any{"metadata": meta, "spec": ip["spec"]})
+			items = append(items, map[string]any{"metadata": meta, "spec": ip["spec"], "status": ip["status"]})
 		}
 		writeJSON(w, map[string]any{"items": items})
 	default:
@@ -484,7 +496,85 @@ func (f *fakeOLM) serveCatalog(w http.ResponseWriter, r *http.Request, name stri
 	}
 }
 
-func (f *fakeOLM) serveSubscription(w http.ResponseWriter, r *http.Request, body map[string]any) {
+// subName is the name of the Subscription the fake keeps: its
+// metadata.name, rhods-operator when a test left it out.
+func (f *fakeOLM) subName() string {
+	if n := nameOf(f.sub); n != "" {
+		return n
+	}
+	return rhoai.InstallSubName
+}
+
+// otherSub is the Subscription of otherSubs named name, or nil.
+func (f *fakeOLM) otherSub(name string) map[string]any {
+	for _, s := range f.otherSubs {
+		if nameOf(s) == name {
+			return s
+		}
+	}
+	return nil
+}
+
+// listSubscriptions answers a list of RHOAI's namespace: sub and otherSubs.
+// The API server requires a Subscription's spec.name (operator-framework/api
+// crds/operators.coreos.com_subscriptions.yaml), which many tests leave out
+// of sub, the fake's RHOAI Subscription: the list fills in RHOAI's package
+// and the name, as GET answers them.
+func (f *fakeOLM) listSubscriptions(w http.ResponseWriter) {
+	items := []any{}
+	if f.sub != nil {
+		item := maps.Clone(f.sub)
+		meta := map[string]any{}
+		if m, _ := f.sub["metadata"].(map[string]any); m != nil {
+			maps.Copy(meta, m)
+		}
+		meta["name"] = f.subName()
+		if meta["resourceVersion"] == nil {
+			meta["resourceVersion"] = subscriptionRV(f.sub)
+		}
+		item["metadata"] = meta
+		spec := map[string]any{}
+		if s, _ := f.sub["spec"].(map[string]any); s != nil {
+			maps.Copy(spec, s)
+		}
+		if spec["name"] == nil {
+			spec["name"] = rhoai.Package
+		}
+		item["spec"] = spec
+		items = append(items, item)
+	}
+	for _, s := range f.otherSubs {
+		items = append(items, s)
+	}
+	writeJSON(w, map[string]any{"items": items})
+}
+
+// serveOtherSubscription answers a request for one of otherSubs by name
+// (GET, DELETE), and 404 for any other name.
+func (f *fakeOLM) serveOtherSubscription(w http.ResponseWriter, r *http.Request, body map[string]any, name string) {
+	s := f.otherSub(name)
+	switch {
+	case s == nil && r.Method == http.MethodPatch:
+		// An apply of a new name next to sub: a second Subscription.
+		meta := map[string]any{"name": name, "uid": "uid-sub-" + name}
+		created := map[string]any{"metadata": meta, "spec": body["spec"], "status": map[string]any{}}
+		f.otherSubs = append(f.otherSubs, created)
+		writeJSON(w, created)
+	case s == nil:
+		notFound(w)
+	case r.Method == http.MethodDelete:
+		if !uidPreconditionMet(body, s) {
+			uidConflict(w)
+			return
+		}
+		f.otherSubs = slices.DeleteFunc(f.otherSubs, func(o map[string]any) bool { return nameOf(o) == name })
+		_, _ = io.WriteString(w, `{}`)
+	default:
+		writeJSON(w, s)
+	}
+}
+
+func (f *fakeOLM) serveSubscription(w http.ResponseWriter, r *http.Request, body map[string]any, name string) {
 	switch r.Method {
 	case http.MethodDelete:
 		if f.sub == nil {
@@ -517,7 +607,7 @@ func (f *fakeOLM) serveSubscription(w http.ResponseWriter, r *http.Request, body
 			uid = fmt.Sprintf("uid-sub-%d", f.csvSeq)
 		}
 		f.subRV++
-		meta := map[string]any{"name": rhoai.SubName, "uid": uid, "resourceVersion": fmt.Sprintf("s%d", f.subRV)}
+		meta := map[string]any{"name": name, "uid": uid, "resourceVersion": fmt.Sprintf("s%d", f.subRV)}
 		bodyMeta, _ := body["metadata"].(map[string]any)
 		for _, k := range []string{"annotations", "labels"} {
 			if bodyMeta[k] != nil {
@@ -544,18 +634,26 @@ func (f *fakeOLM) serveSubscription(w http.ResponseWriter, r *http.Request, body
 	}
 }
 
-// createSubscription is a POST of the operator Subscription: 409 when one
-// exists, else it is created with a new UID (and onSubscribe runs, as for
-// an apply).
+// createSubscription is a POST of the operator Subscription, under the
+// body's name: 409 when one of that name exists, else it is created with a
+// new UID (and onSubscribe runs, as for an apply). A POST of another name
+// while sub exists makes a second Subscription (otherSubs).
 func (f *fakeOLM) createSubscription(w http.ResponseWriter, body map[string]any) {
-	if f.sub != nil {
+	name := kube.NonEmpty(nameOf(body), rhoai.InstallSubName)
+	if f.sub != nil && name == f.subName() || f.otherSub(name) != nil {
 		alreadyExists(w)
+		return
+	}
+	if f.sub != nil {
+		created := map[string]any{"metadata": map[string]any{"name": name, "uid": "uid-sub-" + name}, "spec": body["spec"], "status": map[string]any{}}
+		f.otherSubs = append(f.otherSubs, created)
+		writeJSON(w, created)
 		return
 	}
 	spec, _ := body["spec"].(map[string]any)
 	f.csvSeq++
 	f.subRV++
-	meta := map[string]any{"name": rhoai.SubName, "uid": fmt.Sprintf("uid-sub-%d", f.csvSeq), "resourceVersion": fmt.Sprintf("s%d", f.subRV)}
+	meta := map[string]any{"name": name, "uid": fmt.Sprintf("uid-sub-%d", f.csvSeq), "resourceVersion": fmt.Sprintf("s%d", f.subRV)}
 	bodyMeta, _ := body["metadata"].(map[string]any)
 	for _, k := range []string{"annotations", "labels"} {
 		if bodyMeta[k] != nil {
@@ -638,7 +736,7 @@ func (f *fakeOLM) subscriptionApplies() []map[string]any {
 	defer f.mu.Unlock()
 	var out []map[string]any
 	for _, r := range f.requests {
-		if r.Method == http.MethodPatch && strings.HasSuffix(r.Path, "/subscriptions/"+rhoai.SubName) ||
+		if r.Method == http.MethodPatch && strings.HasPrefix(r.Path, rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, "")+"/") ||
 			r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/namespaces/"+rhoai.SubNS+"/subscriptions") {
 			spec, _ := r.Body["spec"].(map[string]any)
 			out = append(out, spec)

@@ -29,7 +29,7 @@ import {
 } from "@patternfly/react-core";
 import type { LatestNightlyResponse, NightlyBuild, NightlyTag, OperationResponse } from "../types";
 import { createDSC, fetchLatestNightly, fetchNightlyTags, getDSCPreview, toApiError, trackFeature } from "../services/api";
-import { nodePullUnverified, prerequisitesMet as checkPrereqs, operatorInstalled, pullSecretReady } from "../utils";
+import { nodePullUnverified, prerequisitesMet as checkPrereqs, operatorInstalled, pullSecretReady, subscriptionConflictReason } from "../utils";
 import { ClusterSetupCard, InstalledBuildCard } from "../components/StatusCards";
 import { RecipeEntryCard } from "../components/recipes/RecipeEntry";
 import { UpdateConfirmModal, UpdatePanel } from "../components/UpdatePanel";
@@ -51,7 +51,7 @@ import { isSessionExpired } from "../services/api";
 import { useClusterStatus, useOperation } from "../state/AppState";
 import { useClusterBusyHandler, useDashboardOverride, useGitOpsProfile, useMutationBlocker, useProfile, useVersion } from "../state/AppInfo";
 import { GITOPS_PROFILE_UNMANAGED_CATALOG, gitOpsPolicyProblem } from "../profile";
-import { STEP_SETS } from "../operationSteps";
+import { STEP_SETS, withSubscriptionName } from "../operationSteps";
 import { argoTrackingGroups, catalogManaged, gitOpsOperatorReason, operatorGitOpsApp, operatorManaged } from "../gitops";
 import { ArgoCDLeftOverNote, GitOpsNotice, GitOpsProfileNotice } from "../components/GitOpsNotice";
 
@@ -426,7 +426,7 @@ export const StatusPage: React.FC = () => {
                       variant="secondary"
                       onClick={() => setRefreshConfirmOpen(true)}
                       isLoading={!!refreshRun && !refreshRun.outcome}
-                      disabledReason={blocker ?? gitOpsOperatorReason(status, "Re-deploy")}
+                      disabledReason={blocker ?? subscriptionConflictReason(status) ?? gitOpsOperatorReason(status, "Re-deploy")}
                     >
                       Re-deploy operator
                     </TooltipButton>
@@ -446,7 +446,7 @@ export const StatusPage: React.FC = () => {
                       onClick={() => setReinstallExpanded(!reinstallExpanded)}
                       aria-expanded={reinstallExpanded}
                       aria-controls="recovery-reinstall-content"
-                      disabledReason={gitOpsOperatorReason(status, "Install a different build")}
+                      disabledReason={subscriptionConflictReason(status) ?? gitOpsOperatorReason(status, "Install a different build")}
                     >
                       {reinstallExpanded ? "Hide build options" : "Choose a build"}
                     </TooltipButton>
@@ -512,12 +512,12 @@ export const StatusPage: React.FC = () => {
               </Content>
             </StackItem>
             <StackItem>
-              <StepsPreview steps={REFRESH_PLAN} idPrefix="refresh-step" />
+              <StepsPreview steps={withSubscriptionName(REFRESH_PLAN, status?.subscription.name)} idPrefix="refresh-step" />
             </StackItem>
           </Stack>
         </ModalBody>
         <ModalFooter>
-          <TooltipButton variant="primary" onClick={confirmRefresh} disabledReason={blocker}>
+          <TooltipButton variant="primary" onClick={confirmRefresh} disabledReason={blocker ?? subscriptionConflictReason(status)}>
             {override?.active ? "Revert Dashboard Dev and re-deploy" : "Re-deploy"}
           </TooltipButton>
           <Button variant="link" onClick={() => setRefreshConfirmOpen(false)}>Cancel</Button>

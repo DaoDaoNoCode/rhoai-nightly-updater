@@ -57,13 +57,13 @@ func SubscriptionEnvAllowlist() []string {
 // operator's Deployment), each entry only name and value, the name in
 // allowedEnv.
 func SubscriptionProblem(namespace, name string, spec map[string]any, allowedEnv []string) string {
-	if namespace != rhoai.SubNS || name != rhoai.SubName {
-		return fmt.Sprintf("the gitops profile may only write Subscription %s in %s, not %s in %s", rhoai.SubName, rhoai.SubNS, name, namespace)
+	if namespace != rhoai.SubNS || name != rhoai.InstallSubName {
+		return fmt.Sprintf("the gitops profile may only write Subscription %s in %s, not %s in %s", rhoai.InstallSubName, rhoai.SubNS, name, namespace)
 	}
 	if spec == nil {
 		return "the Subscription has no spec"
 	}
-	for field, want := range map[string]string{"name": rhoai.SubName, "source": rhoai.CatalogName, "sourceNamespace": rhoai.CatalogNS} {
+	for field, want := range map[string]string{"name": rhoai.Package, "source": rhoai.CatalogName, "sourceNamespace": rhoai.CatalogNS} {
 		if got, _ := spec[field].(string); got != want {
 			return fmt.Sprintf("its spec.%s is %q, and the gitops profile may only write a Subscription with %s %q", field, kube.NonEmpty(got, "unset"), field, want)
 		}
@@ -141,11 +141,11 @@ func subscriptionSpec(obj map[string]any) map[string]any {
 // (nil when there is none). It returns the refusal, or "".
 func gitOpsSubscriptionsProblem(newSub, restoreSub map[string]any) string {
 	allowed := SubscriptionEnvAllowlist()
-	if why := SubscriptionProblem(rhoai.SubNS, rhoai.SubName, subscriptionSpec(newSub), allowed); why != "" {
+	if why := SubscriptionProblem(rhoai.SubNS, rhoai.InstallSubName, subscriptionSpec(newSub), allowed); why != "" {
 		return "The Subscription Update would create could not be written in the gitops profile: " + why + ". " + gitOpsPolicyFix()
 	}
 	if restoreSub != nil {
-		if why := SubscriptionProblem(rhoai.SubNS, rhoai.SubName, subscriptionSpec(restoreSub), allowed); why != "" {
+		if why := SubscriptionProblem(rhoai.SubNS, rhoai.InstallSubName, subscriptionSpec(restoreSub), allowed); why != "" {
 			return "The current Subscription could not be restored after a failure in the gitops profile: " + why + ". " + gitOpsPolicyFix()
 		}
 	}

@@ -2,6 +2,7 @@ package record
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,12 +14,14 @@ import (
 
 const SnapshotConfigMapName = "rhoai-nightly-updater-snapshot"
 
-// The operator Subscription recorded before each Update, Reinstall and
-// Refresh, and after each successful one, in the snapshot ConfigMap. Those
-// operations delete the Subscription before they recreate it; if the pod
-// is killed in between, the cluster has no Subscription and its source,
-// channel, approval mode and spec.config would be lost. Refresh and
-// Reinstall read the record when no Subscription exists.
+// The operator Subscription recorded, in the snapshot ConfigMap, by each
+// Update, Reinstall and Refresh right before it deletes the Subscription
+// (pending: operator recordBeforeDelete), and when the operation ends (not
+// pending: StepTracker.Finish, LiveSubscription). Those operations delete
+// the Subscription before they recreate it; if the pod is killed in
+// between, the cluster has no Subscription and its name, source, channel,
+// approval mode and spec.config would be lost. The operations read the
+// record when no Subscription exists.
 //
 // It is written by server-side apply under its own field manager, so
 // SaveDeploymentSnapshot (manager rhoai-nightly-updater, which applies only
@@ -30,21 +33,40 @@ const (
 )
 
 type SubscriptionSnapshot struct {
-	RecordedAt   string         `json:"recordedAt"`
+	RecordedAt string `json:"recordedAt"`
+	// Name is the Subscription's metadata.name, so an operation that finds
+	// none after a crash creates it again under its own name (Jenkins /
+	// ods-ci installs name it otherwise than rhods-operator). "" in records
+	// written before 5.0.0.
+	Name string `json:"name,omitempty"`
+	// Pending: written right before an operation deletes the Subscription
+	// (operator recordBeforeDelete), and cleared by the record of the live
+	// Subscription when the operation ends (LiveSubscription, from
+	// StepTracker.Finish). An
+	// operation that finds no Subscription uses Name only while Pending is
+	// set: an operation stopped between the delete and the create. A
+	// Subscription an administrator deleted after an operation ended comes
+	// back as rhods-operator.
+	Pending      bool           `json:"pending,omitempty"`
 	Spec         map[string]any `json:"spec"`
 	InstalledCSV string         `json:"installedCSV,omitempty"`
 }
 
-// SaveSubscriptionSnapshot records the spec and installed CSV of sub (a
-// Subscription object).
-func SaveSubscriptionSnapshot(c *kube.Client, sub map[string]any) error {
+// ErrSnapshotDamaged: the recorded Subscription cannot be parsed.
+var ErrSnapshotDamaged = errors.New("the recorded operator Subscription cannot be parsed")
+
+// SaveSubscriptionSnapshot records the name, spec and installed CSV of sub
+// (a Subscription object); pending as SubscriptionSnapshot.Pending.
+func SaveSubscriptionSnapshot(c *kube.Client, sub map[string]any, pending bool) error {
 	spec, _ := sub["spec"].(map[string]any)
 	if spec == nil {
 		return fmt.Errorf("the Subscription has no spec")
 	}
 	status, _ := sub["status"].(map[string]any)
 	installed, _ := status["installedCSV"].(string)
-	data, err := json.Marshal(SubscriptionSnapshot{RecordedAt: kube.NowRFC3339(), Spec: spec, InstalledCSV: installed})
+	meta, _ := sub["metadata"].(map[string]any)
+	name, _ := meta["name"].(string)
+	data, err := json.Marshal(SubscriptionSnapshot{RecordedAt: kube.NowRFC3339(), Name: name, Pending: pending, Spec: spec, InstalledCSV: installed})
 	if err != nil {
 		return err
 	}
@@ -71,7 +93,7 @@ func LoadSubscriptionSnapshot(c *kube.Client) (*SubscriptionSnapshot, error) {
 	found, err := c.Bookkeeping().GetIntoOptional(rhoai.NamespacedPath("v1", "configmaps", GetActivityNamespace(), SnapshotConfigMapName), &cm)
 	if err != nil {
 		if kube.IsDecodeError(err) {
-			return nil, fmt.Errorf("parse the snapshot ConfigMap: %w", err)
+			return nil, fmt.Errorf("%w: parse the snapshot ConfigMap: %w", ErrSnapshotDamaged, err)
 		}
 		return nil, fmt.Errorf("read the recorded operator Subscription: %w", err)
 	}
@@ -84,7 +106,7 @@ func LoadSubscriptionSnapshot(c *kube.Client) (*SubscriptionSnapshot, error) {
 	}
 	var snap SubscriptionSnapshot
 	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
-		return nil, fmt.Errorf("parse the recorded operator Subscription: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrSnapshotDamaged, err)
 	}
 	if snap.Spec == nil {
 		return nil, nil
@@ -92,23 +114,28 @@ func LoadSubscriptionSnapshot(c *kube.Client) (*SubscriptionSnapshot, error) {
 	return &snap, nil
 }
 
-// LiveSubscription records the current Subscription after a
-// successful operation, on its own short context (the operation's may have
-// ended; see postOperationContext). Errors are only logged.
-func LiveSubscription(c *kube.Client) {
+// LiveSubscription records the Subscription at path (the one the operation
+// worked on) when an operation ends, on its own short context (the
+// operation's may have ended; see postOperationContext), not pending: the
+// operation is over. When there is none (a failed operation whose restore
+// left none), the pending record stays. Errors are only logged.
+func LiveSubscription(c *kube.Client, path string) {
 	ctx, cancel := PostOperationContext(c, subscriptionRecordTimeout)
 	defer cancel()
 	c = c.WithContext(ctx)
-	body, _, err := c.Get(rhoai.SubscriptionPath())
+	body, found, err := c.GetOptional(path)
 	if err != nil {
 		slog.Warn("could not read the operator Subscription to record it", "error", err)
 		return
+	}
+	if !found {
+		return // none left (a failed operation's restore): the record stays
 	}
 	var sub map[string]any
 	if err := json.Unmarshal(body, &sub); err != nil {
 		return
 	}
-	if err := SaveSubscriptionSnapshot(c, sub); err != nil {
+	if err := SaveSubscriptionSnapshot(c, sub, false); err != nil {
 		slog.Warn("could not record the operator Subscription", "error", err)
 	}
 }

@@ -47,7 +47,8 @@ func componentsAPIWith(t *testing.T, gate *callGate, dscV2, dscV1 mockResponse, 
 	routes := map[string]mockResponse{
 		"/apis/datasciencecluster.opendatahub.io/v2/datascienceclusters":                                                     dscV2,
 		"/apis/datasciencecluster.opendatahub.io/v1/datascienceclusters":                                                     dscV1,
-		rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName):                   {body: `{"spec":{"source":"rhoai-catalog-dev"},"status":{"installedCSV":"rhods-operator.3.6.0"}}`},
+		rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName):            {body: `{"spec":{"source":"rhoai-catalog-dev"},"status":{"installedCSV":"rhods-operator.3.6.0"}}`},
+		rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, ""):                              {body: `{"items":[{"metadata":{"name":"rhods-operator"},"spec":{"name":"rhods-operator","source":"rhoai-catalog-dev"},"status":{"installedCSV":"rhods-operator.3.6.0"}}]}`},
 		rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.6.0"): {body: installedCSVBody(almExamples)},
 		"/apis/apiextensions.k8s.io/v1/customresourcedefinitions/datascienceclusters.datasciencecluster.opendatahub.io":      {body: testDSCCRD()},
 		rhoai.NamespacedPath("apps/v1", "deployments", fixtureAppsNS, ""):                                                    {body: `{"items":[{"metadata":{"name":"rhods-dashboard"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"rhods-dashboard"}},"template":{"spec":{"containers":[{"image":"registry.redhat.io/rhoai/odh-dashboard-rhel9@sha256:` + strings.Repeat("1", 64) + `"}]}}},"status":{"readyReplicas":2,"availableReplicas":2,"updatedReplicas":2}}]}`},
@@ -314,7 +315,7 @@ func TestCreateDefaultDSC_UsesInstalledCSVExampleAndToleratesRace(t *testing.T) 
 					409: `{"kind":"Status","status":"Failure","reason":"AlreadyExists","code":409}`,
 					403: `{"kind":"Status","status":"Failure","reason":"Forbidden","message":"admission webhook denied the request","code":403}`,
 				}[tc.postStatus]},
-				rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName):                   {body: `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`},
+				rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName):            {body: `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`},
 				rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.6.0"): {body: installedCSVBody(almExamplesJSON)},
 			})
 			defer cleanup()

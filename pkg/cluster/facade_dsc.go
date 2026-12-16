@@ -13,6 +13,11 @@ func GetDSCManager(c *Client) (*types.DSCManager, error) {
 	return dsc.Manager(c)
 }
 
+// GetDSCManagerGitOps is dsc.ManagerGitOps.
+func GetDSCManagerGitOps(c *Client) (*types.DSCManager, error) {
+	return dsc.ManagerGitOps(c)
+}
+
 // PlanDSCChange is dsc.PlanChange.
 func PlanDSCChange(c *Client, action, path, to string, withParent, keepEnabled bool) (*types.DSCPlan, error) {
 	return dsc.PlanChange(c, action, path, to, withParent, keepEnabled)

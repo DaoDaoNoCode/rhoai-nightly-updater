@@ -201,7 +201,7 @@ func TestGetStatus_IncludesDSCExists(t *testing.T) {
 	// Build all required mock responses for GetStatus
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription",
-		"metadata": map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata": map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec":     map[string]any{"source": rhoai.CatalogName, "channel": "fast"},
 		"status": map[string]any{
 			"state": "AtLatestKnown",
@@ -286,7 +286,7 @@ func TestGetStatus_IncludesDSCExists(t *testing.T) {
 	activityData := map[string]any{"data": map[string]any{}}
 	activityJSON, _ := json.Marshal(activityData)
 
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	csvListPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions", rhoai.SubNS)
 	csPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/catalogsources/%s", rhoai.CatalogNS, rhoai.CatalogName)
 	pullSecretPath := "/api/v1/namespaces/kube-system/secrets/additional-pull-secret"
@@ -327,7 +327,7 @@ func TestGetStatus_DSCNotExists(t *testing.T) {
 	// Build minimal mock responses for GetStatus
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription",
-		"metadata": map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata": map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec":     map[string]any{"source": rhoai.CatalogName, "channel": "fast"},
 		"status": map[string]any{
 			"state": "AtLatestKnown",
@@ -378,7 +378,7 @@ func TestGetStatus_DSCNotExists(t *testing.T) {
 	activityData := map[string]any{"data": map[string]any{}}
 	activityJSON, _ := json.Marshal(activityData)
 
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	csvListPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions", rhoai.SubNS)
 	csPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/catalogsources/%s", rhoai.CatalogNS, rhoai.CatalogName)
 	pullSecretPath := "/api/v1/namespaces/kube-system/secrets/additional-pull-secret"
@@ -420,7 +420,7 @@ func TestGetStatus_DSCCRDNotInstalled(t *testing.T) {
 	// Build minimal mock responses for GetStatus
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription",
-		"metadata": map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata": map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec":     map[string]any{"source": rhoai.CatalogName, "channel": "fast"},
 		"status": map[string]any{
 			"state": "AtLatestKnown",
@@ -468,7 +468,7 @@ func TestGetStatus_DSCCRDNotInstalled(t *testing.T) {
 	activityData := map[string]any{"data": map[string]any{}}
 	activityJSON, _ := json.Marshal(activityData)
 
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	csvListPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions", rhoai.SubNS)
 	csPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/catalogsources/%s", rhoai.CatalogNS, rhoai.CatalogName)
 	pullSecretPath := "/api/v1/namespaces/kube-system/secrets/additional-pull-secret"

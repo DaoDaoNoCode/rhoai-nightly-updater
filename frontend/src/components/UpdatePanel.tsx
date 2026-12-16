@@ -49,7 +49,7 @@ import { BuildSummary } from "./BuildSummary";
 import { TagLabel } from "./StatusLabel";
 import { StepsPreview } from "./StepsPreview";
 import { DashboardSessionAlert } from "./OperatorActions";
-import { SETUP_FIRST_REASON, prerequisitesMet as prerequisitesReady, pullSecretNotUsed } from "../utils";
+import { SETUP_FIRST_REASON, prerequisitesMet as prerequisitesReady, pullSecretNotUsed, subscriptionConflictReason, subscriptionOutsideProfileReason } from "../utils";
 import type { LatestNightlyResponse, NightlyBuild, OperationResponse, StatusResponse } from "../types";
 import {
   updateOperator,
@@ -65,7 +65,7 @@ import { useClusterStatus } from "../state/AppState";
 import { isFirstInstall as isFirstInstallOf } from "../state/operation";
 import { useDashboardOverride, useGitOpsProfile, useMutationBlock, useMutationBlocker, useVersion } from "../state/AppInfo";
 import { GITOPS_PROFILE_UNMANAGED_CATALOG, gitOpsPolicyProblem } from "../profile";
-import { GITOPS_UPDATE_STEPS, STEP_SETS } from "../operationSteps";
+import { GITOPS_UPDATE_STEPS, STEP_SETS, withSubscriptionName } from "../operationSteps";
 import { catalogImageSetter, catalogManaged, catalogManagedByACM, catalogSpecFrom, gitOpsInstallState, gitOpsInstallWaitReason, operatorGitOpsApp, operatorManaged } from "../gitops";
 import { buildFromImage, compareTagToInstalled, formatBuildDate, parseImageRef } from "../build";
 
@@ -226,7 +226,7 @@ export const UpdateConfirmModal: React.FC<UpdateConfirmModalProps> = ({ target, 
               </Content>
             </StackItem>
             <StackItem>
-              <StepsPreview steps={managed ? GITOPS_UPDATE_STEPS : UPDATE_PLAN} idPrefix="update-step" />
+              <StepsPreview steps={withSubscriptionName(managed ? GITOPS_UPDATE_STEPS : UPDATE_PLAN, status?.subscription.name)} idPrefix="update-step" />
             </StackItem>
             {status && prerequisitesReady(status) && !gitOpsProfile && (
               <StackItem>
@@ -257,7 +257,7 @@ export const UpdateConfirmModal: React.FC<UpdateConfirmModalProps> = ({ target, 
         <TooltipButton
           variant="primary"
           onClick={() => onConfirm(dashboardActive ? { revertDashboardDev: true } : {})}
-          disabledReason={blocker}
+          disabledReason={blocker ?? subscriptionConflictReason(status) ?? subscriptionOutsideProfileReason(status)}
         >
           {confirmLabel}
         </TooltipButton>
@@ -383,6 +383,8 @@ export const UpdatePanel: React.FC<UpdatePanelProps> = ({ status, latest, onRequ
 
   const disabledReason = blocker
     ?? (!prerequisitesMet ? SETUP_FIRST_REASON : null)
+    ?? subscriptionConflictReason(status)
+    ?? subscriptionOutsideProfileReason(status)
     ?? (!trimmed ? (gitImage !== null ? "The nightly catalog has no image in Git." : "Enter an FBC image, or click Fetch latest.") : null)
     ?? gitOpsInstallWaitReason(gitOpsState)
     ?? (olderLine ? `This build (${ref?.tag}) is from an older release line than the installed ${status?.csv.version}. Update can't go back; use Install a different build under Recovery.` : null);

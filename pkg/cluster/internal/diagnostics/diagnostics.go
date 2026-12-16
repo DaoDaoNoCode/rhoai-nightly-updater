@@ -77,7 +77,8 @@ var Checks = []diagnosticCheck{
 
 // GitOpsChecks are Checks without "Pull secret", which
 // reads a Secret and checks it with Quay: the gitops profile does neither
-// (docs/GITOPS.md, section 11). It adds one check of its own: that the
+// (docs/GITOPS.md, section 11). Both read RHOAI's Subscription as the
+// profile may (rhoai.Subscriptions): by its name in the gitops profile. It adds one check of its own: that the
 // ServiceAccount cannot read Secrets (CheckServiceAccountSecretAccess). Listed again rather than filtered, so the
 // gitops profile does not reference that check at all
 // (gitops_offline_test.go); a test keeps the two lists in step.
@@ -126,7 +127,7 @@ func DiagnoseCluster(c *kube.Client) (*report.DiagnosticsResponse, error) {
 // DiagnoseClusterGitOps is DiagnoseCluster in the gitops profile:
 // GitOpsChecks, which read no Secret and contact no registry.
 func DiagnoseClusterGitOps(c *kube.Client) (*report.DiagnosticsResponse, error) {
-	return diagnose(c, GitOpsChecks)
+	return diagnose(c.InGitOpsProfile(), GitOpsChecks)
 }
 
 func diagnose(c *kube.Client, checks []diagnosticCheck) (*report.DiagnosticsResponse, error) {
@@ -383,15 +384,24 @@ func podIssuesOutput(c *kube.Client, name string, issues []components.PodIssue, 
 
 // SubscriptionState is the part of the operator Subscription diagnostics uses.
 type SubscriptionState struct {
-	Exists       bool
-	Source       string
-	Channel      string
-	State        string
-	InstallPlan  string
-	InstalledCSV string
-	CurrentCSV   string
-	Changed      time.Time // status.lastUpdated, else creationTimestamp
-	Conditions   []struct {
+	Exists bool
+	// Name is the Subscription's own name (rhods-operator when this tool
+	// created it, the installer's choice otherwise).
+	Name string
+	// Conflicting names two or more Subscriptions of RHOAI's package
+	// (Exists is then false: none of them is the Subscription), and
+	// ConflictConditions the ResolutionFailed conditions OLM reports on
+	// them, as "name: reason: message".
+	Conflicting        []string
+	ConflictConditions []string
+	Source             string
+	Channel            string
+	State              string
+	InstallPlan        string
+	InstalledCSV       string
+	CurrentCSV         string
+	Changed            time.Time // status.lastUpdated, else creationTimestamp
+	Conditions         []struct {
 		Type               string `json:"type"`
 		Status             string `json:"status"`
 		Reason             string `json:"reason"`
@@ -400,9 +410,13 @@ type SubscriptionState struct {
 	}
 }
 
+// readSubscriptionState reads RHOAI's Subscription as the server's profile
+// finds it (rhoai.Subscriptions: by its package in the full profile, by its
+// name in the gitops profile).
 func readSubscriptionState(c *kube.Client) (SubscriptionState, error) {
 	var sub struct {
 		Metadata struct {
+			Name              string `json:"name"`
 			CreationTimestamp string `json:"creationTimestamp"`
 		} `json:"metadata"`
 		Spec struct {
@@ -426,18 +440,47 @@ func readSubscriptionState(c *kube.Client) (SubscriptionState, error) {
 			} `json:"conditions"`
 		} `json:"status"`
 	}
-	found, err := c.GetIntoOptional(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName), &sub)
+	raws, err := rhoai.Subscriptions(c)
 	if err != nil {
 		if kube.IsDecodeError(err) {
 			return SubscriptionState{}, fmt.Errorf("parse subscription: %w", err)
 		}
 		return SubscriptionState{}, err
 	}
-	if !found {
+	switch len(raws) {
+	case 0:
 		return SubscriptionState{}, nil
+	case 1:
+	default:
+		var st SubscriptionState
+		for _, raw := range raws {
+			var one struct {
+				Metadata struct {
+					Name string `json:"name"`
+				} `json:"metadata"`
+				Status struct {
+					Conditions []kube.Condition `json:"conditions"`
+				} `json:"status"`
+			}
+			if err := json.Unmarshal(raw, &one); err != nil {
+				return SubscriptionState{}, fmt.Errorf("parse subscription: %w", err)
+			}
+			st.Conflicting = append(st.Conflicting, one.Metadata.Name)
+			for _, cond := range one.Status.Conditions {
+				if cond.Type == "ResolutionFailed" && cond.Status == "True" {
+					st.ConflictConditions = append(st.ConflictConditions, fmt.Sprintf("%s: ResolutionFailed (%s): %s", one.Metadata.Name, cond.Reason, kube.TruncateText(cond.Message, 600)))
+				}
+			}
+		}
+		slices.Sort(st.Conflicting)
+		slices.Sort(st.ConflictConditions)
+		return st, nil
+	}
+	if err := json.Unmarshal(raws[0], &sub); err != nil {
+		return SubscriptionState{}, fmt.Errorf("parse subscription: %w", err)
 	}
 	s := SubscriptionState{
-		Exists: true, Source: sub.Spec.Source, Channel: sub.Spec.Channel, State: sub.Status.State,
+		Exists: true, Name: sub.Metadata.Name, Source: sub.Spec.Source, Channel: sub.Spec.Channel, State: sub.Status.State,
 		InstalledCSV: sub.Status.InstalledCSV, CurrentCSV: sub.Status.CurrentCSV,
 	}
 	s.Conditions = sub.Status.Conditions
@@ -466,6 +509,26 @@ func (s SubscriptionState) settled(now time.Time) bool {
 // saved Subscription and restore on failure; a one-click fix here would not.
 const recoveryGuidance = "Use Update on the Status page to move to a newer nightly (the usual fix for a broken build), or Re-deploy operator to install the same build again. Both delete and recreate the CSV, InstallPlan and Subscription and keep the DSC, DSCI and workloads."
 
+// gitOpsRecoveryGuidance replaces recoveryGuidance in the gitops profile,
+// which has neither Re-deploy nor Install a different build, and whose
+// Update installs only the build the managed catalog serves.
+const gitOpsRecoveryGuidance = "Change the catalog image (or the Subscription) in Git to a build that works, then use Update on the Status page: in the gitops profile it installs the build the managed catalog serves, deleting and recreating the CSV, InstallPlan and Subscription. Re-deploy and Install a different build are off in this profile."
+
+// conflictGuidance replaces recoveryGuidance while several Subscriptions
+// have RHOAI's package: the operations refuse until one is left.
+const conflictGuidance = "First keep one Subscription of the operator's package and delete the others (see Subscription health): until then Update, Install a different build and Re-deploy refuse to run."
+
+// guidance is the recovery advice for c's profile and sub's state.
+func guidance(c *kube.Client, sub SubscriptionState) string {
+	switch {
+	case len(sub.Conflicting) > 1:
+		return conflictGuidance
+	case c.GitOpsProfile():
+		return gitOpsRecoveryGuidance
+	}
+	return recoveryGuidance
+}
+
 func checkSubscriptionHealth(c *kube.Client) CheckOutput {
 	const name = "Subscription health"
 	out := CheckOutput{Check: report.CheckResult{Name: name, Status: "pass"}}
@@ -476,6 +539,36 @@ func checkSubscriptionHealth(c *kube.Client) CheckOutput {
 		out.Check = report.CheckResult{Name: name, Status: "warn", Detail: fmt.Sprintf("Could not read Subscription: %v", err)}
 		return out
 	}
+	if len(sub.Conflicting) > 1 {
+		names := kube.JoinTitles(sub.Conflicting)
+		out.Check = report.CheckResult{Name: name, Status: "fail", Detail: "Several Subscriptions of the operator's package: " + names}
+		evidence := sub.ConflictConditions
+		if len(evidence) == 0 {
+			evidence = []string{"None of them reports a ResolutionFailed condition"}
+		}
+		out.Problems = append(out.Problems, report.Problem{
+			ID:       "subscription-conflict",
+			Severity: "critical",
+			Title:    "Several Subscriptions of the operator's package",
+			Description: fmt.Sprintf("Subscriptions %s in %s have spec.name %s, so the tool cannot tell which one is RHOAI's Subscription. Update, Install a different build and Re-deploy delete and recreate that Subscription, so they refuse to run until only one is left.",
+				names, rhoai.SubNS, rhoai.Package),
+			Evidence:     evidence,
+			Fix:          fmt.Sprintf("Keep the Subscription you use and delete the others (oc delete subscription <name> -n %s). Deleting a Subscription leaves the running operator in place.", rhoai.SubNS),
+			TechnicalCmd: "oc get subscriptions -n " + rhoai.SubNS + " -o custom-columns=NAME:.metadata.name,PACKAGE:.spec.name,SOURCE:.spec.source,CHANNEL:.spec.channel",
+		})
+		return out
+	}
+	if !sub.Exists && c.GitOpsProfile() {
+		return gitOpsSubscriptionMissing(c, out)
+	}
+	if c.GitOpsProfile() {
+		// rhods-operator exists; other owners of RHOAI's InstallPlans make
+		// the profile's Update refuse (operator.ForeignSubscriptionRefusal).
+		if p := gitOpsOtherOwners(c); p != nil {
+			out.Check = report.CheckResult{Name: name, Status: "warn", Detail: p.Title}
+			out.Problems = append(out.Problems, *p)
+		}
+	}
 	if !sub.Exists {
 		csv, csvErr := rhoai.GetCSV(c)
 		if csvErr == nil && csv.Name != "" && csv.Phase != "Not Found" {
@@ -484,7 +577,7 @@ func checkSubscriptionHealth(c *kube.Client) CheckOutput {
 				ID:          "subscription-missing",
 				Severity:    "warning",
 				Title:       "The operator has no Subscription",
-				Description: fmt.Sprintf("%s is installed, but the %s Subscription does not exist, so OLM will not update or repair the operator. This happens when an update or an install of a different build stopped part-way.", csv.Name, rhoai.SubName),
+				Description: fmt.Sprintf("%s is installed, but no Subscription of the %s package exists in %s, so OLM will not update or repair the operator. This happens when an update or an install of a different build stopped part-way.", csv.Name, rhoai.Package, rhoai.SubNS),
 				Fix:         "Use Update on the Status page to install a nightly; it recreates the Subscription. Install a different build (Recovery on the Status page) also works.",
 			})
 			return out
@@ -494,7 +587,7 @@ func checkSubscriptionHealth(c *kube.Client) CheckOutput {
 			ID:          "subscription-missing",
 			Severity:    "info",
 			Title:       "No operator Subscription found",
-			Description: "The rhods-operator Subscription does not exist. This is normal on a fresh cluster before the first nightly install.",
+			Description: "No Subscription of the rhods-operator package exists. This is normal on a fresh cluster before the first nightly install.",
 			Fix:         "Use the Update panel on the Dashboard to install a nightly build. This will create the Subscription automatically.",
 		})
 		return out
@@ -527,10 +620,10 @@ func checkSubscriptionHealth(c *kube.Client) CheckOutput {
 			ID:           "subscription-" + strings.ToLower(cond.Type),
 			Severity:     fc.severity,
 			Title:        fmt.Sprintf("OLM reports %s for the operator Subscription", cond.Type),
-			Description:  fmt.Sprintf("Subscription %s (source %s, channel %s) has condition %s=True.", rhoai.SubName, sub.Source, sub.Channel, cond.Type),
+			Description:  fmt.Sprintf("Subscription %s (source %s, channel %s) has condition %s=True.", sub.Name, sub.Source, sub.Channel, cond.Type),
 			Evidence:     []string{fmt.Sprintf("%s (%s): %s", cond.Type, cond.Reason, kube.TruncateText(cond.Message, 600))},
-			Fix:          subscriptionConditionFix(cond.Type),
-			TechnicalCmd: "oc get subscription " + rhoai.SubName + " -n " + rhoai.SubNS + " -o jsonpath='{.status.conditions}'",
+			Fix:          subscriptionConditionFix(c, sub, cond.Type),
+			TechnicalCmd: "oc get subscription " + sub.Name + " -n " + rhoai.SubNS + " -o jsonpath='{.status.conditions}'",
 		})
 	}
 
@@ -567,8 +660,8 @@ func checkSubscriptionHealth(c *kube.Client) CheckOutput {
 			Title:        fmt.Sprintf("The operator upgrade has been pending for %s", age),
 			Description:  fmt.Sprintf("OLM created InstallPlan %s for %s but has not finished it. UpgradePending is normal for a few minutes during every update; after %s it usually means the InstallPlan or the new CSV is stuck.", kube.NonEmpty(sub.InstallPlan, "(none)"), kube.NonEmpty(sub.CurrentCSV, "the new version"), components.FormatDuration(operatorStuckAfter)),
 			Evidence:     []string{fmt.Sprintf("Subscription state UpgradePending since %s, InstallPlan %s, currentCSV %s", sub.Changed.UTC().Format(time.RFC3339), kube.NonEmpty(sub.InstallPlan, "-"), kube.NonEmpty(sub.CurrentCSV, "-"))},
-			Fix:          "Check the Install plan and Operator installed results below for the cause. " + recoveryGuidance,
-			TechnicalCmd: "oc get subscription " + rhoai.SubName + " -n " + rhoai.SubNS + " -o jsonpath='{.status}'",
+			Fix:          "Check the Install plan and Operator installed results below for the cause. " + guidance(c, sub),
+			TechnicalCmd: "oc get subscription " + sub.Name + " -n " + rhoai.SubNS + " -o jsonpath='{.status}'",
 		})
 	case "Failed":
 		out.Check = report.CheckResult{Name: name, Status: "fail", Detail: "Subscription state Failed"}
@@ -577,8 +670,8 @@ func checkSubscriptionHealth(c *kube.Client) CheckOutput {
 			Severity:     "critical",
 			Title:        "The operator Subscription is Failed",
 			Description:  fmt.Sprintf("OLM marked the Subscription Failed because the InstallPlan or CSV for %s failed.", kube.NonEmpty(sub.CurrentCSV, "the target version")),
-			Fix:          recoveryGuidance,
-			TechnicalCmd: "oc describe subscription " + rhoai.SubName + " -n " + rhoai.SubNS,
+			Fix:          guidance(c, sub),
+			TechnicalCmd: "oc describe subscription " + sub.Name + " -n " + rhoai.SubNS,
 		})
 	default: // "" or no status yet
 		if !sub.settled(now) {
@@ -595,17 +688,17 @@ func checkSubscriptionHealth(c *kube.Client) CheckOutput {
 			Severity:    "warning",
 			Title:       fmt.Sprintf("OLM has not resolved the Subscription after %s", age),
 			Description: fmt.Sprintf("The operator Subscription (source: %s, channel: %s) has no state. OLM normally resolves it within seconds; a missing channel or an unhealthy catalog keeps it here.", sub.Source, sub.Channel),
-			Fix:         "Check the Catalog health result and that the channel exists in the catalog. " + recoveryGuidance,
+			Fix:         "Check the Catalog health result and that the channel exists in the catalog. " + guidance(c, sub),
 			LearnMore: "**Channel mismatch:** The subscription channel may not exist in the nightly catalog. " +
 				"Check available channels: `oc get packagemanifest rhods-operator -o jsonpath='{.status.channels[*].name}'`",
-			TechnicalCmd: "oc get subscription " + rhoai.SubName + " -n " + rhoai.SubNS + " -o jsonpath='{.status}'",
+			TechnicalCmd: "oc get subscription " + sub.Name + " -n " + rhoai.SubNS + " -o jsonpath='{.status}'",
 		})
 	}
 	return out
 }
 
-func subscriptionConditionFix(condType string) string {
-	fix := "Read the message above; it names the bundle, catalog or constraint that failed. " + recoveryGuidance
+func subscriptionConditionFix(c *kube.Client, sub SubscriptionState, condType string) string {
+	fix := "Read the message above; it names the bundle, catalog or constraint that failed. " + guidance(c, sub)
 	if condType == "BundleUnpackFailed" {
 		// OpenShift Operators guide, "Refreshing failing subscriptions".
 		fix += " A failed bundle unpack is retried only after its unpack Job and ConfigMap in openshift-marketplace are deleted " +
@@ -618,14 +711,20 @@ func checkCSVHealth(c *kube.Client) CheckOutput {
 	const name = "Operator installed"
 	out := CheckOutput{Check: report.CheckResult{Name: name, Status: "pass", Detail: "CSV present and Succeeded"}}
 
-	csv, err := rhoai.GetCSV(c)
+	// The Subscription's installed CSV is preferred over an old CSV still
+	// there during an upgrade (rhoai.CSVForInstalledName).
+	sub, subErr := readSubscriptionState(c)
+	if len(sub.Conflicting) > 1 {
+		out.Check = report.CheckResult{Name: name, Status: "fail", Detail: "Cannot tell RHOAI's Subscription, so not which CSV it installed: Subscriptions " + kube.JoinTitles(sub.Conflicting) + " have the operator's package (see Subscription health)"}
+		return out
+	}
+	csv, err := rhoai.CSVForInstalledName(c, sub.InstalledCSV)
 	if err != nil {
 		out.Check = report.CheckResult{Name: name, Status: "warn", Detail: "Could not query CSV"}
 		return out
 	}
 
 	if csv.Phase == "Not Found" || csv.Name == "" {
-		sub, subErr := readSubscriptionState(c)
 		if subErr != nil || !sub.Exists {
 			out.Check = report.CheckResult{Name: name, Status: "pass", Detail: "No operator installed yet (normal for fresh clusters)"}
 			return out
@@ -641,7 +740,7 @@ func checkCSVHealth(c *kube.Client) CheckOutput {
 			Severity:    "critical",
 			Title:       "Operator not installed (no CSV found)",
 			Description: fmt.Sprintf("A Subscription exists (source: %s, channel: %s, state: %q) but OLM has not created a ClusterServiceVersion for %s.", sub.Source, sub.Channel, sub.State, components.FormatDuration(now.Sub(sub.Changed))),
-			Fix:         "Check the Subscription health and Install plan results for the cause. " + recoveryGuidance,
+			Fix:         "Check the Subscription health and Install plan results for the cause. " + guidance(c, sub),
 			LearnMore: "The operator CSV is created by OLM after the InstallPlan completes. If the CSV doesn't appear, check:\n\n" +
 				"1. Is the Subscription pointing to the correct catalog?\n" +
 				"2. Is the InstallPlan created and approved?\n" +
@@ -675,7 +774,7 @@ func checkCSVHealth(c *kube.Client) CheckOutput {
 			Title:        "The operator installation failed",
 			Description:  fmt.Sprintf("The operator %s is in Failed state. OLM keeps re-checking a Failed CSV and reinstalls it if the cause goes away, but OLM will not upgrade away from a Failed CSV until it is deleted.", csv.Name),
 			Evidence:     evidence,
-			Fix:          recoveryGuidance,
+			Fix:          guidance(c, sub),
 			LearnMore:    "OLM documentation, \"Opting into UnsafeFailForward upgrades\": to recover from a failed CSV, the existing CSV is deleted so that a new InstallPlan can be generated.",
 			TechnicalCmd: fmt.Sprintf("oc describe csv %s -n %s", csv.Name, rhoai.SubNS),
 		})
@@ -752,6 +851,9 @@ func installPlanDeletable(ip installPlanItem, sub SubscriptionState) (bool, stri
 	if ip.Status.Phase != "Failed" {
 		return false, fmt.Sprintf("phase %q", ip.Status.Phase)
 	}
+	if len(sub.Conflicting) > 1 {
+		return false, "Failed, but Subscriptions " + kube.JoinTitles(sub.Conflicting) + " have the operator's package, so the tool cannot tell which one uses it"
+	}
 	if sub.Exists && sub.InstallPlan == ip.Metadata.Name {
 		if sub.State == "UpgradePending" {
 			return true, "Failed; the Subscription waits on it, so OLM resolves again after it is deleted"
@@ -765,6 +867,9 @@ func CheckInstallPlanHealth(c *kube.Client) CheckOutput {
 	const name = "Install plan"
 	missing := func() CheckOutput {
 		sub, subErr := readSubscriptionState(c)
+		if len(sub.Conflicting) > 1 {
+			return CheckOutput{Check: report.CheckResult{Name: name, Status: "warn", Detail: "No install plans, and Subscriptions " + kube.JoinTitles(sub.Conflicting) + " have the operator's package (see Subscription health)"}}
+		}
 		if subErr != nil {
 			return CheckOutput{Check: report.CheckResult{Name: name, Status: "warn", Detail: "Could not verify subscription status"}}
 		}
@@ -782,7 +887,7 @@ func CheckInstallPlanHealth(c *kube.Client) CheckOutput {
 				Title:        "OLM hasn't created an install plan",
 				Description:  "A subscription exists but no install plan has been created. OLM may be unable to resolve the subscription or the catalog may not be ready.",
 				Evidence:     []string{fmt.Sprintf("No install plans found in namespace '%s'", rhoai.SubNS)},
-				Fix:          "Check the Catalog health and Subscription health results. " + recoveryGuidance,
+				Fix:          "Check the Catalog health and Subscription health results. " + guidance(c, sub),
 				TechnicalCmd: fmt.Sprintf("oc get installplans -n %s", rhoai.SubNS),
 			}},
 		}
@@ -840,7 +945,7 @@ func CheckInstallPlanHealth(c *kube.Client) CheckOutput {
 			Title:        "The install plan failed",
 			Description:  fmt.Sprintf("OLM could not execute install plan %s. %s", latest.Metadata.Name, kube.TruncateText(reason, 300)),
 			Evidence:     evidence,
-			Fix:          "Update to a newer nightly or use Refresh operator. If the same build fails again, the build itself is broken.",
+			Fix:          installPlanFailedFix(c, sub),
 			LearnMore:    "OLM documentation, \"Opting into UnsafeFailForward upgrades\": to recover from a failed InstallPlan, the user deletes it and a new InstallPlan is generated.",
 			TechnicalCmd: fmt.Sprintf("oc describe installplan %s -n %s", latest.Metadata.Name, rhoai.SubNS),
 		}
@@ -1253,4 +1358,81 @@ func applyFixDeleteStaleInstallPlans(c *kube.Client) (*types.OperationResponse, 
 		Message: fmt.Sprintf("Deleted %s: %s. OLM resolves the Subscription again if it was waiting on one of them.", kube.CountNoun(len(deleted), "failed install plan", "failed install plans"), strings.Join(deleted, ", ")),
 		Logs:    logs,
 	}, nil
+}
+
+// gitOpsSubscriptionMissing is the Subscription check in the gitops profile
+// when there is no Subscription rhods-operator, the only one the profile
+// reads and writes (deploy/rbac-gitops.yaml). Other Subscriptions of the
+// namespace are named from the owners of RHOAI's InstallPlans
+// (rhoai.InstallPlanOwners), which says only that they are Subscriptions
+// of that namespace, not of which package: the profile cannot read them.
+// Update cannot fix either case in this profile: Git defines the
+// Subscription.
+func gitOpsSubscriptionMissing(c *kube.Client, out CheckOutput) CheckOutput {
+	owners, err := rhoai.InstallPlanOwners(c)
+	if err != nil {
+		out.Check.Status, out.Check.Detail = "warn", fmt.Sprintf("No Subscription %s, and the InstallPlans could not be read to find another one: %v", rhoai.InstallSubName, err)
+		return out
+	}
+	others := slices.DeleteFunc(owners, func(n string) bool { return n == rhoai.InstallSubName })
+	if len(others) > 0 {
+		names := kube.JoinTitles(others)
+		out.Check.Status, out.Check.Detail = "fail", fmt.Sprintf("No Subscription %s; RHOAI's InstallPlans are owned by Subscription %s, which the gitops profile cannot read", rhoai.InstallSubName, names)
+		out.Problems = append(out.Problems, report.Problem{
+			ID:       "subscription-outside-profile",
+			Severity: "warning",
+			Title:    "RHOAI's Subscription may have a name the gitops profile does not manage",
+			Description: fmt.Sprintf("No Subscription %s exists in %s, and the InstallPlans of RHOAI's operator there are also owned by Subscription %s. The gitops profile reads and writes only Subscription %s, so it cannot read %s or tell its package, and its Update refuses while those InstallPlans name it.",
+				rhoai.InstallSubName, rhoai.SubNS, names, rhoai.InstallSubName, names),
+			Fix:          fmt.Sprintf("Check it (oc get subscriptions -n %s). If it is RHOAI's Subscription, define it in Git as %s, or run the updater with the full profile, which finds RHOAI's Subscription by its package under any name.", rhoai.SubNS, rhoai.InstallSubName),
+			TechnicalCmd: "oc get subscriptions -n " + rhoai.SubNS + " -o custom-columns=NAME:.metadata.name,PACKAGE:.spec.name",
+		})
+		return out
+	}
+	out.Check.Detail = fmt.Sprintf("No Subscription %s", rhoai.InstallSubName)
+	out.Problems = append(out.Problems, report.Problem{
+		ID:       "subscription-missing",
+		Severity: "info",
+		Title:    "No operator Subscription found",
+		Description: fmt.Sprintf("No Subscription %s exists in %s, and no InstallPlan of RHOAI's operator there names another Subscription. The gitops profile reads only Subscription %s; Git defines it.",
+			rhoai.InstallSubName, rhoai.SubNS, rhoai.InstallSubName),
+		Fix: fmt.Sprintf("Define Subscription %s in %s in Git; Argo CD creates it.", rhoai.InstallSubName, rhoai.SubNS),
+	})
+	return out
+}
+
+// installPlanFailedFix is the failed InstallPlan's fix for c's profile and
+// sub's state (guidance).
+func installPlanFailedFix(c *kube.Client, sub SubscriptionState) string {
+	if len(sub.Conflicting) > 1 || c.GitOpsProfile() {
+		return guidance(c, sub) + " If the same build fails again, the build itself is broken."
+	}
+	return "Update to a newer nightly or use Refresh operator. If the same build fails again, the build itself is broken."
+}
+
+// gitOpsOtherOwners is the gitops profile's problem when RHOAI's
+// InstallPlans are also owned by other Subscriptions than rhods-operator
+// (rhoai.InstallPlanOwners): their package is not known to the profile,
+// and its Update refuses while they own them
+// (operator.ForeignSubscriptionRefusal). nil when there are none, or the
+// InstallPlans cannot be read (Install plan says so).
+func gitOpsOtherOwners(c *kube.Client) *report.Problem {
+	owners, err := rhoai.InstallPlanOwners(c)
+	if err != nil {
+		return nil
+	}
+	others := slices.DeleteFunc(owners, func(n string) bool { return n == rhoai.InstallSubName })
+	if len(others) == 0 {
+		return nil
+	}
+	names := kube.JoinTitles(others)
+	return &report.Problem{
+		ID:       "subscription-other-owners",
+		Severity: "warning",
+		Title:    fmt.Sprintf("RHOAI's InstallPlans are also owned by Subscription %s", names),
+		Description: fmt.Sprintf("Subscription %s exists, and RHOAI's InstallPlans in %s are also owned by Subscription %s. OLM makes every Subscription of a namespace an owner of its InstallPlans, so this does not say %s's package, and the gitops profile cannot read %s. Update refuses while it owns them.",
+			rhoai.InstallSubName, rhoai.SubNS, names, names, names),
+		Fix:          fmt.Sprintf("Check it (oc get subscriptions -n %s). If it is another Subscription of the %s package, remove it where it is managed (for example in Git).", rhoai.SubNS, rhoai.Package),
+		TechnicalCmd: "oc get subscriptions -n " + rhoai.SubNS + " -o custom-columns=NAME:.metadata.name,PACKAGE:.spec.name",
+	}
 }

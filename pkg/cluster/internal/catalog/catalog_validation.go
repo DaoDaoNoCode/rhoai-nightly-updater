@@ -21,7 +21,7 @@ import (
 // both publish rhods-operator, so a by-name lookup is ambiguous.
 func Channels(c *kube.Client, source string) ([]any, error) {
 	path := rhoai.NamespacedPath("packages.operators.coreos.com/v1", "packagemanifests", rhoai.CatalogNS, "") +
-		"?labelSelector=" + url.QueryEscape("catalog="+source) + "&fieldSelector=" + url.QueryEscape("metadata.name="+rhoai.SubName)
+		"?labelSelector=" + url.QueryEscape("catalog="+source) + "&fieldSelector=" + url.QueryEscape("metadata.name="+rhoai.Package)
 	var items []struct {
 		Metadata struct {
 			Name string `json:"name"`
@@ -40,7 +40,7 @@ func Channels(c *kube.Client, source string) ([]any, error) {
 		return nil, fmt.Errorf("catalog %s package lookup: %w", source, err)
 	}
 	for _, item := range items {
-		if item.Metadata.Name == rhoai.SubName && item.Status.PackageName == rhoai.SubName && item.Status.Source == source && item.Status.Namespace == rhoai.CatalogNS {
+		if item.Metadata.Name == rhoai.Package && item.Status.PackageName == rhoai.Package && item.Status.Source == source && item.Status.Namespace == rhoai.CatalogNS {
 			return item.Status.Channels, nil
 		}
 	}
@@ -156,7 +156,7 @@ func PreflightReinstall(c *kube.Client, image, override string) (Target, error) 
 		} else if channels, channelErr := Channels(c, name); channelErr != nil {
 			lastProblem = channelErr.Error()
 		} else if len(channels) == 0 {
-			lastProblem = "the catalog does not list the " + rhoai.SubName + " package yet"
+			lastProblem = "the catalog does not list the " + rhoai.Package + " package yet"
 		} else if override != "" {
 			if entry := FindChannel(channels, override); entry != nil {
 				head, _ := entry["currentCSV"].(string)

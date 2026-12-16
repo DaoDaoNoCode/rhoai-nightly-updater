@@ -84,7 +84,7 @@ func argoApplicationListing(ns string, objs ...argo.Object) map[string]any {
 }
 
 // the operator objects and the DSC the gitops fakes track.
-var argoGitOpsObjects = []argo.Object{argo.SubscriptionObject, argo.CatalogObject, argo.DSCObject("default-dsc")}
+var argoGitOpsObjects = []argo.Object{argo.SubscriptionObject(rhoai.InstallSubName), argo.CatalogObject, argo.DSCObject("default-dsc")}
 
 const argoDiscoveryPath = "/apis/argoproj.io/v1alpha1"
 

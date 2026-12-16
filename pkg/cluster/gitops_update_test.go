@@ -22,16 +22,19 @@ func TestPendingInstallPlan(t *testing.T) {
 		{name: "installing", sub: sub, ip: `{"status":{"phase":"Installing"}}`, wantName: "install-abc", wantPhase: "Installing"},
 		{name: "complete", sub: sub, ip: `{"status":{"phase":"Complete"}}`},
 		{name: "no install plan yet", sub: `{"status":{}}`},
-		{name: "unreadable Subscription", sub: `<html>`, wantErr: "parse Subscription"},
 		{name: "unreadable InstallPlan", sub: sub, ip: `<html>`, wantErr: "parse InstallPlan install-abc"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, c := newFakeAPI(t)
-			f.json("GET", rhoai.SubscriptionPath(), 200, tc.sub)
+			f.json("GET", rhoai.InstallSubscriptionPath(), 200, tc.sub)
 			if tc.ip != "" {
 				f.json("GET", ipPath, 200, tc.ip)
 			}
-			name, phase, err := operator.PendingInstallPlan(c)
+			sub, err := rhoai.ReadSubscriptionWith(c, rhoai.SubscriptionByInstallName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name, phase, err := operator.PendingInstallPlan(c, sub)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || name != "" {
 					t.Fatalf("pendingInstallPlan = %q, %q, %v; want an error with %q", name, phase, err, tc.wantErr)

@@ -23,7 +23,7 @@ func gitOpsProfileWriteAllowed(w string) bool {
 		return true
 	case strings.HasPrefix(path, rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "")) && method == http.MethodDelete:
 		return true
-	case path == rhoai.SubscriptionPath() && (method == http.MethodPatch || method == http.MethodDelete):
+	case path == rhoai.InstallSubscriptionPath() && (method == http.MethodPatch || method == http.MethodDelete):
 		return true
 	case path == rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, "") && method == http.MethodPost:
 		// The restore creates the previous Subscription again (RBAC
@@ -50,7 +50,7 @@ func TestUpdateGitOpsProfile_InstallsWhatTheCatalogServes(t *testing.T) {
 			t.Errorf("the gitops profile wrote %s; writes: %v", w, writes)
 		}
 	}
-	subPath := rhoai.SubscriptionPath()
+	subPath := rhoai.InstallSubscriptionPath()
 	if d, p := indexOf(writes, "DELETE "+subPath), indexOf(writes, "PATCH "+subPath); d < 0 || p != d+1 {
 		t.Fatalf("the Subscription was not deleted and recreated back to back: %v", writes)
 	}
@@ -243,12 +243,12 @@ func TestUpdateGitOpsProfile_RefusesWhatThePolicyWouldRefuse(t *testing.T) {
 		// redhat-operators, so the restore could not re-apply it.
 		"catalog only, Subscription on redhat-operators": func(f *fakeOLM) {
 			f.sub["metadata"].(map[string]any)["annotations"] = map[string]any{}
-			f.argo = argoManagingAllBut(argo.SubscriptionObject)
+			f.argo = argoManagingAllBut(argo.SubscriptionObject(rhoai.InstallSubName))
 			f.sub["spec"].(map[string]any)["source"] = "redhat-operators"
 		},
 		"another sourceNamespace": func(f *fakeOLM) {
 			f.sub["metadata"].(map[string]any)["annotations"] = map[string]any{}
-			f.argo = argoManagingAllBut(argo.SubscriptionObject)
+			f.argo = argoManagingAllBut(argo.SubscriptionObject(rhoai.InstallSubName))
 			f.sub["spec"].(map[string]any)["sourceNamespace"] = "other-catalogs"
 		},
 	} {
@@ -334,7 +334,7 @@ func TestUpdateGitOpsProfile_SubscriptionChangesAfterTheCSVDeletion(t *testing.T
 // (it would otherwise read the replacement's UID and delete it).
 func TestUpdateGitOpsProfile_SubscriptionReplacedBeforeItsDeletion(t *testing.T) {
 	f := servesGitOpsPolicy(t, gitOpsFake(t))
-	subPath := rhoai.SubscriptionPath()
+	subPath := rhoai.InstallSubscriptionPath()
 	f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodDelete && r.URL.Path == subPath && f.sub != nil {
 			f.sub["metadata"].(map[string]any)["uid"] = "uid-sub-replacement"

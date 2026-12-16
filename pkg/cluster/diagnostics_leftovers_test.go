@@ -485,7 +485,7 @@ func TestLeftoverStoredFieldsCRDNotCurrent(t *testing.T) {
 	// The installed CSV owns it: current, whoever wrote it last.
 	w := newLeftoverWorld(t, []string{msgStoredTypes}, nil, storedFalse())
 	w.serveCRD("kubectl-edit", lmevalSchema(true))
-	w.f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
+	w.f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
 	w.f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.6.0"), 200,
 		`{"spec":{"customresourcedefinitions":{"owned":[{"name":"`+trustyCRD+`"}]}}}`)
 	if p := onlyProblem(t, w.scan()); !p.AutoFixable || !strings.Contains(strings.Join(p.Evidence, "\n"), "the installed CSV rhods-operator.3.6.0 owns it") {

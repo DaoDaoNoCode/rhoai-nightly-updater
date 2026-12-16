@@ -371,7 +371,7 @@ func IsRHOAIWebhook(name string, labels map[string]any) bool {
 // rhoaiOLMOwner returns the RHOAI CSV named in the olm.owner label, or "".
 func rhoaiOLMOwner(labels map[string]any) string {
 	owner, _ := labels["olm.owner"].(string)
-	if owner != rhoai.SubName && !strings.HasPrefix(owner, rhoai.SubName+".") {
+	if owner != rhoai.Package && !strings.HasPrefix(owner, rhoai.Package+".") {
 		return ""
 	}
 	if ns, _ := labels["olm.owner.namespace"].(string); ns != "" && ns != rhoai.SubNS {
@@ -842,7 +842,7 @@ func DeadConversions(crds []ConversionCRD, health *serviceHealthCache) (dead []D
 // (OLM package label, e.g. DSC and DSCI) and those the platform applies for
 // modules. Listing all CRDs would download every schema (13 MB live).
 var RHOAICRDSelectors = []string{
-	"operators.coreos.com/" + rhoai.SubName + "." + rhoai.SubNS,
+	"operators.coreos.com/" + rhoai.Package + "." + rhoai.SubNS,
 	"platform.opendatahub.io/part-of",
 }
 
@@ -899,7 +899,7 @@ func listOperatorCSVs(c *kube.Client) ([]operatorCSV, error) {
 	}
 	var out []operatorCSV
 	for _, it := range items {
-		if !strings.HasPrefix(it.Metadata.Name, rhoai.SubName+".") {
+		if !strings.HasPrefix(it.Metadata.Name, rhoai.Package+".") {
 			continue
 		}
 		out = append(out, operatorCSV{Name: it.Metadata.Name, Version: it.Spec.Version, Phase: it.Status.Phase, Reason: it.Status.Reason, Message: it.Status.Message})

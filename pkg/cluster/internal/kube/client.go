@@ -200,6 +200,10 @@ type Client struct {
 	// recent answer (argoApplicationsCache). Clients of changes never set
 	// it: every check that refuses or allows a change reads fresh.
 	statusRead bool
+	// gitOpsProfile: the client serves one of the gitops profile's entry
+	// points (InGitOpsProfile), whose ServiceAccount may read RHOAI's
+	// Subscription by its name only (rhoai.Subscriptions).
+	gitOpsProfile bool
 	// noRetry, when set, keeps an answer the API server asks to repeat from
 	// being retried when it reports true for its error (NoRetryWhen).
 	noRetry func(error) bool
@@ -293,6 +297,25 @@ func (c *Client) SetStatusRead() { c.statusRead = true }
 
 // StatusRead reports whether SetStatusRead marked the client.
 func (c *Client) StatusRead() bool { return c.statusRead }
+
+// InGitOpsProfile returns a copy of the client marked as serving the gitops
+// profile: the profile's entry points (its status, components, DSC view,
+// Diagnostics and Update) call it on the client they are given, so
+// whatever reaches RHOAI's Subscription from them reads it as that
+// profile's RBAC allows (rhoai.Subscriptions). The copies of the same
+// identity keep the mark: WithContext, NoRetryWhen, MetadataOnly,
+// MetadataOnlyObject (shallow copies) and Facts (the ServiceAccount's reads,
+// under the same RBAC). Bookkeeping drops it: it writes only the updater's
+// own records, never reads a Subscription. SignedInUser drops it: it acts
+// with the user's token, which the user's RBAC checks, not the profile's.
+func (c *Client) InGitOpsProfile() *Client {
+	cp := *c
+	cp.gitOpsProfile = true
+	return &cp
+}
+
+// GitOpsProfile reports whether InGitOpsProfile marked the client.
+func (c *Client) GitOpsProfile() bool { return c.gitOpsProfile }
 
 // SetUsername sets the logged-in user identity for audit logging.
 func (c *Client) SetUsername(username string) {

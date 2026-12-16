@@ -480,7 +480,7 @@ const halfInstalledMessage = "The RHOAI operator is half installed (%s). A recip
 // the pinned build (ifInstalled update); anything in between is blocked.
 // A Dashboard Dev session blocks an install or update, as it blocks Update.
 func checkRHOAI(c *kube.Client, s *State) (Check, error) {
-	sub, err := rhoai.ReadSubscription(c)
+	sub, err := rhoai.FindSubscription(c)
 	if err != nil {
 		return Check{}, fmt.Errorf("read the RHOAI Subscription: %w", err)
 	}
@@ -490,6 +490,8 @@ func checkRHOAI(c *kube.Client, s *State) (Check, error) {
 	}
 	installed := csv.Name != ""
 	switch {
+	case sub.Problem() != "":
+		return Check{Blocked: sub.Problem(), Fix: fixAt(types.RecipeFixSeveralSubscriptions, pageStatus)}, nil
 	case !sub.Found && !installed:
 		// Not installed: install.
 	case csv.Phase == "Succeeded" && sub.Found:

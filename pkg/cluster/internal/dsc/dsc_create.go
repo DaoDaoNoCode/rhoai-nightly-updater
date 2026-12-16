@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/argo"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/record"
@@ -37,7 +36,7 @@ func CreateDefault(c *kube.Client) (*types.OperationResponse, error) {
 			ErrorCode: kube.ErrorCodeFromK8sErr(err),
 		}, nil
 	}
-	if g, err := argo.ReadOperatorGitOps(c); err != nil {
+	if g, err := components.ReadOperatorGitOps(c); err != nil {
 		return &types.OperationResponse{Success: false, Message: "Cannot check whether Argo CD manages the operator: " + err.Error(), Logs: logs, ErrorCode: kube.ErrorCodeFromK8sErr(err)}, nil
 	} else if app := kube.NonEmpty(g.SubscriptionApp, g.CatalogApp); app != "" {
 		// Argo CD only: an Argo CD application that installs the operator

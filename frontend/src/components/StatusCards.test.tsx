@@ -96,6 +96,34 @@ describe("InstalledBuildCard", () => {
     expect(screen.getByRole("button", { name: "Update to latest" })).not.toHaveAttribute("aria-disabled", "true");
   });
 
+  it("names two Subscriptions of the package and disables Update", async () => {
+    const s = nightlyStatus({
+      subscription: { name: "", namespace: "redhat-ods-operator", source: "", channel: "", state: "Unknown", conflicting: ["rhoai-operator-dev", "rhods-operator"] },
+      csv: { name: "rhods-operator.3.6.0", version: "3.6.0", phase: "Succeeded" },
+    });
+    await renderCard(s);
+    expect(screen.getByText("Several Subscriptions")).toBeInTheDocument();
+    expect(screen.queryByText("No Subscription")).not.toBeInTheDocument();
+    expect(screen.getByText("Several Subscriptions have RHOAI's package")).toBeInTheDocument();
+    expect(screen.getByText(/Subscriptions rhoai-operator-dev and rhods-operator have RHOAI's package/)).toBeInTheDocument();
+    expect(screen.getByText(/Update, Install a different build and Re-deploy delete and recreate that Subscription/)).toBeInTheDocument();
+    // Neither Subscription's source counts, so the card offers the newest nightly, disabled.
+    expect(screen.getByRole("button", { name: /^Switch to latest nightly/ })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("in the gitops profile names a Subscription of another name and turns Update off", async () => {
+    const s = nightlyStatus({
+      subscription: { name: "", namespace: "redhat-ods-operator", source: "", channel: "", state: "Not Installed", outsideProfile: ["rhoai-operator-dev"] },
+      csv: { name: "rhods-operator.3.6.0", version: "3.6.0", phase: "Succeeded" },
+      nightly: undefined,
+    });
+    await renderCard(s, { latest: { tag: "rhoai-3.6", image: "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.6@sha256:" + "c".repeat(64) } });
+    expect(screen.getByText("Another Subscription")).toBeInTheDocument();
+    expect(screen.queryByText("No Subscription")).not.toBeInTheDocument();
+    expect(screen.getByText(/RHOAI's InstallPlans are also owned by Subscription rhoai-operator-dev, which the gitops profile cannot read/)).toBeInTheDocument();
+    expect(screen.queryByText(/Update or Reinstall recreates the Subscription/)).not.toBeInTheDocument();
+  });
+
   it("says the Subscription is missing instead of calling it a stable release", async () => {
     const s = nightlyStatus({
       subscription: { name: "", source: "", channel: "", state: "Not Installed" },

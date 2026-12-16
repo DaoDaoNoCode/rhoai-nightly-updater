@@ -59,7 +59,7 @@ func (a *statusAPI) handler(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	csvPrefix := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "")
 	switch {
-	case p == rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName):
+	case p == rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName):
 		if a.sub == "" {
 			notFound()
 			return
@@ -155,7 +155,7 @@ func TestGetStatus_ReadsInstalledCSVByNameAndCachesStableTarget(t *testing.T) {
 	if a.count(csvList) != 0 {
 		t.Fatalf("the CSV list must not be read when the Subscription names the CSV")
 	}
-	if n := a.count(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName)); n != 3 {
+	if n := a.count(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName)); n != 3 {
 		t.Fatalf("subscription read %d times for 3 polls, want 3 (no duplicate)", n)
 	}
 	if n := a.count(rhoai.NamespacedPath("packages.operators.coreos.com/v1", "packagemanifests", rhoai.CatalogNS, "")); n != 1 {

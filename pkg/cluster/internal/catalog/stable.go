@@ -63,7 +63,7 @@ func productionChannel(name string) bool {
 func stableChannelVersion(channel stablePackageChannel) (registry.Tag, string, bool) {
 	version := channel.CurrentCSVDesc.Version
 	if version == "" {
-		version = strings.TrimPrefix(channel.CurrentCSV, rhoai.SubName+".")
+		version = strings.TrimPrefix(channel.CurrentCSV, rhoai.Package+".")
 	}
 	version = strings.TrimPrefix(version, "v")
 	parsed, ok := registry.ParseTag("rhoai-" + strings.SplitN(version, "+", 2)[0])
@@ -78,7 +78,7 @@ func ResolveStableTarget(c *kube.Client) (StableTarget, error) {
 	target := StableTarget{Source: StableSource()}
 	path := rhoai.NamespacedPath("packages.operators.coreos.com/v1", "packagemanifests", rhoai.CatalogNS, "") +
 		"?labelSelector=" + url.QueryEscape("catalog="+target.Source) +
-		"&fieldSelector=" + url.QueryEscape("metadata.name="+rhoai.SubName)
+		"&fieldSelector=" + url.QueryEscape("metadata.name="+rhoai.Package)
 	var items []struct {
 		Metadata struct {
 			Name string `json:"name"`
@@ -99,7 +99,7 @@ func ResolveStableTarget(c *kube.Client) (StableTarget, error) {
 	}
 	override := strings.TrimSpace(os.Getenv("STABLE_CHANNEL"))
 	for _, item := range items {
-		if item.Metadata.Name != rhoai.SubName || item.Status.PackageName != rhoai.SubName ||
+		if item.Metadata.Name != rhoai.Package || item.Status.PackageName != rhoai.Package ||
 			item.Status.CatalogSource != target.Source || item.Status.CatalogSourceNamespace != rhoai.CatalogNS {
 			continue
 		}

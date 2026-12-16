@@ -161,7 +161,7 @@ type restartAssessment struct {
 // AssessRestart checks that a rolling restart keeps the module operator,
 // and any failurePolicy Fail webhook it serves, available.
 func AssessRestart(c *kube.Client, d OperatorDeployment) restartAssessment {
-	if d.Namespace == rhoai.SubNS && d.Name == rhoai.SubName {
+	if d.Namespace == rhoai.SubNS && d.Name == rhoai.OperatorDeployment {
 		return restartAssessment{Reason: "it is the RHOAI operator, whose Deployment belongs to its CSV (OLM reverts template edits); delete its pod instead"}
 	}
 	if d.Replicas < 1 || d.Available < 1 {
@@ -302,9 +302,9 @@ func (b *moduleBackoff) Problem() report.Problem {
 	d := b.Deployment
 	p.Evidence = append(p.Evidence, fmt.Sprintf("Operator Deployment %s (%s): %d of %d pods available, strategy %s", d.Ref(), d.Via, d.Available, d.Replicas, d.strategyText()))
 	p.AffectedObjects = []string{"Deployment " + d.Ref()}
-	if d.Namespace == rhoai.SubNS && d.Name == rhoai.SubName {
+	if d.Namespace == rhoai.SubNS && d.Name == rhoai.OperatorDeployment {
 		p.Fix = "Delete the RHOAI operator pod; its Deployment recreates it and it reconciles at once. Or wait for its next retry."
-		p.TechnicalCmd = kube.ShellCommand("oc", "delete", "pod", "-n", rhoai.SubNS, "-l", "name="+rhoai.SubName)
+		p.TechnicalCmd = kube.ShellCommand("oc", "delete", "pod", "-n", rhoai.SubNS, "-l", "name="+rhoai.OperatorDeployment)
 		return p
 	}
 	p.TechnicalCmd = kube.ShellCommand("oc", "rollout", "restart", "deployment/"+d.Name, "-n", d.Namespace)

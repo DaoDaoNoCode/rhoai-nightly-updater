@@ -31,7 +31,7 @@ import SearchIcon from "@patternfly/react-icons/dist/esm/icons/search-icon";
 import { OpenDiagnosticsLink } from "./NavigationActions";
 import type { LatestNightlyResponse, NightlyBuild, OperationResponse, StatusResponse } from "../types";
 import { isOnNightly, tagLine } from "../build";
-import { SETUP_FIRST_REASON, operatorInstalled, prerequisitesMet as setupComplete, pullSecretReady } from "../utils";
+import { SETUP_FIRST_REASON, operatorInstalled, prerequisitesMet as setupComplete, pullSecretReady, subscriptionConflictReason, subscriptionOutsideProfileReason } from "../utils";
 import { BuildSummary } from "./BuildSummary";
 import { nodePullState, PullSecretSetup } from "./PullSecretCard";
 import { CardList, CardListItem } from "./CardList";
@@ -116,11 +116,18 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
   const previewBuild = catalogBuild ?? target;
   const csvMissing = !csv.name || csv.phase === "Not Found";
   const setupReason = !prerequisitesMet ? SETUP_FIRST_REASON : null;
-  const actionReason = blocker ?? setupReason;
+  // Two or more Subscriptions of RHOAI's package: the tool cannot tell which
+  // one is RHOAI's, and every operation refuses until one is deleted (the
+  // backend says the same). In the gitops profile, a Subscription of another
+  // name than rhods-operator, which the profile does not manage.
+  const conflictReason = subscriptionConflictReason(status);
+  const conflictNames = (status.subscription.conflicting ?? []).join(", ");
+  const outsideReason = subscriptionOutsideProfileReason(status);
+  const actionReason = blocker ?? setupReason ?? conflictReason ?? outsideReason;
   // An operator version is installed but its Subscription is gone (for
   // example after an interrupted Update or Reinstall): neither nightly nor
   // stable, and OLM no longer updates or repairs it.
-  const subscriptionMissing = installed && !status.subscription.source;
+  const subscriptionMissing = installed && !status.subscription.source && !conflictReason && !outsideReason;
   const csvInstalling = INSTALLING_PHASES.has(csv.phase);
 
   // The verdict never contradicts the operator row: a Failed or not yet
@@ -128,6 +135,8 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
   let verdict: React.ReactNode;
   if (!installed) verdict = <StatusLabel status="neutral">Not installed</StatusLabel>;
   else if (csv.phase === "Failed") verdict = <StatusLabel status="danger">Operator failed</StatusLabel>;
+  else if (conflictReason) verdict = <StatusLabel status="danger">Several Subscriptions</StatusLabel>;
+  else if (outsideReason) verdict = <StatusLabel status="warning">Another Subscription</StatusLabel>;
   else if (subscriptionMissing) verdict = <StatusLabel status="warning">No Subscription</StatusLabel>;
   else if (!onNightly) verdict = <TagLabel color="purple">Stable release</TagLabel>;
   else if (gitOpsApp && gitOpsState === "updating") verdict = <StatusLabel status="progress" icon={<Spinner size="sm" aria-hidden="true" />}>Catalog updating</StatusLabel>;
@@ -302,7 +311,9 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
                   <DescriptionListDescription>
                     <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }} flexWrap={{ default: "wrap" }}>
                       <FlexItem>
-                        {!subscriptionMissing
+                        {conflictReason
+                          ? subtle(`Subscriptions ${conflictNames}`)
+                          : !subscriptionMissing
                           ? `${status.subscription.source} / ${status.subscription.channel || "no channel"}`
                           : status.catalogSource.exists
                             ? <>{status.catalogSource.name}{subtle(" (no Subscription uses it)")}</>
@@ -371,7 +382,7 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
                 title="The operator is Failed"
                 actionLinks={
                   <>
-                    {!gitOpsApp && !gitOpsProfile && <AlertActionLink onClick={onRedeploy}>Re-deploy the same version</AlertActionLink>}
+                    {!gitOpsApp && !gitOpsProfile && !conflictReason && <AlertActionLink onClick={onRedeploy}>Re-deploy the same version</AlertActionLink>}
                     <OpenDiagnosticsLink />
                     {safeConsoleURL && (
                       <AlertActionLink
@@ -392,6 +403,30 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
                   ? "Recommended: install the build the catalog serves again, which removes the failed version first. If that build is the broken one, change the catalog image in Git to a newer nightly first."
                   : <>Recommended: update to {onNightly && updateAvailable === false ? "another" : "the latest"} nightly; a new build
                 is the usual fix for a broken one. Update removes the failed version first.</>}
+              </Alert>
+            </StackItem>
+          )}
+          {conflictReason && (
+            <StackItem>
+              <Alert
+                variant="danger"
+                isInline
+                component="p"
+                title="Several Subscriptions have RHOAI's package"
+                actionLinks={<OpenDiagnosticsLink />}
+              >
+                {conflictReason} Update, Install a different build and Re-deploy delete and recreate that Subscription, so they
+                are off until only one is left in {status.subscription.namespace || "the operator namespace"}. Deleting a
+                Subscription leaves the running operator in place.
+              </Alert>
+            </StackItem>
+          )}
+          {outsideReason && (
+            <StackItem>
+              <Alert variant="warning" isInline component="p" title="Another Subscription owns RHOAI's InstallPlans" actionLinks={<OpenDiagnosticsLink />}>
+                {outsideReason} The gitops profile reads and writes only Subscription rhods-operator. Check them: if one
+                is RHOAI&apos;s Subscription, define it in Git as rhods-operator (or remove it where it is managed), or use the
+                full profile, which finds RHOAI&apos;s Subscription by its package under any name.
               </Alert>
             </StackItem>
           )}

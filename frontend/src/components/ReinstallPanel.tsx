@@ -35,13 +35,13 @@ import type { NightlyTag, StatusResponse } from "../types";
 import type { OperatorOperationOptions } from "../services/api";
 import { useOperation } from "../state/AppState";
 import { useDashboardOverride, useMutationBlocker } from "../state/AppInfo";
-import { STEP_SETS } from "../operationSteps";
+import { STEP_SETS, withSubscriptionName } from "../operationSteps";
 import { compareTagToInstalled, compareVersions, parseImageRef, shortDigest } from "../build";
 import { TooltipButton } from "./TooltipButton";
 import { FieldHelperText } from "./FormFields";
 import { StatusLabel, TagLabel } from "./StatusLabel";
 import { StepsPreview } from "./StepsPreview";
-import { SETUP_FIRST_REASON } from "../utils";
+import { SETUP_FIRST_REASON, subscriptionConflictReason, subscriptionOutsideProfileReason } from "../utils";
 import { DashboardSessionAlert, type OperatorRequest, type ReinstallTargetType } from "./OperatorActions";
 
 /** pkg/api customFBCImageRegex: only builds of the RHOAI FBC repository, with a tag and/or digest. */
@@ -130,7 +130,7 @@ export const ReinstallPanel: React.FC<ReinstallPanelProps> = ({
     if (!channelValid) return "The channel override is not a valid channel name.";
     return null;
   })();
-  const disabledReason = blocker ?? targetReason;
+  const disabledReason = blocker ?? subscriptionConflictReason(status) ?? subscriptionOutsideProfileReason(status) ?? targetReason;
 
   const closeConfirm = () => {
     setConfirmOpen(false);
@@ -163,7 +163,7 @@ export const ReinstallPanel: React.FC<ReinstallPanelProps> = ({
       ? `Install RHOAI ${status?.stableVersion} (downgrade from ${installedVersion})?`
       : `Install an older release (${selectedTag}) over ${installedVersion}?`
     : "Install a different build?";
-  const steps = STEP_SETS[targetType === "stable" ? "reinstall_stable" : "reinstall_nightly"];
+  const steps = withSubscriptionName(STEP_SETS[targetType === "stable" ? "reinstall_stable" : "reinstall_nightly"], status?.subscription.name);
 
   const tagToggleRef = React.useRef<HTMLButtonElement>(null);
   const selectedTagInfo = nightlyTags.find((t) => t.image === selectedImage);

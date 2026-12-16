@@ -314,6 +314,12 @@ func (v *dscView) readOnlyReason() (string, string) {
 	return "", ""
 }
 
+// ManagerGitOps is Manager for the gitops profile, which reads RHOAI's
+// Subscription by its name only (kube.Client.InGitOpsProfile).
+func ManagerGitOps(c *kube.Client) (*types.DSCManager, error) {
+	return Manager(c.InGitOpsProfile())
+}
+
 // Manager returns the Components page's view of the DataScienceCluster.
 func Manager(c *kube.Client) (*types.DSCManager, error) {
 	v, err := ReadView(c)

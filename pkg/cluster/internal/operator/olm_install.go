@@ -101,17 +101,19 @@ func CSVPath(name string) string {
 	return rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, name)
 }
 
-// BuildSubscription returns the Subscription for source/channel. Settings the
-// user put on the previous Subscription are carried over: spec.config (env,
-// resources, nodeSelector, tolerations, ...) and installPlanApproval. Only
-// startingCSV is dropped, because it names a version of the previous channel.
-func BuildSubscription(previous map[string]any, source, channel string) map[string]any {
+// BuildSubscription returns Subscription name for source/channel: the name
+// of the one the operation replaces, so it keeps its name (subscriptionName),
+// or rhoai.InstallSubName for a fresh install. Settings the user put on the
+// previous Subscription are carried over: spec.config (env, resources,
+// nodeSelector, tolerations, ...) and installPlanApproval. Only startingCSV
+// is dropped, because it names a version of the previous channel.
+func BuildSubscription(name string, previous map[string]any, source, channel string) map[string]any {
 	spec := map[string]any{}
 	if prevSpec, ok := previous["spec"].(map[string]any); ok {
 		maps.Copy(spec, prevSpec)
 	}
 	delete(spec, "startingCSV")
-	spec["name"] = rhoai.SubName
+	spec["name"] = rhoai.Package
 	spec["channel"] = channel
 	spec["source"] = source
 	spec["sourceNamespace"] = rhoai.CatalogNS
@@ -121,7 +123,7 @@ func BuildSubscription(previous map[string]any, source, channel string) map[stri
 	return map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1",
 		"kind":       "Subscription",
-		"metadata":   map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS},
+		"metadata":   map[string]any{"name": name, "namespace": rhoai.SubNS},
 		"spec":       spec,
 	}
 }
@@ -320,7 +322,7 @@ func WaitForInstall(c *kube.Client, emit func(types.UpdateStepEvent), logs *[]st
 		}
 
 		var sub installWaitSubscription
-		found, err := c.GetIntoOptional(rhoai.SubscriptionPath(), &sub)
+		found, err := c.GetIntoOptional(subscriptionPath(recovery), &sub)
 		if err != nil {
 			if kube.IsDecodeError(err) {
 				continue
@@ -477,7 +479,7 @@ func (w *installWait) subscriptionConditions(sub installWaitSubscription) (resol
 				w.resolutionSince = kube.Clock().Now()
 			}
 			if kube.Clock().Since(w.resolutionSince) >= resolutionFailedGrace {
-				return false, failed("resolution_failed", fmt.Sprintf("OLM cannot resolve %s from %s/%s: %s", rhoai.SubName, sub.Spec.Source, sub.Spec.Channel, describeCondition(cond))), true
+				return false, failed("resolution_failed", fmt.Sprintf("OLM cannot resolve %s from %s/%s: %s", rhoai.Package, sub.Spec.Source, sub.Spec.Channel, describeCondition(cond))), true
 			}
 			progress("OLM resolution failed, retrying: " + describeCondition(cond))
 		case "BundleUnpacking":
@@ -781,7 +783,7 @@ const (
 // "<package>.<version>" naming convention is the fallback.
 func installedCSVVersion(installed types.CSVInfo) (registry.Tag, bool) {
 	if installed.Version != "" {
-		if v, ok := registry.ParseCSVVersion(rhoai.SubName + "." + installed.Version); ok {
+		if v, ok := registry.ParseCSVVersion(rhoai.Package + "." + installed.Version); ok {
 			return v, true
 		}
 	}
@@ -905,8 +907,14 @@ func (t *StepTracker) Finish(c *kube.Client, result **types.OperationResponse, o
 	}
 	if recovery != nil {
 		recovery.Restore(c, r, t.Send)
-		if r.Success {
-			record.LiveSubscription(c)
+		// The operation is over: the record shows the Subscription there now
+		// and is no longer pending (none there: it stays pending). Not when
+		// another pod took the lock over: its operation may be between its
+		// delete and its create, and its pending record must stay. This is a
+		// second check: LiveSubscription's context (PostOperationContext) is
+		// already cancelled then, so its read fails before any write.
+		if !record.OperationLockLost(c) {
+			record.LiveSubscription(c, subscriptionPath(recovery))
 		}
 	}
 	if recordOutcome != nil {
@@ -1012,7 +1020,7 @@ func readUpgradeGates(c *kube.Client, version string, since time.Time) (gates []
 // wait began. A gate that may date from before the install is reported
 // with that caveat once the wait ends.
 func AdminAckNote(c *kube.Client, csvName string, since time.Time) string {
-	version := strings.TrimPrefix(csvName, rhoai.SubName+".")
+	version := strings.TrimPrefix(csvName, rhoai.Package+".")
 	end := kube.Clock().Now().Add(UpgradeGateWait)
 	if d, ok := c.Context().Deadline(); ok && d.Add(-InstallDeadlineReserve).Before(end) {
 		end = d.Add(-InstallDeadlineReserve)
@@ -1066,60 +1074,30 @@ func upgradeGateMessage(gates []string, hedge string) string {
 		" (oc get configmap odh-upgrade-acks -n " + rhoai.SubNS + " shows them); a gate the operator cannot resolve usually means it is older than the resources it found. Check the Components page."
 }
 
-// ForeignSubscriptionRefusal reports another Subscription for the
-// rhods-operator package in the operator namespace (for example one created
-// by GitOps under a different name). The tool manages only the Subscription
-// named rhods-operator; creating it next to another one for the same
-// package makes OLM fail resolution, and the other one would reinstall the
-// operator behind the tool's back. The ServiceAccount cannot list
-// Subscriptions, so they are found through the InstallPlans OLM creates for
-// them: each carries an ownerReference to its Subscription (live:
-// install-wpkpm is owned by Subscription/rhods-operator). It returns "" when
-// there is none; a failed lookup refuses, since nothing was changed yet.
-func ForeignSubscriptionRefusal(c *kube.Client) string {
-	var list struct {
-		Items []struct {
-			Metadata struct {
-				Name            string `json:"name"`
-				OwnerReferences []struct {
-					Kind string `json:"kind"`
-					Name string `json:"name"`
-				} `json:"ownerReferences"`
-			} `json:"metadata"`
-			Spec struct {
-				CSVNames []string `json:"clusterServiceVersionNames"`
-			} `json:"spec"`
-		} `json:"items"`
-	}
-	exists, err := c.GetIntoOptional(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, ""), &list)
+// ForeignSubscriptionRefusal is the gitops profile's check that no other
+// Subscription than subName (rhods-operator, the only one the profile reads
+// and writes) owns RHOAI's InstallPlans (rhoai.InstallPlanOwners). OLM makes
+// every Subscription of the namespace an owner, whatever its package, and
+// the profile's ServiceAccount can neither list nor get another
+// Subscription, so it cannot tell whether that one is a second Subscription
+// of RHOAI's package, which would make OLM install the operator again after
+// Update removed its CSV: it refuses. The full profile lists the
+// Subscriptions instead (rhoai.SubscriptionDetails.Problem). It returns ""
+// when there is none; a failed lookup refuses, since nothing was changed
+// yet.
+func ForeignSubscriptionRefusal(c *kube.Client, subName string) string {
+	owners, err := rhoai.InstallPlanOwners(c)
 	if err != nil {
 		if kube.IsDecodeError(err) {
-			return fmt.Sprintf("Cannot check for other Subscriptions of %s (parse InstallPlans: %v). Nothing was changed.", rhoai.SubName, err)
+			return fmt.Sprintf("Cannot check for other Subscriptions of %s (parse InstallPlans: %v). Nothing was changed.", rhoai.Package, err)
 		}
-		return fmt.Sprintf("Cannot check for other Subscriptions of %s in %s (list InstallPlans: %v). Nothing was changed.", rhoai.SubName, rhoai.SubNS, err)
+		return fmt.Sprintf("Cannot check for other Subscriptions of %s in %s (list InstallPlans: %v). Nothing was changed.", rhoai.Package, rhoai.SubNS, err)
 	}
-	if !exists {
-		return ""
-	}
-	var found []string
-	for _, ip := range list.Items {
-		forRHOAI := false
-		for _, csv := range ip.Spec.CSVNames {
-			forRHOAI = forRHOAI || strings.HasPrefix(csv, rhoai.SubName+".")
-		}
-		if !forRHOAI {
-			continue
-		}
-		for _, o := range ip.Metadata.OwnerReferences {
-			if o.Kind == "Subscription" && o.Name != rhoai.SubName && !slices.Contains(found, o.Name) {
-				found = append(found, o.Name)
-			}
-		}
-	}
+	found := slices.DeleteFunc(owners, func(n string) bool { return n == subName })
 	if len(found) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Another Subscription (%s) in %s installs the %s package. The tool manages only the Subscription named %s; creating it next to another one makes OLM fail to resolve, and the other one would reinstall the operator. "+
-		"Nothing was changed. If the operator is managed elsewhere (for example by GitOps), make changes there, or delete that Subscription first.",
-		strings.Join(found, ", "), rhoai.SubNS, rhoai.SubName, rhoai.SubName)
+	return fmt.Sprintf("RHOAI's InstallPlans in %s are also owned by Subscription %s, and this operation changes Subscription %s. The tool cannot read that Subscription here, so it cannot tell whether it is another Subscription of the %s package, which would make OLM install the operator again after the operation removed it. "+
+		"Nothing was changed. If it is RHOAI's Subscription, make changes where it is managed (for example in Git), or delete it first.",
+		rhoai.SubNS, kube.JoinTitles(found), subName, rhoai.Package)
 }

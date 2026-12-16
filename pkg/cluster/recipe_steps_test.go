@@ -34,7 +34,7 @@ func dscStepFake(t *testing.T, refusals, reportAfter int) (*resourceFake, *Clien
 	t.Helper()
 	mockDSCSamples(t, func(*http.Request) (int, string) { return 500, "" })
 	f, c := projectFake(t)
-	f.putJSON(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName), `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
+	f.putJSON(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName), `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
 	f.putJSON(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.6.0"), installedCSVBody(almExamplesJSON))
 	posts, reads := 0, 0
 	f.beforeServe = func(method, path string) {

@@ -278,7 +278,7 @@ What the Status page shows when the operator is broken:
 - The recommendation under it, with **Re-deploy the same version**, **Open Diagnostics** and **View in console**.
 - **Update to latest**: a new build is the usual fix; Update removes the failed version first.
 
-**The operator has no Subscription**: usually an interrupted Update or Install a different build. Update or Install a different build recreates the Subscription with the settings recorded before the last operation.
+**The operator has no Subscription**: usually an interrupted Update or Install a different build. Update or Install a different build recreates the Subscription with the settings recorded before the last operation (as before 5.0.0). Its name is the recorded one only while that record is pending, that is when the last operation stopped between deleting the Subscription and creating it again; otherwise (for example a Subscription you deleted yourself) it is created as `rhods-operator`.
 
 **Recovery** on the Status page (**Re-deploy the operator**, **Install a different build**): **Re-deploy operator** installs the same version again; **Choose a build** removes the operator and installs the target you choose (stable, a nightly, an exact build).
 
@@ -287,7 +287,9 @@ Read the step that failed and its log in the UI first. Then:
 ```bash
 oc get catalogsource -n openshift-marketplace | grep rhoai
 oc get pods -n openshift-marketplace | grep rhoai-catalog
-oc get subscription rhods-operator -n redhat-ods-operator -o jsonpath='{.status.conditions}' ; echo
+# RHOAI's Subscription is the one whose spec.name is rhods-operator; its own name may differ (Jenkins / ods-ci installs)
+oc get subscriptions -n redhat-ods-operator -o custom-columns=NAME:.metadata.name,PACKAGE:.spec.name
+oc get subscription <name> -n redhat-ods-operator -o jsonpath='{.status.conditions}' ; echo
 oc get installplan,csv -n redhat-ods-operator
 # OLM's bundle unpack Jobs and pods (one per bundle image, named by its hash); read-only
 oc get job,pods -n openshift-marketplace -l operatorframework.io/bundle-unpack-ref
@@ -321,7 +323,9 @@ oc get nodes
 | Diagnostics: "Objects the operator cannot update" | Upgrade leftovers; see §11.6 |
 | Diagnostics: "Left over from an earlier release" | Stored field types or a changed selector; Fix, see §11.6 |
 | "cannot read the installed CSV version" | Use Install a different build and confirm |
-| A second rhods-operator Subscription exists | Delete the extra one yourself; the tool refuses to guess which one is right |
+| "Subscriptions ... have spec.name rhods-operator" (Status: **Several Subscriptions**) | Two or more Subscriptions in `redhat-ods-operator` have `spec.name: rhods-operator`, so the tool cannot tell which one is RHOAI's, and Update, Install a different build and Re-deploy refuse. Diagnostics shows any `ResolutionFailed` condition OLM reports on them. Delete the extra one yourself (`oc delete subscription <name> -n redhat-ods-operator`; the running operator stays) |
+| Status (gitops profile): **Another Subscription** | RHOAI's InstallPlans are also owned by another Subscription than `rhods-operator` (OLM makes every Subscription of the namespace an owner, so its package is not known); the gitops profile reads and writes only `rhods-operator`, and its Update refuses. Check it with `oc get subscriptions -n redhat-ods-operator -o custom-columns=NAME:.metadata.name,PACKAGE:.spec.name`; if it is RHOAI's, define it in Git as `rhods-operator`, or use the full profile |
+| "Cannot read the recorded operator Subscription" | The tool's record of RHOAI's Subscription (key `operator-subscription` of ConfigMap `rhoai-nightly-updater-snapshot` in the updater's namespace) cannot be read; with no Subscription, Update and Install a different build refuse. For a damaged record, remove the key as the message shows |
 | Namespace has 2+ OperatorGroups / a non-global one | Keep one global OperatorGroup in `redhat-ods-operator` |
 | Re-deploy refuses: "channel head moved" (Automatic approval) | Use Update (it changes the version) |
 | `BundleUnpackFailed` keeps recurring | See §11.5 |
@@ -1302,11 +1306,12 @@ The tool never treats an object as unmanaged on doubt: it must not fight an Argo
 In the other direction, a sign can outlive its Argo CD: a cluster detached from ACM keeps the AppliedManifestWork CRD (the klusterlet no longer removes CRDs that several klusterlets may share: open-cluster-management-io/ocm `klusterlet_crd_reconcile.go`), and `argocd cluster rm` removes ClusterRoleBinding `argocd-manager-role-binding` but not the RoleBindings `--namespace` made (`UninstallClusterManagerRBAC` deletes only the cluster-scoped binding, its ClusterRole and the ServiceAccount). The tool then says it could not confirm. If the mark is left over in such a case, remove it; an Argo CD that does manage the object puts it back on its next sync:
 
 ```bash
-oc annotate subscription rhods-operator -n redhat-ods-operator argocd.argoproj.io/tracking-id-
+# <name>: RHOAI's Subscription (spec.name rhods-operator), rhods-operator unless an installer named it otherwise
+oc annotate subscription <name> -n redhat-ods-operator argocd.argoproj.io/tracking-id-
 oc annotate catalogsource rhoai-catalog-dev -n openshift-marketplace argocd.argoproj.io/tracking-id-
 oc annotate datasciencecluster default-dsc argocd.argoproj.io/tracking-id-
 # label tracking: check first that the label is Argo CD's (Helm sets it too)
-oc label subscription rhods-operator -n redhat-ods-operator app.kubernetes.io/instance-
+oc label subscription <name> -n redhat-ods-operator app.kubernetes.io/instance-
 ```
 
 **Git picks the build; the tool installs it.** The catalog image in Git decides which nightly the cluster runs. OLM installs a new catalog's head CSV by itself only when that CSV *replaces* the installed one ([update graph](https://olm.operatorframework.io/docs/concepts/olm-architecture/operator-catalog/creating-an-update-graph/)). Nightly builds of the same version share the CSV name (for example `rhods-operator.3.6.0-ea.1`) with no `replaces` or `skipRange` between them, so after Git moves the catalog to a newer build of the same version the operator stays on the old one. The Status page then shows **Install pending**, the build Git set (*In Git*) and the installed CSV; *Install the build the catalog serves* removes the installed CSV and recreates the Subscription, so OLM installs the catalog's head.

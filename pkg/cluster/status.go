@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -49,7 +50,7 @@ func GetStatus(c *Client) (*types.StatusResponse, error) {
 // pkg/cluster/gitops_offline_test.go checks that nothing it reaches sends a
 // request to another host than the API server.
 func GetStatusGitOps(c *Client) (*types.StatusResponse, error) {
-	return getStatus(c, statusRegistryReads{})
+	return getStatus(c.InGitOpsProfile(), statusRegistryReads{})
 }
 
 // gitOpsNightlyStatus is the installed nightly build without Quay: the
@@ -113,11 +114,22 @@ func getStatus(c *Client, reads statusRegistryReads) (*types.StatusResponse, err
 	// The Subscription names the installed CSV, so the CSV is read by name
 	// after it instead of listing every CSV in the namespace.
 	run(func() {
-		sub, err := rhoai.ReadSubscription(c)
+		sub, err := rhoai.FindSubscription(c)
 		if err != nil {
 			addErr(fmt.Sprintf("subscription: %v", err))
 			addErr(fmt.Sprintf("csv: %v", err))
 			return
+		}
+		if c.GitOpsProfile() {
+			// The gitops profile reads only rhods-operator: name the other
+			// Subscriptions that own RHOAI's InstallPlans, whether
+			// rhods-operator exists or not, as its Update refuses on them
+			// (rhoai.InstallPlanOwners; their package is not known).
+			if owners, err := rhoai.InstallPlanOwners(c); err != nil {
+				addErr(fmt.Sprintf("installplan owners: %v", err))
+			} else {
+				sub.Info.OutsideProfile = slices.DeleteFunc(owners, func(n string) bool { return n == rhoai.InstallSubName })
+			}
 		}
 		mu.Lock()
 		status.Subscription = sub.Info
@@ -392,7 +404,7 @@ func getClusterVersion(c *Client) (string, error) {
 func gitOpsManagers(c *Client, status *types.StatusResponse, sub, catalogSrc, dsc *kube.ObjectMeta) {
 	argoCD := argo.NewCheck(c)
 	if sub != nil {
-		t := argoCD.Object(sub.Annotations, sub.Labels, argo.SubscriptionObject)
+		t := argoCD.Object(sub.Annotations, sub.Labels, argo.SubscriptionObject(sub.Name))
 		status.Subscription.ManagedBy, status.Subscription.ArgoCD = t.ManagedBy(), t.Info()
 	}
 	if catalogSrc != nil {
@@ -419,7 +431,7 @@ func getConsoleURL(c *Client) string {
 }
 
 // getInstallPlan lists InstallPlans in SubNS and returns the latest one
-// whose clusterServiceVersionNames include "rhods-operator".
+// whose clusterServiceVersionNames include "rhods-operator" (rhoai.Package).
 func getInstallPlan(c *Client) (*types.InstallPlanInfo, error) {
 	path := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, "")
 	var result struct {
@@ -454,7 +466,7 @@ func getInstallPlan(c *Client) (*types.InstallPlanInfo, error) {
 	for _, item := range result.Items {
 		isRhods := false
 		for _, name := range item.Spec.ClusterServiceVersionNames {
-			if strings.Contains(name, "rhods-operator") {
+			if strings.Contains(name, rhoai.Package) {
 				isRhods = true
 				break
 			}

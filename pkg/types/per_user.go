@@ -25,6 +25,10 @@ type SummaryRHOAI struct {
 	Version string `json:"version"`
 	Channel string `json:"channel"`
 	Phase   string `json:"phase"`
+	// SeveralSubscriptions: two or more Subscriptions of RHOAI's package
+	// exist, so none of them is known as RHOAI's (Installed is then true,
+	// Version, Channel and Phase empty). A fixed fact: no Subscription name.
+	SeveralSubscriptions bool `json:"severalSubscriptions,omitempty"`
 }
 
 // SummaryNightly is the installed nightly build and the newest one of its
@@ -51,6 +55,9 @@ const (
 	NightlyProblemCatalogUnreadable = "catalog_unreadable"
 	NightlyProblemLookupFailed      = "lookup_failed"
 	NightlyProblemNoStream          = "no_stream"
+	// Two or more Subscriptions have RHOAI's package, so which catalog RHOAI
+	// comes from is not known (SummaryRHOAI.SeveralSubscriptions).
+	NightlyProblemSubscriptionUnknown = "subscription_unknown"
 )
 
 // SummaryBuild is a nightly build: its stream tag ("rhoai-3.6") and build

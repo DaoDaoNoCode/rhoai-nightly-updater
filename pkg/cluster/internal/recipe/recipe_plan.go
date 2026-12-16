@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/argo"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kueue"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/node"
@@ -77,7 +78,7 @@ func Plan(c *kube.Client, r types.EnvironmentRecipe, pinned *types.RecipePinnedB
 	plan := &types.RecipePlan{Recipe: r, Steps: []types.RecipePlanStep{}, Problems: []types.RecipeProblem{}}
 	var p problems
 
-	if g, err := argo.ReadOperatorGitOps(c); err != nil {
+	if g, err := components.ReadOperatorGitOps(c); err != nil {
 		p.addFix(checkFailed(), "", "Cannot check whether Argo CD manages the RHOAI operator: %v. Nothing was changed.", err)
 	} else if g.Active() {
 		p.addFix(fixAt(types.RecipeFixArgoManaged, ""), "", "%s manages the RHOAI operator on this cluster, so a recipe does not install or change it. Nothing was changed.", gitOpsManager(g))

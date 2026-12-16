@@ -934,7 +934,9 @@ The gitops profile never contacts Quay, another registry or GitHub: it
 holds no registry credential, and every page's build information comes from
 the cluster. Its routes have their own entry points
 (`GetStatusGitOps`, `GetComponentsGitOps`, `DiagnoseClusterGitOps`,
-`HandleUpdateCheckGitOps`, and Update and its dry run), and
+`GetDSCManagerGitOps`, `HandleUpdateCheckGitOps`, and Update and its dry
+run; all but the update check mark their client so RHOAI's Subscription is
+read by its name only, never listed), and
 `pkg/cluster/gitops_offline_test.go` fails when anything reachable from
 the profile's routes sends a request to another host than the API server
 (on the reference graph of the RBAC test below).

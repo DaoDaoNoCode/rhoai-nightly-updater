@@ -211,7 +211,7 @@ func checkApplyFailureProblems(t *testing.T, byID map[string]Problem, crdLookups
 
 	owner := byID["operator-apply-failed-servicemonitor-redhat-ods-applications-aihub-controller-manager-metrics-monitor"]
 	if owner.Severity != "warning" || !strings.Contains(owner.TechnicalCmd, "oc delete servicemonitor.monitoring.coreos.com aihub-controller-manager-metrics-monitor -n redhat-ods-applications") ||
-		!strings.Contains(owner.TechnicalCmd, "oc delete pod -n "+rhoai.SubNS+" -l name="+rhoai.SubName) || !strings.Contains(strings.Join(owner.Evidence, "\n"), "Platform/default and AIHub/default-aihub") {
+		!strings.Contains(owner.TechnicalCmd, "oc delete pod -n "+rhoai.SubNS+" -l name="+rhoai.InstallSubName) || !strings.Contains(strings.Join(owner.Evidence, "\n"), "Platform/default and AIHub/default-aihub") {
 		t.Errorf("controller owner: %+v", owner)
 	}
 

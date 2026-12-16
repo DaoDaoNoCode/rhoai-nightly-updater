@@ -83,7 +83,7 @@ func TestRestoreLeavesASubscriptionThatReplacedTheAttempts(t *testing.T) {
 func TestRestoreDeletesOnlyTheAttemptsSubscription(t *testing.T) {
 	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
 	c := f.client(context.Background())
-	r, err := operator.CaptureRecovery(c)
+	r, err := operator.CaptureRecovery(c, rhoai.InstallSubName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestRestoreDeletesOnlyTheAttemptsSubscription(t *testing.T) {
 	f.mu.Lock()
 	f.sub = nil // the operation deleted the previous one
 	f.mu.Unlock()
-	if applyErr, _ := operator.ApplySubscriptionWithRetry(c, rhoai.SubscriptionPath(), operator.BuildSubscription(r.SubscriptionBase(), rhoai.CatalogName, "stable-3.x"), r, nil); applyErr != nil {
+	if applyErr, _ := operator.ApplySubscriptionWithRetry(c, rhoai.InstallSubscriptionPath(), operator.BuildSubscription(rhoai.InstallSubName, r.SubscriptionBase(), rhoai.CatalogName, "stable-3.x"), r, nil); applyErr != nil {
 		t.Fatal(applyErr)
 	}
 	f.mu.Lock()

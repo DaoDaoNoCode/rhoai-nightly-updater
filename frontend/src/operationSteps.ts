@@ -108,6 +108,17 @@ export const RESTORE_STEP: PipelineStepDef = {
   description: "Undo this attempt's changes after the failure",
 };
 
+/**
+ * steps with the Subscription named ("Remove Subscription rhoai-operator-dev")
+ * when the status knows its name: the operations keep the name RHOAI's
+ * Subscription has, which need not be rhods-operator. Unchanged without one.
+ */
+export function withSubscriptionName(steps: PipelineStepDef[], name: string | undefined): PipelineStepDef[] {
+  if (!name) return steps;
+  const named = (text: string) => text.replace(/\bthe (operator )?Subscription\b/, () => `Subscription ${name}`);
+  return steps.map((s) => ({ ...s, label: named(s.label), description: typeof s.description === "string" ? named(s.description) : s.description }));
+}
+
 /** Map operation type to its step definitions. */
 export const STEP_SETS: Record<OperationKind, PipelineStepDef[]> = {
   update: UPDATE_STEPS,

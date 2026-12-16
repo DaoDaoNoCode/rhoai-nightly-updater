@@ -123,33 +123,32 @@ func readCSVForDefaults(c *kube.Client, name string) (*InstalledOperator, error)
 	return op, nil
 }
 
-// ReadInstalledOperator reads the installed RHOAI CSV. The Subscription's
-// installedCSV is preferred over old CSVs remaining during an upgrade.
+// ReadInstalledOperator reads the installed RHOAI CSV: the installedCSV of
+// RHOAI's Subscription (rhoai.FindSubscription: by its package in the full
+// profile, by its name in the gitops profile), which is preferred over old
+// CSVs remaining during an upgrade. With two or more Subscriptions of the
+// package it refuses (rhoai.SubscriptionDetails.Problem); with none, or one
+// that names no installed CSV yet, the CSV is found from the list
+// (rhoai.CSVForInstalledName).
 func ReadInstalledOperator(c *kube.Client) (*InstalledOperator, error) {
-	body, _, err := c.Get(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName))
-	if err == nil {
-		var sub struct {
-			Status struct {
-				InstalledCSV string `json:"installedCSV"`
-			} `json:"status"`
-		}
-		if err := json.Unmarshal(body, &sub); err != nil {
-			return nil, err
-		}
-		if sub.Status.InstalledCSV != "" {
-			op, err := readCSVForDefaults(c, sub.Status.InstalledCSV)
-			if err != nil {
-				return nil, fmt.Errorf("reading installed CSV: %w", err)
-			}
-			if op.Version == "" {
-				return nil, fmt.Errorf("installed CSV has no operator version")
-			}
-			return op, nil
-		}
-	} else if !kube.IsK8sNotFound(err) {
+	sub, err := rhoai.FindSubscription(c)
+	if err != nil {
 		return nil, err
 	}
-	csv, err := rhoai.GetCSV(c)
+	if err := sub.Err(); err != nil {
+		return nil, err
+	}
+	if sub.InstalledCSV != "" {
+		op, err := readCSVForDefaults(c, sub.InstalledCSV)
+		if err != nil {
+			return nil, fmt.Errorf("reading installed CSV: %w", err)
+		}
+		if op.Version == "" {
+			return nil, fmt.Errorf("installed CSV has no operator version")
+		}
+		return op, nil
+	}
+	csv, err := rhoai.CSVForInstalledName(c, "")
 	if err != nil {
 		return nil, err
 	}

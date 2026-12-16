@@ -142,8 +142,11 @@ func legacyClusterRoute(w http.ResponseWriter, r *http.Request) bool {
 		_, _ = io.WriteString(w, `{"kind":"Status","status":"Failure","reason":"NotFound","code":404}`)
 	case p == dsciV2List:
 		_, _ = io.WriteString(w, defaultDSCIList)
-	case p == rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName):
+	case p == rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName):
 		_, _ = io.WriteString(w, `{"status":{"installedCSV":"rhods-operator.3.4.0"}}`)
+	case p == rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, ""):
+		// The full profile finds RHOAI's Subscription by its package in the list.
+		_, _ = io.WriteString(w, `{"items":[{"metadata":{"name":"rhods-operator"},"spec":{"name":"rhods-operator"},"status":{"installedCSV":"rhods-operator.3.4.0"}}]}`)
 	case p == rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.4.0"):
 		_, _ = io.WriteString(w, `{"metadata":{"name":"rhods-operator.3.4.0"},"spec":{"version":"3.4.0","install":{"spec":{"deployments":[{"name":"rhods-operator"}]}}},"status":{"phase":"Succeeded"}}`)
 	default:

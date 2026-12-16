@@ -61,7 +61,7 @@ func managerWorld(t *testing.T, edit func(dsc map[string]any)) (*resourceFake, *
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.put(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName), map[string]any{"status": map[string]any{"installedCSV": "rhods-operator.3.6.0"}})
+	f.put(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName), map[string]any{"status": map[string]any{"installedCSV": "rhods-operator.3.6.0"}})
 	f.put(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.6.0"), map[string]any{
 		"metadata": map[string]any{"annotations": map[string]any{"alm-examples": string(alm)}},
 		"spec": map[string]any{"version": "3.6.0", "install": map[string]any{"spec": map[string]any{
@@ -708,7 +708,7 @@ func TestDSCManagerConfirmsArgoCDTracking(t *testing.T) {
 		"argo cd not installed": {},
 		"application gone":      {served: true},
 		"not among its resources": {served: true, apps: []map[string]any{
-			argoApplicationListing("openshift-gitops", argo.SubscriptionObject)}},
+			argoApplicationListing("openshift-gitops", argo.SubscriptionObject(rhoai.InstallSubName))}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, c := managerWorld(t, tracked)

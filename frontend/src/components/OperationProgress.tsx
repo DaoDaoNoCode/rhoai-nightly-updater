@@ -102,7 +102,7 @@ export const OperationProgress: React.FC = () => {
   }
 
   if (running) {
-    return <UpdatePipeline steps={run.steps} active startedAt={run.startedAt} operationType={run.kind} title={pipelineTitle(run)} startedBy={startedBy} gitOps={gitOps} />;
+    return <UpdatePipeline steps={run.steps} active startedAt={run.startedAt} operationType={run.kind} title={pipelineTitle(run)} startedBy={startedBy} gitOps={gitOps} subscriptionName={status?.subscription.name} />;
   }
 
   const outcome = run?.outcome;
@@ -143,7 +143,7 @@ export const OperationProgress: React.FC = () => {
       {/* A failed run keeps its step list, with the failed step's details. */}
       {run && outcome?.status === "failed" && !notStarted && run.steps.length > 0 && (
         <StackItem>
-          <UpdatePipeline steps={run.steps} active={false} operationType={run.kind} title={pipelineTitle(run)} startedBy={startedBy} gitOps={gitOps} />
+          <UpdatePipeline steps={run.steps} active={false} operationType={run.kind} title={pipelineTitle(run)} startedBy={startedBy} gitOps={gitOps} subscriptionName={status?.subscription.name} />
         </StackItem>
       )}
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/argo"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/gitops"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/operator"
@@ -57,7 +58,7 @@ func TestACMEnforcesSpec(t *testing.T) {
 			f := gitOpsFake(t)
 			f.catalog["metadata"] = map[string]any{"managedFields": tc.fields}
 			f.argo = argoManagingAllBut(argo.CatalogObject)
-			g, err := argo.ReadOperatorGitOps(f.client(context.Background()))
+			g, err := components.ReadOperatorGitOps(f.client(context.Background()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +72,7 @@ func TestACMEnforcesSpec(t *testing.T) {
 	meta := acmCatalogMetadata(argo.ACMPolicyManager)
 	meta["annotations"] = trackingID("CatalogSource", rhoai.CatalogNS, rhoai.CatalogName)
 	f.catalog["metadata"] = meta
-	g, err := argo.ReadOperatorGitOps(f.client(context.Background()))
+	g, err := components.ReadOperatorGitOps(f.client(context.Background()))
 	if err != nil || g.CatalogApp != testArgoApp || g.CatalogACM || !strings.Contains(g.CatalogManager(), testArgoApp) {
 		t.Fatalf("both: %+v %v", g, err)
 	}
@@ -108,7 +109,7 @@ func TestUpdateGitOpsProfile_ACMManagedCatalog(t *testing.T) {
 func TestUpdateGitOpsProfile_ACMOnly(t *testing.T) {
 	f := servesGitOpsPolicy(t, acmFake(t))
 	delete(f.sub["metadata"].(map[string]any), "annotations")
-	f.argo = argoManagingAllBut(argo.CatalogObject, argo.SubscriptionObject)
+	f.argo = argoManagingAllBut(argo.CatalogObject, argo.SubscriptionObject(rhoai.InstallSubName))
 	result, err := UpdateStreamGitOpsProfile(f.client(context.Background()), testNightlyImage, func(UpdateStepEvent) {})
 	if err != nil || result.Success || result.ErrorCode != kube.ErrorCodeGitOpsManaged ||
 		!strings.Contains(result.Message, "An "+acmManagerText+" sets the image of CatalogSource "+rhoai.CatalogName) || strings.Contains(result.Message, "Argo CD") {
@@ -181,7 +182,7 @@ func TestUpdateFullProfile_ACMManagedCatalog(t *testing.T) {
 		"Subscription in Argo CD": func(*fakeOLM) {},
 		"ACM only": func(f *fakeOLM) {
 			delete(f.sub["metadata"].(map[string]any), "annotations")
-			f.argo = argoManagingAllBut(argo.CatalogObject, argo.SubscriptionObject)
+			f.argo = argoManagingAllBut(argo.CatalogObject, argo.SubscriptionObject(rhoai.InstallSubName))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -230,7 +231,7 @@ func TestUpdateFullProfile_ACMManagedCatalog(t *testing.T) {
 func TestOperatorOperationsRefusedUnderACM(t *testing.T) {
 	f := acmFake(t)
 	delete(f.sub["metadata"].(map[string]any), "annotations")
-	f.argo = argoManagingAllBut(argo.CatalogObject, argo.SubscriptionObject)
+	f.argo = argoManagingAllBut(argo.CatalogObject, argo.SubscriptionObject(rhoai.InstallSubName))
 	r, _ := ReinstallStreamWithOptions(f.client(context.Background()), "stable", "", "", OperationOptions{}, func(UpdateStepEvent) {})
 	if r.ErrorCode != kube.ErrorCodeGitOpsManaged || !strings.Contains(r.Message, "CatalogSource "+rhoai.CatalogName+" is managed by an "+acmManagerText) ||
 		strings.Contains(r.Message, "Argo CD would") || !strings.Contains(r.Message, "Nothing was changed") {

@@ -50,6 +50,7 @@ import (
 // pkg/cluster/rbac_coverage_test.go derives the RBAC this function reaches
 // and compares it with deploy/rbac-gitops.yaml.
 func UpdateStream(c *kube.Client, image string, emit func(types.UpdateStepEvent)) (result *types.OperationResponse, opErr error) {
+	c = c.InGitOpsProfile() // RHOAI's Subscription by its name only (rhoai.Subscriptions)
 	logs := []string{}
 	tracker := &operator.StepTracker{Emit: emit}
 	emit = tracker.Send
@@ -67,7 +68,7 @@ func UpdateStream(c *kube.Client, image string, emit func(types.UpdateStepEvent)
 
 	// --- Step 1: validate_prerequisites ---
 	emit(types.UpdateStepEvent{Step: "validate_prerequisites", Status: "running", Message: "Checking prerequisites"})
-	g, err := argo.ReadOperatorGitOps(c)
+	g, err := readOperatorGitOps(c)
 	if err != nil {
 		return fail("Cannot check whether Argo CD manages the operator: "+err.Error()+". Nothing was changed.", kube.ErrorCodeFromK8sErr(err))
 	}
@@ -109,12 +110,16 @@ func UpdateStream(c *kube.Client, image string, emit func(types.UpdateStepEvent)
 	}
 	logs = append(logs, ogLog)
 
-	currentCSV, csvCheckErr := rhoai.GetCSV(c)
+	sub, subErr := readSubscription(c)
+	if subErr != nil {
+		return fail("Cannot read the Subscription: "+subErr.Error()+". Nothing was changed.", kube.ErrorCodeFromK8sErr(subErr))
+	}
+	currentCSV, csvCheckErr := rhoai.CSVForInstalledName(c, sub.InstalledCSV)
 	if csvCheckErr != nil {
 		return fail("Cannot identify installed CSV: "+csvCheckErr.Error(), kube.ErrorCodeOr(csvCheckErr, "prerequisites"))
 	}
 
-	gitOps, channelOverride, gitOpsProblem, gitOpsErr := operator.PlanGitOpsUpdate(c, image, currentCSV, &logs)
+	gitOps, channelOverride, gitOpsProblem, gitOpsErr := operator.PlanGitOpsUpdate(c, sub, image, currentCSV, &logs)
 	if gitOpsErr != nil {
 		return fail("Cannot check whether Argo CD manages the operator: "+gitOpsErr.Error()+". Nothing was changed.", kube.ErrorCodeFromK8sErr(gitOpsErr))
 	}
@@ -159,17 +164,17 @@ func UpdateStream(c *kube.Client, image string, emit func(types.UpdateStepEvent)
 	if blocked != "" {
 		return fail(blocked, "validation")
 	}
-	captured, recoveryErr := operator.CaptureRecovery(c)
+	captured, recoveryErr := operator.CaptureRecovery(c, rhoai.InstallSubName)
 	if recoveryErr != nil {
 		return fail(recoveryErr.Error()+". Nothing was changed.", kube.ErrorCodeOr(recoveryErr, "prerequisites"))
 	}
-	if blocked := operator.ForeignSubscriptionRefusal(c); blocked != "" {
+	if blocked := operator.ForeignSubscriptionRefusal(c, rhoai.InstallSubName); blocked != "" {
 		return fail(blocked, "prerequisites")
 	}
 	// The admission policy must allow what Update writes back: the new
 	// Subscription and, on failure, the previous one (checked again on the
 	// live Subscription right before the first deletion).
-	if msg := gitOpsSubscriptionsProblem(operator.BuildSubscription(captured.SubscriptionBase(), rhoai.CatalogName, target.Channel), captured.Subscription); msg != "" {
+	if msg := gitOpsSubscriptionsProblem(operator.BuildSubscription(rhoai.InstallSubName, captured.SubscriptionBase(), rhoai.CatalogName, target.Channel), captured.Subscription); msg != "" {
 		return fail(msg+" Nothing was changed.", kube.ErrorCodeProfileGitOps)
 	}
 	emit(types.UpdateStepEvent{Step: "validate_prerequisites", Status: "success", Message: "Prerequisites validated"})
@@ -226,12 +231,13 @@ func gitOpsWriteProblem(c *kube.Client) func(newSub, restoreSub map[string]any) 
 // and the server-side dry-run apply of the catalog, which the profile's
 // RBAC does not grant.
 func UpdateDryRun(c *kube.Client, image string) (*types.OperationResponse, error) {
+	c = c.InGitOpsProfile() // RHOAI's Subscription by its name only (rhoai.Subscriptions)
 	logs := []string{fmt.Sprintf("Target image: %s", image), "[DRY-RUN] Profile: gitops"}
 	fail := func(msg, code string) (*types.OperationResponse, error) {
 		logs = append(logs, "[DRY-RUN] FAILED: "+msg)
 		return &types.OperationResponse{Success: false, Message: msg, Logs: logs, ErrorCode: code}, nil
 	}
-	g, err := argo.ReadOperatorGitOps(c)
+	g, err := readOperatorGitOps(c)
 	if err != nil {
 		return fail("Cannot check whether Argo CD manages the operator: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
 	}
@@ -256,23 +262,27 @@ func UpdateDryRun(c *kube.Client, image string) (*types.OperationResponse, error
 		return fail(ogProblem, ogCode)
 	}
 	logs = append(logs, ogLog)
-	currentCSV, err := rhoai.GetCSV(c)
+	sub, err := readSubscription(c)
+	if err != nil {
+		return fail("Cannot read the Subscription: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
+	}
+	currentCSV, err := rhoai.CSVForInstalledName(c, sub.InstalledCSV)
 	if err != nil {
 		return fail("Cannot identify installed CSV: "+err.Error(), kube.ErrorCodeOr(err, "prerequisites"))
 	}
-	planned, channelOverride, problem, err := operator.PlanGitOpsUpdate(c, image, currentCSV, &logs)
+	planned, channelOverride, problem, err := operator.PlanGitOpsUpdate(c, sub, image, currentCSV, &logs)
 	if err != nil {
 		return fail("Cannot check whether Argo CD manages the operator: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
 	}
 	if problem != "" {
 		return fail(problem, kube.ErrorCodeGitOpsManaged)
 	}
-	live, found, err := operator.ReadSubscriptionObject(c)
+	live, found, err := operator.ReadSubscriptionObject(c, rhoai.InstallSubName)
 	if err != nil {
 		return fail("Cannot read the Subscription: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
 	}
 	if found {
-		if msg := gitOpsSubscriptionsProblem(operator.BuildSubscription(live, rhoai.CatalogName, kube.NonEmpty(channelOverride, "unknown")), live); msg != "" {
+		if msg := gitOpsSubscriptionsProblem(operator.BuildSubscription(rhoai.InstallSubName, live, rhoai.CatalogName, kube.NonEmpty(channelOverride, "unknown")), live); msg != "" {
 			return fail(msg, kube.ErrorCodeProfileGitOps)
 		}
 		logs = append(logs, "OK: The admission policy allows recreating the Subscription and restoring it")
@@ -420,7 +430,7 @@ func liveCatalogTargetOnce(c *kube.Client, image, override string) (target catal
 	case err != nil:
 		return catalog.Target{}, err.Error(), ""
 	case len(channels) == 0:
-		return catalog.Target{}, "the catalog does not list the " + rhoai.SubName + " package yet", ""
+		return catalog.Target{}, "the catalog does not list the " + rhoai.Package + " package yet", ""
 	}
 	channel := override
 	if channel == "" {
@@ -437,4 +447,23 @@ func liveCatalogTargetOnce(c *kube.Client, image, override string) (target catal
 		return catalog.Target{}, fmt.Sprintf("channel %q has no head", channel), ""
 	}
 	return catalog.Target{Channel: channel, HeadCSV: head, OwnedCRDs: catalog.OwnedCRDVersions(entry), Fingerprint: catalog.HeadFingerprint(entry)}, "", ""
+}
+
+// readSubscription reads RHOAI's Subscription in the gitops profile: by its
+// name, rhoai.InstallSubName, the only one the profile's ServiceAccount may
+// read (it may list none) and write (deploy/rbac-gitops.yaml). Git defines
+// the Subscription under that name; one of RHOAI's package under another
+// name makes Update refuse (operator.ForeignSubscriptionRefusal).
+func readSubscription(c *kube.Client) (rhoai.SubscriptionDetails, error) {
+	return rhoai.ReadSubscriptionWith(c, rhoai.SubscriptionByInstallName)
+}
+
+// readOperatorGitOps is argo.ReadOperatorGitOps for the Subscription
+// readSubscription reads.
+func readOperatorGitOps(c *kube.Client) (argo.OperatorGitOps, error) {
+	sub, err := readSubscription(c)
+	if err != nil {
+		return argo.OperatorGitOps{}, err
+	}
+	return argo.ReadOperatorGitOps(c, sub)
 }

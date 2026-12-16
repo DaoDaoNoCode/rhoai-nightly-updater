@@ -50,7 +50,8 @@ The four one-click actions above run with the signed-in user's token only (the S
 ## 4. Operator lifecycle (Status page)
 
 Common to Update, Re-deploy and Install a different build:
-- They refuse, with *Nothing was changed*, when any of these holds: a prerequisite fails, the image or version check fails, a second rhods-operator Subscription exists, an OperatorGroup is unusable, or a Dashboard Dev session is active (unless you chose *Revert Dashboard Dev and continue*, which first runs the [Dashboard Dev revert](#7-dashboard-dev)).
+- They work on RHOAI's Subscription in `redhat-ods-operator` found by its package (`spec.name: rhods-operator`), under whatever name it has (Jenkins and ods-ci installs use another one than `rhods-operator`), and create it again under that name; `rhods-operator` below stands for that name. With none, they create `rhods-operator`.
+- They refuse, with *Nothing was changed*, when any of these holds: a prerequisite fails, the image or version check fails, two or more Subscriptions of the rhods-operator package exist, an OperatorGroup is unusable, or a Dashboard Dev session is active (unless you chose *Revert Dashboard Dev and continue*, which first runs the [Dashboard Dev revert](#7-dashboard-dev)).
 - Namespace `redhat-ods-operator` (SSA) and OperatorGroup `rhods-operator` (SSA, global) are **created only if missing**. With 2+ OperatorGroups, or a non-global one, the operation refuses instead.
 - **Verification catalog:** before any change, a temporary CatalogSource `rhoai-catalog-dev-verify-<id>` in `openshift-marketplace` (labelled `managed-by` + `rhoai-nightly-updater/purpose=catalog-verification`) checks the exact image. It is deleted afterwards. Leftovers older than 15 minutes (from a killed pod) are deleted by the next operation.
 - **Manual approval:** the tool patches `spec.approved=true` only on the InstallPlan it caused, and only when it installs exactly the confirmed rhods-operator CSV.

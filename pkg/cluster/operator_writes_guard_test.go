@@ -163,7 +163,7 @@ func TestUpdate_LeavesASubscriptionCreatedAfterItsDelete(t *testing.T) {
 func TestRestore_KeepsACSVTheAttemptDidNotInstall(t *testing.T) {
 	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
 	c := f.client(context.Background())
-	r, err := operator.CaptureRecovery(c)
+	r, err := operator.CaptureRecovery(c, rhoai.InstallSubName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,8 +183,8 @@ func TestRestore_KeepsACSVTheAttemptDidNotInstall(t *testing.T) {
 // adminSubscription is a Subscription an administrator (or an Argo CD sync)
 // creates, on the stable catalog.
 func adminSubscription() map[string]any {
-	return map[string]any{"metadata": map[string]any{"name": rhoai.SubName, "uid": "admin-sub", "resourceVersion": "a1"},
-		"spec": map[string]any{"channel": "stable", "source": "redhat-operators", "sourceNamespace": rhoai.CatalogNS, "name": rhoai.SubName}}
+	return map[string]any{"metadata": map[string]any{"name": rhoai.InstallSubName, "uid": "admin-sub", "resourceVersion": "a1"},
+		"spec": map[string]any{"channel": "stable", "source": "redhat-operators", "sourceNamespace": rhoai.CatalogNS, "name": rhoai.Package}}
 }
 
 // The restore puts the previous Subscription back only where it deleted
@@ -203,13 +203,13 @@ func TestRestore_LeavesASubscriptionCreatedWhileItRan(t *testing.T) {
 		}},
 		{"right before the restore's write", func(r *http.Request) bool {
 			return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/namespaces/"+rhoai.SubNS+"/subscriptions") ||
-				r.Method == http.MethodPatch && r.URL.Path == rhoai.SubscriptionPath()
+				r.Method == http.MethodPatch && r.URL.Path == rhoai.InstallSubscriptionPath()
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"channel": "fast"})
 			c := f.client(context.Background())
-			r, err := operator.CaptureRecovery(c)
+			r, err := operator.CaptureRecovery(c, rhoai.InstallSubName)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -245,7 +245,7 @@ func TestRestore_LeavesASubscriptionCreatedWhileItRan(t *testing.T) {
 func TestRestore_CreatesThePreviousSubscription(t *testing.T) {
 	f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"channel": "fast"})
 	c := f.client(context.Background())
-	r, err := operator.CaptureRecovery(c)
+	r, err := operator.CaptureRecovery(c, rhoai.InstallSubName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestRestore_LeavesACatalogCreatedAfterTheOperationDeletedIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
 			c := f.client(context.Background())
-			r, err := operator.CaptureRecovery(c)
+			r, err := operator.CaptureRecovery(c, rhoai.InstallSubName)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -323,7 +323,7 @@ func TestRestore_LeavesACatalogCreatedAfterTheOperationDeletedIt(t *testing.T) {
 	t.Run("none there: created again", func(t *testing.T) {
 		f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
 		c := f.client(context.Background())
-		r, _ := operator.CaptureRecovery(c)
+		r, _ := operator.CaptureRecovery(c, rhoai.InstallSubName)
 		r.NoteCatalogChanged()
 		f.mu.Lock()
 		f.catalog = nil
@@ -345,13 +345,13 @@ func TestRestore_LeavesACatalogCreatedAfterTheOperationDeletedIt(t *testing.T) {
 func TestRestore_AppliesToTheSubscriptionItCouldNotDelete(t *testing.T) {
 	f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"channel": "fast"})
 	c := f.client(context.Background())
-	r, err := operator.CaptureRecovery(c)
+	r, err := operator.CaptureRecovery(c, rhoai.InstallSubName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.SubscriptionChanged = true
 	f.mu.Lock()
-	f.failDelete[rhoai.SubscriptionPath()] = 1
+	f.failDelete[rhoai.InstallSubscriptionPath()] = 1
 	f.mu.Unlock()
 	result := &types.OperationResponse{}
 	emit, _ := eventsRecorder()
@@ -360,7 +360,7 @@ func TestRestore_AppliesToTheSubscriptionItCouldNotDelete(t *testing.T) {
 	defer f.mu.Unlock()
 	var applied map[string]any
 	for _, req := range f.requests {
-		if req.Method == http.MethodPatch && req.Path == rhoai.SubscriptionPath() {
+		if req.Method == http.MethodPatch && req.Path == rhoai.InstallSubscriptionPath() {
 			applied, _ = req.Body["metadata"].(map[string]any)
 		}
 	}
@@ -387,7 +387,7 @@ func TestUpdateDeletesOnlyTheSubscriptionAndCatalogItChecked(t *testing.T) {
 		want    string
 	}{
 		{"the Subscription", func(f *fakeOLM, r *http.Request) bool {
-			if r.Method != http.MethodDelete || r.URL.Path != rhoai.SubscriptionPath() {
+			if r.Method != http.MethodDelete || r.URL.Path != rhoai.InstallSubscriptionPath() {
 				return false
 			}
 			f.sub = adminSubscription()

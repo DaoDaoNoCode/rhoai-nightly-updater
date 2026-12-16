@@ -157,7 +157,10 @@ type ClusterInfo struct {
 type SubscriptionInfo struct {
 	Name string `json:"name"`
 	// Namespace is where the tool installs and reads RHOAI's Subscription
-	// (SubNS); the operator runs there.
+	// (SubNS); the operator runs there. Name is the Subscription's own
+	// name, found by RHOAI's package (spec.name): rhods-operator when this
+	// tool created it, the name an installer gave it otherwise (Jenkins /
+	// ods-ci installs use another one).
 	Namespace string `json:"namespace,omitempty"`
 	Source    string `json:"source"`
 	Channel   string `json:"channel"`
@@ -168,6 +171,17 @@ type SubscriptionInfo struct {
 	// ArgoCD is what Argo CD said about the Subscription; absent when there
 	// is nothing to report (pkg/cluster/argocd.go).
 	ArgoCD *ArgoCDTracking `json:"argoCD,omitempty"`
+	// Conflicting names the Subscriptions of RHOAI's package in Namespace
+	// when there are two or more (sorted). None of them is then reported as
+	// the Subscription (Name, Source and Channel are empty), and every
+	// operation that changes it refuses.
+	Conflicting []string `json:"conflicting,omitempty"`
+	// OutsideProfile names, in the gitops profile only, the other
+	// Subscriptions than rhods-operator that own RHOAI's InstallPlans.
+	// OLM makes every Subscription of the namespace an owner, so their
+	// package is not known; the profile reads and writes only rhods-operator,
+	// so they are not read (and its Update refuses).
+	OutsideProfile []string `json:"outsideProfile,omitempty"`
 }
 
 // Argo CD tracking states (ArgoCDTracking.State).

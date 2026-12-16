@@ -26,8 +26,12 @@ import (
 //     Subscription's InstallPlan (the first install Argo CD started), Update
 //     waits its turn (problem): deleting that Subscription would orphan the
 //     half-created CSV.
-func PlanGitOpsUpdate(c *kube.Client, image string, currentCSV types.CSVInfo, logs *[]string) (g argo.OperatorGitOps, channelOverride, problem string, err error) {
-	g, err = argo.ReadOperatorGitOps(c)
+//
+// sub is RHOAI's Subscription as the caller read it: found by its package
+// in the full profile (rhoai.FindSubscription), by its name in the gitops
+// profile.
+func PlanGitOpsUpdate(c *kube.Client, sub rhoai.SubscriptionDetails, image string, currentCSV types.CSVInfo, logs *[]string) (g argo.OperatorGitOps, channelOverride, problem string, err error) {
+	g, err = argo.ReadOperatorGitOps(c, sub)
 	if err != nil || !g.Active() {
 		return g, "", "", err
 	}
@@ -58,10 +62,6 @@ func PlanGitOpsUpdate(c *kube.Client, image string, currentCSV types.CSVInfo, lo
 		*logs = append(*logs, fmt.Sprintf("Argo CD application %q manages the Subscription: Update installs the build the catalog serves and leaves the catalog as it is", g.SubscriptionApp))
 	}
 	if g.SubscriptionApp != "" {
-		sub, err := rhoai.ReadSubscription(c)
-		if err != nil {
-			return g, "", "", err
-		}
 		switch {
 		case sub.Info.Source != rhoai.CatalogName:
 			return g, "", fmt.Sprintf("Argo CD application %q sets the Subscription's source to %s in Git. Update installs from %s, and Argo CD would switch the source back. Set the source to %s in Git first. Nothing was changed.",
@@ -73,7 +73,7 @@ func PlanGitOpsUpdate(c *kube.Client, image string, currentCSV types.CSVInfo, lo
 		*logs = append(*logs, fmt.Sprintf("Argo CD application %q manages the Subscription: Update keeps its channel %s and recreates the Subscription only once the old CSV is gone", g.SubscriptionApp, channelOverride))
 	}
 	if currentCSV.Name == "" || currentCSV.Phase == "Not Found" {
-		if ip, phase, err := PendingInstallPlan(c); err != nil {
+		if ip, phase, err := PendingInstallPlan(c, sub); err != nil {
 			return g, "", "", err
 		} else if ip != "" {
 			return g, "", fmt.Sprintf("OLM is still installing the build Git set (InstallPlan %s is %s), and Update would delete the Subscription it works on. Wait for it to finish, or check Diagnostics if it is stuck. Nothing was changed.", ip, kube.NonEmpty(phase, "pending")), nil
@@ -82,33 +82,17 @@ func PlanGitOpsUpdate(c *kube.Client, image string, currentCSV types.CSVInfo, lo
 	return g, channelOverride, "", nil
 }
 
-// PendingInstallPlan returns the Subscription's current InstallPlan and its
-// phase while OLM is still working on it ("" once it is Complete or Failed,
-// or when there is none). An answer it cannot parse is an error, so Update
-// refuses rather than delete a Subscription OLM may still be working on.
-func PendingInstallPlan(c *kube.Client) (name, phase string, err error) {
-	body, found, err := c.GetOptional(rhoai.SubscriptionPath())
-	if err != nil {
-		return "", "", err
-	}
-	if !found {
+// PendingInstallPlan returns the current InstallPlan of sub (RHOAI's
+// Subscription as read) and its phase while OLM is still working on it (""
+// once it is Complete or Failed, or when there is none). An answer it
+// cannot parse is an error, so Update refuses rather than delete a
+// Subscription OLM may still be working on.
+func PendingInstallPlan(c *kube.Client, sub rhoai.SubscriptionDetails) (name, phase string, err error) {
+	if !sub.Found || sub.InstallPlan == "" {
 		return "", "", nil
 	}
-	var sub struct {
-		Status struct {
-			InstallPlanRef struct {
-				Name string `json:"name"`
-			} `json:"installPlanRef"`
-		} `json:"status"`
-	}
-	if err := json.Unmarshal(body, &sub); err != nil {
-		return "", "", fmt.Errorf("parse Subscription %s: %w", rhoai.SubName, err)
-	}
-	if sub.Status.InstallPlanRef.Name == "" {
-		return "", "", nil
-	}
-	name = sub.Status.InstallPlanRef.Name
-	body, found, err = c.GetOptional(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, name))
+	name = sub.InstallPlan
+	body, found, err := c.GetOptional(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, name))
 	if err != nil {
 		return "", "", err
 	}
@@ -212,7 +196,7 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 	// The policy holds for the Subscription as Git sets it now: nothing is
 	// deleted that could not be written back.
 	if policy != nil {
-		live, found, err := ReadSubscriptionObject(c)
+		live, found, err := ReadSubscriptionObject(c, subscriptionName(recovery))
 		if err != nil {
 			return fail("Cannot re-read the Subscription: "+err.Error()+". Nothing was changed.", kube.ErrorCodeFromK8sErr(err))
 		}
@@ -220,7 +204,7 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 		if found {
 			base = live
 		}
-		preview := BuildSubscription(base, rhoai.CatalogName, target.Channel)
+		preview := BuildSubscription(subscriptionName(recovery), base, rhoai.CatalogName, target.Channel)
 		if msg := policy(preview, recovery.Subscription); msg != "" {
 			return fail(msg+" Nothing was changed.", kube.ErrorCodeProfileGitOps)
 		}
@@ -229,6 +213,14 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 				return fail(msg+" Nothing was changed.", kube.ErrorCodeProfileGitOps)
 			}
 		}
+	}
+
+	// The last refusal is above: the Subscription is recorded, pending,
+	// before the first deletion (the old InstallPlan and CSV), so every
+	// later delete of the Subscription, the restore's included, leaves it
+	// recorded under its name.
+	if err := recordBeforeDelete(c, recovery.Subscription); err != nil {
+		return fail(sentence(err)+" "+recovery.notChanged("The operator was not changed."), kube.ErrorCodeOr(err, "prerequisites"))
 	}
 
 	// --- Step 6: delete_csv ---
@@ -270,7 +262,7 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 	// meanwhile, the restore recreates it with Git's current settings (the
 	// old CSV is gone, and OLM installs nothing for the existing one).
 	base := recovery.SubscriptionBase()
-	live, found, err := ReadSubscriptionObject(c)
+	live, found, err := ReadSubscriptionObject(c, subscriptionName(recovery))
 	if err != nil {
 		return fail("Cannot re-read the Subscription: "+err.Error(), kube.ErrorCodeFromK8sErr(err))
 	}
@@ -279,7 +271,7 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 		// profile may not write, or the policy changed: deleting it now
 		// could not be undone, and the restore would delete it too, so both
 		// are skipped.
-		if msg := policy(BuildSubscription(live, rhoai.CatalogName, target.Channel), live); msg != "" {
+		if msg := policy(BuildSubscription(subscriptionName(recovery), live, rhoai.CatalogName, target.Channel), live); msg != "" {
 			recovery.keepNewInstall = true
 			return fail("Update stopped before it recreated the Subscription. "+msg+" The old CSV was already deleted and the Subscription was left as Git sets it, so OLM does not install the operator again until the Subscription is fixed in Git (Argo CD then syncs it) or recreated.", kube.ErrorCodeProfileGitOps)
 		}
@@ -300,7 +292,7 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 		}
 		base = live
 	}
-	newSub := BuildSubscription(base, rhoai.CatalogName, target.Channel)
+	newSub := BuildSubscription(subscriptionName(recovery), base, rhoai.CatalogName, target.Channel)
 	// The new Subscription pins startingCSV to the verified head, also when
 	// Git sets no pin (a pin Git sets is that head: checked above). The head
 	// comes from the catalog's PackageManifest, which OLM's packageserver
@@ -330,7 +322,7 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 		// another UID is left alone.
 		liveMeta, _ := live["metadata"].(map[string]any)
 		liveUID, _ := liveMeta["uid"].(string)
-		if err := deleteSubscriptionWithUID(c, liveUID); errors.Is(err, errReplacedMeanwhile) {
+		if err := deleteSubscriptionWithUID(c, recovery, liveUID); errors.Is(err, errReplacedMeanwhile) {
 			recovery.subscriptionReplaced = true
 			return fail("The Subscription was replaced by someone else while Update ran, so it was left unchanged. Check it before running Update again.", "conflict")
 		} else if err != nil {
@@ -343,9 +335,11 @@ func UpdateUnderGitOps(c *kube.Client, image string, target catalog.Target, curr
 	return verifyUpdateInstall(c, target, recovery, logs, emit)
 }
 
-// ReadSubscriptionObject reads the operator Subscription as a decoded object.
-func ReadSubscriptionObject(c *kube.Client) (obj map[string]any, found bool, err error) {
-	body, exists, err := c.GetOptional(rhoai.SubscriptionPath())
+// ReadSubscriptionObject reads RHOAI's Subscription name as a decoded
+// object: the one an operation works on (subscriptionName), or
+// rhoai.InstallSubName in the gitops profile.
+func ReadSubscriptionObject(c *kube.Client, name string) (obj map[string]any, found bool, err error) {
+	body, exists, err := c.GetOptional(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, name))
 	if err != nil {
 		return nil, false, err
 	}

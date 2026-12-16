@@ -88,7 +88,7 @@ func TestShutdownBudgetFitsTerminationGracePeriod(t *testing.T) {
 func TestInstallWaitEndsBeforeTheOperationDeadline(t *testing.T) {
 	t.Cleanup(operator.SetInstallTimeoutForTest(time.Minute))
 	f := newFakeOLM(t)
-	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.SubName}, "spec": map[string]any{}, "status": map[string]any{}}
+	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.InstallSubName}, "spec": map[string]any{}, "status": map[string]any{}}
 	ctx, cancel := kube.Clock().WithTimeout(context.Background(), operator.InstallDeadlineReserve+300*time.Millisecond)
 	defer cancel()
 	var logs []string

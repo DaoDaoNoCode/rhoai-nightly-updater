@@ -21,7 +21,7 @@ func TestCustomReinstallPinsOldBuildAndSelectsOlderChannel(t *testing.T) {
 			override := tc.override
 			image := "quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.3@sha256:" + strings.Repeat("a", 64)
 			csPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName)
-			subPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName)
+			subPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName)
 			var appliedImage, appliedChannel string
 			var deletedCSV bool
 			// A moved tag must not be consulted for custom reinstall.
