@@ -6,7 +6,7 @@ This guide covers how to develop, test, and deploy changes to the RHOAI Nightly 
 
 ### Required Versions
 
-- **Go**: 1.27; `go.mod` names toolchain go1.27.4, the version CI and the Containerfile use, so an older local Go 1.21+ downloads and runs it (`GOTOOLCHAIN=auto`, the default)
+- **Go**: 1.27; `go.mod` names toolchain go1.27.5, the version CI and the Containerfile use, so an older local Go 1.21+ downloads and runs it (`GOTOOLCHAIN=auto`, the default)
 - **Node.js**: 26.x, the Active LTS line (CI and the image use `node:26-alpine`); Node 22.22.2+ and 24.15+ also run the tooling (jsdom 31)
 - **TypeScript**: 6.0 (installed by `npm ci`)
 
@@ -252,7 +252,7 @@ make build             # Build using podman or docker (auto-detected)
      - Type-checks, lints and tests: `npm run typecheck && npm run lint && npm test` (skipped with `--build-arg RUN_CHECKS=false`, which only GitLab's image jobs pass: their pipeline's test jobs have run these checks on the same commit)
      - Builds production bundle: `npm run build` → `frontend/dist/`
      - Uses `NODE_OPTIONS="--max-old-space-size=2048"` to handle large bundles
-   - **Stage 2 (backend)**: `golang:1.27.4-alpine`
+   - **Stage 2 (backend)**: `golang:1.27.5-alpine`
      - Downloads Go modules: `go mod download`
      - Vets and tests: `go vet ./... && go test ./...` (also skipped with `RUN_CHECKS=false`)
      - Builds a static binary with the version, commit and build date linked in
