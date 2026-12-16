@@ -96,6 +96,21 @@ describe("InstalledBuildCard", () => {
     expect(screen.getByRole("button", { name: "Update to latest" })).not.toHaveAttribute("aria-disabled", "true");
   });
 
+  it("names two Subscriptions of the package and disables Update", async () => {
+    const s = nightlyStatus({
+      subscription: { name: "", namespace: "redhat-ods-operator", source: "", channel: "", state: "Unknown", conflicting: ["rhoai-operator-dev", "rhods-operator"] },
+      csv: { name: "rhods-operator.3.6.0", version: "3.6.0", phase: "Succeeded" },
+    });
+    await renderCard(s);
+    expect(screen.getByText("Several Subscriptions")).toBeInTheDocument();
+    expect(screen.queryByText("No Subscription")).not.toBeInTheDocument();
+    expect(screen.getByText("Several Subscriptions install the operator")).toBeInTheDocument();
+    expect(screen.getByText(/Subscriptions rhoai-operator-dev and rhods-operator in redhat-ods-operator install the same operator/)).toBeInTheDocument();
+    for (const b of screen.getAllByRole("button").filter((el) => /Update|nightly/.test(el.textContent ?? ""))) {
+      expect(b).toHaveAttribute("aria-disabled", "true");
+    }
+  });
+
   it("says the Subscription is missing instead of calling it a stable release", async () => {
     const s = nightlyStatus({
       subscription: { name: "", source: "", channel: "", state: "Not Installed" },

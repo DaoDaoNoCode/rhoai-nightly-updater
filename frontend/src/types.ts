@@ -130,6 +130,12 @@ export interface SubscriptionInfo {
   managedBy?: string;
   /** What Argo CD said about the Subscription's tracking annotation. */
   argoCD?: ArgoCDTracking;
+  /**
+   * The Subscriptions of RHOAI's package when there are two or more (sorted).
+   * None of them is then the Subscription (name, source and channel are
+   * empty), and every operation that changes it refuses.
+   */
+  conflicting?: string[];
 }
 
 /**

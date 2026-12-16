@@ -116,11 +116,19 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
   const previewBuild = catalogBuild ?? target;
   const csvMissing = !csv.name || csv.phase === "Not Found";
   const setupReason = !prerequisitesMet ? SETUP_FIRST_REASON : null;
-  const actionReason = blocker ?? setupReason;
+  // Two or more Subscriptions of RHOAI's package: OLM installs only one
+  // operator of a package in a namespace, and every operation refuses until
+  // one is deleted (the backend says the same).
+  const conflicting = status.subscription.conflicting ?? [];
+  const conflictNames = conflicting.length > 1 ? `${conflicting.slice(0, -1).join(", ")} and ${conflicting[conflicting.length - 1]}` : "";
+  const conflictReason = conflictNames
+    ? `Subscriptions ${conflictNames} install the same operator. Delete the one you do not use first.`
+    : null;
+  const actionReason = blocker ?? setupReason ?? conflictReason;
   // An operator version is installed but its Subscription is gone (for
   // example after an interrupted Update or Reinstall): neither nightly nor
   // stable, and OLM no longer updates or repairs it.
-  const subscriptionMissing = installed && !status.subscription.source;
+  const subscriptionMissing = installed && !status.subscription.source && !conflictReason;
   const csvInstalling = INSTALLING_PHASES.has(csv.phase);
 
   // The verdict never contradicts the operator row: a Failed or not yet
@@ -128,6 +136,7 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
   let verdict: React.ReactNode;
   if (!installed) verdict = <StatusLabel status="neutral">Not installed</StatusLabel>;
   else if (csv.phase === "Failed") verdict = <StatusLabel status="danger">Operator failed</StatusLabel>;
+  else if (conflictReason) verdict = <StatusLabel status="danger">Several Subscriptions</StatusLabel>;
   else if (subscriptionMissing) verdict = <StatusLabel status="warning">No Subscription</StatusLabel>;
   else if (!onNightly) verdict = <TagLabel color="purple">Stable release</TagLabel>;
   else if (gitOpsApp && gitOpsState === "updating") verdict = <StatusLabel status="progress" icon={<Spinner size="sm" aria-hidden="true" />}>Catalog updating</StatusLabel>;
@@ -302,7 +311,9 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
                   <DescriptionListDescription>
                     <Flex gap={{ default: "gapSm" }} alignItems={{ default: "alignItemsCenter" }} flexWrap={{ default: "wrap" }}>
                       <FlexItem>
-                        {!subscriptionMissing
+                        {conflictReason
+                          ? subtle(`Subscriptions ${conflictNames}`)
+                          : !subscriptionMissing
                           ? `${status.subscription.source} / ${status.subscription.channel || "no channel"}`
                           : status.catalogSource.exists
                             ? <>{status.catalogSource.name}{subtle(" (no Subscription uses it)")}</>
@@ -392,6 +403,22 @@ export const InstalledBuildCard: React.FC<InstalledBuildCardProps> = ({
                   ? "Recommended: install the build the catalog serves again, which removes the failed version first. If that build is the broken one, change the catalog image in Git to a newer nightly first."
                   : <>Recommended: update to {onNightly && updateAvailable === false ? "another" : "the latest"} nightly; a new build
                 is the usual fix for a broken one. Update removes the failed version first.</>}
+              </Alert>
+            </StackItem>
+          )}
+          {conflictReason && (
+            <StackItem>
+              <Alert
+                variant="danger"
+                isInline
+                component="p"
+                title="Several Subscriptions install the operator"
+                actionLinks={<OpenDiagnosticsLink />}
+              >
+                Subscriptions {conflictNames} in {status.subscription.namespace || "the operator namespace"} install the same operator.
+                OLM installs only one operator of a package in a namespace, so it does not update or repair it, and Update and
+                Install a different build refuse to run because they cannot tell which one to change. Keep the one you use and
+                delete the other; the running operator stays in place.
               </Alert>
             </StackItem>
           )}
