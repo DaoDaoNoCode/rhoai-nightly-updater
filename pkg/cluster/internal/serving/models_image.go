@@ -252,7 +252,7 @@ func PickReleasedImage(body []byte, repository string) (ReleasedImage, error) {
 // catalog (the Subscription's source), whose presets name images that are
 // not published yet.
 func clusterIsNightly(c *kube.Client) (bool, error) {
-	sub, err := rhoai.ReadSubscription(c)
+	sub, err := rhoai.FindSubscription(c)
 	if err != nil {
 		return false, err
 	}

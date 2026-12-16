@@ -33,7 +33,7 @@ func GetSummary(c *Client) (*types.Summary, error) {
 		dscErr   error
 	)
 	wg.Go(func() {
-		if sub, subErr = rhoai.ReadSubscription(c); subErr == nil && sub.Found {
+		if sub, subErr = rhoai.FindSubscription(c); subErr == nil && sub.Found {
 			csv, csvErr = rhoai.CSVForInstalledName(c, sub.InstalledCSV)
 		}
 	})

@@ -557,7 +557,7 @@ func maasPOCImage(c *kube.Client) (string, string) {
 		if json.Unmarshal(body, &list) == nil {
 			found := ""
 			for _, it := range list.Items {
-				if !strings.HasPrefix(it.Metadata.Name, rhoai.SubName+".") || it.Metadata.Labels["olm.copiedFrom"] != "" {
+				if !strings.HasPrefix(it.Metadata.Name, rhoai.Package+".") || it.Metadata.Labels["olm.copiedFrom"] != "" {
 					continue
 				}
 				for _, ri := range it.Spec.RelatedImages {

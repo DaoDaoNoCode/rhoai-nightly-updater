@@ -275,7 +275,6 @@ var wantFactsRequests = []string{
 	"get mlflow.opendatahub.io/mlflows name=mlflow",
 	// Whether RHOAI is a nightly build (its Subscription's catalog): the
 	// model's image plan.
-	"get operators.coreos.com/subscriptions name=rhods-operator",
 	"get route.openshift.io/routes name=rhods-dashboard",
 	// The CPU preset (its name is the controller's prefix + the suffix).
 	"get serving.kserve.io/llminferenceserviceconfigs name=*",
@@ -300,6 +299,7 @@ var wantFactsRequests = []string{
 	// The pull's grace, as for the ImageDigestMirrorSets above (the nodes
 	// merge both kinds).
 	"list operator.openshift.io/imagecontentsourcepolicies name=",
+	"list operators.coreos.com/subscriptions name=",
 }
 
 // The facts client's requests, pinned by resource and name; and what it

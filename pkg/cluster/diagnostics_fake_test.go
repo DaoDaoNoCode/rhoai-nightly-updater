@@ -281,7 +281,7 @@ func (f *fakeAPI) realWrites() []string {
 // serveInstalledOperator serves the Subscription and the installed CSV,
 // which names the operator's Deployment (rhods-operator).
 func serveInstalledOperator(f *fakeAPI) {
-	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
+	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
 	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.6.0"), 200,
 		`{"metadata":{"name":"rhods-operator.3.6.0"},"spec":{"version":"3.6.0","install":{"spec":{"deployments":[{"name":"rhods-operator"}]}}},"status":{"phase":"Succeeded"}}`)
 }

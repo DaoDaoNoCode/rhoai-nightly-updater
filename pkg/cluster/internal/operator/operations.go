@@ -358,7 +358,7 @@ func UpdateStreamWithOptions(c *kube.Client, image string, opts OperationOptions
 
 	// --- Step 7: apply_subscription ---
 	emit(types.UpdateStepEvent{Step: "apply_subscription", Status: "running", Message: "Creating Subscription"})
-	newSub := BuildSubscription(recovery.SubscriptionBase(), rhoai.CatalogName, nightlyChannel)
+	newSub := BuildSubscription(subscriptionName(recovery), recovery.SubscriptionBase(), rhoai.CatalogName, nightlyChannel)
 	// As on the GitOps path (UpdateUnderGitOps): the new Subscription pins
 	// startingCSV to the head the verification catalog listed. With the old
 	// CSV deleted, OLM's resolver then installs exactly that CSV from the
@@ -394,6 +394,9 @@ func withRegistryPullCopy(c *kube.Client) func(*types.OperationResponse, error) 
 // after them.
 type updateChecks struct {
 	revertDashboard bool
+	// sub is RHOAI's Subscription, found by its package: Update deletes it
+	// and creates it again under its name.
+	sub             rhoai.SubscriptionDetails
 	currentCSV      types.CSVInfo
 	gitOps          argo.OperatorGitOps
 	channelOverride string
@@ -447,25 +450,31 @@ func updateCheckCluster(c *kube.Client, image string, opts OperationOptions, chk
 	}
 	*logs = append(*logs, fmt.Sprintf("OK: IDMS exists (%s)", idms.Name))
 
+	// Before the first write (the namespace and its OperatorGroup).
+	sub, problem, subErr := subscriptionToChange(c)
+	if problem != "" {
+		return fail(problem, kube.ErrorCodeOr(subErr, "prerequisites"))
+	}
+
 	ogLogs, ogProblem, ogCode := EnsureNamespaceAndGroup(c, false)
 	*logs = append(*logs, ogLogs...)
 	if ogProblem != "" {
 		return fail(ogProblem, ogCode)
 	}
 
-	currentCSV, csvCheckErr := rhoai.GetCSV(c)
+	currentCSV, csvCheckErr := rhoai.CSVForInstalledName(c, sub.InstalledCSV)
 	if csvCheckErr != nil {
 		return fail("Cannot identify installed CSV: "+csvCheckErr.Error(), kube.ErrorCodeOr(csvCheckErr, "prerequisites"))
 	}
 
-	gitOps, channelOverride, gitOpsProblem, gitOpsErr := PlanGitOpsUpdate(c, image, currentCSV, logs)
+	gitOps, channelOverride, gitOpsProblem, gitOpsErr := PlanGitOpsUpdate(c, sub, image, currentCSV, logs)
 	if gitOpsErr != nil {
 		return fail("Cannot check whether Argo CD manages the operator: "+gitOpsErr.Error()+". Nothing was changed.", kube.ErrorCodeFromK8sErr(gitOpsErr))
 	}
 	if gitOpsProblem != "" {
 		return fail(gitOpsProblem, kube.ErrorCodeGitOpsManaged)
 	}
-	chk.revertDashboard, chk.currentCSV, chk.gitOps, chk.channelOverride = revertDashboard, currentCSV, gitOps, channelOverride
+	chk.revertDashboard, chk.sub, chk.currentCSV, chk.gitOps, chk.channelOverride = revertDashboard, sub, currentCSV, gitOps, channelOverride
 	return nil, nil
 }
 
@@ -503,11 +512,11 @@ func updateVerifyTarget(c *kube.Client, image string, chk *updateChecks, logs *[
 	}
 	// Every refusal runs before the first change, including ending the
 	// Dashboard Dev session, so "Nothing was changed" stays true.
-	captured, recoveryErr := CaptureRecovery(c)
+	captured, recoveryErr := CaptureRecovery(c, chk.sub.NameToChange())
 	if recoveryErr != nil {
 		return fail(recoveryErr.Error()+". Nothing was changed.", kube.ErrorCodeOr(recoveryErr, "prerequisites"))
 	}
-	if blocked := ForeignSubscriptionRefusal(c); blocked != "" {
+	if blocked := ForeignSubscriptionRefusal(c, chk.sub.NameToChange()); blocked != "" {
 		return fail(blocked, "prerequisites")
 	}
 	if revertDashboard {
@@ -550,7 +559,7 @@ func updateApplyCatalog(c *kube.Client, image string, recovery *Recovery, logs *
 		if uid == "" {
 			return fail("Cannot remove the current Subscription: it has no UID to guard its deletion", "conflict")
 		}
-		if _, err := kube.DeleteWithUID(c, rhoai.SubscriptionPath(), uid); kube.IsK8sConflict(err) {
+		if _, err := kube.DeleteWithUID(c, subscriptionPath(recovery), uid); kube.IsK8sConflict(err) {
 			recovery.subscriptionReplaced = true
 			return fail("The Subscription was replaced by someone else while Update ran, so it was left unchanged. Check it before running Update again.", "conflict")
 		} else if err != nil && !kube.IsK8sNotFound(err) {
@@ -695,14 +704,15 @@ func applyUpdateSubscription(c *kube.Client, sub map[string]any, channel string,
 	if create {
 		subApplyErr, cancelErr = createSubscriptionWithRetry(c, sub, recovery, onFailure)
 	} else {
-		subApplyErr, cancelErr = ApplySubscriptionWithRetry(c, rhoai.SubscriptionPath(), sub, recovery, onFailure)
+		subApplyErr, cancelErr = ApplySubscriptionWithRetry(c, subscriptionPath(recovery), sub, recovery, onFailure)
 	}
 	if cancelErr != nil {
 		return &types.OperationResponse{Success: false, Message: "Operation stopped during Subscription apply retry", Logs: *logs}, cancelErr
 	}
 	if errors.Is(subApplyErr, errReplacedMeanwhile) {
 		recovery.subscriptionReplaced = true
-		return fail(fmt.Sprintf("A Subscription %s/%s was created by someone else while Update ran (after Update removed the previous one), so it was left unchanged and Update did not create its own. Check it (oc get subscription %s -n %s -o yaml) and the installed operator before running Update again.", rhoai.SubNS, rhoai.SubName, rhoai.SubName, rhoai.SubNS), "conflict")
+		name := subscriptionName(recovery)
+		return fail(fmt.Sprintf("A Subscription %s/%s was created by someone else while Update ran (after Update removed the previous one), so it was left unchanged and Update did not create its own. Check it (oc get subscription %s -n %s -o yaml) and the installed operator before running Update again.", rhoai.SubNS, name, name, rhoai.SubNS), "conflict")
 	}
 	if subApplyErr != nil {
 		return fail(fmt.Sprintf("Failed to apply Subscription after 3 attempts: %v", subApplyErr), kube.ErrorCodeFromK8sErr(subApplyErr))
@@ -814,6 +824,12 @@ func Update(c *kube.Client, image string, dryRun bool) (*types.OperationResponse
 	logs = append(logs, fmt.Sprintf("Target image: %s", image))
 	logs = append(logs, "[DRY-RUN] Checking prerequisites")
 
+	sub, subProblem, subErr := subscriptionToChange(c)
+	if subProblem != "" {
+		logs = append(logs, "[DRY-RUN] FAILED: "+subProblem)
+		return &types.OperationResponse{Success: false, Message: subProblem, Logs: logs, ErrorCode: kube.ErrorCodeOr(subErr, "prerequisites")}, nil
+	}
+
 	ps, err := registry.PullSecret(c)
 	if err != nil {
 		return &types.OperationResponse{
@@ -882,13 +898,13 @@ func Update(c *kube.Client, image string, dryRun bool) (*types.OperationResponse
 
 	// Downgrade check: the same rule as the real update. The bundle comes
 	// from the FBC image itself because a dry run creates no catalog.
-	dryRunCSV, dryRunCSVErr := rhoai.GetCSV(c)
+	dryRunCSV, dryRunCSVErr := rhoai.CSVForInstalledName(c, sub.InstalledCSV)
 	if dryRunCSVErr != nil {
 		return &types.OperationResponse{Success: false, Message: "Cannot identify installed CSV: " + dryRunCSVErr.Error(), Logs: logs, ErrorCode: kube.NonEmpty(kube.ErrorCodeFromK8sErr(dryRunCSVErr), "prerequisites")}, nil
 	}
 	// Under Argo CD only the catalog's own image can be installed: refuse
 	// before reading any catalog content.
-	gitOps, channelOverride, gitOpsProblem, gitOpsErr := PlanGitOpsUpdate(c, image, dryRunCSV, &logs)
+	gitOps, channelOverride, gitOpsProblem, gitOpsErr := PlanGitOpsUpdate(c, sub, image, dryRunCSV, &logs)
 	if gitOpsErr != nil {
 		return &types.OperationResponse{Success: false, Message: "Cannot check whether Argo CD manages the operator: " + gitOpsErr.Error(), Logs: logs, ErrorCode: kube.ErrorCodeFromK8sErr(gitOpsErr)}, nil
 	}
@@ -946,26 +962,17 @@ func Update(c *kube.Client, image string, dryRun bool) (*types.OperationResponse
 		logs = append(logs, fmt.Sprintf("OK: CatalogSource apply validated (would create %s)", rhoai.CatalogName))
 	}
 
-	sub, err := rhoai.GetSubscription(c)
-	if err != nil {
-		return &types.OperationResponse{
-			Success:   false,
-			Message:   fmt.Sprintf("Failed to check Subscription: %v", err),
-			Logs:      logs,
-			ErrorCode: kube.ErrorCodeFromK8sErr(err),
-		}, nil
-	}
-	switch {
+	switch info := sub.Info; {
 	case gitOps.Active():
 		channel := kube.NonEmpty(channelOverride, "the one the build publishes")
 		if channelOverride != "" {
 			channel += " (kept from Git)"
 		}
-		logs = append(logs, fmt.Sprintf("[DRY-RUN] Would leave the CatalogSource as %s sets it and wait until the catalog serves the build. Then, after the old CSV is gone, would delete and at once recreate the Subscription with channel %s, keeping its config, approval mode and Argo CD tracking", gitOps.CatalogSpecFrom(), channel))
-	case sub.State == "Not Installed" || sub.Source == "":
-		logs = append(logs, fmt.Sprintf("[DRY-RUN] Would create Subscription pointing to %s", rhoai.CatalogName))
+		logs = append(logs, fmt.Sprintf("[DRY-RUN] Would leave the CatalogSource as %s sets it and wait until the catalog serves the build. Then, after the old CSV is gone, would delete and at once recreate Subscription %s with channel %s, keeping its config, approval mode and Argo CD tracking", gitOps.CatalogSpecFrom(), sub.NameToChange(), channel))
+	case info.State == "Not Installed" || info.Source == "":
+		logs = append(logs, fmt.Sprintf("[DRY-RUN] Would create Subscription %s pointing to %s", sub.NameToChange(), rhoai.CatalogName))
 	default:
-		logs = append(logs, fmt.Sprintf("[DRY-RUN] Would delete and recreate Subscription (%s/%s -> %s), keeping its config and approval mode", sub.Source, sub.Channel, rhoai.CatalogName))
+		logs = append(logs, fmt.Sprintf("[DRY-RUN] Would delete and recreate Subscription %s (%s/%s -> %s), keeping its name, config and approval mode", sub.NameToChange(), info.Source, info.Channel, rhoai.CatalogName))
 	}
 	if dryRunCSV.Name != "" {
 		logs = append(logs, fmt.Sprintf("[DRY-RUN] Would delete CSV %s so OLM installs the selected build", dryRunCSV.Name))
@@ -1087,7 +1094,10 @@ type reinstallChecks struct {
 	// Manual-approval InstallPlan may install.
 	targetCSV, approveCSV string
 	targetCRDs            map[string][]string
-	csv                   types.CSVInfo
+	// sub is RHOAI's Subscription, found by its package: the install
+	// deletes it and creates it again under its name.
+	sub rhoai.SubscriptionDetails
+	csv types.CSVInfo
 	// validated is validate_target's success message, crdWarning the CRD
 	// warning shown with it; downgraded: a confirmed downgrade.
 	validated, crdWarning string
@@ -1108,7 +1118,13 @@ func reinstallCheckRequest(c *kube.Client, targetType, image string, opts Operat
 		rs.recordActivity = false
 		return fail("An FBC image is required", "validation")
 	}
-	if g, err := argo.ReadOperatorGitOps(c); err != nil {
+	sub, problem, subErr := subscriptionToChange(c)
+	if problem != "" {
+		rs.recordActivity = subErr != nil
+		return fail(problem, kube.ErrorCodeOr(subErr, "prerequisites"))
+	}
+	rs.sub = sub
+	if g, err := argo.ReadOperatorGitOps(c, sub); err != nil {
 		return fail("Cannot check whether Argo CD manages the operator: "+err.Error()+". Nothing was changed.", kube.ErrorCodeFromK8sErr(err))
 	} else if msg := g.Refusal("Install a different build", "the Subscription and the catalog for several minutes"); msg != "" {
 		rs.recordActivity = false
@@ -1164,10 +1180,7 @@ func reinstallResolveTarget(c *kube.Client, targetType, image string, rs *reinst
 		*logs = append(*logs, fmt.Sprintf("Replacement catalog verified before cleanup (channel: %s, head: %s)", target.Channel, target.HeadCSV))
 	}
 
-	sub, err := rhoai.GetSubscription(c)
-	if err != nil {
-		return fail(fmt.Sprintf("Failed to get subscription: %v", err), kube.ErrorCodeFromK8sErr(err))
-	}
+	sub := rs.sub.Info
 
 	if !isNightly {
 		// No Subscription is fine: a fresh cluster, or one where an
@@ -1183,13 +1196,13 @@ func reinstallResolveTarget(c *kube.Client, targetType, image string, rs *reinst
 		}
 		stableSource, stableChannel = target.Source, target.Channel
 		rs.activityTarget = stableSource + "/" + stableChannel
-		targetCSV = rhoai.SubName + "." + target.Version
+		targetCSV = rhoai.Package + "." + target.Version
 		approveCSV = kube.NonEmpty(target.HeadCSV, targetCSV)
 		targetCRDs = target.OwnedCRDs
 		*logs = append(*logs, fmt.Sprintf("Catalog target: %s / %s (GA %s)", stableSource, stableChannel, target.Version))
 	}
 
-	csv, csvErr := rhoai.GetCSV(c)
+	csv, csvErr := rhoai.CSVForInstalledName(c, rs.sub.InstalledCSV)
 	if csvErr != nil {
 		return fail("Cannot identify installed CSV: "+csvErr.Error(), kube.ErrorCodeOr(csvErr, "prerequisites"))
 	}
@@ -1198,7 +1211,7 @@ func reinstallResolveTarget(c *kube.Client, targetType, image string, rs *reinst
 	// healthy and current. A Failed, Pending or outdated install on the same
 	// channel is reinstalled; Refresh is not offered on stable.
 	if !isNightly && sub.Source == stableSource && sub.Channel == stableChannel {
-		if csv.Phase == "Succeeded" && (csv.Version == "" || csv.Version == strings.TrimPrefix(targetCSV, rhoai.SubName+".")) {
+		if csv.Phase == "Succeeded" && (csv.Version == "" || csv.Version == strings.TrimPrefix(targetCSV, rhoai.Package+".")) {
 			rs.recordActivity = false
 			msg := "Already on the GA release. Nothing to install."
 			*logs = append(*logs, fmt.Sprintf("Subscription is already %s / %s and %s is Succeeded", stableSource, stableChannel, csv.Name))
@@ -1206,7 +1219,7 @@ func reinstallResolveTarget(c *kube.Client, targetType, image string, rs *reinst
 			return &types.OperationResponse{Success: true, Message: msg, Logs: *logs}, nil
 		}
 		*logs = append(*logs, fmt.Sprintf("Already subscribed to %s / %s, but the operator is not a healthy %s (CSV %q, phase %s); installing it again",
-			stableSource, stableChannel, strings.TrimPrefix(targetCSV, rhoai.SubName+"."), csv.Name, csv.Phase))
+			stableSource, stableChannel, strings.TrimPrefix(targetCSV, rhoai.Package+"."), csv.Name, csv.Phase))
 	}
 
 	ogLogs, ogProblem, ogCode := EnsureNamespaceAndGroup(c, false)
@@ -1290,11 +1303,11 @@ func reinstallCaptureRecovery(c *kube.Client, rs *reinstallChecks, logs *[]strin
 	revertDashboard, validated, crdWarning := rs.revertDashboard, rs.validated, rs.crdWarning
 	// Every refusal runs before the first change, including ending the
 	// Dashboard Dev session, so "Nothing was changed" stays true.
-	captured, recoveryErr := CaptureRecovery(c)
+	captured, recoveryErr := CaptureRecovery(c, rs.sub.NameToChange())
 	if recoveryErr != nil {
 		return fail(recoveryErr.Error()+". Nothing was changed.", kube.ErrorCodeOr(recoveryErr, "prerequisites"))
 	}
-	if blocked := ForeignSubscriptionRefusal(c); blocked != "" {
+	if blocked := ForeignSubscriptionRefusal(c, rs.sub.NameToChange()); blocked != "" {
 		return fail(blocked, "prerequisites")
 	}
 	if revertDashboard {
@@ -1331,7 +1344,7 @@ func reinstallRemoveOperator(c *kube.Client, csv types.CSVInfo, recovery *Recove
 
 	// --- Step 4: delete_subscription ---
 	emit(types.UpdateStepEvent{Step: "delete_subscription", Status: "running", Message: "Removing operator Subscription"})
-	switch existed, delErr := c.DeleteIfExists(rhoai.SubscriptionPath()); {
+	switch existed, delErr := c.DeleteIfExists(subscriptionPath(recovery)); {
 	case delErr != nil:
 		return fail(fmt.Sprintf("Failed to delete Subscription: %v", delErr), kube.ErrorCodeFromK8sErr(delErr))
 	case !existed:
@@ -1502,9 +1515,9 @@ func reinstallStableSteps(c *kube.Client, stableSource, stableChannel, approveCS
 // previous spec.config and approval mode) and waits for OLM's verdict.
 // approveCSV is the only CSV a Manual-approval InstallPlan may install.
 func createSubscriptionAndWait(c *kube.Client, source, channel, kind, approveCSV string, recovery *Recovery, logs []string, emit func(types.UpdateStepEvent)) (*types.OperationResponse, error) {
-	newSub := BuildSubscription(recovery.SubscriptionBase(), source, channel)
+	newSub := BuildSubscription(subscriptionName(recovery), recovery.SubscriptionBase(), source, channel)
 	recovery.SubscriptionChanged = true
-	applyErr, cancelErr := ApplySubscriptionWithRetry(c, rhoai.SubscriptionPath(), newSub, recovery, func(attempt int, err error, willRetry bool, backoff time.Duration) {
+	applyErr, cancelErr := ApplySubscriptionWithRetry(c, subscriptionPath(recovery), newSub, recovery, func(attempt int, err error, willRetry bool, backoff time.Duration) {
 		if willRetry {
 			slog.Warn("failed to create Subscription, retrying", "target", kind, "attempt", attempt, "error", err, "backoff", backoff)
 			logs = append(logs, fmt.Sprintf("Warning: Subscription creation attempt %d failed: %v -- retrying in %s", attempt, err, backoff))
@@ -1655,7 +1668,7 @@ func rhoaiCSVExists(c *kube.Client) (bool, error) {
 		return false, nil
 	}
 	for _, item := range list.Items {
-		if strings.HasPrefix(item.Metadata.Name, rhoai.SubName+".") && item.Metadata.Labels["olm.copiedFrom"] == "" {
+		if strings.HasPrefix(item.Metadata.Name, rhoai.Package+".") && item.Metadata.Labels["olm.copiedFrom"] == "" {
 			return true, nil
 		}
 	}
@@ -1714,21 +1727,23 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 	// --- Step 1: verify_csv ---
 	emit(types.UpdateStepEvent{Step: "verify_csv", Status: "running", Message: "Verifying operator is installed"})
 
-	if g, err := argo.ReadOperatorGitOps(c); err != nil {
+	found, problem, err := subscriptionToChange(c)
+	if problem != "" {
+		recordActivity = err != nil
+		return fail(problem, kube.ErrorCodeOr(err, "prerequisites"))
+	}
+	if g, err := argo.ReadOperatorGitOps(c, found); err != nil {
 		return fail("Cannot check whether Argo CD manages the operator: "+err.Error()+". Nothing was changed.", kube.ErrorCodeFromK8sErr(err))
 	} else if msg := g.Refusal("Re-deploy", "the Subscription until the old CSV is gone"); msg != "" {
 		recordActivity = false
 		return fail(msg+" To re-deploy the installed build, run Update: it installs the build the catalog serves again.", kube.ErrorCodeGitOpsManaged)
 	}
 
-	csv, err := rhoai.GetCSV(c)
+	csv, err := rhoai.CSVForInstalledName(c, found.InstalledCSV)
 	if err != nil {
 		return fail(fmt.Sprintf("Failed to look up CSV: %v", err), kube.ErrorCodeOr(err, "prerequisites"))
 	}
-	sub, err := rhoai.GetSubscription(c)
-	if err != nil {
-		return fail(fmt.Sprintf("Failed to get Subscription: %v", err), kube.ErrorCodeFromK8sErr(err))
-	}
+	sub := found.Info
 	subMissing := sub.State == "Not Installed"
 	// target is the CSV Refresh re-deploys: the installed one or, when an
 	// interrupted operation removed the Subscription and CSV, the one
@@ -1800,7 +1815,7 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 
 	// If anything below fails, restore the previous Subscription so OLM
 	// reinstalls the operator, as Update and Reinstall do.
-	captured, recoveryErr := CaptureRecovery(c)
+	captured, recoveryErr := CaptureRecovery(c, found.NameToChange())
 	if recoveryErr != nil {
 		return fail(recoveryErr.Error()+". Nothing was changed.", kube.ErrorCodeOr(recoveryErr, "prerequisites"))
 	}
@@ -1813,7 +1828,7 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 	// OpenShift procedure for installing a specific Operator version). With
 	// Automatic approval OLM would upgrade right after any pin, so Refresh
 	// only runs when the channel head is the installed CSV.
-	if blocked := ForeignSubscriptionRefusal(c); blocked != "" {
+	if blocked := ForeignSubscriptionRefusal(c, found.NameToChange()); blocked != "" {
 		return fail(blocked, "prerequisites")
 	}
 	manual := false
@@ -1846,7 +1861,7 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 	// new InstallPlan as soon as the CSV disappears, and deleting the
 	// Subscription afterwards would garbage-collect that plan mid-install.
 	emit(types.UpdateStepEvent{Step: "delete_subscription", Status: "running", Message: "Deleting Subscription"})
-	if _, subDelErr := c.DeleteIfExists(rhoai.SubscriptionPath()); subDelErr != nil {
+	if _, subDelErr := c.DeleteIfExists(subscriptionPath(recovery)); subDelErr != nil {
 		return fail(fmt.Sprintf("Failed to delete Subscription: %v", subDelErr), kube.ErrorCodeFromK8sErr(subDelErr))
 	}
 	recovery.SubscriptionChanged = true
@@ -1900,12 +1915,12 @@ func RefreshStreamWithOptions(c *kube.Client, opts OperationOptions, emit func(t
 	// --- Step 7: recreate_subscription ---
 	emit(types.UpdateStepEvent{Step: "recreate_subscription", Status: "running", Message: "Recreating Subscription"})
 	logs = append(logs, "Recreating Subscription")
-	newSub := BuildSubscription(recovery.SubscriptionBase(), sub.Source, sub.Channel)
+	newSub := BuildSubscription(subscriptionName(recovery), recovery.SubscriptionBase(), sub.Source, sub.Channel)
 	if manual {
 		newSub["spec"].(map[string]any)["startingCSV"] = target
 		logs = append(logs, fmt.Sprintf("The Subscription uses Manual approval: startingCSV is pinned to %s and only its InstallPlan is approved", target))
 	}
-	applyErr, cancelErr := ApplySubscriptionWithRetry(c, rhoai.SubscriptionPath(), newSub, recovery, func(attempt int, err error, _ bool, _ time.Duration) {
+	applyErr, cancelErr := ApplySubscriptionWithRetry(c, subscriptionPath(recovery), newSub, recovery, func(attempt int, err error, _ bool, _ time.Duration) {
 		slog.Warn("Subscription recreation failed", "attempt", attempt, "error", err)
 		logs = append(logs, fmt.Sprintf("  Attempt %d/3 failed: %v", attempt, err))
 	})
@@ -2303,4 +2318,17 @@ func TestPullSecret(c *kube.Client) (*types.OperationResponse, error) {
 		Message: "Pull secret is valid — credentials verified against Quay.",
 		Logs:    logs,
 	}, nil
+}
+
+// subscriptionToChange finds RHOAI's Subscription by its package
+// (rhoai.FindSubscription) for an operation that deletes it and creates it
+// again. problem is set when the operation must refuse before its first
+// write: two or more Subscriptions of the package, or a read that failed
+// (err, for the error code).
+func subscriptionToChange(c *kube.Client) (sub rhoai.SubscriptionDetails, problem string, err error) {
+	sub, err = rhoai.FindSubscription(c)
+	if err != nil {
+		return sub, fmt.Sprintf("Cannot read the operator Subscriptions in %s: %v. Nothing was changed.", rhoai.SubNS, err), err
+	}
+	return sub, sub.Problem(), nil
 }

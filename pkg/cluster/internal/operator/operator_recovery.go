@@ -26,6 +26,12 @@ const RestoreStepName = "restore_previous_operator"
 type Recovery struct {
 	Subscription map[string]any
 	catalog      map[string]any
+	// subName is the name of RHOAI's Subscription the operation works on
+	// (useSubscription): the one found by its package before the
+	// operation, kept when it is deleted and created again, or
+	// rhoai.InstallSubName when there was none. Every request for it goes
+	// through subscriptionPath.
+	subName string
 
 	// catalogChanged: the nightly CatalogSource was replaced or deleted
 	// (NoteCatalogChanged, which also sets catalogRestore).
@@ -262,8 +268,14 @@ func (r *Recovery) NoteCSVRemoved(name string) {
 	}
 }
 
-func CaptureRecovery(c *kube.Client) (*Recovery, error) {
+// CaptureRecovery records what a failed operation restores. subName is the
+// Subscription the operation works on: the one found by RHOAI's package
+// (rhoai.SubscriptionDetails.NameToChange) in the full profile;
+// rhoai.InstallSubName in the gitops profile, whose ServiceAccount may
+// address that name only.
+func CaptureRecovery(c *kube.Client, subName string) (*Recovery, error) {
 	r := &Recovery{}
+	useSubscription(r, subName)
 	pre, err := listRHOAICSVs(c)
 	if err != nil {
 		return nil, fmt.Errorf("capture operator recovery state: list CSVs: %w", err)
@@ -276,7 +288,7 @@ func CaptureRecovery(c *kube.Client) (*Recovery, error) {
 		path   string
 		target *map[string]any
 	}{
-		{rhoai.SubscriptionPath(), &r.Subscription},
+		{subscriptionPath(r), &r.Subscription},
 		{rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName), &r.catalog},
 	} {
 		var obj map[string]any
@@ -383,7 +395,7 @@ func (r *Recovery) Restore(c *kube.Client, result *types.OperationResponse, emit
 		failures = append(failures, r.reapplySubscription(c)...)
 	}
 
-	gitManaged := r.Subscription != nil && argo.TrackingOf(c, r.Subscription, argo.SubscriptionObject.Group, "Subscription").ManagedBy() != ""
+	gitManaged := r.Subscription != nil && argo.TrackingOf(c, r.Subscription, argo.SubscriptionGroup, "Subscription").ManagedBy() != ""
 	status, message := r.restoreMessage(failures, stillDeleting, operatorTouched, gitManaged)
 	if result != nil {
 		result.Logs = append(result.Logs, message)
@@ -463,10 +475,10 @@ func (r *Recovery) reapplySubscription(c *kube.Client) []string {
 		pinned["startingCSV"] = r.restoreStartingCSV
 		spec = pinned
 	}
-	metadata := map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS}
+	metadata := map[string]any{"name": subscriptionName(r), "namespace": rhoai.SubNS}
 	obj := map[string]any{"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription", "metadata": metadata, "spec": spec}
 	argo.KeepTracking(r.Subscription, obj)
-	path := rhoai.SubscriptionPath()
+	path := subscriptionPath(r)
 	now, found, err := kube.ReadObjectMeta(c, path)
 	switch {
 	case err != nil:
@@ -476,7 +488,7 @@ func (r *Recovery) reapplySubscription(c *kube.Client) []string {
 	case now.UID == "" || now.UID != r.subscriptionToDelete():
 		err = errReplacedMeanwhile
 	case now.Terminating():
-		return []string{"the Subscription this restore deleted is still being deleted, so the previous one was not put back; check it (oc get subscription " + rhoai.SubName + " -n " + rhoai.SubNS + " -o yaml)"}
+		return []string{"the Subscription this restore deleted is still being deleted, so the previous one was not put back; check it (oc get subscription " + subscriptionName(r) + " -n " + rhoai.SubNS + " -o yaml)"}
 	default:
 		metadata["uid"], metadata["resourceVersion"] = now.UID, now.ResourceVersion
 		if _, _, err = c.Apply(path, obj); kube.IsK8sConflict(err) {
@@ -485,7 +497,7 @@ func (r *Recovery) reapplySubscription(c *kube.Client) []string {
 	}
 	switch {
 	case errors.Is(err, errReplacedMeanwhile):
-		return []string{"another Subscription (an administrator's, or an Argo CD sync's) was created or changed while the restore ran, so it was left as it is and the previous one was not put back; check its channel and source (oc get subscription " + rhoai.SubName + " -n " + rhoai.SubNS + " -o yaml)"}
+		return []string{"another Subscription (an administrator's, or an Argo CD sync's) was created or changed while the restore ran, so it was left as it is and the previous one was not put back; check its channel and source (oc get subscription " + subscriptionName(r) + " -n " + rhoai.SubNS + " -o yaml)"}
 	case err != nil:
 		return []string{"Subscription: " + err.Error()}
 	}
@@ -572,7 +584,7 @@ func listRHOAICSVs(c *kube.Client) ([]rhoaiCSV, error) {
 	}
 	var out []rhoaiCSV
 	for _, item := range list.Items {
-		if strings.HasPrefix(item.Metadata.Name, rhoai.SubName+".") && item.Metadata.Labels["olm.copiedFrom"] == "" {
+		if strings.HasPrefix(item.Metadata.Name, rhoai.Package+".") && item.Metadata.Labels["olm.copiedFrom"] == "" {
 			out = append(out, rhoaiCSV{Name: item.Metadata.Name, UID: item.Metadata.UID})
 		}
 	}
@@ -775,7 +787,7 @@ func (r *Recovery) noteAttemptSubscription(c *kube.Client, applied []byte) {
 		r.AttemptSubscriptionUID = meta.UID
 		return
 	}
-	if meta, found, err := kube.ReadObjectMeta(c, rhoai.SubscriptionPath()); err == nil && found {
+	if meta, found, err := kube.ReadObjectMeta(c, subscriptionPath(r)); err == nil && found {
 		r.AttemptSubscriptionUID = meta.UID
 	}
 }
@@ -798,9 +810,9 @@ func (r *Recovery) subscriptionToDelete() string {
 // is someone else's.
 func (r *Recovery) deleteOwnSubscription(c *kube.Client) error {
 	if uid := r.subscriptionToDelete(); uid != "" {
-		return deleteSubscriptionWithUID(c, uid)
+		return deleteSubscriptionWithUID(c, r, uid)
 	}
-	_, found, err := kube.ReadObjectMeta(c, rhoai.SubscriptionPath())
+	_, found, err := kube.ReadObjectMeta(c, subscriptionPath(r))
 	switch {
 	case err != nil:
 		return err
@@ -810,13 +822,13 @@ func (r *Recovery) deleteOwnSubscription(c *kube.Client) error {
 	return nil
 }
 
-// deleteSubscriptionWithUID deletes the operator Subscription only while it
-// is the object with that UID; errReplacedMeanwhile when it is another one.
-func deleteSubscriptionWithUID(c *kube.Client, uid string) error {
+// deleteSubscriptionWithUID deletes r's Subscription only while it is the
+// object with that UID; errReplacedMeanwhile when it is another one.
+func deleteSubscriptionWithUID(c *kube.Client, r *Recovery, uid string) error {
 	if uid == "" {
 		return fmt.Errorf("the Subscription has no UID to guard its deletion")
 	}
-	if _, err := kube.DeleteWithUID(c, rhoai.SubscriptionPath(), uid); err != nil {
+	if _, err := kube.DeleteWithUID(c, subscriptionPath(r), uid); err != nil {
 		switch {
 		case kube.IsK8sNotFound(err):
 			return nil
@@ -827,4 +839,27 @@ func deleteSubscriptionWithUID(c *kube.Client, uid string) error {
 		}
 	}
 	return nil
+}
+
+// useSubscription makes name the Subscription r works on (Recovery.subName).
+func useSubscription(r *Recovery, name string) {
+	r.subName = name
+}
+
+// subscriptionName is the name of the Subscription r works on;
+// rhoai.InstallSubName for a Recovery that names none.
+func subscriptionName(r *Recovery) string {
+	if r == nil || r.subName == "" {
+		return rhoai.InstallSubName
+	}
+	return r.subName
+}
+
+// subscriptionPath is the path of the Subscription r works on. Its name is
+// set only by useSubscription, so the RBAC scan follows it to the names
+// CaptureRecovery is given: a name found at run time in the full profile,
+// where the user's token makes the requests, and rhoai.InstallSubName in the
+// gitops profile.
+func subscriptionPath(r *Recovery) string {
+	return rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, subscriptionName(r))
 }

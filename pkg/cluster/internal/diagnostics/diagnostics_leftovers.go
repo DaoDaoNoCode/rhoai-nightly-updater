@@ -590,13 +590,26 @@ func crdCurrent(c *kube.Client, crd map[string]any, name string) (bool, string) 
 }
 
 // installedCSVOwnsCRD reports whether the installed RHOAI CSV lists the CRD
-// among its owned CRDs.
+// among its owned CRDs. Both profiles run it, so the CSV is the one
+// Subscription rhods-operator names (the name their ServiceAccount may
+// get), else, for a Subscription of another name (rhoai.FindSubscription),
+// the RHOAI CSV from the list (rhoai.GetCSV).
 func installedCSVOwnsCRD(c *kube.Client, crd string) (string, bool, error) {
-	sub, err := readSubscriptionState(c)
+	sub, err := readSubscriptionState(c, rhoai.SubscriptionByInstallName)
 	if err != nil {
 		return "", false, err
 	}
-	if sub.InstalledCSV == "" {
+	name := sub.InstalledCSV
+	if !sub.Exists {
+		installed, err := rhoai.GetCSV(c)
+		if err != nil {
+			return "", false, err
+		}
+		if installed.Phase != "Not Found" {
+			name = installed.Name
+		}
+	}
+	if name == "" {
 		return "", false, fmt.Errorf("the Subscription names no installed CSV")
 	}
 	var csv struct {
@@ -608,18 +621,18 @@ func installedCSVOwnsCRD(c *kube.Client, crd string) (string, bool, error) {
 			} `json:"customresourcedefinitions"`
 		} `json:"spec"`
 	}
-	if err := c.GetInto(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, sub.InstalledCSV), &csv); err != nil {
+	if err := c.GetInto(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, name), &csv); err != nil {
 		if kube.IsDecodeError(err) {
-			return sub.InstalledCSV, false, fmt.Errorf("parse CSV %s: %w", sub.InstalledCSV, err)
+			return name, false, fmt.Errorf("parse CSV %s: %w", name, err)
 		}
-		return sub.InstalledCSV, false, err
+		return name, false, err
 	}
 	for _, o := range csv.Spec.CRDs.Owned {
 		if o.Name == crd {
-			return sub.InstalledCSV, true, nil
+			return name, true, nil
 		}
 	}
-	return sub.InstalledCSV, false, nil
+	return name, false, nil
 }
 
 // patchOps is the JSON Patch of the fix: the object's UID and

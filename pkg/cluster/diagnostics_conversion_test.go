@@ -46,7 +46,7 @@ func conversionWorld(t *testing.T, dsc3Status int, dsc3Body string) (*fakeAPI, *
 	f.json("GET", "/apis/datasciencecluster.opendatahub.io/v2/datascienceclusters", 200, `{"apiVersion":"datasciencecluster.opendatahub.io/v2","items":[{"metadata":{"name":"default-dsc"}}]}`)
 	f.json("GET", "/apis/config.opendatahub.io/v1alpha2/platforms", 500, livePlatformConversion)
 	f.json("GET", "/apis/config.opendatahub.io/v1alpha1/platforms", 200, `{"items":[{"metadata":{"name":"default"}}]}`)
-	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
+	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
 	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.6.0"), 200,
 		`{"metadata":{"name":"rhods-operator.3.6.0"},"spec":{"version":"3.6.0","install":{"spec":{"deployments":[{"name":"rhods-operator"}]}}},"status":{"phase":"Succeeded"}}`)
 	return f, c

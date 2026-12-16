@@ -207,7 +207,7 @@ func serveLive36Kinds(f *fakeAPI) {
 // serveInstalledOperatorOwningKueue serves the installed 3.6 CSV, which owns
 // the Kueue CRD (the bundle ships it; config/rhoai/manifests/bases).
 func serveInstalledOperatorOwningKueue(f *fakeAPI) {
-	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
+	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
 	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.6.0"), 200,
 		`{"metadata":{"name":"rhods-operator.3.6.0"},"spec":{"version":"3.6.0","customresourcedefinitions":{"owned":[{"name":"datascienceclusters.datasciencecluster.opendatahub.io"},{"name":"kueues.components.platform.opendatahub.io"}]},"install":{"spec":{"deployments":[{"name":"rhods-operator"}]}}},"status":{"phase":"Succeeded"}}`)
 }

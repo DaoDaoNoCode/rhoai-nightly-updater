@@ -123,10 +123,13 @@ func readCSVForDefaults(c *kube.Client, name string) (*InstalledOperator, error)
 	return op, nil
 }
 
-// ReadInstalledOperator reads the installed RHOAI CSV. The Subscription's
-// installedCSV is preferred over old CSVs remaining during an upgrade.
+// ReadInstalledOperator reads the installed RHOAI CSV. The installedCSV of
+// Subscription rhoai.InstallSubName is preferred over old CSVs remaining
+// during an upgrade; both profiles read it, and their ServiceAccount may get
+// that one only. A Subscription of another name (rhoai.FindSubscription) is
+// not read: the CSV is then found from the list (rhoai.GetCSV).
 func ReadInstalledOperator(c *kube.Client) (*InstalledOperator, error) {
-	body, _, err := c.Get(rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName))
+	body, _, err := c.Get(rhoai.InstallSubscriptionPath())
 	if err == nil {
 		var sub struct {
 			Status struct {

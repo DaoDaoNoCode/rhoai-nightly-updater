@@ -490,7 +490,7 @@ func TestRemovalChecksFailClosedOnModulesTheToolCannotCheck(t *testing.T) {
 	}
 	// The CSV names no Deployment: blocked, not assumed.
 	f2, c2 := newFakeAPI(t)
-	f2.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
+	f2.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
 	f2.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.6.0"), 200, `{"metadata":{"name":"rhods-operator.3.6.0"},"spec":{"version":"3.6.0"}}`)
 	f2.json("GET", "/apis/apps/v1/namespaces/redhat-ods-operator/deployments/rhods-operator", http.StatusOK, `{"status":{"readyReplicas":1}}`)
 	if why := dsc.OperatorDeploymentsBlocker(c2); !strings.Contains(why, "lists no Deployment") {

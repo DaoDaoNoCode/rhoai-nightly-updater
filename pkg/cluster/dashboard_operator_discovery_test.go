@@ -44,7 +44,7 @@ func serveInTreeDashboardCluster(f *fakeAPI, dashboardAnnotations map[string]any
 	f.obj("/apis/rbac.authorization.k8s.io/v1/clusterrolebindings", map[string]any{"items": []any{crb("rhods-operator.3.4.0-x", "rhods-operator.3.4.0-x", saSubject(rhoai.SubNS, "redhat-ods-operator-controller-manager"))}})
 	f.obj("/apis/apps/v1/namespaces/redhat-ods-applications/deployments", map[string]any{"items": []any{rhodsDashboardItem(dashboardAnnotations)}})
 	f.obj(rhoai.NamespacedPath("apps/v1", "deployments", "redhat-ods-applications", dashdev.DeploymentName), rhodsDashboardItem(dashboardAnnotations))
-	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName), 200, `{"status":{"installedCSV":"rhods-operator.3.4.0"}}`)
+	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName), 200, `{"status":{"installedCSV":"rhods-operator.3.4.0"}}`)
 	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.4.0"), 200,
 		`{"metadata":{"name":"rhods-operator.3.4.0"},"spec":{"version":"3.4.0","customresourcedefinitions":{"owned":[{"name":"dashboards.components.platform.opendatahub.io"}]},"install":{"spec":{"deployments":[{"name":"rhods-operator"}]}}},"status":{"phase":"Succeeded"}}`)
 }

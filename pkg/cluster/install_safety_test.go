@@ -25,10 +25,10 @@ func TestNightlyCatalogNeverFallsBackToStable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var ambiguousQuery bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/packagemanifests/"+rhoai.SubName) {
+				if strings.HasSuffix(r.URL.Path, "/packagemanifests/"+rhoai.InstallSubName) {
 					ambiguousQuery = true
 				}
-				if r.URL.Query().Get("labelSelector") != "catalog="+rhoai.CatalogName || r.URL.Query().Get("fieldSelector") != "metadata.name="+rhoai.SubName {
+				if r.URL.Query().Get("labelSelector") != "catalog="+rhoai.CatalogName || r.URL.Query().Get("fieldSelector") != "metadata.name="+rhoai.InstallSubName {
 					t.Error("missing catalog selectors")
 				}
 				w.WriteHeader(tc.status)
@@ -122,7 +122,7 @@ func TestInstallCleanupFailureRestoresPreviousDesiredState(t *testing.T) {
 }
 
 func TestCSVUsesInstalledSubscriptionIdentity(t *testing.T) {
-	subPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName)
+	subPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName)
 	listPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "")
 	body, _ := json.Marshal(map[string]any{"items": []any{
 		map[string]any{"metadata": map[string]string{"name": "rhods-operator.v3.3.0"}, "spec": map[string]string{"displayName": "Red Hat OpenShift AI", "version": "3.3.0"}},
@@ -148,7 +148,7 @@ func TestCSVStaleSubscriptionIdentity(t *testing.T) {
 		{"unrelated operator", `[{"metadata":{"name":"other-operator.v1.0.0"},"spec":{"displayName":"Other Operator"}}]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			subPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName)
+			subPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName)
 			listPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "")
 			c, cleanup := newMockClient(map[string]mockResponse{
 				subPath:  {body: `{"status":{"installedCSV":"rhods-operator.v3.5.0"}}`},

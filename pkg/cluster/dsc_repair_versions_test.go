@@ -123,7 +123,7 @@ func v3RepairWorld(t *testing.T, defaults string) (*fakeAPI, *Client) {
 		"apiVersion": "datasciencecluster.opendatahub.io/v3", "kind": "DataScienceCluster", "metadata": map[string]any{"name": "default-dsc"},
 		"spec": json.RawMessage(`{"components":` + defaults + `}`),
 	}})
-	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
+	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName), 200, `{"status":{"installedCSV":"rhods-operator.3.6.0"}}`)
 	f.json("GET", rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "rhods-operator.3.6.0"), 200, installedCSVBody(string(alm)))
 	f.json("GET", rhoai.NamespacedPath("apps/v1", "deployments", rhoai.SubNS, "rhods-operator"), 200, `{"status":{"readyReplicas":1}}`)
 	f.json("GET", "/apis/apiextensions.k8s.io/v1/customresourcedefinitions", 200, `{"items":[]}`)

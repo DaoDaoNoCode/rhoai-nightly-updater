@@ -131,7 +131,7 @@ func TestUpdateUnderGitOps_ReportsTheBundleUnpackPullFailure(t *testing.T) {
 func TestWaitForInstall_ReportsConditionsWhileResolving(t *testing.T) {
 	f := newFakeOLM(t)
 	f.unpackPods = unpackPodsPullFailing
-	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.SubName}, "spec": map[string]any{"sourceNamespace": rhoai.CatalogNS}, "status": map[string]any{"conditions": []any{
+	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.InstallSubName}, "spec": map[string]any{"sourceNamespace": rhoai.CatalogNS}, "status": map[string]any{"conditions": []any{
 		cond("CatalogSourcesUnhealthy", "UnhealthyCatalogSourceFound", "targeted catalogsource openshift-marketplace/rhoai-catalog-dev unhealthy"),
 	}}}
 	var logs []string
@@ -148,7 +148,7 @@ func TestWaitForInstall_ReportsConditionsWhileResolving(t *testing.T) {
 // Unreadable unpack pods are said, not hidden.
 func TestWaitForInstall_SaysWhenUnpackPodsCannotBeRead(t *testing.T) {
 	f := newFakeOLM(t)
-	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.SubName}, "spec": map[string]any{"sourceNamespace": rhoai.CatalogNS}, "status": map[string]any{}}
+	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.InstallSubName}, "spec": map[string]any{"sourceNamespace": rhoai.CatalogNS}, "status": map[string]any{}}
 	unpackingSubscription(f)
 	f.intercept = func(_ *fakeOLM, w http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Query().Get("labelSelector") != catalog.BundleUnpackRefLabel {
@@ -200,7 +200,7 @@ func TestWaitForInstall_NeverQuotesRegistryErrors(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			f := newFakeOLM(t)
-			f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.SubName}, "spec": map[string]any{"sourceNamespace": rhoai.CatalogNS}, "status": map[string]any{"conditions": []any{
+			f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.InstallSubName}, "spec": map[string]any{"sourceNamespace": rhoai.CatalogNS}, "status": map[string]any{"conditions": []any{
 				cond("BundleUnpacking", "UnpackingInProgress", "Bundle image pull failed: "+tc.message),
 			}}}
 			f.unpackPods = `{"items":[{"metadata":{"name":"a1"},"status":{"phase":"Pending","initContainerStatuses":[
@@ -221,7 +221,7 @@ func TestWaitForInstall_NeverQuotesRegistryErrors(t *testing.T) {
 	}
 	t.Run("BundleUnpackFailed", func(t *testing.T) {
 		f := newFakeOLM(t)
-		f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.SubName}, "spec": map[string]any{"sourceNamespace": rhoai.CatalogNS}, "status": map[string]any{"conditions": []any{
+		f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.InstallSubName}, "spec": map[string]any{"sourceNamespace": rhoai.CatalogNS}, "status": map[string]any{"conditions": []any{
 			cond("BundleUnpackFailed", "BundleUnpackFailed", "bundle unpacking failed. Reason: DeadlineExceeded, and Message: pull of "+signedURL+" failed: unauthorized"),
 		}}}
 		emit, events := eventsRecorder()
@@ -243,7 +243,7 @@ func TestWaitForInstall_StalledDiagnosticReadEndsAtTheCutoff(t *testing.T) {
 		t.Fatal("the tests' clock is not a clocktest.Fake")
 	}
 	f := newFakeOLM(t)
-	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.SubName}, "spec": map[string]any{"sourceNamespace": rhoai.CatalogNS}, "status": map[string]any{}}
+	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.InstallSubName}, "spec": map[string]any{"sourceNamespace": rhoai.CatalogNS}, "status": map[string]any{}}
 	unpackingSubscription(f)
 	f.unpackPods = unpackPodsPullFailing
 	ctx, cancel := kube.Clock().WithTimeout(context.Background(), 2*time.Minute)
@@ -312,7 +312,7 @@ func TestUpdateStream_WaitsForOLMsVerdictOrTheOperationDeadline(t *testing.T) {
 			}
 			decided := false
 			f.intercept = func(f *fakeOLM, _ http.ResponseWriter, r *http.Request) bool {
-				if decided || subscribed.IsZero() || r.Method != http.MethodGet || r.URL.Path != rhoai.SubscriptionPath() {
+				if decided || subscribed.IsZero() || r.Method != http.MethodGet || r.URL.Path != rhoai.InstallSubscriptionPath() {
 					return false
 				}
 				switch since := kube.Clock().Since(subscribed); {
@@ -366,7 +366,7 @@ func TestWaitForInstall_ReadsUnpackPodsInTheCatalogsNamespace(t *testing.T) {
 	const ns = "team-catalogs"
 	f := newFakeOLM(t)
 	f.operatorGrps = []any{map[string]any{"metadata": map[string]any{"name": "rhods-operator", "annotations": map[string]any{catalog.BundleUnpackTimeoutAnnotation: "30m"}}, "spec": map[string]any{}}}
-	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.SubName}, "spec": map[string]any{"source": "team-catalog", "sourceNamespace": ns}, "status": map[string]any{}}
+	f.sub = map[string]any{"metadata": map[string]any{"name": rhoai.InstallSubName}, "spec": map[string]any{"source": "team-catalog", "sourceNamespace": ns}, "status": map[string]any{}}
 	unpackingSubscription(f)
 	f.intercept = func(_ *fakeOLM, w http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Path != "/api/v1/namespaces/"+ns+"/pods" || r.URL.Query().Get("labelSelector") != catalog.BundleUnpackRefLabel {

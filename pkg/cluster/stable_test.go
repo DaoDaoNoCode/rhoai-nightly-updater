@@ -23,9 +23,9 @@ func stableCatalogMock(source, channel, version string) mockResponse {
 func stableManifestJSON(source, defaultChannel string, channels []map[string]any) string {
 	body, _ := json.Marshal(map[string]any{
 		"items": []any{map[string]any{
-			"metadata": map[string]string{"name": rhoai.SubName},
+			"metadata": map[string]string{"name": rhoai.InstallSubName},
 			"status": map[string]any{
-				"packageName": rhoai.SubName, "catalogSource": source, "catalogSourceNamespace": rhoai.CatalogNS,
+				"packageName": rhoai.InstallSubName, "catalogSource": source, "catalogSourceNamespace": rhoai.CatalogNS,
 				"defaultChannel": defaultChannel, "channels": channels,
 			},
 		}},
@@ -82,7 +82,7 @@ func TestStableDiscoveryScopesCatalogAndRefreshes(t *testing.T) {
 		if r.URL.Query().Get("labelSelector") != "catalog=mirrored-operators" {
 			t.Errorf("unscoped package query: %s", r.URL.String())
 		}
-		if r.URL.Query().Get("fieldSelector") != "metadata.name="+rhoai.SubName {
+		if r.URL.Query().Get("fieldSelector") != "metadata.name="+rhoai.InstallSubName {
 			t.Errorf("package name filter missing: %s", r.URL.String())
 		}
 		// Include a newer nightly package despite the selector, to verify source identity.
@@ -114,7 +114,7 @@ func TestStableDiscoveryFailureDoesNotRemoveOperator(t *testing.T) {
 			deletes++
 		}
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/subscriptions/"+rhoai.SubName):
+		case strings.HasSuffix(r.URL.Path, "/subscriptions/"+rhoai.InstallSubName):
 			io.WriteString(w, `{"spec":{"source":"rhoai-catalog-dev","channel":"beta"}}`)
 		case strings.HasSuffix(r.URL.Path, "/packagemanifests"):
 			io.WriteString(w, `{"items":[]}`)
@@ -165,7 +165,7 @@ func TestStableDiscoveryRejectsUnavailableOrUnverifiedCatalog(t *testing.T) {
 func TestStableReinstallMovesOlderChannelToLatestGA(t *testing.T) {
 	t.Setenv("STABLE_SOURCE", "redhat-operators")
 	t.Setenv("STABLE_CHANNEL", "")
-	subPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName)
+	subPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName)
 	var appliedChannel string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if dashboardOperatorAbsent(w, r) {

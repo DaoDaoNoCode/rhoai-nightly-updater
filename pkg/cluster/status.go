@@ -26,11 +26,16 @@ import (
 // leaves out: the pull secret (a Secret, checked with Quay), the newest
 // nightly of the installed stream (from Quay), and the control plane
 // topology, which only the pull secret's node part uses. nil fields are
-// skipped.
+// skipped, except subscriptions.
 type statusRegistryReads struct {
-	pullSecret   func(c *Client) (types.PullSecretInfo, string, error)
-	nightly      func(ctx context.Context, basicAuth string, sub types.SubscriptionInfo, cs types.CatalogSourceInfo) *types.NightlyStatus
-	controlPlane func(c *Client) string
+	// subscriptions finds RHOAI's Subscription: by its package in the full
+	// profile (rhoai.SubscriptionsByPackage, with the ServiceAccount's
+	// list), by its name in the gitops profile, whose ServiceAccount may get
+	// rhods-operator only and list none (rhoai.SubscriptionByInstallName).
+	subscriptions rhoai.SubscriptionFinder
+	pullSecret    func(c *Client) (types.PullSecretInfo, string, error)
+	nightly       func(ctx context.Context, basicAuth string, sub types.SubscriptionInfo, cs types.CatalogSourceInfo) *types.NightlyStatus
+	controlPlane  func(c *Client) string
 	// registryCopy reads the internal registry's copy of the credential
 	// with the signed-in user's client (ROSA HCP only).
 	registryCopy func(u *Client) *types.RegistryPullCopyInfo
@@ -39,7 +44,7 @@ type statusRegistryReads struct {
 // GetStatus aggregates cluster, operator, and RHOAI status into a single response.
 // All K8s API calls run in parallel since none depend on each other.
 func GetStatus(c *Client) (*types.StatusResponse, error) {
-	return getStatus(c, statusRegistryReads{pullSecret: registry.ReadPullSecret, nightly: registry.NightlyStatus, controlPlane: rhoai.CachedControlPlane, registryCopy: registry.ReadRegistryPullCopy})
+	return getStatus(c, statusRegistryReads{subscriptions: rhoai.SubscriptionsByPackage, pullSecret: registry.ReadPullSecret, nightly: registry.NightlyStatus, controlPlane: rhoai.CachedControlPlane, registryCopy: registry.ReadRegistryPullCopy})
 }
 
 // GetStatusGitOps is GetStatus in the gitops profile, which reads no Secret
@@ -49,7 +54,7 @@ func GetStatus(c *Client) (*types.StatusResponse, error) {
 // pkg/cluster/gitops_offline_test.go checks that nothing it reaches sends a
 // request to another host than the API server.
 func GetStatusGitOps(c *Client) (*types.StatusResponse, error) {
-	return getStatus(c, statusRegistryReads{})
+	return getStatus(c, statusRegistryReads{subscriptions: rhoai.SubscriptionByInstallName})
 }
 
 // gitOpsNightlyStatus is the installed nightly build without Quay: the
@@ -113,7 +118,7 @@ func getStatus(c *Client, reads statusRegistryReads) (*types.StatusResponse, err
 	// The Subscription names the installed CSV, so the CSV is read by name
 	// after it instead of listing every CSV in the namespace.
 	run(func() {
-		sub, err := rhoai.ReadSubscription(c)
+		sub, err := rhoai.ReadSubscriptionWith(c, reads.subscriptions)
 		if err != nil {
 			addErr(fmt.Sprintf("subscription: %v", err))
 			addErr(fmt.Sprintf("csv: %v", err))
@@ -392,7 +397,7 @@ func getClusterVersion(c *Client) (string, error) {
 func gitOpsManagers(c *Client, status *types.StatusResponse, sub, catalogSrc, dsc *kube.ObjectMeta) {
 	argoCD := argo.NewCheck(c)
 	if sub != nil {
-		t := argoCD.Object(sub.Annotations, sub.Labels, argo.SubscriptionObject)
+		t := argoCD.Object(sub.Annotations, sub.Labels, argo.SubscriptionObject(sub.Name))
 		status.Subscription.ManagedBy, status.Subscription.ArgoCD = t.ManagedBy(), t.Info()
 	}
 	if catalogSrc != nil {
@@ -419,7 +424,7 @@ func getConsoleURL(c *Client) string {
 }
 
 // getInstallPlan lists InstallPlans in SubNS and returns the latest one
-// whose clusterServiceVersionNames include "rhods-operator".
+// whose clusterServiceVersionNames include "rhods-operator" (rhoai.Package).
 func getInstallPlan(c *Client) (*types.InstallPlanInfo, error) {
 	path := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "installplans", rhoai.SubNS, "")
 	var result struct {
@@ -454,7 +459,7 @@ func getInstallPlan(c *Client) (*types.InstallPlanInfo, error) {
 	for _, item := range result.Items {
 		isRhods := false
 		for _, name := range item.Spec.ClusterServiceVersionNames {
-			if strings.Contains(name, "rhods-operator") {
+			if strings.Contains(name, rhoai.Package) {
 				isRhods = true
 				break
 			}

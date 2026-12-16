@@ -92,14 +92,15 @@ func LoadSubscriptionSnapshot(c *kube.Client) (*SubscriptionSnapshot, error) {
 	return &snap, nil
 }
 
-// LiveSubscription records the current Subscription after a
-// successful operation, on its own short context (the operation's may have
-// ended; see postOperationContext). Errors are only logged.
-func LiveSubscription(c *kube.Client) {
+// LiveSubscription records the Subscription at path (the one the operation
+// wrote) after a successful operation, on its own short context (the
+// operation's may have ended; see postOperationContext). Errors are only
+// logged.
+func LiveSubscription(c *kube.Client, path string) {
 	ctx, cancel := PostOperationContext(c, subscriptionRecordTimeout)
 	defer cancel()
 	c = c.WithContext(ctx)
-	body, _, err := c.Get(rhoai.SubscriptionPath())
+	body, _, err := c.Get(path)
 	if err != nil {
 		slog.Warn("could not read the operator Subscription to record it", "error", err)
 		return

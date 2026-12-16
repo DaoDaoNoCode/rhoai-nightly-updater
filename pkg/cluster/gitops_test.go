@@ -42,7 +42,7 @@ func gitOpsFake(t *testing.T) *fakeOLM {
 		"channel": gitOpsChannel,
 		"config":  map[string]any{"env": []any{map[string]any{"name": "DISABLE_DSC_CONFIG", "value": "true"}}},
 	})
-	subAnn := trackingID("Subscription", rhoai.SubNS, rhoai.SubName)
+	subAnn := trackingID("Subscription", rhoai.SubNS, rhoai.InstallSubName)
 	subAnn[argo.LastAppliedAnnotation] = `{"kind":"Subscription","spec":{"channel":"beta"}}`
 	f.sub["metadata"].(map[string]any)["annotations"] = subAnn
 	f.sub["metadata"].(map[string]any)["labels"] = map[string]any{"helm.sh/chart": "rhai-on-openshift-chart-3.4.0", "app.kubernetes.io/managed-by": "Helm"}
@@ -70,7 +70,7 @@ func indexOf(list []string, want string) int {
 
 func TestArgoApplication(t *testing.T) {
 	sub := func(id string) string {
-		return argo.TrackingApplication(map[string]string{argo.TrackingAnnotation: id}, "operators.coreos.com", "Subscription", rhoai.SubNS, rhoai.SubName)
+		return argo.TrackingApplication(map[string]string{argo.TrackingAnnotation: id}, "operators.coreos.com", "Subscription", rhoai.SubNS, rhoai.InstallSubName)
 	}
 	for id, want := range map[string]string{
 		"rhai-on-openshift:operators.coreos.com/Subscription:redhat-ods-operator/rhods-operator": "rhai-on-openshift",
@@ -91,7 +91,7 @@ func TestArgoApplication(t *testing.T) {
 			t.Errorf("argoApplication(%q) = %q, want %q", id, got, want)
 		}
 	}
-	if got := argo.TrackingApplication(map[string]string{"app.kubernetes.io/instance": "rhai-on-openshift"}, "operators.coreos.com", "Subscription", rhoai.SubNS, rhoai.SubName); got != "" {
+	if got := argo.TrackingApplication(map[string]string{"app.kubernetes.io/instance": "rhai-on-openshift"}, "operators.coreos.com", "Subscription", rhoai.SubNS, rhoai.InstallSubName); got != "" {
 		t.Errorf("the instance label is not a tracking annotation, got %q", got)
 	}
 	// A cluster-scoped object carries the application's destination
@@ -170,7 +170,7 @@ func TestUpdateUnderGitOps_InstallsWhatTheCatalogServes(t *testing.T) {
 	}
 
 	csPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "catalogsources", rhoai.CatalogNS, rhoai.CatalogName)
-	subPath := rhoai.SubscriptionPath()
+	subPath := rhoai.InstallSubscriptionPath()
 	var writes []string
 	for _, w := range f.writes() {
 		if !strings.Contains(w, "-verify-") { // the verification catalog
@@ -518,7 +518,7 @@ func TestUpdateUnderGitOps_StartingCSVChangesMeanwhile(t *testing.T) {
 func TestUpdateUnderGitOps_CatalogOnlyManaged(t *testing.T) {
 	f := gitOpsFake(t)
 	delete(f.sub["metadata"].(map[string]any), "annotations")
-	f.argo = argoManagingAllBut(argo.SubscriptionObject)
+	f.argo = argoManagingAllBut(argo.SubscriptionObject(rhoai.InstallSubName))
 	f.sub["spec"].(map[string]any)["channel"] = "fast"
 	f.sub["spec"].(map[string]any)["startingCSV"] = "rhods-operator.3.5.0"
 	result, err := operator.UpdateStream(f.client(context.Background()), gitOpsImage, func(UpdateStepEvent) {})
@@ -631,7 +631,7 @@ func TestOperatorOperationsRefusedUnderGitOps(t *testing.T) {
 	t.Run("only the catalog managed", func(t *testing.T) {
 		f := gitOpsFake(t)
 		delete(f.sub["metadata"].(map[string]any), "annotations")
-		f.argo = argoManagingAllBut(argo.SubscriptionObject)
+		f.argo = argoManagingAllBut(argo.SubscriptionObject(rhoai.InstallSubName))
 		r, _ := ReinstallStreamWithOptions(f.client(context.Background()), "stable", "", "", OperationOptions{}, func(UpdateStepEvent) {})
 		if r.ErrorCode != kube.ErrorCodeGitOpsManaged || !strings.Contains(r.Message, "CatalogSource "+rhoai.CatalogName) {
 			t.Fatalf("result=%+v", r)
@@ -747,7 +747,7 @@ func TestDSCChangesRefusedUnderGitOps(t *testing.T) {
 // and sets who manages them (gitOpsManagers).
 func statusManagersOf(t *testing.T, c *Client) *types.StatusResponse {
 	t.Helper()
-	sub, err := rhoai.ReadSubscription(c)
+	sub, err := rhoai.FindSubscription(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -787,13 +787,13 @@ func TestStatusReportsArgoCDApplications(t *testing.T) {
 	if s := statusManagersOf(t, c); s.CatalogSource.ManagedBy != testArgoApp || s.CatalogSource.ArgoCD == nil || *s.CatalogSource.ArgoCD != want {
 		t.Fatalf("unmarked catalog the Application lists: %+v %+v", s.CatalogSource, s.CatalogSource.ArgoCD)
 	}
-	f.argo.setApps(argoApplicationListing("openshift-gitops", argo.SubscriptionObject))
+	f.argo.setApps(argoApplicationListing("openshift-gitops", argo.SubscriptionObject(rhoai.InstallSubName)))
 	if s := statusManagersOf(t, c); s.CatalogSource.ManagedBy != "" || s.CatalogSource.ArgoCD != nil {
 		t.Fatalf("unmarked catalog no Application lists: %+v", s.CatalogSource)
 	}
 	// Readers outside the status do not claim a manager from the
 	// annotation alone.
-	if sub, _ := rhoai.ReadSubscription(c); sub.Info.ManagedBy != "" {
+	if sub, _ := rhoai.FindSubscription(c); sub.Info.ManagedBy != "" {
 		t.Fatalf("readSubscription set managedBy %q", sub.Info.ManagedBy)
 	}
 }

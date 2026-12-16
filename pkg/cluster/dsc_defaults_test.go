@@ -99,7 +99,7 @@ func TestDefaultDSCFollowsUnnumberedEAAndRefOverride(t *testing.T) {
 func TestDefaultDSCUsesInstalledCSVAndBranchCache(t *testing.T) {
 	var fetched []string
 	mockDSCSamples(t, func(r *http.Request) (int, string) { fetched = append(fetched, r.URL.Path); return 200, testDSCSample })
-	subPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.SubName)
+	subPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, rhoai.InstallSubName)
 	csvPath := rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "clusterserviceversions", rhoai.SubNS, "installed")
 	responses := map[string]mockResponse{
 		subPath: {body: `{"status":{"installedCSV":"installed"}}`},

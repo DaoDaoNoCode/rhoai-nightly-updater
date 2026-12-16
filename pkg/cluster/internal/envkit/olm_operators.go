@@ -122,7 +122,7 @@ func parseSubscription(raw []byte) (*OLMSubscription, error) {
 func withArgoManager(c *kube.Client, sub *OLMSubscription) *OLMSubscription {
 	if sub != nil {
 		sub.ArgoApp = argo.NewCheck(c).Object(sub.Metadata.Annotations, sub.Metadata.Labels,
-			argo.Object{Group: argo.SubscriptionObject.Group, Kind: "Subscription", Namespace: sub.Metadata.Namespace, Name: sub.Metadata.Name}).ManagedBy()
+			argo.Object{Group: argo.SubscriptionGroup, Kind: "Subscription", Namespace: sub.Metadata.Namespace, Name: sub.Metadata.Name}).ManagedBy()
 	}
 	return sub
 }

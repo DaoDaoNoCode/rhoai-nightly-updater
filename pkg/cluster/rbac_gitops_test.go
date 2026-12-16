@@ -649,13 +649,13 @@ func TestGitOpsAdmissionPolicyMatchesTheCode(t *testing.T) {
 	}
 	all := strings.Join(exprs, "\n") + fmt.Sprint(spec["variables"])
 	for _, want := range []string{
-		"request.name == '" + rhoai.SubName + "'",
-		"object.spec.name == '" + rhoai.SubName + "'",
+		"request.name == '" + rhoai.InstallSubName + "'",
+		"object.spec.name == '" + rhoai.InstallSubName + "'",
 		"object.spec.source == '" + rhoai.CatalogName + "'",
 		"object.spec.sourceNamespace == '${MARKETPLACE_NAMESPACE}'",
 		"request.namespace == '${OPERATOR_NAMESPACE}'",
 		"'${SUBSCRIPTION_ENV_ALLOWLIST}'.split(',')",
-		"startsWith('" + rhoai.SubName + ".')",
+		"startsWith('" + rhoai.InstallSubName + ".')",
 		"request.resource.resource != 'operatorgroups'",
 		"request.resource.resource != 'catalogsources'",
 	} {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
@@ -14,9 +15,18 @@ import (
 const (
 	CatalogName = "rhoai-catalog-dev"
 	CatalogNS   = "openshift-marketplace"
-	SubName     = "rhods-operator"
-	SubNS       = "redhat-ods-operator"
-	IDMSSource  = "registry.redhat.io/rhoai"
+	// Package is RHOAI's OLM package: the spec.name of its Subscription,
+	// the prefix of its CSVs (rhods-operator.<version>), the name of its
+	// PackageManifest and of its operator's Deployment.
+	Package = "rhods-operator"
+	// InstallSubName is the name a fresh install gives the Subscription,
+	// and the only one the gitops profile reads and writes (its RBAC and
+	// admission policy name it: deploy/rbac-gitops.yaml). A Subscription
+	// that exists is found by its package (FindSubscription) and keeps its
+	// name, whatever it is (Jenkins / ods-ci installs use another one).
+	InstallSubName = "rhods-operator"
+	SubNS          = "redhat-ods-operator"
+	IDMSSource     = "registry.redhat.io/rhoai"
 )
 
 // DSCState values reported by GetComponents.
@@ -47,8 +57,94 @@ const (
 	ServicesAPIGroup  = "services.platform.opendatahub.io"
 )
 
-func ReadSubscription(c *kube.Client) (SubscriptionDetails, error) {
-	path := NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", SubNS, SubName)
+// SubscriptionFinder returns RHOAI's Subscriptions in SubNS, each as the
+// API server answered it: SubscriptionsByPackage in the full profile,
+// SubscriptionByInstallName in the gitops profile.
+type SubscriptionFinder func(c *kube.Client) ([]json.RawMessage, error)
+
+// SubscriptionsByPackage lists the Subscriptions of SubNS and returns those
+// of RHOAI's package, whatever their names. A Subscription's spec.name is
+// the package it installs (operator-framework/api
+// pkg/operators/v1alpha1/subscription_types.go, SubscriptionSpec: Package
+// string `json:"name"`), required by the CRD
+// (crds/operators.coreos.com_subscriptions.yaml), and OLM's resolver finds a
+// Subscription's bundles by that package in its source
+// (operator-lifecycle-manager pkg/controller/registry/resolver/resolver.go,
+// getSubscriptionVariables: cache.PkgPredicate(sub.Spec.Package)). So
+// spec.name alone tells RHOAI's Subscriptions; no other field is guessed
+// from. The full profile's ServiceAccount may list Subscriptions but get
+// only rhods-operator by name (deploy/template.yaml).
+func SubscriptionsByPackage(c *kube.Client) ([]json.RawMessage, error) {
+	var list struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	found, err := c.GetIntoOptional(NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", SubNS, ""), &list)
+	if err != nil || !found {
+		return nil, err
+	}
+	var out []json.RawMessage
+	for _, raw := range list.Items {
+		var sub struct {
+			Spec struct {
+				Name string `json:"name"`
+			} `json:"spec"`
+		}
+		if err := json.Unmarshal(raw, &sub); err != nil {
+			return nil, fmt.Errorf("parse the Subscription list: %w", err)
+		}
+		if sub.Spec.Name == Package {
+			out = append(out, raw)
+		}
+	}
+	return out, nil
+}
+
+// SubscriptionByInstallName reads Subscription InstallSubName: the gitops
+// profile's ServiceAccount may get that one only, and list none. A
+// Subscription of RHOAI's package under another name is not seen; the
+// profile's Update refuses one through its InstallPlans
+// (operator.ForeignSubscriptionRefusal).
+func SubscriptionByInstallName(c *kube.Client) ([]json.RawMessage, error) {
+	body, found, err := c.GetOptional(InstallSubscriptionPath())
+	if err != nil || !found {
+		return nil, err
+	}
+	return []json.RawMessage{body}, nil
+}
+
+// FindSubscription is RHOAI's Subscription found by its package
+// (SubscriptionsByPackage).
+func FindSubscription(c *kube.Client) (SubscriptionDetails, error) {
+	return ReadSubscriptionWith(c, SubscriptionsByPackage)
+}
+
+// ReadSubscriptionWith reads RHOAI's Subscription from what find returns:
+// none is "Not Installed"; two or more are named in Info.Conflicting, and
+// none of them is reported as the Subscription (Found false).
+func ReadSubscriptionWith(c *kube.Client, find SubscriptionFinder) (SubscriptionDetails, error) {
+	raws, err := find(c)
+	if err != nil {
+		if kube.IsDecodeError(err) {
+			return SubscriptionDetails{}, fmt.Errorf("unmarshal: %w", err)
+		}
+		return SubscriptionDetails{}, fmt.Errorf("request failed: %w", err)
+	}
+	switch len(raws) {
+	case 0:
+		return SubscriptionDetails{Info: types.SubscriptionInfo{State: "Not Installed", Namespace: SubNS}}, nil
+	case 1:
+	default:
+		names := make([]string, 0, len(raws))
+		for _, raw := range raws {
+			meta, err := kube.ParseObjectMeta(raw)
+			if err != nil {
+				return SubscriptionDetails{}, fmt.Errorf("unmarshal: %w", err)
+			}
+			names = append(names, meta.Name)
+		}
+		slices.Sort(names)
+		return SubscriptionDetails{Info: types.SubscriptionInfo{State: "Unknown", Namespace: SubNS, Conflicting: names}}, nil
+	}
 	var sub struct {
 		Metadata kube.ObjectMeta `json:"metadata"`
 		Spec     struct {
@@ -56,37 +152,37 @@ func ReadSubscription(c *kube.Client) (SubscriptionDetails, error) {
 			Channel string `json:"channel"`
 		} `json:"spec"`
 		Status *struct {
-			State        *string `json:"state"`
-			InstalledCSV string  `json:"installedCSV"`
+			State          *string `json:"state"`
+			InstalledCSV   string  `json:"installedCSV"`
+			InstallPlanRef *struct {
+				Name string `json:"name"`
+			} `json:"installPlanRef"`
 		} `json:"status"`
 	}
-	exists, err := c.GetIntoOptional(path, &sub)
-	if err != nil {
-		if kube.IsDecodeError(err) {
-			return SubscriptionDetails{}, fmt.Errorf("unmarshal: %w", err)
-		}
-		return SubscriptionDetails{}, fmt.Errorf("request failed: %w", err)
-	}
-	if !exists {
-		return SubscriptionDetails{Info: types.SubscriptionInfo{State: "Not Installed", Namespace: SubNS}}, nil
+	if err := json.Unmarshal(raws[0], &sub); err != nil {
+		return SubscriptionDetails{}, fmt.Errorf("unmarshal: %w", err)
 	}
 	state := "Unknown"
-	installed := ""
+	installed, plan := "", ""
 	if sub.Status != nil {
 		if sub.Status.State != nil {
 			state = *sub.Status.State
 		}
 		installed = sub.Status.InstalledCSV
+		if sub.Status.InstallPlanRef != nil {
+			plan = sub.Status.InstallPlanRef.Name
+		}
 	}
 	return SubscriptionDetails{
 		Info: types.SubscriptionInfo{
 			Namespace: SubNS,
-			Name:      SubName,
+			Name:      sub.Metadata.Name,
 			Source:    sub.Spec.Source,
 			Channel:   sub.Spec.Channel,
 			State:     state,
 		},
 		InstalledCSV: installed,
+		InstallPlan:  plan,
 		Found:        true,
 		Meta:         sub.Metadata,
 	}, nil
@@ -97,12 +193,44 @@ func ReadSubscription(c *kube.Client) (SubscriptionDetails, error) {
 type SubscriptionDetails struct {
 	Info         types.SubscriptionInfo
 	InstalledCSV string
-	Found        bool
-	Meta         kube.ObjectMeta
+	// InstallPlan is the InstallPlan the Subscription references
+	// (status.installPlanRef), "" for none.
+	InstallPlan string
+	Found       bool
+	Meta        kube.ObjectMeta
 }
 
+// Problem is why an operation may not change RHOAI's Subscription: two or
+// more of its package in SubNS. OLM installs at most one operator of a
+// package in a namespace (operator-lifecycle-manager
+// pkg/controller/registry/resolver/resolver.go addInvariants, "no two
+// operators may provide the same GVK or Package in a namespace";
+// variable_types.go NewSinglePackageInstanceVariable, "there can be only
+// one operator from package"), so it cannot satisfy both Subscriptions and
+// reports ResolutionFailed (ConstraintsNotSatisfiable); and the tool cannot
+// tell which one to change. "" when there is one or none.
+func (d SubscriptionDetails) Problem() string {
+	if len(d.Info.Conflicting) < 2 {
+		return ""
+	}
+	return fmt.Sprintf("Subscriptions %s in %s install the same package, %s. OLM installs only one operator of a package in a namespace, so it cannot resolve both, and the tool cannot tell which one to change. "+
+		"Nothing was changed. Delete the one you do not use (oc delete subscription <name> -n %s), then try again.",
+		kube.JoinTitles(d.Info.Conflicting), SubNS, Package, SubNS)
+}
+
+// NameToChange is the name of the Subscription an operation deletes and
+// creates again: the one found, else (none) InstallSubName, the name a
+// fresh install gives it.
+func (d SubscriptionDetails) NameToChange() string {
+	if d.Found && d.Info.Name != "" {
+		return d.Info.Name
+	}
+	return InstallSubName
+}
+
+// GetSubscription is FindSubscription's Info.
 func GetSubscription(c *kube.Client) (types.SubscriptionInfo, error) {
-	sub, err := ReadSubscription(c)
+	sub, err := FindSubscription(c)
 	return sub.Info, err
 }
 
@@ -120,10 +248,15 @@ type csvSummary struct {
 	} `json:"status"`
 }
 
+// GetCSV returns the RHOAI CSV. It prefers the installed CSV of Subscription
+// InstallSubName when multiple versions coexist during OLM reconciliation
+// (list order is not installation identity): both profiles' ServiceAccount
+// may get that one by name, and GetCSV runs in both. On a cluster whose
+// Subscription has another name (FindSubscription), the CSV is found from
+// the list; an operation reads the installed CSV of the Subscription it
+// found (CSVForInstalledName).
 func GetCSV(c *kube.Client) (types.CSVInfo, error) {
-	// Prefer the Subscription's installed CSV when multiple versions coexist
-	// during OLM reconciliation. List order is not installation identity.
-	sub, err := ReadSubscription(c)
+	sub, err := ReadSubscriptionWith(c, SubscriptionByInstallName)
 	if err != nil {
 		return types.CSVInfo{}, err
 	}
@@ -165,7 +298,7 @@ func CSVForInstalledName(c *kube.Client, installedName string) (types.CSVInfo, e
 	}
 
 	// Primary: match by displayName (most specific)
-	// Fallback: match by name prefix "rhods-operator." (resilient to branding changes)
+	// Fallback: match by name prefix "rhods-operator." (Package; resilient to branding changes)
 	var fallback *types.CSVInfo
 	for _, item := range items {
 		info := item.info()
@@ -174,7 +307,7 @@ func CSVForInstalledName(c *kube.Client, installedName string) (types.CSVInfo, e
 			if name == installedName {
 				return info, nil
 			}
-			if fallback == nil && (displayName == "Red Hat OpenShift AI" || strings.HasPrefix(name, "rhods-operator.")) {
+			if fallback == nil && (displayName == "Red Hat OpenShift AI" || strings.HasPrefix(name, Package+".")) {
 				fallback = &info
 			}
 			continue
@@ -182,7 +315,7 @@ func CSVForInstalledName(c *kube.Client, installedName string) (types.CSVInfo, e
 		if displayName == "Red Hat OpenShift AI" {
 			return info, nil
 		}
-		if fallback == nil && strings.HasPrefix(name, "rhods-operator.") {
+		if fallback == nil && strings.HasPrefix(name, Package+".") {
 			fallback = &info
 		}
 	}
@@ -504,8 +637,9 @@ func (s csvSummary) info() types.CSVInfo {
 	return types.CSVInfo{Name: s.Metadata.Name, Version: s.Spec.Version, Phase: phase}
 }
 
-func SubscriptionPath() string {
-	return NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", SubNS, SubName)
+// InstallSubscriptionPath is the path of Subscription InstallSubName.
+func InstallSubscriptionPath() string {
+	return NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", SubNS, InstallSubName)
 }
 
 // RouteHost returns a route's host, or "" when it cannot be read.

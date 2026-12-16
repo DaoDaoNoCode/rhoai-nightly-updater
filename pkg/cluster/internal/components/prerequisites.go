@@ -983,7 +983,11 @@ func PrerequisiteProblem(c *kube.Client, d *Dependency) report.Problem {
 			first.Notes = append(first.Notes, fmt.Sprintf("The Command has two blocks: each stops at its first failing command, and the %s block runs only when the first one succeeded.", name))
 		}
 		plan.Notes = append(first.Notes, plan.Notes...)
-		if g, err := argo.ReadOperatorGitOps(c); err == nil && g.Active() {
+		// Both profiles' Diagnostics reach this hint, and the gitops
+		// profile's ServiceAccount may read the Subscription by its name
+		// only: one of another name (rhoai.FindSubscription) counts here
+		// only through the catalog Argo CD or ACM manages.
+		if g, err := readOperatorGitOpsByName(c); err == nil && g.Active() {
 			if app := kube.NonEmpty(g.SubscriptionApp, g.CatalogApp); app != "" {
 				fixes = append(fixes, fmt.Sprintf("Argo CD application %q manages RHOAI here: add %s to Git (with the odh-gitops chart, enable it under dependencies in the values) rather than applying the objects below by hand, which Argo CD would not know about; they are listed for reference.", app, name))
 			} else {
@@ -1241,4 +1245,24 @@ func reuseOperatorGroup(p CatalogPackage, ns string, ogs []OperatorGroup) (strin
 			ns, og.Metadata.Name, mode, kube.NonEmpty(strings.Join(og.Spec.TargetNamespaces, ", "), "all"), kube.NonEmpty(p.CurrentCSV, p.Name), strings.Join(p.InstallModes, ", "))
 	}
 	return fmt.Sprintf("%s already has OperatorGroup %s (install mode %s, which the CSV supports), so none is created: a namespace may have only one.", ns, og.Metadata.Name, mode), nil
+}
+
+// ReadOperatorGitOps is argo.ReadOperatorGitOps for RHOAI's Subscription
+// found by its package (rhoai.FindSubscription), in the full profile.
+func ReadOperatorGitOps(c *kube.Client) (argo.OperatorGitOps, error) {
+	sub, err := rhoai.FindSubscription(c)
+	if err != nil {
+		return argo.OperatorGitOps{}, err
+	}
+	return argo.ReadOperatorGitOps(c, sub)
+}
+
+// readOperatorGitOpsByName is argo.ReadOperatorGitOps for Subscription
+// rhoai.InstallSubName, which both profiles may read.
+func readOperatorGitOpsByName(c *kube.Client) (argo.OperatorGitOps, error) {
+	sub, err := rhoai.ReadSubscriptionWith(c, rhoai.SubscriptionByInstallName)
+	if err != nil {
+		return argo.OperatorGitOps{}, err
+	}
+	return argo.ReadOperatorGitOps(c, sub)
 }

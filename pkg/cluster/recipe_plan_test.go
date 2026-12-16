@@ -8,6 +8,7 @@ import (
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/argo"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/recipe"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/types"
 )
 
@@ -151,7 +152,7 @@ const tRecipeAllFeatures = `{"rhoai":{"build":{"image":"` + tRecipeFBC + `"}},"d
 func TestRecipePlan_ArgoCDRefusesTheFeaturesDoNot(t *testing.T) {
 	f, c := projectFake(t)
 	installedRHOAI(f)
-	f.argo = argoManagingAll(argo.SubscriptionObject)
+	f.argo = argoManagingAll(argo.SubscriptionObject(rhoai.InstallSubName))
 	// The prerequisites step is checked now (RHOAI and its
 	// DataScienceCluster are there): Models' needs cert-manager from the
 	// catalog.

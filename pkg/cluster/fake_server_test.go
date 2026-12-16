@@ -2,7 +2,9 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,8 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
 )
 
 // The shared fake API servers (newResourceFake, newFakeAPI, newMockClient,
@@ -52,7 +56,7 @@ var fakeNet = struct {
 
 func startFakeServer(h http.Handler, scheme string) *httptest.Server {
 	reqs := &fakeHandling{state: map[string]*fakeHandled{}}
-	h = reqs.handler(h)
+	h = reqs.handler(subscriptionListFromNamed(h))
 	if os.Getenv("CLUSTER_FAKES_LOOPBACK") == "1" {
 		var srv *httptest.Server
 		if scheme == "https" {
@@ -258,3 +262,121 @@ type fakeAddr string
 
 func (fakeAddr) Network() string  { return "tcp" }
 func (a fakeAddr) String() string { return string(a) }
+
+// subscriptionListFromNamed makes a fake that serves Subscription
+// rhods-operator by name serve it in the list of its namespace too, as the
+// API server does: the full profile finds RHOAI's Subscription by its
+// package from that list (rhoai.SubscriptionsByPackage), and most fakes were
+// written for the read by name. The list the fake answers itself is kept
+// (an error stays the error) and gets the named object when it lacks it:
+// fakes answer an unknown list with 404, an empty list or a generic object.
+func subscriptionListFromNamed(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != rhoaiSubscriptionList {
+			h.ServeHTTP(w, r)
+			return
+		}
+		list := httptest.NewRecorder()
+		h.ServeHTTP(list, r)
+		if list.Code != http.StatusOK && list.Code != http.StatusNotFound {
+			copyRecorded(w, list)
+			return
+		}
+		var items []any
+		var answered struct {
+			Items []any `json:"items"`
+		}
+		if list.Code == http.StatusOK && json.Unmarshal(list.Body.Bytes(), &answered) == nil {
+			items = answered.Items
+		}
+		for _, it := range items {
+			m, _ := it.(map[string]any)
+			if meta, _ := m["metadata"].(map[string]any); meta["name"] != rhoai.InstallSubName {
+				continue
+			}
+			// The fake's own item, with the spec.name every Subscription has.
+			_, body := subscriptionListOf(http.StatusOK, jsonText(m))
+			var one struct {
+				Items []any `json:"items"`
+			}
+			_ = json.Unmarshal([]byte(body), &one)
+			maps.Copy(m, one.Items[0].(map[string]any))
+			out, _ := json.Marshal(map[string]any{"items": items})
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(out)
+			return
+		}
+		named := r.Clone(r.Context())
+		named.URL.Path = rhoai.InstallSubscriptionPath()
+		one := httptest.NewRecorder()
+		h.ServeHTTP(one, named)
+		status, body := subscriptionListOf(one.Code, one.Body.String())
+		if status == http.StatusOK {
+			var got struct {
+				Items []any `json:"items"`
+			}
+			_ = json.Unmarshal([]byte(body), &got)
+			out, _ := json.Marshal(map[string]any{"items": append(items, got.Items...)})
+			body = string(out)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	})
+}
+
+func jsonText(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func copyRecorded(w http.ResponseWriter, rec *httptest.ResponseRecorder) {
+	for k, v := range rec.Header() {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(rec.Code)
+	_, _ = w.Write(rec.Body.Bytes())
+}
+
+// rhoaiSubscriptionList is the list of the Subscriptions in RHOAI's
+// namespace, which the full profile reads to find RHOAI's Subscription by
+// its package (rhoai.SubscriptionsByPackage).
+var rhoaiSubscriptionList = rhoai.NamespacedPath("operators.coreos.com/v1alpha1", "subscriptions", rhoai.SubNS, "")
+
+// subscriptionListOf turns the answer to a GET of Subscription rhods-operator
+// into the answer to the list of its namespace, as the API server would give
+// it: an error stays the error, an object becomes the list's only item. Fakes
+// written for the read by name often leave out metadata.name and spec.name,
+// which every Subscription has (the CRD requires spec.name); the item gets
+// them.
+func subscriptionListOf(status int, body string) (int, string) {
+	if status != http.StatusOK {
+		if status == http.StatusNotFound {
+			return http.StatusOK, `{"items":[]}`
+		}
+		return status, body
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(body), &obj); err != nil || obj == nil {
+		return status, body
+	}
+	meta, _ := obj["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		obj["metadata"] = meta
+	}
+	if meta["name"] == nil {
+		meta["name"] = rhoai.InstallSubName
+	}
+	spec, _ := obj["spec"].(map[string]any)
+	if spec == nil {
+		spec = map[string]any{}
+		obj["spec"] = spec
+	}
+	if spec["name"] == nil {
+		spec["name"] = rhoai.Package
+	}
+	out, _ := json.Marshal(map[string]any{"items": []any{obj}})
+	return http.StatusOK, string(out)
+}

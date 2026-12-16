@@ -87,10 +87,16 @@ type Object struct {
 	ClusterScoped                bool
 }
 
-var (
-	SubscriptionObject = Object{Group: "operators.coreos.com", Kind: "Subscription", Namespace: rhoai.SubNS, Name: rhoai.SubName}
-	CatalogObject      = Object{Group: "operators.coreos.com", Kind: "CatalogSource", Namespace: rhoai.CatalogNS, Name: rhoai.CatalogName}
-)
+// SubscriptionGroup is the API group of OLM's Subscriptions.
+const SubscriptionGroup = "operators.coreos.com"
+
+var CatalogObject = Object{Group: "operators.coreos.com", Kind: "CatalogSource", Namespace: rhoai.CatalogNS, Name: rhoai.CatalogName}
+
+// SubscriptionObject is RHOAI's Subscription named name (found by its
+// package: rhoai.FindSubscription).
+func SubscriptionObject(name string) Object {
+	return Object{Group: SubscriptionGroup, Kind: "Subscription", Namespace: rhoai.SubNS, Name: name}
+}
 
 func DSCObject(name string) Object {
 	return Object{Group: rhoai.DSCGroup, Kind: "DataScienceCluster", Name: name, ClusterScoped: true}

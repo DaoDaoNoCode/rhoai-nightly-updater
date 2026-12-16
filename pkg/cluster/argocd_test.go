@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/argo"
+	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/components"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/kube"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/operator"
 	"github.com/juntwang/rhoai-nightly-updater/pkg/cluster/internal/rhoai"
@@ -22,7 +23,7 @@ func argoClient(t *testing.T, f *fakeArgoCD) *Client {
 
 // subTracked is the Subscription's annotations with a tracking id naming app.
 func subTracked(app string) map[string]string {
-	return map[string]string{argo.TrackingAnnotation: app + ":operators.coreos.com/Subscription:" + rhoai.SubNS + "/" + rhoai.SubName}
+	return map[string]string{argo.TrackingAnnotation: app + ":operators.coreos.com/Subscription:" + rhoai.SubNS + "/" + rhoai.InstallSubName}
 }
 
 // subLabelled is the Subscription's labels under label tracking (OpenShift
@@ -51,13 +52,13 @@ func TestArgoTrackingVerdicts(t *testing.T) {
 		sync        string
 	}{
 		"managed": {
-			argo:  argoManagingAll(argo.SubscriptionObject),
+			argo:  argoManagingAll(argo.SubscriptionObject(rhoai.InstallSubName)),
 			state: types.ArgoCDManaged, namespace: "openshift-gitops", sync: "Synced",
 		},
 		"managed by a second instance's application of the same name": {
 			argo: &fakeArgoCD{served: true, apps: []map[string]any{
 				compared("openshift-gitops", argo.CatalogObject),
-				compared("team-gitops", argo.SubscriptionObject),
+				compared("team-gitops", argo.SubscriptionObject(rhoai.InstallSubName)),
 			}},
 			state: types.ArgoCDManaged, namespace: "team-gitops", sync: "Synced",
 		},
@@ -123,12 +124,12 @@ func TestArgoTrackingVerdicts(t *testing.T) {
 		},
 		"application lists it in another namespace": {
 			argo: &fakeArgoCD{served: true, apps: []map[string]any{compared("openshift-gitops",
-				argo.Object{Group: "operators.coreos.com", Kind: "Subscription", Namespace: "other", Name: rhoai.SubName})}},
+				argo.Object{Group: "operators.coreos.com", Kind: "Subscription", Namespace: "other", Name: rhoai.InstallSubName})}},
 			state: types.ArgoCDStale, staleReason: types.ArgoCDNotAmongResources, namespace: "openshift-gitops",
 		},
 		"application lists another group's object of that kind and name": {
 			argo: &fakeArgoCD{served: true, apps: []map[string]any{compared("openshift-gitops",
-				argo.Object{Group: "example.com", Kind: "Subscription", Namespace: rhoai.SubNS, Name: rhoai.SubName})}},
+				argo.Object{Group: "example.com", Kind: "Subscription", Namespace: rhoai.SubNS, Name: rhoai.InstallSubName})}},
 			state: types.ArgoCDStale, staleReason: types.ArgoCDNotAmongResources, namespace: "openshift-gitops",
 		},
 		"application not compared yet": {
@@ -160,7 +161,7 @@ func TestArgoTrackingVerdicts(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := argo.NewCheck(argoClient(t, tc.argo)).Object(subTracked(testArgoApp), nil, argo.SubscriptionObject)
+			got := argo.NewCheck(argoClient(t, tc.argo)).Object(subTracked(testArgoApp), nil, argo.SubscriptionObject(rhoai.InstallSubName))
 			if got.App != testArgoApp || got.State != tc.state || got.StaleReason != tc.staleReason || got.Namespace != tc.namespace || got.Sync != tc.sync {
 				t.Fatalf("verdict = %+v", got)
 			}
@@ -200,11 +201,11 @@ func TestArgoTrackingLabelTracking(t *testing.T) {
 		reported  bool // info() is set
 	}{
 		"listed in an Application's status.resources, no annotation: managed": {
-			argo:  argoManagingAll(argo.SubscriptionObject),
+			argo:  argoManagingAll(argo.SubscriptionObject(rhoai.InstallSubName)),
 			state: types.ArgoCDManaged, app: testArgoApp, namespace: "openshift-gitops", reported: true,
 		},
 		"Application in another namespace, label <namespace>_<name>": {
-			argo:  &fakeArgoCD{served: true, apps: []map[string]any{argoApplicationListing("team-a", argo.SubscriptionObject)}},
+			argo:  &fakeArgoCD{served: true, apps: []map[string]any{argoApplicationListing("team-a", argo.SubscriptionObject(rhoai.InstallSubName))}},
 			state: types.ArgoCDManaged, app: testArgoApp, namespace: "team-a", reported: true,
 		},
 		"the named Application does not list it: left over": {
@@ -242,7 +243,7 @@ func TestArgoTrackingLabelTracking(t *testing.T) {
 			if strings.Contains(name, "<namespace>_<name>") {
 				label = "team-a_" + testArgoApp
 			}
-			got := argo.NewCheck(argoClient(t, tc.argo)).Object(nil, subLabelled(label), argo.SubscriptionObject)
+			got := argo.NewCheck(argoClient(t, tc.argo)).Object(nil, subLabelled(label), argo.SubscriptionObject(rhoai.InstallSubName))
 			wantApp := tc.app
 			if wantApp != "" {
 				wantApp = label
@@ -263,14 +264,14 @@ func TestArgoTrackingLabelTracking(t *testing.T) {
 // keeps it managed.
 func TestArgoTrackingUnmarkedObject(t *testing.T) {
 	t.Run("listed: managed, named by the Application", func(t *testing.T) {
-		got := argo.NewCheck(argoClient(t, argoManagingAll(argo.SubscriptionObject))).Object(nil, nil, argo.SubscriptionObject)
+		got := argo.NewCheck(argoClient(t, argoManagingAll(argo.SubscriptionObject(rhoai.InstallSubName)))).Object(nil, nil, argo.SubscriptionObject(rhoai.InstallSubName))
 		if got.State != types.ArgoCDManaged || got.ManagedBy() != testArgoApp || got.Namespace != "openshift-gitops" {
 			t.Fatalf("verdict = %+v", got)
 		}
 	})
 	t.Run("not listed: not managed, nothing reported", func(t *testing.T) {
 		f := &fakeArgoCD{served: true, acm: true, apps: []map[string]any{argoApplicationListing("openshift-gitops", argo.CatalogObject)}}
-		got := argo.NewCheck(argoClient(t, f)).Object(nil, nil, argo.SubscriptionObject)
+		got := argo.NewCheck(argoClient(t, f)).Object(nil, nil, argo.SubscriptionObject(rhoai.InstallSubName))
 		if got.ManagedBy() != "" || got.Info() != nil {
 			t.Fatalf("verdict = %+v", got)
 		}
@@ -283,7 +284,7 @@ func TestArgoTrackingUnmarkedObject(t *testing.T) {
 	})
 	t.Run("Argo CD not installed: only discovery is asked", func(t *testing.T) {
 		f := &fakeArgoCD{acm: true}
-		got := argo.NewCheck(argoClient(t, f)).Object(nil, nil, argo.SubscriptionObject)
+		got := argo.NewCheck(argoClient(t, f)).Object(nil, nil, argo.SubscriptionObject(rhoai.InstallSubName))
 		if got.ManagedBy() != "" || got.Info() != nil {
 			t.Fatalf("verdict = %+v", got)
 		}
@@ -296,7 +297,7 @@ func TestArgoTrackingUnmarkedObject(t *testing.T) {
 		"discovery fails":       {fail: map[string]int{argoDiscoveryPath: http.StatusInternalServerError}},
 	} {
 		t.Run(name+": not confirmed, application unknown", func(t *testing.T) {
-			got := argo.NewCheck(argoClient(t, f)).Object(nil, nil, argo.SubscriptionObject)
+			got := argo.NewCheck(argoClient(t, f)).Object(nil, nil, argo.SubscriptionObject(rhoai.InstallSubName))
 			if got.State != types.ArgoCDUnconfirmed || got.ManagedBy() != argo.UnknownApplication || got.Reason == "" {
 				t.Fatalf("verdict = %+v", got)
 			}
@@ -310,10 +311,10 @@ func TestArgoTrackingUnmarkedObject(t *testing.T) {
 // An Application that lists the object decides, even when the annotation
 // names another application (an earlier one, or a copy).
 func TestArgoTrackingListedByAnotherApplication(t *testing.T) {
-	other := argoApplicationListing("openshift-gitops", argo.SubscriptionObject)
+	other := argoApplicationListing("openshift-gitops", argo.SubscriptionObject(rhoai.InstallSubName))
 	other["metadata"].(map[string]any)["name"] = "rhoai-operator"
 	f := &fakeArgoCD{served: true, apps: []map[string]any{argoApplicationListing("openshift-gitops", argo.CatalogObject), other}}
-	got := argo.NewCheck(argoClient(t, f)).Object(subTracked(testArgoApp), nil, argo.SubscriptionObject)
+	got := argo.NewCheck(argoClient(t, f)).Object(subTracked(testArgoApp), nil, argo.SubscriptionObject(rhoai.InstallSubName))
 	if got.State != types.ArgoCDManaged || got.ManagedBy() != "rhoai-operator" || got.Namespace != "openshift-gitops" {
 		t.Fatalf("verdict = %+v", got)
 	}
@@ -325,7 +326,7 @@ func TestArgoTrackingListedByAnotherApplication(t *testing.T) {
 // (controller/state.go, isSelfReferencedObj), unless Git holds it.
 func TestArgoTrackingCopiedAnnotation(t *testing.T) {
 	listing := func(status string) *fakeArgoCD {
-		app := argoApplicationListing("openshift-gitops", argo.SubscriptionObject)
+		app := argoApplicationListing("openshift-gitops", argo.SubscriptionObject(rhoai.InstallSubName))
 		res := app["status"].(map[string]any)["resources"].([]any)[0].(map[string]any)
 		if status == "" {
 			delete(res, "status")
@@ -336,18 +337,18 @@ func TestArgoTrackingCopiedAnnotation(t *testing.T) {
 	}
 	for _, copied := range []string{
 		testArgoApp + ":operators.coreos.com/CatalogSource:" + rhoai.CatalogNS + "/" + rhoai.CatalogName,
-		testArgoApp + ":example.com/Subscription:" + rhoai.SubNS + "/" + rhoai.SubName,
+		testArgoApp + ":example.com/Subscription:" + rhoai.SubNS + "/" + rhoai.InstallSubName,
 	} {
 		ann := map[string]string{argo.TrackingAnnotation: copied}
-		if got := argo.NewCheck(argoClient(t, listing(""))).Object(ann, nil, argo.SubscriptionObject); got.ManagedBy() != "" || got.Info() != nil {
+		if got := argo.NewCheck(argoClient(t, listing(""))).Object(ann, nil, argo.SubscriptionObject(rhoai.InstallSubName)); got.ManagedBy() != "" || got.Info() != nil {
 			t.Errorf("%s, listed without status: %+v", copied, got)
 		}
-		if got := argo.NewCheck(argoClient(t, listing("OutOfSync"))).Object(ann, nil, argo.SubscriptionObject); got.State != types.ArgoCDManaged {
+		if got := argo.NewCheck(argoClient(t, listing("OutOfSync"))).Object(ann, nil, argo.SubscriptionObject(rhoai.InstallSubName)); got.State != types.ArgoCDManaged {
 			t.Errorf("%s, in Git (OutOfSync): %+v", copied, got)
 		}
 	}
 	// Without a copied annotation, an entry without a status still counts.
-	if got := argo.NewCheck(argoClient(t, listing(""))).Object(subTracked(testArgoApp), nil, argo.SubscriptionObject); got.State != types.ArgoCDManaged {
+	if got := argo.NewCheck(argoClient(t, listing(""))).Object(subTracked(testArgoApp), nil, argo.SubscriptionObject(rhoai.InstallSubName)); got.State != types.ArgoCDManaged {
 		t.Errorf("own annotation, listed without status: %+v", got)
 	}
 }
@@ -356,11 +357,11 @@ func TestArgoTrackingCopiedAnnotation(t *testing.T) {
 // "<namespace>_<name>", and only that namespace's Application matches it.
 func TestArgoTrackingNamespacedApplication(t *testing.T) {
 	f := &fakeArgoCD{served: true, apps: []map[string]any{
-		argoApplicationListing("team-a", argo.SubscriptionObject),
+		argoApplicationListing("team-a", argo.SubscriptionObject(rhoai.InstallSubName)),
 		// Same name in Argo CD's own namespace, not listing it.
 		argoApplicationListing("openshift-gitops"),
 	}}
-	got := argo.NewCheck(argoClient(t, f)).Object(subTracked("team-a_"+testArgoApp), nil, argo.SubscriptionObject)
+	got := argo.NewCheck(argoClient(t, f)).Object(subTracked("team-a_"+testArgoApp), nil, argo.SubscriptionObject(rhoai.InstallSubName))
 	if got.State != types.ArgoCDManaged || got.Namespace != "team-a" || got.ManagedBy() != "team-a_"+testArgoApp {
 		t.Fatalf("verdict = %+v", got)
 	}
@@ -371,7 +372,7 @@ func TestArgoTrackingNamespacedApplication(t *testing.T) {
 	// Gone from its namespace (another namespace's same-named application
 	// does not count).
 	f.setApps(argoApplicationListing("openshift-gitops"))
-	got = argo.NewCheck(argoClient(t, f)).Object(subTracked("team-a_"+testArgoApp), nil, argo.SubscriptionObject)
+	got = argo.NewCheck(argoClient(t, f)).Object(subTracked("team-a_"+testArgoApp), nil, argo.SubscriptionObject(rhoai.InstallSubName))
 	if got.State != types.ArgoCDStale || got.StaleReason != types.ArgoCDApplicationGone {
 		t.Fatalf("gone: %+v", got)
 	}
@@ -385,7 +386,7 @@ func TestArgoTrackingTruncatedLabel(t *testing.T) {
 	app := argoApplicationListing("openshift-gitops")
 	app["metadata"].(map[string]any)["name"] = long
 	app["status"].(map[string]any)["sync"] = map[string]any{"status": "Unknown"}
-	got := argo.NewCheck(argoClient(t, &fakeArgoCD{served: true, apps: []map[string]any{app}})).Object(nil, subLabelled(long[:63]), argo.SubscriptionObject)
+	got := argo.NewCheck(argoClient(t, &fakeArgoCD{served: true, apps: []map[string]any{app}})).Object(nil, subLabelled(long[:63]), argo.SubscriptionObject(rhoai.InstallSubName))
 	if got.State != types.ArgoCDUnconfirmed || got.Namespace != "openshift-gitops" {
 		t.Fatalf("verdict = %+v", got)
 	}
@@ -395,8 +396,8 @@ func TestArgoTrackingTruncatedLabel(t *testing.T) {
 // CD's list decides as for any other.
 func TestArgoTrackingInvalidApplicationName(t *testing.T) {
 	for _, app := range []string{"Upper", "a/b", "a%2Fb", "ns_Bad", "x_"} {
-		f := argoManagingAll(argo.SubscriptionObject)
-		got := argo.NewCheck(argoClient(t, f)).Object(subTracked(app), nil, argo.SubscriptionObject)
+		f := argoManagingAll(argo.SubscriptionObject(rhoai.InstallSubName))
+		got := argo.NewCheck(argoClient(t, f)).Object(subTracked(app), nil, argo.SubscriptionObject(rhoai.InstallSubName))
 		if got.State != types.ArgoCDManaged || got.ManagedBy() != testArgoApp {
 			t.Errorf("%q, listed: verdict = %+v", app, got)
 		}
@@ -406,7 +407,7 @@ func TestArgoTrackingInvalidApplicationName(t *testing.T) {
 			}
 		}
 		f = &fakeArgoCD{served: true}
-		if got := argo.NewCheck(argoClient(t, f)).Object(subTracked(app), nil, argo.SubscriptionObject); got.State != types.ArgoCDStale || got.StaleReason != types.ArgoCDApplicationGone {
+		if got := argo.NewCheck(argoClient(t, f)).Object(subTracked(app), nil, argo.SubscriptionObject(rhoai.InstallSubName)); got.State != types.ArgoCDStale || got.StaleReason != types.ArgoCDApplicationGone {
 			t.Errorf("%q, not listed: verdict = %+v", app, got)
 		}
 	}
@@ -443,7 +444,7 @@ func TestArgoTrackingReadsOncePerCheck(t *testing.T) {
 	dsc := map[string]string{argo.TrackingAnnotation: testArgoApp + ":datasciencecluster.opendatahub.io/DataScienceCluster:x/default-dsc"}
 	cat := map[string]string{argo.TrackingAnnotation: testArgoApp + ":operators.coreos.com/CatalogSource:" + rhoai.CatalogNS + "/" + rhoai.CatalogName}
 	for _, got := range []argo.Tracking{
-		argoCD.Object(subTracked(testArgoApp), nil, argo.SubscriptionObject),
+		argoCD.Object(subTracked(testArgoApp), nil, argo.SubscriptionObject(rhoai.InstallSubName)),
 		argoCD.Object(cat, nil, argo.CatalogObject),
 		argoCD.Object(dsc, nil, argo.DSCObject("default-dsc")),
 	} {
@@ -460,7 +461,7 @@ func TestArgoTrackingReadsOncePerCheck(t *testing.T) {
 	// Served: discovery and one list of every Application for all three.
 	f = argoManagingAll(argoGitOpsObjects...)
 	argoCD = argo.NewCheck(argoClient(t, f))
-	argoCD.Object(subTracked(testArgoApp), nil, argo.SubscriptionObject)
+	argoCD.Object(subTracked(testArgoApp), nil, argo.SubscriptionObject(rhoai.InstallSubName))
 	argoCD.Object(nil, nil, argo.CatalogObject)
 	argoCD.Object(dsc, nil, argo.DSCObject("default-dsc"))
 	if reqs := f.requested(); len(reqs) != 2 {
@@ -513,7 +514,7 @@ func TestOperatorOperationsWithLeftOverArgoCDTracking(t *testing.T) {
 	if r := redeploy(f.client(context.Background())); r.ErrorCode == kube.ErrorCodeGitOpsManaged {
 		t.Fatalf("refused for a left-over annotation: %+v", r)
 	}
-	g, err := argo.ReadOperatorGitOps(f.client(context.Background()))
+	g, err := components.ReadOperatorGitOps(f.client(context.Background()))
 	if err != nil || g.Active() || g.CatalogArgo.StaleReason != types.ArgoCDNotAmongResources {
 		t.Fatalf("gitOps = %+v, %v", g, err)
 	}

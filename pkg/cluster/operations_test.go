@@ -177,7 +177,7 @@ func TestRollback_AlreadyOnStable(t *testing.T) {
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1",
 		"kind":       "Subscription",
-		"metadata":   map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata":   map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec": map[string]any{
 			"source":  stableSource,
 			"channel": stableChannel,
@@ -188,7 +188,7 @@ func TestRollback_AlreadyOnStable(t *testing.T) {
 	}
 	subJSON, _ := json.Marshal(subResponse)
 
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	client, cleanup := newMockClient(map[string]mockResponse{
 		rhoai.NamespacedPath("packages.operators.coreos.com/v1", "packagemanifests", rhoai.CatalogNS, ""): stableCatalogMock(stableSource, stableChannel, "3.5.0"),
 		subPath: {
@@ -531,7 +531,7 @@ func wrapPkgManifestList(singleBody string) string {
 		status = map[string]any{}
 		obj["status"] = status
 	}
-	status["packageName"] = rhoai.SubName
+	status["packageName"] = rhoai.InstallSubName
 	status["catalogSource"] = rhoai.CatalogName
 	status["catalogSourceNamespace"] = rhoai.CatalogNS
 	wrapped := map[string]any{"items": []any{obj}}
@@ -788,7 +788,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	// Build Subscription response (points to nightly catalog, with installPlanRef for verify step)
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription",
-		"metadata": map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata": map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec":     map[string]any{"source": rhoai.CatalogName, "channel": "fast"},
 		"status": map[string]any{
 			"state":        "AtLatestKnown",
@@ -855,7 +855,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	pullSecretPath := "/api/v1/namespaces/kube-system/secrets/additional-pull-secret"
 	idmsPath := "/apis/config.openshift.io/v1/imagedigestmirrorsets"
 	csPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/catalogsources/%s", rhoai.CatalogNS, rhoai.CatalogName)
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	csvListPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions", rhoai.SubNS)
 	csvDeletePath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions/%s", rhoai.SubNS, "rhods-operator.v3.5.0")
 	dashDeployPath := "/apis/apps/v1/namespaces/redhat-ods-applications/deployments/rhods-dashboard"
@@ -876,7 +876,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 		dashDeployPath:         {body: string(dashDeployJSON)},
 		dashPodsPath:           {body: string(emptyPodList)},
 		pkgManifestPath:        {body: string(pkgManifestJSON)},
-		strings.TrimSuffix(pkgManifestPath, "/"+rhoai.SubName): {body: wrapPkgManifestList(string(pkgManifestJSON))},
+		strings.TrimSuffix(pkgManifestPath, "/"+rhoai.InstallSubName): {body: wrapPkgManifestList(string(pkgManifestJSON))},
 		appDeployListPath: {body: string(emptyDeployList)},
 		opDeployListPath:  {body: string(emptyDeployList)},
 		ogPath:            {body: string(ogJSON)},
@@ -897,7 +897,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 	// The catalog is created with a create-only POST after its delete.
 	csCollection := strings.TrimSuffix(csPath, "/"+rhoai.CatalogName)
 	// The Subscription is created with a create-only POST too.
-	subCollection := strings.TrimSuffix(subPath, "/"+rhoai.SubName)
+	subCollection := strings.TrimSuffix(subPath, "/"+rhoai.InstallSubName)
 	var csApplied, subApplied, csvDeleted bool
 	for _, rec := range *records {
 		switch {
@@ -957,7 +957,7 @@ func TestUpdate_FullRefreshFlow(t *testing.T) {
 // crash may have removed it. The stable target comes from the catalog, so
 // here the failure is the unreadable catalog, not the Subscription.
 func TestReinstall_Subscription404(t *testing.T) {
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	client, cleanup := newMockClient(map[string]mockResponse{
 		subPath: {
 			body:       `{"kind":"Status","status":"Failure","message":"subscriptions.operators.coreos.com \"rhods-operator\" not found","reason":"NotFound","code":404}`,
@@ -989,7 +989,7 @@ func TestReinstall_StableCSVSucceeded(t *testing.T) {
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1",
 		"kind":       "Subscription",
-		"metadata":   map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata":   map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec": map[string]any{
 			"source":  stableSource,
 			"channel": stableChannel,
@@ -1010,7 +1010,7 @@ func TestReinstall_StableCSVSucceeded(t *testing.T) {
 	}
 	csvJSON, _ := json.Marshal(csvResponse)
 
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	csvListPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions", rhoai.SubNS)
 
 	client, cleanup := newMockClient(map[string]mockResponse{
@@ -1039,7 +1039,7 @@ func TestReinstall_NightlyCatalogAndChannel(t *testing.T) {
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1",
 		"kind":       "Subscription",
-		"metadata":   map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata":   map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec": map[string]any{
 			"source":  rhoai.CatalogName,
 			"channel": "fast",
@@ -1075,7 +1075,7 @@ func TestReinstall_NightlyCatalogAndChannel(t *testing.T) {
 	// Empty webhook lists
 	emptyList, _ := json.Marshal(map[string]any{"items": []any{}})
 
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	csvListPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions", rhoai.SubNS)
 	csvDeletePath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions/%s", rhoai.SubNS, "rhods-operator.v3.5.0")
 	csPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/catalogsources/%s", rhoai.CatalogNS, rhoai.CatalogName)
@@ -1162,7 +1162,7 @@ func TestReinstall_NightlyCatalogAndChannel(t *testing.T) {
 func buildRefreshMocks() (map[string]mockResponse, map[string]string) {
 	csvListPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions", rhoai.SubNS)
 	csvDeletePath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions/%s", rhoai.SubNS, "rhods-operator.v3.5.0")
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	appDeployListPath := fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments", "redhat-ods-applications")
 	opDeployListPath := fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments", "redhat-ods-operator")
 
@@ -1179,7 +1179,7 @@ func buildRefreshMocks() (map[string]mockResponse, map[string]string) {
 
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription",
-		"metadata": map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata": map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec":     map[string]any{"source": rhoai.CatalogName, "channel": "fast"},
 		"status":   map[string]any{"state": "AtLatestKnown", "currentCSV": "rhods-operator.v3.5.0", "installedCSV": "rhods-operator.v3.5.0"},
 	}
@@ -1204,7 +1204,7 @@ func buildRefreshMocks() (map[string]mockResponse, map[string]string) {
 		opDeployListPath:       {body: string(emptyDeployList)},
 		// The channel still installs the installed CSV, so Refresh does not
 		// become an upgrade.
-		"/apis/packages.operators.coreos.com/v1/namespaces/" + rhoai.CatalogNS + "/packagemanifests": {body: `{"items":[{"metadata":{"name":"` + rhoai.SubName + `"},"status":{"packageName":"` + rhoai.SubName + `","catalogSource":"` + rhoai.CatalogName + `","catalogSourceNamespace":"` + rhoai.CatalogNS + `","channels":[{"name":"fast","currentCSV":"rhods-operator.v3.5.0"}]}}]}`},
+		"/apis/packages.operators.coreos.com/v1/namespaces/" + rhoai.CatalogNS + "/packagemanifests": {body: `{"items":[{"metadata":{"name":"` + rhoai.InstallSubName + `"},"status":{"packageName":"` + rhoai.InstallSubName + `","catalogSource":"` + rhoai.CatalogName + `","catalogSourceNamespace":"` + rhoai.CatalogNS + `","channels":[{"name":"fast","currentCSV":"rhods-operator.v3.5.0"}]}}]}`},
 	}
 
 	return responses, paths
@@ -1284,7 +1284,7 @@ func TestRefreshOperator_Success(t *testing.T) {
 func TestRefreshOperator_RetriesSubscriptionCreation(t *testing.T) {
 	csvListPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions", rhoai.SubNS)
 	csvDeletePath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions/%s", rhoai.SubNS, "rhods-operator.v3.5.0")
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	appDeployListPath := fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments", "redhat-ods-applications")
 	opDeployListPath := fmt.Sprintf("/apis/apps/v1/namespaces/%s/deployments", "redhat-ods-operator")
 
@@ -1301,7 +1301,7 @@ func TestRefreshOperator_RetriesSubscriptionCreation(t *testing.T) {
 
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription",
-		"metadata": map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata": map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec":     map[string]any{"source": rhoai.CatalogName, "channel": "fast"},
 		"status":   map[string]any{"state": "AtLatestKnown", "currentCSV": "rhods-operator.v3.5.0", "installedCSV": "rhods-operator.v3.5.0"},
 	}
@@ -1315,7 +1315,7 @@ func TestRefreshOperator_RetriesSubscriptionCreation(t *testing.T) {
 	patchAttempts := 0
 
 	catalogState := &appliedCatalog{}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(subscriptionListFromNamed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if dashboardOperatorAbsent(w, r) {
 			return
 		}
@@ -1354,7 +1354,7 @@ func TestRefreshOperator_RetriesSubscriptionCreation(t *testing.T) {
 			"DELETE " + subPath:        {body: `{"kind":"Status","status":"Success"}`},
 			"GET " + appDeployListPath: {body: string(emptyDeployList)},
 			"GET " + opDeployListPath:  {body: string(emptyDeployList)},
-			"GET /apis/packages.operators.coreos.com/v1/namespaces/" + rhoai.CatalogNS + "/packagemanifests": {body: `{"items":[{"metadata":{"name":"` + rhoai.SubName + `"},"status":{"packageName":"` + rhoai.SubName + `","catalogSource":"` + rhoai.CatalogName + `","catalogSourceNamespace":"` + rhoai.CatalogNS + `","channels":[{"name":"fast","currentCSV":"rhods-operator.v3.5.0"}]}}]}`},
+			"GET /apis/packages.operators.coreos.com/v1/namespaces/" + rhoai.CatalogNS + "/packagemanifests": {body: `{"items":[{"metadata":{"name":"` + rhoai.InstallSubName + `"},"status":{"packageName":"` + rhoai.InstallSubName + `","catalogSource":"` + rhoai.CatalogName + `","catalogSourceNamespace":"` + rhoai.CatalogNS + `","channels":[{"name":"fast","currentCSV":"rhods-operator.v3.5.0"}]}}]}`},
 		}
 		resp, ok := responses[key]
 		if !ok {
@@ -1368,7 +1368,7 @@ func TestRefreshOperator_RetriesSubscriptionCreation(t *testing.T) {
 		}
 		w.WriteHeader(resp.statusCode)
 		w.Write([]byte(catalogState.rewrite(r, resp.body)))
-	}))
+	})))
 	defer server.Close()
 
 	client := newTestClient(testClientOptions{
@@ -1437,7 +1437,7 @@ func TestRefreshOperator_ContextCancellation(t *testing.T) {
 	var recs []requestRecord
 	csvGone := false
 	catalogState := &appliedCatalog{}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(subscriptionListFromNamed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if dashboardOperatorAbsent(w, r) {
 			return
 		}
@@ -1481,7 +1481,7 @@ func TestRefreshOperator_ContextCancellation(t *testing.T) {
 		}
 		w.WriteHeader(resp.statusCode)
 		w.Write([]byte(catalogState.rewrite(r, resp.body)))
-	}))
+	})))
 	defer server.Close()
 
 	client := newTestClient(testClientOptions{BaseURL: server.URL, Token: "test-token", HTTPClient: server.Client(), Ctx: ctx})
@@ -1577,7 +1577,7 @@ func buildUpdateStreamMocks(testImage string) (map[string]mockResponse, map[stri
 	// Subscription (with installPlanRef in status)
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription",
-		"metadata": map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata": map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec":     map[string]any{"source": rhoai.CatalogName, "channel": "fast"},
 		"status": map[string]any{
 			"state":        "AtLatestKnown",
@@ -1645,7 +1645,7 @@ func buildUpdateStreamMocks(testImage string) (map[string]mockResponse, map[stri
 	pullSecretPath := "/api/v1/namespaces/kube-system/secrets/additional-pull-secret"
 	idmsPath := "/apis/config.openshift.io/v1/imagedigestmirrorsets"
 	csPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/catalogsources/%s", rhoai.CatalogNS, rhoai.CatalogName)
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	csvListPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions", rhoai.SubNS)
 	csvDeletePath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/clusterserviceversions/%s", rhoai.SubNS, "rhods-operator.v3.5.0")
 	dashDeployPath := "/apis/apps/v1/namespaces/redhat-ods-applications/deployments/rhods-dashboard"
@@ -1681,7 +1681,7 @@ func buildUpdateStreamMocks(testImage string) (map[string]mockResponse, map[stri
 		dashDeployPath:         {body: string(dashDeployJSON)},
 		dashPodsPath:           {body: string(emptyPodList)},
 		pkgManifestPath:        {body: string(pkgManifestJSON)},
-		strings.TrimSuffix(pkgManifestPath, "/"+rhoai.SubName): {body: wrapPkgManifestList(string(pkgManifestJSON))},
+		strings.TrimSuffix(pkgManifestPath, "/"+rhoai.InstallSubName): {body: wrapPkgManifestList(string(pkgManifestJSON))},
 		appDeployListPath: {body: string(emptyDeployList)},
 		opDeployListPath:  {body: string(emptyDeployList)},
 		ogPath:            {body: string(ogJSON)},
@@ -1868,7 +1868,7 @@ func TestUpdateStream_CatalogSourceTimeout(t *testing.T) {
 	}
 
 	catalogState := &appliedCatalog{}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(subscriptionListFromNamed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if dashboardOperatorAbsent(w, r) {
 			return
 		}
@@ -1905,7 +1905,7 @@ func TestUpdateStream_CatalogSourceTimeout(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.statusCode)
 		w.Write([]byte(catalogState.rewrite(r, resp.body)))
-	}))
+	})))
 	defer server.Close()
 
 	// The operation's deadline comes before the catalog's own timeout.
@@ -1969,7 +1969,7 @@ func TestUpdateStream_BackwardCompat(t *testing.T) {
 	// Keep installPlanRef so verify_installplan step completes quickly
 	subResponse := map[string]any{
 		"apiVersion": "operators.coreos.com/v1alpha1", "kind": "Subscription",
-		"metadata": map[string]any{"name": rhoai.SubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
+		"metadata": map[string]any{"name": rhoai.InstallSubName, "namespace": rhoai.SubNS, "uid": "uid-sub"},
 		"spec":     map[string]any{"source": rhoai.CatalogName, "channel": "fast"},
 		"status": map[string]any{
 			"state":          "AtLatestKnown",
@@ -1979,7 +1979,7 @@ func TestUpdateStream_BackwardCompat(t *testing.T) {
 		},
 	}
 	subJSON, _ := json.Marshal(subResponse)
-	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.SubName)
+	subPath := fmt.Sprintf("/apis/operators.coreos.com/v1alpha1/namespaces/%s/subscriptions/%s", rhoai.SubNS, rhoai.InstallSubName)
 	responses[subPath] = mockResponse{body: string(subJSON)}
 
 	client, _, cleanup := newRecordingMockClient(responses)

@@ -44,7 +44,7 @@ func TestRestore_OperationRemovedCSV_DeletesOnlyTheAttemptsCSV(t *testing.T) {
 	f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"channel": "fast"})
 	f.addCSV("rhods-operator.3.5.0", "Replacing")
 	c := f.client(context.Background())
-	r, err := operator.CaptureRecovery(c)
+	r, err := operator.CaptureRecovery(c, rhoai.InstallSubName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestRestore_OperationRemovedCSVStillTerminatingIsWaitedFor(t *testing.T) {
 	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
 	f.addCSV("rhods-operator.3.5.0", "Replacing")
 	c := f.client(context.Background())
-	r, _ := operator.CaptureRecovery(c)
+	r, _ := operator.CaptureRecovery(c, rhoai.InstallSubName)
 	removedUID := csvUID(f, "rhods-operator.3.6.0")
 	r.SubscriptionChanged = true
 	r.NoteCSVRemoved("rhods-operator.3.6.0")
@@ -108,7 +108,7 @@ func TestRestore_ObjectsReplacedMeanwhileAreNotDeleted(t *testing.T) {
 	t.Run("CSV", func(t *testing.T) {
 		f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
 		c := f.client(context.Background())
-		r, _ := operator.CaptureRecovery(c)
+		r, _ := operator.CaptureRecovery(c, rhoai.InstallSubName)
 		r.SubscriptionChanged = true
 		r.AttemptSubscriptionUID = "uid-sub-installed" // the attempt's Subscription installed the new CSV
 		f.mu.Lock()
@@ -134,11 +134,11 @@ func TestRestore_ObjectsReplacedMeanwhileAreNotDeleted(t *testing.T) {
 	t.Run("Subscription", func(t *testing.T) {
 		f := newFakeOLM(t).installed("rhods-operator.3.6.0", map[string]any{"channel": "fast"})
 		c := f.client(context.Background())
-		r, _ := operator.CaptureRecovery(c)
+		r, _ := operator.CaptureRecovery(c, rhoai.InstallSubName)
 		r.SubscriptionChanged = true
 		f.mu.Lock()
 		f.intercept = func(f *fakeOLM, _ http.ResponseWriter, req *http.Request) bool {
-			if req.Method == http.MethodDelete && strings.HasSuffix(req.URL.Path, "/subscriptions/"+rhoai.SubName) {
+			if req.Method == http.MethodDelete && strings.HasSuffix(req.URL.Path, "/subscriptions/"+rhoai.InstallSubName) {
 				f.sub["metadata"].(map[string]any)["uid"] = "admin-sub"
 				f.sub["spec"].(map[string]any)["channel"] = "admin-channel"
 			}
@@ -164,7 +164,7 @@ func TestRestore_ObjectsReplacedMeanwhileAreNotDeleted(t *testing.T) {
 func TestRestore_ListFailureFallsBackToUIDGuardedDeletes(t *testing.T) {
 	f := newFakeOLM(t).installed("rhods-operator.3.6.0", nil)
 	c := f.client(context.Background())
-	r, _ := operator.CaptureRecovery(c)
+	r, _ := operator.CaptureRecovery(c, rhoai.InstallSubName)
 	r.SubscriptionChanged = true
 	r.AttemptSubscriptionUID = "uid-sub-installed" // the attempt's Subscription installed the new CSV
 	r.NoteAttemptCSV("rhods-operator.3.6.1")
